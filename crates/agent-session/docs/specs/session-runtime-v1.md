@@ -158,9 +158,10 @@ Hook signals as implemented by
   when exactly one matches, and then cleared by that call's `PostToolUse`,
   `PostToolUseFailure` or `PermissionDenied`. Otherwise it keeps the
   conservative latch. The tool name is recorded; the input never is.
-- **No hook on denial.** A manual denial and an interrupt emit no hook **[F]**
-  (n=1 each), so a recorded wait ends only at the next prompt, a same-turn
-  `Stop` or a runtime boundary until a structured state source observes it.
+- **Interrupt.** [Claude Code 2.1.335 and later](https://code.claude.com/docs/en/hooks#interrupt)
+  report a manual denial that ends the turn or Escape. A matching Interrupt
+  clears approvals. Subsequent idle evidence confirms the interrupted outcome
+  under the [turn state contract](../turn-state-contract.md).
 - **Explicit hook answers.** Staging step 3 is implemented by #3687. A live
   synchronous hook accepts one owner answer bound to its fresh request id and
   projected tool-call id. See the [answer contract](#claude-permission-answers-3687).
@@ -222,7 +223,7 @@ Matching uses `sessionId` in the session's provider configuration directory;
 | `shadow::classify`: `claude_working_indicator` (`esc to interrupt`, current Running tool) | `state=working` or `status=busy`; `UserPromptSubmit` starts a turn and `PreToolUse` supplies progress. | Removed Claude working screen arm and Running-tool helper. |
 | `claude_prompt_visible` (last three rows) | `state=done/failed/stopped` or `status=idle` supplies idleness; primary `SessionStart(startup/resume)` supplies initial readiness. Idle alone does not identify a completed turn. | Removed screen idle/prompt arm. |
 | `claude_permission_form` (proceed/allow text) | `state=blocked` or `status=waiting`, with `waitingFor=permission prompt`, supplies approval-wait observation. `PermissionRequest` records attention; matched `PostToolUse`/`PostToolUseFailure` resolves its tool call. | Removed activity dialog detection; retain hook correlation and conservative attention where resolution is unproven. |
-| `claude_interrupt_marker`, empty composer, latest-marker/current-viewport/Running-tool guards | `state=stopped` describes a stopped background session; interactive `status=idle` cannot identify an interrupt. Manual denial and interrupt emit no hook (#3599). | Removed screen marker and composer/history guards. Keep a fixed unknown outcome for an unmatched open turn; generic idle does not prove an outcome. |
+| `claude_interrupt_marker`, empty composer, latest-marker/current-viewport/Running-tool guards | `state=stopped` describes a stopped background session; interactive `status=idle` cannot identify an interrupt. Claude Code 2.1.317 emitted no hook on manual denial or interrupt (#3599). | Removed screen marker and composer/history guards. Keep a fixed unknown outcome for an unmatched open turn; generic idle does not prove an outcome. |
 | `project_interrupt_uncertainty`/`interrupt_since`: two samples at least 15 seconds apart | Claude Code 2.1.317 exposes no documented exact interactive interrupt/manual-denial outcome; generic idle cannot identify the cause. | Removed Claude from this inference and its timer accumulation. First fresh runtime/revision-bound structured idle over an open turn projects `unknown` with `claude_turn_outcome_unknown`, including pending approval. Codex retains its separate marker/timer behavior. |
 | `claude_completion`: one-second post-Stop window | Same-runtime, same-revision structured idle plus the qualifying current-turn Stop can confirm idleness without a quiet timer. `StopFailure` and `Notification(idle_prompt)` already complete immediately. Raw Stop cannot prove other hooks will not continue. | Removed timer completion and deadline-driven wakeups. The current [turn-state contract](../turn-state-contract.md#normalized-turn-event) describes the separate quiet projection for a qualifying Stop. |
 | Structured-reader failure falling through to Claude screen arms | No structured state is available; missing binary, timeout, malformed/unknown entry or unmatched identity does not justify pane inference. | Removed Claude pane fallback; project unknown with an unavailable diagnostic while preserving durable hook state. No fallback switch. |
