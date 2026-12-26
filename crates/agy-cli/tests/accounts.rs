@@ -359,3 +359,112 @@ fn an_old_format_profile_is_refused_with_a_resave_hint() {
     );
     assert_eq!(fs::read_to_string(env.token()).unwrap(), TOKEN_A);
 }
+
+#[test]
+fn unified_switch_tracks_layout_even_for_identical_bytes_and_identity() {
+    let env = Env::new();
+    let original = env.token();
+    let unified = original.with_file_name("antigravity-oauth-token-unified");
+    let marker = original.with_file_name("antigravity-oauth-token-unified-session");
+    let opaque = std::process::id().to_string();
+    fs::write(&original, &opaque).unwrap();
+    assert_eq!(env.json(&["auth", "save", "one"]).0, 0);
+    let saved = || fs::read(env.secrets().join("one.json")).unwrap();
+    let before = saved();
+    fs::write(&marker, []).unwrap();
+    let (status, missing) = env.json(&["auth", "current"]);
+    assert_eq!(status, 1);
+    assert_eq!(missing["error"]["code"], "unsupported-login-format");
+    let forced = env
+        .cmd()
+        .env("AGY_UNIFIED_LOGIN", "false")
+        .args(["auth", "current", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(forced.status.success());
+    let forced: Value = serde_json::from_slice(&forced.stdout).unwrap();
+    assert!(forced["result"]["auth_file"] == original.to_str().unwrap());
+    fs::write(&unified, &opaque).unwrap();
+    assert_ne!(env.json(&["auth", "current"]).0, 0);
+    let (status, save) = env.json(&["auth", "save", "two"]);
+    assert_eq!(status, 0);
+    assert!(save["result"]["auth_file"] == unified.to_str().unwrap());
+    fs::write(&unified, format!("{opaque}0")).unwrap();
+    let (_, current) = env.json(&["auth", "current"]);
+    assert!(current["result"]["matched_secret"] == "two.json");
+    assert_eq!(env.json(&["auth", "use", "one"]).0, 0);
+    assert!(!marker.exists() && fs::read_to_string(&original).unwrap() == opaque);
+    assert!(saved() == before);
+    assert_eq!(env.json(&["auth", "use", "two"]).0, 0);
+    assert!(marker.is_file() && fs::read_to_string(&unified).unwrap() == format!("{opaque}0"));
+    assert!(saved() == before);
+    assert!(env.json(&["auth", "current"]).1["result"]["matched_secret"] == "two.json");
+}
+
+#[test]
+fn unified_save_and_failed_install_keep_the_previous_selection() {
+    let env = Env::new();
+    let original = env.token();
+    let unified = original.with_file_name("antigravity-oauth-token-unified");
+    let marker = original.with_file_name("antigravity-oauth-token-unified-session");
+    fs::write(&marker, []).unwrap();
+    fs::write(&unified, std::process::id().to_le_bytes()).unwrap();
+    assert_eq!(env.json(&["auth", "save", "two"]).0, 0);
+    fs::remove_file(&marker).unwrap();
+    fs::write(&original, std::process::id().to_be_bytes()).unwrap();
+    fs::remove_file(&unified).unwrap();
+    fs::create_dir(&unified).unwrap();
+    assert_ne!(env.json(&["auth", "use", "two"]).0, 0);
+    assert!(!marker.exists() && fs::read(&original).unwrap() == std::process::id().to_be_bytes());
+    assert!(env.secrets().join(".previous-login.json").is_file());
+}
+
+#[test]
+fn unsupported_layouts_have_a_redacted_error_and_never_install() {
+    let env = Env::new();
+    let original = env.token();
+    let future = original.with_file_name("antigravity-oauth-token-unknown");
+    fs::write(&future, std::process::id().to_le_bytes()).unwrap();
+    let (_, result) = env.json(&["auth", "save", "slot"]);
+    assert!(result["error"]["code"] == "unsupported-login-format");
+    let (code, stdout, stderr) = env.run(&["auth", "remote", "export", "--access-only"]);
+    assert_ne!(code, 0);
+    assert!(stdout.is_empty() && stderr.contains("unsupported-login-format"));
+    fs::remove_file(future).unwrap();
+    fs::write(&original, std::process::id().to_be_bytes()).unwrap();
+    assert_eq!(env.json(&["auth", "save", "slot"]).0, 0);
+    let file = env.secrets().join("slot.json");
+    let mut profile: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    profile["login_format"] = Value::Bool(true);
+    fs::write(&file, serde_json::to_vec(&profile).unwrap()).unwrap();
+    let (_, result) = env.json(&["auth", "use", "slot"]);
+    assert!(result["error"]["code"] == "unsupported-login-format");
+    assert!(fs::read(original).unwrap() == std::process::id().to_be_bytes());
+}
+
+#[test]
+fn use_warns_before_losing_track_of_an_unidentified_renewal() {
+    let env = Env::new();
+    let live = env.token();
+    fs::write(&live, std::process::id().to_le_bytes()).unwrap();
+    assert_eq!(env.json(&["auth", "save", "slot"]).0, 0);
+    let copy = env.secrets().join("slot.json");
+    let old = fs::read(&copy).unwrap();
+    let next = std::process::id().to_be_bytes();
+    fs::write(&live, next).unwrap();
+    assert_eq!(env.json(&["auth", "save", "other"]).0, 0);
+    script(&env.dir.path().join("bin/agy"), "#!/bin/sh\nexit 1\n");
+    let switch = || env.run(&["auth", "use", "other", "--format", "json"]);
+    let (status, _, warning) = switch();
+    assert!(status == 0 && warning.is_empty());
+
+    let changed = std::process::id().to_string();
+    fs::write(&live, &changed).unwrap();
+    let (status, stdout, warning) = switch();
+    assert_eq!(status, 0);
+    let response: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(response["result"]["applied"] == true);
+    assert!(fs::read(copy).unwrap() == old && fs::read(live).unwrap() == next);
+    assert!(warning.contains("agy-cli auth save") && warning.contains("--yes"));
+    assert!(!warning.contains(&changed) && !warning.contains("slot") && !warning.contains("other"));
+}

@@ -90,7 +90,10 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 fn payload_hash(login: &Login) -> String {
-    let digest = Sha256::digest(&login.payload);
+    let mut hash = Sha256::new();
+    hash.update([login.kind as u8]);
+    hash.update(&login.payload);
+    let digest = hash.finalize();
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 

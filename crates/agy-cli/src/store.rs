@@ -1,9 +1,7 @@
 //! Saved agy profiles and the live login they are installed over.
 //!
-//! agy keeps one live login per HOME: the token file under
-//! `$HOME/.gemini/antigravity-cli/`. Every agy invocation sets
-//! `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` so that file is also the store on macOS,
-//! where agy would otherwise use the login Keychain. A profile is a mode-600
+//! The session marker in agy's private directory selects the live login.
+//! Invocations force file storage on every platform. A profile is a mode-600
 //! `<name>.json` in `AGY_SECRET_DIR` that wraps those login bytes. Token bytes
 //! are never printed or logged.
 
@@ -12,6 +10,7 @@ use std::path::{Path, PathBuf};
 use nils_common::env as shared_env;
 use nils_common::fs;
 use nils_common::provider_runtime::accounts::AccountStore;
+use nils_common::provider_runtime::agy::{self, LoginKind};
 use serde_json::{Value, json};
 
 pub const SECRET_DIR_ENV: &str = "AGY_SECRET_DIR";
@@ -40,9 +39,10 @@ impl StoreError {
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
-/// The live login, as raw provider bytes.
+/// The provider layout and its unmodified bytes form a single login.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Login {
+    pub kind: LoginKind,
     pub payload: Vec<u8>,
 }
 
@@ -61,56 +61,101 @@ pub fn required_secret_dir() -> StoreResult<PathBuf> {
     })
 }
 
-const TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
+mod install;
+pub use install::{install, install_if_unchanged, write_live};
 
-pub fn token_file() -> Option<PathBuf> {
-    fs::home_dir().map(|home| token_file_in(&home))
+fn unsupported() -> StoreError {
+    StoreError::new("unsupported-login-format", "agy: unsupported login format")
 }
 
-/// The token file agy reads when `home` is its HOME.
-pub fn token_file_in(home: &Path) -> PathBuf {
-    home.join(TOKEN_FILE)
+/// The saved profile and SSH payload carry only a closed layout tag. The
+/// original agy file layout has no marker or tag.
+pub fn login_kind(value: &Value) -> StoreResult<LoginKind> {
+    match value.get("login_format") {
+        None => Ok(LoginKind::Original),
+        Some(Value::String(tag)) if tag == "unified" => Ok(LoginKind::Unified),
+        _ => Err(unsupported()),
+    }
 }
 
-/// Where the live login lives, for display.
+pub fn tag(value: &mut Value, kind: LoginKind) {
+    if kind == LoginKind::Unified {
+        value["login_format"] = json!("unified");
+    }
+}
+
+fn home() -> StoreResult<PathBuf> {
+    fs::home_dir().ok_or_else(|| StoreError::new("home-not-set", "HOME is not set"))
+}
+
 pub fn live_label() -> String {
-    token_file()
-        .map(|path| path.display().to_string())
+    home()
+        .and_then(|home| selected(&home).map(|kind| kind.file(&home).display().to_string()))
         .unwrap_or_default()
 }
 
-/// Read the live login, or `None` when agy is not logged in.
+// agy 1.6.4 bypasses the marker for a nonempty override other than
+// true or 1. Temporary provider homes run with a clean override.
+fn original_only(home: &Path) -> bool {
+    fs::home_dir().as_deref() == Some(home)
+        && std::env::var("AGY_UNIFIED_LOGIN")
+            .is_ok_and(|v| !v.is_empty() && v != "1" && !v.eq_ignore_ascii_case("true"))
+}
+
+fn selected(home: &Path) -> StoreResult<LoginKind> {
+    if original_only(home) {
+        return Ok(LoginKind::Original);
+    }
+    LoginKind::selected(home).map_err(|_| unsupported())
+}
+
 pub fn read_live() -> StoreResult<Option<Login>> {
-    let path = token_file().ok_or_else(|| StoreError::new("home-not-set", "HOME is not set"))?;
-    match std::fs::read(&path) {
-        Ok(payload) => Ok(Some(Login { payload })),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(StoreError::new(
-            "login-read-failed",
-            "the live login could not be read",
-        )),
-    }
+    read_in(&home()?)
 }
 
-/// Install `login` as the live login atomically with mode 0600 in a 0700 directory.
-pub fn write_live(login: &Login) -> StoreResult<()> {
-    let path = token_file().ok_or_else(|| StoreError::new("home-not-set", "HOME is not set"))?;
-    write_login(&path, login)
+fn has_unrecognized_login(home: &Path) -> std::io::Result<bool> {
+    let entries = match std::fs::read_dir(agy::directory(home)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let original = LoginKind::Original.file(home);
+    let prefix = original
+        .file_name()
+        .expect("login filename")
+        .to_string_lossy();
+    for entry in entries {
+        if entry?
+            .file_name()
+            .to_string_lossy()
+            .starts_with(prefix.as_ref())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-pub fn write_login(path: &Path, login: &Login) -> StoreResult<()> {
-    let failed = || StoreError::new("login-write-failed", "the live login could not be written");
-    if let Some(dir) = path.parent() {
-        // New directories are created private; the token directory is tightened
-        // to 0700 even when it already existed with looser permissions.
-        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-            .recursive(true)
-            .create(dir)
-            .map_err(|_| failed())?;
-        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .map_err(|_| failed())?;
+pub fn read_in(home: &Path) -> StoreResult<Option<Login>> {
+    let kind = selected(home)?;
+    let path = kind.file(home);
+    let failed = || StoreError::new("login-read-failed", "the live login could not be read");
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => (),
+        Ok(_) => return Err(unsupported()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if kind == LoginKind::Unified || has_unrecognized_login(home).map_err(|_| failed())? {
+                return Err(unsupported());
+            }
+            return Ok(None);
+        }
+        Err(_) => return Err(failed()),
     }
-    fs::write_atomic(path, &login.payload, fs::SECRET_FILE_MODE).map_err(|_| failed())
+    let payload = std::fs::read(&path).map_err(|_| failed())?;
+    if payload.is_empty() {
+        return Err(unsupported());
+    }
+    Ok(Some(Login { kind, payload }))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -152,18 +197,25 @@ pub fn read_profile(path: &Path) -> StoreResult<Profile> {
         .as_str()
         .and_then(unhex)
         .ok_or_else(invalid)?;
+    if payload.is_empty() {
+        return Err(unsupported());
+    }
     Ok(Profile {
-        login: Login { payload },
+        login: Login {
+            kind: login_kind(&value)?,
+            payload,
+        },
         email: value["email"].as_str().map(str::to_string),
     })
 }
 
 pub fn write_profile(path: &Path, profile: &Profile) -> StoreResult<()> {
-    let value = json!({
+    let mut value = json!({
         "schema": PROFILE_SCHEMA,
         "email": profile.email,
         "payload": hex(&profile.login.payload),
     });
+    tag(&mut value, profile.login.kind);
     let bytes = serde_json::to_vec_pretty(&value).expect("profile serializes");
     fs::write_atomic(path, &bytes, fs::SECRET_FILE_MODE)
         .map_err(|_| StoreError::new("save-write-failed", "the profile could not be written"))
@@ -205,7 +257,7 @@ pub enum MatchMode {
     Identity,
 }
 
-/// The saved profile the live login belongs to: identical bytes, or the same
+/// Within one layout, match the saved profile by identical bytes, or the same
 /// account email when agy refreshed the login since it was saved.
 pub fn match_live(
     dir: &Path,
@@ -217,6 +269,9 @@ pub fn match_live(
         let Ok(profile) = read_profile(&dir.join(&file)) else {
             continue;
         };
+        if profile.login.kind != live.kind {
+            continue;
+        }
         if profile.login.payload == live.payload {
             return Some((file, MatchMode::Exact, profile.email));
         }

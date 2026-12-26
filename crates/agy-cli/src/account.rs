@@ -191,16 +191,19 @@ pub fn save(target: &str, yes: bool, output_json: bool) -> Result<i32> {
     Ok(0)
 }
 
-/// Write a refreshed live login back into the profile it was saved as.
-fn sync_back(dir: &std::path::Path, live: &Login) {
-    if let Some((file, MatchMode::Identity, email)) = find_match(dir, live) {
-        let _ = store::write_profile(
+/// An exact match is already saved. Changed bytes need a confirmed identity.
+fn sync_back(dir: &std::path::Path, live: &Login, identity: Option<&str>) -> bool {
+    match store::match_live(dir, live, identity) {
+        Some((_, MatchMode::Exact, _)) => true,
+        Some((file, MatchMode::Identity, email)) => store::write_profile(
             &dir.join(file),
             &Profile {
                 login: live.clone(),
                 email,
             },
-        );
+        )
+        .is_ok(),
+        None => false,
     }
 }
 
@@ -238,9 +241,10 @@ pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
         Ok(previous) => previous,
         Err(error) => return store_fail(&out, error),
     };
-    if let Some(previous) = &previous {
-        sync_back(&dir, previous);
-    }
+    let email = previous.as_ref().and_then(|_| login_email());
+    let unsaved = previous
+        .as_ref()
+        .is_some_and(|live| !sync_back(&dir, live, email.as_deref()));
     let profile = match store::read_profile(&dir.join(&file)) {
         Ok(profile) => profile,
         Err(error) => return store_fail(&out, error),
@@ -248,16 +252,20 @@ pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
     // Keep the previous login restorable, then install the new one.
     if let Some(previous) = &previous {
         let kept = Profile {
-            email: login_email(),
+            email,
             login: previous.clone(),
         };
         if let Err(error) = store::write_profile(&dir.join(store::PREVIOUS_FILE), &kept) {
             return store_fail(&out, error);
         }
     }
-    // The replace is atomic: a failed write leaves the previous login untouched.
     if let Err(error) = store::write_live(&profile.login) {
         return store_fail(&out, error);
+    }
+    if unsaved {
+        eprintln!(
+            "agy-cli: warning: the previous login was kept only in .previous-login.json. Its saved profile may be stale. Before switching away from a renewed login, run `agy-cli auth save <name> --yes` while it is active."
+        );
     }
     if output_json {
         emit(
