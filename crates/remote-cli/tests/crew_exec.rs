@@ -3,6 +3,7 @@
 //! service, and fake `ssh` / `ssh-keyscan` executables stand in for OpenSSH.
 
 use std::fs::{self, Permissions};
+use std::io::Write;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -43,11 +44,19 @@ Host web-1
     HostKeyAlgorithms ssh-ed25519
 ";
 
+/// What the wrapper adds for an alias without a local entry.
+const DEFAULT_IDENTITY: &str = "    IdentityFile \"~/.ssh/id_rsa\"
+    IdentityFile \"~/.ssh/id_ed25519\"
+    IdentitiesOnly no
+";
+
 struct Fixture {
     root: TempDir,
     capture: PathBuf,
     keyscan_capture: PathBuf,
     keyscan_output: PathBuf,
+    /// One `ssh -G` output per alias.
+    local: PathBuf,
     remote_home: PathBuf,
     home: HermeticHome,
     token_file: PathBuf,
@@ -122,8 +131,9 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let bin = root.path().join("bin");
         let capture = root.path().join("capture");
+        let local = root.path().join("local");
         let remote_home = root.path().join("remote home");
-        for dir in [&bin, &capture, &remote_home] {
+        for dir in [&bin, &capture, &local, &remote_home] {
             fs::create_dir(dir).unwrap();
         }
         executable(&bin, "ssh", include_str!("fixtures/ssh-crew"));
@@ -145,6 +155,7 @@ impl Fixture {
             keyscan_capture: root.path().join("keyscan-args"),
             keyscan_output,
             capture,
+            local,
             remote_home,
             root,
             home: HermeticHome::new(),
@@ -170,6 +181,7 @@ impl Fixture {
             .env("REMOTE_CLI_CREW_FROM", "agent-a")
             .env("REMOTE_CLI_CREW_TOKEN_FILE", &self.token_file)
             .env("FAKE_SSH_CAPTURE", &self.capture)
+            .env("FAKE_SSH_LOCAL", &self.local)
             .env("FAKE_KEYSCAN_CAPTURE", &self.keyscan_capture)
             .env("FAKE_KEYSCAN_OUTPUT", &self.keyscan_output)
             .env("FIXTURE_REMOTE_HOME", &self.remote_home)
@@ -189,6 +201,23 @@ impl Fixture {
             .args(argv)
             .output()
             .unwrap()
+    }
+
+    /// What `ssh -G` prints for `alias`.
+    fn set_local(&self, alias: &str, settings: impl AsRef<[u8]>) {
+        fs::write(self.local.join(alias), settings).unwrap();
+    }
+
+    /// ssh got crew's text followed by the wrapper block, with exactly these
+    /// identity lines.
+    fn assert_composed(&self, crew: &str, identity: &str) {
+        assert_eq!(
+            self.captured("config"),
+            format!(
+                "{crew}\nHost *\n    UserKnownHostsFile {dir}/known_hosts\n    GlobalKnownHostsFile /dev/null\n{identity}",
+                dir = self.config_dir().display()
+            )
+        );
     }
 
     fn set_keyscan(&self, lines: &[&str]) {
@@ -311,15 +340,9 @@ fn exec_verifies_the_host_key_and_runs_ssh_with_the_pinned_config() {
     assert!(!args.iter().any(|arg| arg.starts_with("-o")), "{args:?}");
 
     // Crew's config comes first and verbatim; the wrapper only adds the two
-    // known-hosts directives after it.
+    // known-hosts directives and the local identity settings after it.
     let dir = fx.config_dir();
-    assert_eq!(
-        fx.captured("config"),
-        format!(
-            "{CONFIG}\nHost *\n    UserKnownHostsFile {dir}/known_hosts\n    GlobalKnownHostsFile /dev/null\n",
-            dir = dir.display()
-        )
-    );
+    fx.assert_composed(CONFIG, DEFAULT_IDENTITY);
     // Exactly one trusted key, under the effective HostKeyAlias.
     assert_eq!(fx.captured("known_hosts"), format!("web-1.crew {KEY}\n"));
     assert_eq!(fx.captured("modes"), "drwx------\n-rw-------\n-rw-------\n");
@@ -348,6 +371,21 @@ fn script_and_stdin_file_input_reach_the_remote_command() {
     fs::write(&input, b"from a file\n").unwrap();
     let output = fx.exec(&["--stdin-file", input.to_str().unwrap()], &["cat"]);
     assert_eq!(json(&output)["data"]["stdout"], "from a file\n");
+    // The caller's own stdin belongs to the remote command, not to `ssh -G`.
+    let mut cli = fx
+        .command()
+        .args(["--format", "json", "exec", "web-1", "--via", "crew"])
+        .args(["--", "cat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = cli.stdin.take().unwrap();
+    stdin.write_all(b"from a pipe\n").unwrap();
+    drop(stdin);
+    let output = cli.wait_with_output().unwrap();
+    assert_eq!(json(&output)["data"]["stdout"], "from a pipe\n");
+    assert_eq!(fx.captured("local-stdin"), "");
 
     let script = fx.root.path().join("script.sh");
     fs::write(&script, "printf '%s\\n' via-script\n").unwrap();
@@ -852,6 +890,7 @@ fn crew_variables_never_reach_ssh_or_the_scanner() {
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(fx.captured("crew-env"), "");
+    assert_eq!(fx.captured("local-env"), "");
     let scanner_env = fs::read_to_string(format!("{}.env", fx.keyscan_capture.display())).unwrap();
     assert_eq!(scanner_env, "");
 
@@ -874,11 +913,8 @@ fn crew_variables_never_reach_ssh_or_the_scanner() {
 
 #[test]
 fn environment_expansion_in_crew_values_is_refused() {
-    for value in ["${HOME}/id", "$HOME/id", "${REMOTE_CLI_CREW_URL}"] {
-        let config = CONFIG.replace(
-            "User deploy",
-            &format!("User deploy\n    IdentityFile {value}"),
-        );
+    for value in ["${HOME}", "$HOME", "${REMOTE_CLI_CREW_URL}"] {
+        let config = CONFIG.replace("User deploy", &format!("User {value}"));
         let fx = Fixture::with_config(&config);
         assert_refused(&fx, &fx.exec(&[], &["true"]), 65, "crew-config-rejected");
         assert!(!fx.keyscan_started(), "scan ran for {value}");
@@ -907,4 +943,188 @@ fn a_missing_host_key_alias_is_refused_even_when_everything_else_is_valid() {
     let fx = Fixture::with_config(&config);
     assert_refused(&fx, &fx.exec(&[], &["true"]), 65, "crew-config-rejected");
     assert!(!fx.keyscan_started());
+}
+
+#[test]
+fn each_alias_gets_only_its_own_local_identity_settings() {
+    const KEYS: [(&str, &str); 2] = [
+        ("web-1", "~/keys/first"),
+        ("web-2", "/keys/with space/second"),
+    ];
+    let block = CONFIG.split_once("Host web-1").unwrap().1;
+    let config = format!(
+        "{CONFIG}\nHost web-2{}",
+        block.replace("web-1.crew", "web-2.crew")
+    );
+    for (alias, key) in KEYS {
+        let fx = Fixture::with_config(&config);
+        fx.server
+            .add_route("GET", "/v1/ssh/hosts", hosts_response(alias, FINGERPRINT));
+        // Everything but the two identity settings is the client's own and
+        // must not reach the crew route.
+        for (name, key) in KEYS {
+            fx.set_local(
+                name,
+                format!(
+                    "host {name}\nuser local-user\nhostname local.invalid\nport 2022\n\
+                     identitiesonly yes\nproxycommand local-proxy %h\nidentityfile {key}\n\
+                     identityfile none\nidentityagent /local/agent.sock\n\
+                     certificatefile /local/cert.pub\nuserknownhostsfile /local/known\n\
+                     globalknownhostsfile /local/global-known\nstricthostkeychecking false\n"
+                ),
+            );
+        }
+        let output = fx
+            .command()
+            .args(["--format", "json", "exec", alias, "--via", "crew"])
+            .args(["--", "true"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        fx.assert_composed(
+            &config,
+            &format!(
+                "    IdentityFile \"{key}\"\n    IdentityFile \"none\"\n    IdentitiesOnly yes\n"
+            ),
+        );
+        assert_eq!(
+            fx.captured_args(&fx.capture.join("local-argv")),
+            ["-T", "-G", "--", alias]
+        );
+        assert_eq!(
+            fx.captured_args(&fx.keyscan_capture),
+            ["-T", "6", "-p", "2222", "--", "192.0.2.10"]
+        );
+    }
+}
+
+/// The identity refusal names the alias and no path, and comes before the
+/// scan and the ssh login.
+fn assert_identity_refused(fx: &Fixture, output: &Output, context: &str) {
+    assert_refused(fx, output, 69, "crew-local-identity");
+    assert!(!fx.keyscan_started(), "scan ran for {context}");
+    let message = json(output)["error"]["message"].to_string();
+    assert!(message.contains("web-1"), "{message}");
+    assert!(!message.contains("keys"), "{context} leaked: {message}");
+}
+
+#[test]
+fn a_local_identity_value_that_cannot_be_copied_literally_is_refused() {
+    let with_key = |key: &[u8]| {
+        let good = b"identitiesonly yes\nidentityfile ~/keys/good\nidentityfile ";
+        [good, key, b"\n"].concat()
+    };
+    for local in [
+        with_key(b"%d/keys/id"),
+        with_key(b"/keys/$USER"),
+        with_key(b"/keys/a\"b"),
+        with_key(b"/keys/a\\b"),
+        with_key(b"/keys/a\tb"),
+        with_key(b"/keys/a\rb"),
+        with_key(b"/keys/\xff"),
+        with_key(b""),
+        // Either setting is missing, or the switch is not a plain yes or no.
+        b"identitiesonly yes\n".to_vec(),
+        b"identityfile /keys/id\n".to_vec(),
+        b"identitiesonly maybe\nidentityfile /keys/id\n".to_vec(),
+    ] {
+        let context = String::from_utf8_lossy(&local).into_owned();
+        let fx = Fixture::new();
+        fx.set_local("web-1", local);
+        assert_identity_refused(&fx, &fx.exec(&[], &["true"]), &context);
+    }
+}
+
+fn assert_unreadable_local_configuration_is_refused(mode: &str) {
+    let fx = Fixture::new();
+    fx.set_local("web-1", "identitiesonly yes\nidentityfile /keys/id\n");
+    let started = Instant::now();
+    let output = fx
+        .command()
+        .env("FAKE_SSH_LOCAL_MODE", mode)
+        .args(["--format", "json", "exec", "web-1", "--via", "crew"])
+        .args(["--", "true"])
+        .output()
+        .unwrap();
+    assert_identity_refused(&fx, &output, mode);
+    assert!(started.elapsed() < Duration::from_secs(15), "not bounded");
+}
+
+#[test]
+fn a_failing_ssh_g_is_refused_even_when_it_printed_settings() {
+    assert_unreadable_local_configuration_is_refused("fail");
+}
+
+#[test]
+fn an_ssh_g_that_does_not_finish_is_refused() {
+    assert_unreadable_local_configuration_is_refused("hang");
+}
+
+#[test]
+fn a_missing_ssh_is_refused_before_the_scan() {
+    let fx = Fixture::new();
+    // PATH has only the fixtures, so the real ssh cannot run instead.
+    let bin = fx.root.path().join("bin");
+    fs::remove_file(bin.join("ssh")).unwrap();
+    let output = fx
+        .command()
+        .env("PATH", &bin)
+        .args(["--format", "json", "exec", "web-1", "--via", "crew"])
+        .args(["--", "true"])
+        .output()
+        .unwrap();
+    assert_identity_refused(&fx, &output, "a missing ssh");
+}
+
+#[test]
+fn a_crew_config_that_sets_an_identity_directive_is_refused() {
+    for directive in ["IdentityFile /crew/id", "IdentitiesOnly yes"] {
+        let config = CONFIG.replace("User deploy", &format!("User deploy\n    {directive}"));
+        let fx = Fixture::with_config(&config);
+        assert_refused(&fx, &fx.exec(&[], &["true"]), 65, "crew-config-rejected");
+        assert!(!fx.keyscan_started(), "scan ran for {directive}");
+    }
+}
+
+#[test]
+fn identity_paths_in_ssh_diagnostics_are_redacted() {
+    let fx = Fixture::new();
+    // One path is a prefix of another, and `~/` is also printed expanded.
+    fx.set_local(
+        "web-1",
+        "identitiesonly yes\nidentityfile /keys/id\nidentityfile /keys/id_two\n\
+         identityfile ~/keys/three\nidentityfile none\n",
+    );
+    for format in ["json", "text"] {
+        let output = fx
+            .command()
+            .env("FAKE_SSH_MODE", "missing-keys")
+            .args(["--format", format, "exec", "web-1", "--via", "crew"])
+            .args(["--", "true"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(255), "{output:?}");
+        let stderr = if format == "json" {
+            json(&output)["data"]["stderr"].as_str().unwrap().to_owned()
+        } else {
+            String::from_utf8(output.stderr).unwrap()
+        };
+        let redacted = "configured: <identity-file>\n\
+                        no such identity: <identity-file>: No such file or directory\n";
+        let expected = format!("{}configured: none\n", redacted.repeat(3));
+        assert!(stderr.contains(&expected), "{stderr}");
+        assert!(!stderr.contains("keys"), "{stderr}");
+    }
+}
+
+#[test]
+fn crew_resolve_does_not_read_the_local_ssh_configuration() {
+    let fx = Fixture::new();
+    let output = fx
+        .command()
+        .args(["--format", "json", "crew", "resolve", "web-1"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(!fx.capture.join("local-argv").exists() && !fx.ssh_started());
 }

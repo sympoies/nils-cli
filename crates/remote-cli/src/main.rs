@@ -224,10 +224,11 @@ impl Failure {
         }
     }
 
-    /// A failure whose message is assembled at runtime. Only the crew expiry
-    /// refusal uses this: its message names the list's own expiry timestamp,
-    /// re-rendered in the contract's canonical shape, so no response text can
-    /// reach an error.
+    /// A failure whose message is assembled at runtime. Two crew refusals use
+    /// this, and neither can carry response text or a local path: the expiry
+    /// refusal names the list's own expiry timestamp, re-rendered in the
+    /// contract's canonical shape, and the identity refusal names the
+    /// validated alias.
     fn owned(exit_code: i32, code: &'static str, message: String) -> Self {
         Self {
             exit_code,

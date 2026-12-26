@@ -277,12 +277,29 @@ stops a slow helper.
   [session view](specs/serve-observation-v1.md#health-and-session-projections)
   shows the switch as `conversation_switch`.
 
-Codex does not rebind on `/resume`. A prompt hook from the Codex process in the
-managed pane that names another thread is refused, and the session view shows
-the switch until a prompt uses the bound thread again. Codex runs each hook in
-its own terminal session, so the parent of that session's leader tells which
-Codex process it is. The app-server proxy refuses such a prompt itself and shows
-the same field.
+A Codex `/resume`, `/new` or `/clear` rebinds the session as well:
+
+- Through the app-server proxy, the response to `thread/resume` for another
+  primary thread is handled like the response to `thread/start`: the binding, the
+  thread marker and the turn projection move before the TUI receives it. A
+  subagent thread, a temporary thread or a side chat never becomes the
+  conversation. The TUI connection stays when the TUI opens such a thread or the
+  switch cannot be bound, and the messages of that thread are no evidence for the
+  bound one. After `rebind` to it, they are.
+- In tmux mode the first prompt is the evidence. Its event names another thread
+  and is refused. If the session metadata in the transcript shows a primary
+  thread, `agent-hook` then sends the exact identity on the private receipt, and
+  sends the event again when the receipt is accepted. Only the Codex process in
+  the managed pane can move the binding. Codex runs each hook in its own terminal
+  session, so the parent of that session's leader tells which Codex process it is.
+- A side chat in tmux mode has no transcript, or its metadata has
+  `attached_thread`. The binding stays, and the session view shows
+  `conversation_switch` until the next prompt in the bound thread.
+
+The conflict rule for another live managed session is the same as for Claude.
+Codex itself refuses `thread/resume` for a thread that another process has open,
+shows it read-only and sends no prompt. The proxy then shows the managed session
+that owns the thread. In tmux mode no hook runs, so only the TUI shows it.
 
 Recovery never chooses a thread by transcript recency. Codex requires an
 unambiguous loaded primary identity and live provider `idle` status under the

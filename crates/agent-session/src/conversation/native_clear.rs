@@ -1,4 +1,4 @@
-//! A Claude `/clear` or `/resume` typed in the provider TUI.
+//! A conversation switch typed in the provider TUI.
 use super::*;
 use crate::provider_continuity::Kind;
 
@@ -43,25 +43,75 @@ pub(crate) fn observe_resume_hook(
     if crate::session_model::provider_session_matches(record, session_id) {
         return unfollowed::settle(context, record);
     }
-    let managed = reported_by_managed_provider(record);
-    if managed == Some(false) {
+    match reported_by_managed_provider(record) {
+        Some(false) => Ok(()),
+        Some(true) if valid_id(session_id) => follow(context, record, session_id).map(drop),
+        _ => unfollowed::retain(context, record, session_id),
+    }
+}
+
+/// A primary conversation that the Codex TUI created with `/new` or `/clear`.
+pub(crate) fn observe_codex_start(
+    context: &CliContext,
+    record: &SessionRecord,
+    thread_id: &str,
+) -> Result<(), CliError> {
+    unfollowed::retain(context, record, thread_id)?;
+    observe(context, record, thread_id, Some(Kind::Clear))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Switch {
+    /// The provider is on the bound conversation.
+    Bound,
+    /// The binding moved to the conversation the provider shows.
+    Followed,
+    /// The binding stays, and the session view shows the switch.
+    Unfollowed,
+}
+
+/// Bind the conversation that the managed provider switched to, unless another
+/// session that is not proven stopped is bound to it. Two sessions must not
+/// own one conversation; both running sessions stay as they are.
+pub(crate) fn follow(
+    context: &CliContext,
+    expected: &SessionRecord,
+    session_id: &str,
+) -> Result<Switch, CliError> {
+    let record = load_session_record(context, &expected.id)?;
+    ensure_same_session_identity(expected, &record)?;
+    if crate::session_model::provider_session_matches(&record, session_id) {
+        return unfollowed::settle(context, &record).map(|()| Switch::Bound);
+    }
+    // The scan and the record lock below can take long, and `agent-hook` stops
+    // its helper after two seconds. Show the switch before them.
+    unfollowed::retain(context, &record, session_id)?;
+    let owner =
+        unfollowed::live_owner(context, &record, session_id, &crate::resolve_tmux_bin(None));
+    if matches!(owner, Ok(None)) {
+        observe(context, &record, session_id, Some(Kind::Clear)).map(|()| Switch::Followed)
+    } else {
+        Ok(Switch::Unfollowed)
+    }
+}
+
+/// The provider refused to open a conversation and shows it read-only when
+/// another process has it open. Show the managed session that owns it.
+pub(crate) fn observe_refused_resume(
+    context: &CliContext,
+    expected: &SessionRecord,
+    session_id: &str,
+) -> Result<(), CliError> {
+    let record = load_session_record(context, &expected.id)?;
+    ensure_same_session_identity(expected, &record)?;
+    if crate::session_model::provider_session_matches(&record, session_id) {
         return Ok(());
     }
-    // `agent-hook` stops this process after two seconds, and the scan and the
-    // record lock below can take longer. Show the switch before them.
-    unfollowed::retain(context, record, session_id)?;
-    // Two sessions must not own one conversation. The retained observation
-    // shows the conflict; both running sessions stay as they are.
-    if managed == Some(true)
-        && valid_id(session_id)
-        && matches!(
-            unfollowed::live_owner(context, record, session_id, &crate::resolve_tmux_bin(None)),
-            Ok(None)
-        )
-    {
-        return observe(context, record, session_id, Some(Kind::Clear));
+    let tmux = crate::resolve_tmux_bin(None);
+    match unfollowed::live_owner(context, &record, session_id, &tmux)? {
+        Some(_) => unfollowed::retain(context, &record, session_id),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Whether the Claude process that runs this hook is the one in the managed
