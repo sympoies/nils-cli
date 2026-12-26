@@ -195,6 +195,7 @@ printf 'post\n' >> "$HOOK_LOG"
         fs::read_to_string(&log).expect("hook log"),
         "pre\nprepare\nmessage\npost\n"
     );
+    assert!(!repo.path().join(".git/index.lock").exists());
     let parsed = read_strict(&receipt).expect("receipt");
     assert_eq!(parsed.data.parent_sha, head);
     for reference in ["HEAD", "refs/heads/main"] {
@@ -373,9 +374,31 @@ fn verbatim_cleanup_rejects_an_empty_hook_message_before_installation() {
 
 #[test]
 fn busy_index_refuses_before_pre_commit_hook_runs() {
+    check_busy_index(false);
+}
+
+#[test]
+fn busy_index_refuses_when_refresh_needs_to_write() {
+    check_busy_index(true);
+}
+
+fn check_busy_index(stale: bool) {
     let repo = init_repo_with_head();
     let _signing = configure_ssh_signing(repo.path());
     stage_change(repo.path());
+    // Keep file mtimes well before the index timestamp to avoid racy Git entries.
+    let set_mtime = |name: &str, seconds| {
+        fs::File::open(repo.path().join(name))
+            .expect("tracked file")
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+            .expect("set file timestamp");
+    };
+    set_mtime("base.txt", 1);
+    set_mtime("change.txt", 1);
+    common::git(repo.path(), &["update-index", "--refresh"]);
+    if stale {
+        set_mtime("change.txt", 10);
+    }
     let head = git_trim(repo.path(), &["rev-parse", "HEAD"]);
     let scratch = tempfile::tempdir().expect("receipt directory");
     let receipt = scratch.path().join("receipt.json");
@@ -387,7 +410,8 @@ fn busy_index_refuses_before_pre_commit_hook_runs() {
 printf ran > "$HOOK_MARKER"
 "#,
     );
-    fs::write(repo.path().join(".git/index.lock"), "busy").expect("index lock");
+    let lock = repo.path().join(".git/index.lock");
+    fs::write(&lock, "busy").expect("index lock");
     let output = run_default_branch_with_env(
         repo.path(),
         "test: refuse busy index before hooks",
@@ -403,6 +427,7 @@ printf ran > "$HOOK_MARKER"
         !marker.exists(),
         "pre-commit must not run while the index is busy"
     );
+    assert_eq!(fs::read_to_string(lock).expect("foreign lock"), "busy");
 }
 
 #[test]
