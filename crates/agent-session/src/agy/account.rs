@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
+use nils_common::provider_runtime::agy::LoginKind;
 use serde::Deserialize;
 
 use crate::{CliError, SessionRecord, runtime_extra_string};
@@ -18,7 +19,6 @@ use crate::{CliError, SessionRecord, runtime_extra_string};
 const ROOT_ENV: &str = "AGENT_SESSION_AGY_ACCOUNT_ROOT";
 /// Runtime record field holding the bound nickname.
 pub(super) const ACCOUNT_KEY: &str = "agy_account";
-const TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
 
 /// The nickname an agy session was launched under, if any.
 pub(crate) fn bound(record: &SessionRecord) -> Option<&str> {
@@ -112,7 +112,8 @@ pub(super) fn access_expiry(home: &Path) -> Option<Timestamp> {
         refresh_token: Option<serde::de::IgnoredAny>,
         expiry: &'a str,
     }
-    let bytes = crate::coordination::read_private_file(&home.join(TOKEN_FILE), 64 * 1024).ok()?;
+    let selected = LoginKind::selected(home).ok()?.file(home);
+    let bytes = crate::coordination::read_private_file(&selected, 64 * 1024).ok()?;
     let Login { token } = serde_json::from_slice(&bytes).ok()?;
     if token.refresh_token.is_some() || token.access_token.is_empty() {
         return None;
@@ -129,7 +130,7 @@ mod tests {
 
     fn install(root: &Path, name: &str, token: Value) -> PathBuf {
         let home = root.join(name);
-        let file = home.join(TOKEN_FILE);
+        let file = LoginKind::Original.file(&home);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(
             &file,
@@ -146,6 +147,36 @@ mod tests {
 
     fn code(result: Result<PathBuf, CliError>) -> String {
         result.unwrap_err().code().to_string()
+    }
+
+    #[test]
+    fn unified_selection_checks_only_the_selected_private_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = install(dir.path(), "slot", usable());
+        let original = LoginKind::Original.file(&home);
+        let unified = LoginKind::Unified.file(&home);
+        let marker = nils_common::provider_runtime::agy::marker(&home);
+        fs::write(&marker, []).unwrap();
+        assert!(access_expiry(&home).is_none());
+        fs::rename(&original, &unified).unwrap();
+        assert!(home_in(dir.path(), "slot", None).is_ok());
+        install(dir.path(), "slot", usable());
+        fs::set_permissions(&unified, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(access_expiry(&home).is_none());
+        fs::remove_file(&unified).unwrap();
+        std::os::unix::fs::symlink(&original, &unified).unwrap();
+        assert!(access_expiry(&home).is_none());
+        fs::remove_file(&unified).unwrap();
+        for field in ["expiry", "refresh_token"] {
+            let mut token = usable();
+            token[field] = json!("2000-01-01T00:00:00Z");
+            let source = tempfile::tempdir().unwrap();
+            let path = install(source.path(), "slot", token);
+            fs::copy(LoginKind::Original.file(&path), &unified).unwrap();
+            assert!(home_in(dir.path(), "slot", None).is_err());
+        }
+        fs::remove_file(marker).unwrap();
+        assert!(access_expiry(&home).is_some());
     }
 
     #[test]
@@ -227,7 +258,11 @@ mod tests {
             "agy-account-unavailable"
         );
         let loose = install(dir.path(), "loose", usable());
-        fs::set_permissions(loose.join(TOKEN_FILE), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(
+            LoginKind::Original.file(&loose),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
         assert_eq!(
             code(home_in(dir.path(), "loose", None)),
             "agy-account-unavailable"
