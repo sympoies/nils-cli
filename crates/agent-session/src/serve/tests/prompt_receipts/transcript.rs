@@ -289,7 +289,7 @@ fn enqueue_ok() -> Value {
 async fn claude_queue_proof_used_by_a_later_send_cannot_confirm_a_lost_attempt() {
     let attempt = Attempt::new();
     attempt.send_without_ack(false).await;
-    let (status, body) = submit_second_with_row(&attempt, enqueue_ok()).await;
+    let (status, body) = submit_second_with_row(&attempt, "ok", enqueue_ok()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["receipt"]["delivery_proof"], "queue_sighting");
     let restarted = state(
@@ -314,13 +314,13 @@ async fn claude_queue_proof_yields_to_a_matching_user_turn_and_binds_history() {
     assert_history_binding(attempt);
 }
 
-async fn submit_second_with_row(attempt: &Attempt, row: Value) -> (StatusCode, Value) {
+async fn submit_second_with_row(attempt: &Attempt, text: &str, row: Value) -> (StatusCode, Value) {
     let submitted = attempt.root.path().join("submitted");
     fs::rename(&submitted, attempt.root.path().join("first-submission")).unwrap();
     let second = post_json(
         URI,
         Some(TOKEN),
-        json!({"text":"ok", "expected_session_incarnation":attempt.launch, "request_id":"attempt-2"}),
+        json!({"text":text, "expected_session_incarnation":attempt.launch, "request_id":"attempt-2"}),
     );
     tokio::join!(
         async {
@@ -348,7 +348,7 @@ async fn a_delayed_attachment_cannot_reuse_an_enqueue_from_the_first_wait() {
     assert_eq!(body["data"]["receipt"]["delivery_proof"], "queue_sighting");
     let attachment = json!({"type":"attachment","sessionId":CONVERSATION,
         "attachment":{"type":"queued_command","timestamp":QUEUED_AT,"prompt":"ok"}});
-    let (status, body) = submit_second_with_row(&attempt, attachment).await;
+    let (status, body) = submit_second_with_row(&attempt, "ok", attachment).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
     let uri = format!(
@@ -358,5 +358,60 @@ async fn a_delayed_attachment_cannot_reuse_an_enqueue_from_the_first_wait() {
     let (status, body) = call(router(attempt.state.clone()), bearer_get(&uri)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["receipt"]["outcome"], "unknown");
+    assert_eq!(attempt.input_calls(), (2, 2));
+}
+
+#[tokio::test]
+async fn exact_turn_survives_a_later_different_paste() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    attempt.append(&enqueue_ok());
+    attempt.append(&attempt.row("whole", CONVERSATION, json!("ok")));
+    let mut other = enqueue_ok();
+    other["content"] = json!("different text");
+    let (status, body) = submit_second_with_row(&attempt, "different text", other).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let receipt = attempt.lookup(attempt.state.clone()).await;
+    assert_eq!(receipt["outcome"], "submitted");
+    assert_eq!(receipt["delivery_proof"], "transcript_match");
+    assert_eq!(attempt.input_calls(), (2, 2));
+    assert_history_binding(attempt);
+}
+
+#[tokio::test]
+async fn an_unreserved_enqueue_before_the_resend_cannot_confirm_it_by_attachment() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    let mut enqueue = enqueue_ok();
+    let timestamp = jiff::Timestamp::now().to_string();
+    enqueue["timestamp"] = json!(timestamp);
+    attempt.append(&enqueue);
+    let attachment = json!({"type":"attachment","sessionId":CONVERSATION,
+        "attachment":{"type":"queued_command","timestamp":timestamp,"prompt":"ok"}});
+    let (status, body) = submit_second_with_row(&attempt, "ok", attachment).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
+    let uri = format!(
+        "{URI}/receipts/attempt-2?expected_session_incarnation={}",
+        attempt.launch
+    );
+    let (status, body) = call(router(attempt.state.clone()), bearer_get(&uri)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["receipt"]["outcome"], "unknown");
+    assert_eq!(attempt.input_calls(), (2, 2));
+}
+
+#[tokio::test]
+async fn a_later_identical_paste_cannot_lend_its_turn_to_the_lost_attempt() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    let (status, body) = submit_second_with_row(&attempt, "ok", enqueue_ok()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["receipt"]["delivery_proof"], "queue_sighting");
+    attempt.append(&attempt.row("second", CONVERSATION, json!("ok")));
+    assert_eq!(
+        attempt.lookup(attempt.state.clone()).await["outcome"],
+        "unknown"
+    );
     assert_eq!(attempt.input_calls(), (2, 2));
 }

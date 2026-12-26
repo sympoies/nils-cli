@@ -140,15 +140,25 @@ impl Claude {
         observed: Option<&receipt_transcript::Observation>,
     ) -> Result<Option<ResultRecord>, CliError> {
         let receipt = &current.receipt;
-        let saved = self.saw_queue(context, receipt);
-        let queue = observed.and_then(|obs| obs.queue.as_ref());
-        if !saved
-            && let Some(queue) = queue
-            && !bind_queue(context, record, &self.stranded_attempt, queue)?
-        {
-            return Ok(None);
-        }
+        let queue = observed.and_then(|obs| obs.queue.as_ref()).filter(|queue| {
+            self.dispatch_time(context, receipt)
+                .is_some_and(|time| queue.fresh_since(time))
+        });
         if let Some(turn) = observed.and_then(|obs| obs.turn.as_ref()) {
+            // A later unrelated paste cannot invalidate a whole user turn.
+            // But a competing identical paste or a queue reservation held by
+            // another attempt makes the turn unsafe to claim.
+            if crate::send::stranded::load(context, record).is_some_and(|current| {
+                current.attempt_id() != self.stranded_attempt
+                    && current.input_sha256 == turn.input_sha256
+            }) {
+                return Ok(None);
+            }
+            if let Some(queue) = queue
+                && !reserve_queue(context, &self.stranded_attempt, queue)?
+            {
+                return Ok(None);
+            }
             if !bind_turn(context, receipt, turn)? {
                 return Ok(None);
             }
@@ -161,11 +171,14 @@ impl Claude {
             )
             .map(Some);
         }
-        if saved || queue.is_some() {
-            return store::publish(context, current, None, None, DeliveryProof::QueueSighting)
-                .map(Some);
+        if !self.saw_queue(context, receipt) {
+            let Some(queue) = queue else { return Ok(None) };
+            if !bind_queue(context, record, &self.stranded_attempt, queue)? {
+                return Ok(None);
+            }
         }
-        Ok(None)
+
+        store::publish(context, current, None, None, DeliveryProof::QueueSighting).map(Some)
     }
 
     pub(super) fn saw_queue(&self, context: &CliContext, receipt: &Receipt) -> bool {
@@ -236,6 +249,14 @@ pub(in crate::serve) fn bind_queue(
     {
         return Ok(false);
     }
+    reserve_queue(context, attempt, queue)
+}
+
+fn reserve_queue(
+    context: &CliContext,
+    attempt: &str,
+    queue: &receipt_transcript::QueuedPrompt,
+) -> Result<bool, CliError> {
     let root = context
         .state_dir
         .join("history")

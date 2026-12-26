@@ -309,14 +309,18 @@ the contract below describes implemented behavior.
   ambiguous, or discontinuous transcript evidence leaves the receipt unknown.
   A confirmed turn takes precedence over a queue sighting, produces
   `delivery_proof: "transcript_match"` and binds its history message to the
-  request. The baseline survives daemon restart even if the original result
-  was never published. Lookup and replay send no input.
+  request. A later paste with different text does not invalidate that turn.
+  A competing identical paste or another request's reservation prevents an
+  ambiguous binding. The baseline survives daemon restart even if the original
+  result was never published. Lookup and replay send no input.
 
   A queued message can confirm only one attempt, including during the first
   wait. Lookup and settle can use a saved sighting for that request or a
   fresh matching record while the original paste is still current. A later
   paste ends that window. An enqueue and its delayed attachment with the
-  same provider time and text count as one message. Ambiguous ownership
+  same provider time and text count as one message. The first wait and
+  receipt lookup reject queue evidence whose provider time predates the
+  paste, even if the attachment was appended later. Ambiguous ownership
   leaves the receipt unknown.
 
   Unknown receipts can include a value-free `confirmation_diagnostic`:

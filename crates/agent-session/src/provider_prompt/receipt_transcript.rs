@@ -17,6 +17,7 @@ pub(crate) struct Baseline {
 pub(crate) struct Turn {
     pub(crate) conversation: String,
     pub(crate) id: String,
+    pub(crate) input_sha256: String,
 }
 
 #[derive(Default)]
@@ -30,6 +31,7 @@ pub(crate) struct Observation {
 pub(crate) struct QueuedPrompt {
     pub(crate) text: String,
     pub(crate) key: String,
+    queued_at: Option<jiff::Timestamp>,
 }
 
 impl QueuedPrompt {
@@ -37,11 +39,21 @@ impl QueuedPrompt {
         // Claude records the enqueue time again on the queued_command, even
         // when the attachment arrives after another dispatch. Untimed rows
         // are identified by their position in the pinned transcript.
-        let stamp = provider_timestamp(&value["attachment"])
-            .or_else(|| provider_timestamp(value))
-            .unwrap_or_else(|| end.to_string());
+        let time = provider_timestamp(&value["attachment"]).or_else(|| provider_timestamp(value));
+        let queued_at = time.as_ref().and_then(|stamp| stamp.parse().ok());
+        let stamp = time.unwrap_or_else(|| end.to_string());
         let key = sha256(format!("{conversation}\0{stamp}\0{text}").as_bytes());
-        Self { text, key }
+        Self {
+            text,
+            key,
+            queued_at,
+        }
+    }
+
+    // The provider can append an attachment long after the original enqueue.
+    // A new file offset alone cannot make a timestamped message fresh.
+    pub(crate) fn fresh_since(&self, baseline: jiff::Timestamp) -> bool {
+        self.queued_at.is_none_or(|time| time >= baseline)
     }
 }
 
@@ -161,6 +173,7 @@ impl Baseline {
                 observed.turn = Some(Turn {
                     conversation: self.conversation.clone(),
                     id: turn_id?.to_owned(),
+                    input_sha256: crate::send_guard::key::input_digest(&text),
                 });
             }
         }

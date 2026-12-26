@@ -304,6 +304,7 @@ pub struct ProviderPromptTail {
     /// Claude input enqueued behind a running turn during the current poll.
     /// Read by the submission and queue-only acknowledgement projections.
     claude_enqueued: Vec<receipt_transcript::QueuedPrompt>,
+    opened_at: jiff::Timestamp,
     codex_notice_submissions: Vec<String>,
     claude_fallback_delay: Duration,
     disabled: bool,
@@ -379,6 +380,7 @@ impl ProviderPromptTail {
             discarding_oversized_line: false,
             pending_claude: VecDeque::new(),
             claude_enqueued: Vec::new(),
+            opened_at: jiff::Timestamp::now(),
             codex_notice_submissions: Vec::new(),
             claude_fallback_delay,
             disabled: false,
@@ -442,6 +444,8 @@ impl ProviderPromptTail {
         &mut self,
     ) -> io::Result<Vec<receipt_transcript::QueuedPrompt>> {
         self.poll()?;
+        self.claude_enqueued
+            .retain(|queue| queue.fresh_since(self.opened_at));
         Ok(std::mem::take(&mut self.claude_enqueued))
     }
 
