@@ -28,6 +28,7 @@ mod retired_shape;
 pub(crate) mod wake_deferral;
 pub(crate) use quiescence_attempt::NOTIFICATION_NOT_QUIESCENT_CODE;
 mod notification_policy;
+mod private_file;
 pub(crate) mod read_events;
 pub(crate) mod resume_preflight;
 pub use notification::NotificationProjection;
@@ -56,6 +57,8 @@ pub(crate) use notification::is_mailbox_reminder_prompt;
 pub(crate) use notification::reconcile_submitted as reconcile_notification_submitted;
 pub(crate) use notification::unresolved_attempts as unresolved_notification_attempts;
 pub(crate) use notification::{NotificationOutcome, notification_outcome};
+use private_file::{open_private_file, read_opened_private_file};
+pub(crate) use private_file::{read_private_file, read_private_text};
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -191,6 +194,7 @@ struct IdempotencyReceipt {
 pub(crate) struct LockedRegistry {
     _lock: File,
     holder: Option<lock_holder::PublishedHolder>,
+    stamp_refresh: Option<heartbeat_state::StampRefresh>,
     path: PathBuf,
     pub registry: Registry,
     admitted: usize,
@@ -206,6 +210,9 @@ impl Drop for LockedRegistry {
             #[cfg(test)]
             lock_holder_tests::observe_before_unlock();
             libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
+        }
+        if let Some(refresh) = self.stamp_refresh.take() {
+            let _ = refresh.publish(&self.path, &self._lock);
         }
     }
 }
@@ -230,7 +237,7 @@ impl LockedRegistry {
                 MAX_REGISTRY_BYTES as usize,
             ));
         }
-        heartbeat_state::persist(&self.path, &self.registry, &bytes)?;
+        self.stamp_refresh = heartbeat_state::persist(&self.path, &self.registry, &bytes)?;
         // The exclusive lock is held, so no live writer owns an old temp file.
         registry_tmp_cleanup::remove_stale(&self.path);
         Ok(())
@@ -1348,6 +1355,7 @@ fn lock_registry_within(
     let mut locked = LockedRegistry {
         _lock: lock,
         holder,
+        stamp_refresh: None,
         path,
         registry,
         admitted: 0,
@@ -1380,56 +1388,6 @@ fn coordination_root(context: &CliContext) -> Result<PathBuf, CliError> {
         return Err(store_untrusted());
     }
     Ok(root)
-}
-
-pub(crate) fn read_private_file(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
-    let (mut file, metadata) = open_private_file(path, max_bytes)?;
-    read_opened_private_file(&mut file, metadata.len(), max_bytes)
-}
-
-fn open_private_file(path: &Path, max_bytes: u64) -> io::Result<(File, fs::Metadata)> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.len() > max_bytes
-        || metadata.mode() & 0o077 != 0
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.nlink() != 1
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "private coordination file is untrusted",
-        ));
-    }
-    Ok((file, metadata))
-}
-
-fn read_opened_private_file(file: &mut File, len: u64, max_bytes: u64) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(len as usize);
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "private coordination file is oversized",
-        ));
-    }
-    Ok(bytes)
-}
-
-pub(crate) fn read_private_text(
-    path: &Path,
-    max_bytes: u64,
-    code: &'static str,
-) -> Result<String, CliError> {
-    let bytes = read_private_file(path, max_bytes)
-        .map_err(|_| CliError::data(code, "private coordination input is invalid", None))?;
-    let value = String::from_utf8(bytes)
-        .map_err(|_| CliError::data(code, "private coordination input is invalid", None))?;
-    Ok(value.trim().to_string())
 }
 
 fn expire_claims_with_runtime_resolver(
