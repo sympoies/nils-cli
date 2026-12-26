@@ -379,6 +379,8 @@ impl Drop for Relay {
 }
 
 fn request(stream: &mut TcpStream) -> (String, Vec<u8>) {
+    // On macOS the connection inherits the non-blocking mode of its listener.
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
