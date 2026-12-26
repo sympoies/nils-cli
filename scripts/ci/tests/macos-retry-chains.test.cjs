@@ -28,7 +28,7 @@ const jobs = workflow.split('\njobs:\n')[1].split(/^  (\w+):\n/m).slice(1)
     return {
       id, needs,
       name: /^    name: (.+)$/m.exec(body)?.[1] ?? id,
-      mergeGroupOnly: /^    if: .*&& github\.event_name == 'merge_group' &&/m.test(body),
+      condition: /^    if: \$\{\{ (.+) \}\}$/m.exec(body)?.[1],
       matrix: /^        partition: (.+)$/m.exec(body)?.[1],
       env: [...jobEnv.matchAll(/^      ([A-Z_]+): (.+)$/gm), ...(step ?? '').matchAll(/^          ([A-Z_]+): (.+)$/gm)]
         .map(([, name, value]) => [name, value.replace(/^"(.*)"$/, '$1')]),
@@ -80,29 +80,33 @@ async function runScript(job, api, state) {
 }
 
 // The retry jobs a merge group has started so far, and the job results.
-async function replay(api) {
+async function replay(api, cancelled = false) {
   const state = new Map();
   const started = new Set();
-  const passedOver = id => ['success', 'skipped'].includes(state.get(id).result);
   for (let progressed = true; progressed;) {
     progressed = false;
     for (const job of jobs) {
       if (job.id === 'macos_check' || state.has(job.id) || !job.needs.every(id => state.has(id))) continue;
       let ended = { result: 'success', outputs: {} };
-      if (partitionJobs.includes(job)) {
+      // Retry conditions use JS-compatible comparisons and short-circuit operators.
+      const enabled = !job.id.includes('_retry') || new Function(
+        'needs', 'github', 'inputs', 'cancelled', `return ${job.condition}`,
+      )(Object.fromEntries(state), { event_name: 'merge_group' }, { queue_docs_only: false }, () => cancelled);
+      if (!enabled) {
+        ended.result = 'skipped';
+      } else if (partitionJobs.includes(job)) {
         const planned = /needs\.(\w+)\.outputs/.exec(job.matrix);
         const partitions = JSON.parse(planned ? state.get(planned[1]).outputs.retry_partitions ?? '[]' : job.matrix);
         const names = partitions.map(partition => `full_validation / ${job.name.replace('${{ matrix.partition }}', partition)}`);
         if (planned) names.forEach(name => started.add(name.replace('full_validation / ', '')));
         const ran = names.map(name => api.find(row => row.name === name));
         if (ran.some(row => row?.status !== 'completed')) continue;
+        // GitHub exposes an unacquired matrix job as abandoned in needs, cancelled in the API.
         ended.result = !ran.length ? 'skipped'
           : ran.every(row => row.conclusion === 'success') ? 'success'
-          : ran.some(row => row.conclusion === 'failure') ? 'failure' : 'cancelled';
+          : ran.some(row => row.conclusion === 'failure') ? 'failure' : 'abandoned';
       } else if (job.script) {
-        const watched = job.needs.filter(id => partitionJobs.some(partition => partition.id === id));
-        ended = watched.every(passedOver) ? { result: 'skipped', outputs: {} }
-          : { result: 'success', outputs: await runScript(job, api, state) };
+        ended.outputs = await runScript(job, api, state);
       }
       state.set(job.id, ended);
       progressed = true;
@@ -127,6 +131,11 @@ for (const [missed, other] of [[1, 2], [2, 1]]) {
       .map(suffix => `test_macos_partition${suffix} (${missed}/2)`));
   });
 }
+
+test('a cancelled run starts no retry even with confirmed capacity misses', async () => {
+  const { started } = await replay([attempt(1, 0, 'missed'), attempt(2, 0, 'missed')], true);
+  assert.deepEqual(started, []);
+});
 
 test('a real failure beside a missed runner fails the run and is not retried', async () => {
   const { started, verdict } = await replay([
