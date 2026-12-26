@@ -132,6 +132,42 @@ impl Claude {
         })
     }
 
+    pub(super) fn confirm_observation(
+        &self,
+        context: &CliContext,
+        record: &SessionRecord,
+        current: &ResultRecord,
+        observed: Option<&receipt_transcript::Observation>,
+    ) -> Result<Option<ResultRecord>, CliError> {
+        let receipt = &current.receipt;
+        let saved = self.saw_queue(context, receipt);
+        let queue = observed.and_then(|obs| obs.queue.as_ref());
+        if !saved
+            && let Some(queue) = queue
+            && !bind_queue(context, record, &self.stranded_attempt, queue)?
+        {
+            return Ok(None);
+        }
+        if let Some(turn) = observed.and_then(|obs| obs.turn.as_ref()) {
+            if !bind_turn(context, receipt, turn)? {
+                return Ok(None);
+            }
+            return store::publish(
+                context,
+                current,
+                Some(turn.id.clone()),
+                Some(turn.conversation.clone()),
+                DeliveryProof::TranscriptMatch,
+            )
+            .map(Some);
+        }
+        if saved || queue.is_some() {
+            return store::publish(context, current, None, None, DeliveryProof::QueueSighting)
+                .map(Some);
+        }
+        Ok(None)
+    }
+
     pub(super) fn saw_queue(&self, context: &CliContext, receipt: &Receipt) -> bool {
         let path = store::path(context, receipt).with_extension("claude-queue");
         store::read_json::<String>(&path).as_ref() == Some(&self.fingerprint)
@@ -185,6 +221,30 @@ fn runtime_binding(record: &SessionRecord) -> String {
             .as_ref()
             .map(|resume| (&resume.provider, &resume.session_id)),
     ))
+}
+
+/// The dispatch fence prevents an older waiter from claiming a later paste.
+/// The reservation also covers a delayed attachment for an earlier enqueue.
+pub(in crate::serve) fn bind_queue(
+    context: &CliContext,
+    record: &SessionRecord,
+    attempt: &str,
+    queue: &receipt_transcript::QueuedPrompt,
+) -> Result<bool, CliError> {
+    if !crate::send::stranded::load(context, record)
+        .is_some_and(|current| current.attempt_id() == attempt)
+    {
+        return Ok(false);
+    }
+    let root = context
+        .state_dir
+        .join("history")
+        .join("claude-queue-requests");
+    std::fs::create_dir_all(&root).map_err(|_| store::evidence_error())?;
+    let path = root.join(&queue.key);
+    let owner = store::digest(&attempt);
+    Ok(store::persist_once(&path, &owner)?
+        || store::read_json::<String>(&path).as_ref() == Some(&owner))
 }
 
 /// Reserve one provider turn globally before publishing its receipt. A crash

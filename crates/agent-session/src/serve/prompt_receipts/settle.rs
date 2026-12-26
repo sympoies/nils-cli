@@ -232,28 +232,16 @@ fn claude(
         .transcript
         .as_ref()
         .and_then(|baseline| baseline.observe(&record, matches_claim));
-    if evidence.saw_queue(context, receipt) {
-        return store::publish(context, &original, None, None, DeliveryProof::QueueSighting)
-            .map(|result| Decision::Return(Box::new(result)));
+    if let Some(result) =
+        evidence.confirm_observation(context, &record, &original, observed.as_ref())?
+    {
+        return Ok(Decision::Return(Box::new(result)));
     }
     let Some(observed) = observed else {
         return Ok(Decision::Return(Box::new(original)));
     };
-    if let Some(turn) = observed.turn {
-        if evidence::bind_turn(context, receipt, &turn)? {
-            return store::publish(
-                context,
-                &original,
-                Some(turn.id),
-                Some(turn.conversation),
-                DeliveryProof::TranscriptMatch,
-            )
-            .map(|result| Decision::Return(Box::new(result)));
-        }
-        return Ok(Decision::Return(Box::new(original)));
-    }
     if observed.saw_user_row
-        || observed.saw_queue_match
+        || observed.queue.is_some()
         || activity::state_for_view(context, &record).is_none()
         || activity::prompt_turn_started_since(context, &record, &evidence.turn)
     {
@@ -333,7 +321,7 @@ fn claude(
             .transcript
             .as_ref()
             .and_then(|baseline| baseline.observe(&record, matches_claim))
-            .is_some_and(|fresh| !fresh.saw_user_row && !fresh.saw_queue_match)
+            .is_some_and(|fresh| !fresh.saw_user_row && fresh.queue.is_none())
     {
         return Ok(Decision::Return(Box::new(original)));
     }
@@ -391,6 +379,7 @@ async fn finish_recovery(
         Some(&before),
         (
             &text,
+            Some(stranded.attempt_id()),
             crate::prompt_delivery::image_composer::ImageCaption::capture(&text, &record.cwd),
         ),
         CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,

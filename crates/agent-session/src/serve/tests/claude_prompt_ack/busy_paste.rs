@@ -66,3 +66,27 @@ fn a_literal_paste_tag_in_the_sent_text_is_ambiguous() {
         |text| text == literal,
     ));
 }
+
+// Claude Code 2.1.354, one quoted image path and 141 caption lines in
+// one bracketed paste. The composer showed an image and a paste marker.
+#[tokio::test]
+async fn collapsed_image_paste_matches_the_wrapped_caption_only() {
+    let text = lines(141);
+    let frame = wrapped(&text);
+    let queued = format!("[Image #1] \n\n{frame}");
+    let composer = "[Image #1][Pasted text #2 +140 lines]";
+    busy_receipt(1, &text, composer, &[enqueue(&queued)], None).await;
+    busy_receipt(
+        1,
+        &text,
+        composer,
+        &[
+            enqueue(&queued.replacen("141", "142", 1)),
+            enqueue(&queued.replacen("abcd", "dcba", 1)),
+            enqueue(&format!("[Image #1] {}", wrapped(&frame))),
+            enqueue(&format!("[Image #1][Image #2] {frame}")),
+        ],
+        Some(enqueue(&queued)),
+    )
+    .await;
+}

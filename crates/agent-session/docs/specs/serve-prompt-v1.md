@@ -41,6 +41,7 @@ the contract below describes implemented behavior.
   Acknowledgement snapshots are captured under the same session-record lock as their own paste, so concurrent
   requests cannot reuse an earlier lock holder's evidence. A pre-existing
   sibling or identical entry alone cannot acknowledge the new attempt; a shared prefix never suffices.
+
   A queued paste can carry one outer `pasted_content` wrapper. The opening
   and closing IDs must agree, the enclosed text must match exactly, and
   nested wrappers do not count. The same rule applies on receipt lookup.
@@ -182,12 +183,14 @@ the contract below describes implemented behavior.
   rows so Claude can recognize the path separately. Claude owns recognition
   and attachment. Missing paths and paths embedded in prose receive ordinary
   text delivery. Text-only multiline prompts retain tmux's CR separators.
+
   A prompt consisting solely of an existing image path can use Claude's
   observed image label for acknowledgement. With a caption, a new queue record
   can prove delivery even when the composer wraps or collapses the text.
   It must start with the expected number of consecutively numbered image labels
-  and contain the exact caption. Only the spacing between labels and before
-  the caption may vary. Receipt lookup applies the same check to records
+  followed by the exact caption, optionally inside one matching
+  `pasted_content` wrapper. Only the spacing between labels and before
+  the caption or wrapper may vary. Receipt lookup applies the same check to records
   appended after the original baseline, without sending more input.
 
   An explicit owner clear followed by another submission remains available.
@@ -304,9 +307,17 @@ the contract below describes implemented behavior.
   after that position in the same runtime and provider conversation. The
   composed whole turn must match the claimed text exactly. Incomplete,
   ambiguous, or discontinuous transcript evidence leaves the receipt unknown.
-  A confirmed turn produces `delivery_proof: "transcript_match"` and binds its
-  history message to the request. The baseline survives daemon restart even
-  if the original result was never published. Lookup and replay send no input.
+  A confirmed turn takes precedence over a queue sighting, produces
+  `delivery_proof: "transcript_match"` and binds its history message to the
+  request. The baseline survives daemon restart even if the original result
+  was never published. Lookup and replay send no input.
+
+  A queued message can confirm only one attempt, including during the first
+  wait. Lookup and settle can use a saved sighting for that request or a
+  fresh matching record while the original paste is still current. A later
+  paste ends that window. An enqueue and its delayed attachment with the
+  same provider time and text count as one message. Ambiguous ownership
+  leaves the receipt unknown.
 
   Unknown receipts can include a value-free `confirmation_diagnostic`:
   `native_input_unconfirmed` means a native turn acknowledgment was retained but

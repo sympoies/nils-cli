@@ -303,7 +303,7 @@ pub struct ProviderPromptTail {
     pending_claude: VecDeque<PendingClaudePrompt>,
     /// Claude input enqueued behind a running turn during the current poll.
     /// Read by the submission and queue-only acknowledgement projections.
-    claude_enqueued: Vec<String>,
+    claude_enqueued: Vec<receipt_transcript::QueuedPrompt>,
     codex_notice_submissions: Vec<String>,
     claude_fallback_delay: Duration,
     disabled: bool,
@@ -423,13 +423,24 @@ impl ProviderPromptTail {
             .into_iter()
             .map(|event| event.prompt)
             .collect::<Vec<_>>();
-        prompts.append(&mut self.claude_enqueued);
+        prompts.extend(self.claude_enqueued.drain(..).map(|queued| queued.text));
         prompts.append(&mut self.codex_notice_submissions);
         Ok(prompts)
     }
 
     /// Newly observed Claude queue records, excluding ordinary prompt events.
+    #[cfg(test)]
     pub(crate) fn poll_queued_prompts(&mut self) -> io::Result<Vec<String>> {
+        Ok(self
+            .poll_queue_records()?
+            .into_iter()
+            .map(|queued| queued.text)
+            .collect())
+    }
+
+    pub(crate) fn poll_queue_records(
+        &mut self,
+    ) -> io::Result<Vec<receipt_transcript::QueuedPrompt>> {
         self.poll()?;
         Ok(std::mem::take(&mut self.claude_enqueued))
     }
@@ -519,7 +530,7 @@ impl ProviderPromptTail {
     }
 
     fn consume(&mut self, bytes: &[u8], events: &mut Vec<ProviderPromptEvent>) {
-        for &byte in bytes {
+        for (index, &byte) in bytes.iter().enumerate() {
             self.record_bytes = self.record_bytes.saturating_add(1);
             if byte == b'\n' {
                 if !self.discarding_oversized_line {
@@ -527,7 +538,8 @@ impl ProviderPromptTail {
                         self.partial.pop();
                     }
                     if let Ok(line) = std::str::from_utf8(&self.partial) {
-                        self.consume_line(line.to_string(), events);
+                        let end = self.offset.saturating_sub((bytes.len() - index - 1) as u64);
+                        self.consume_line(line.to_string(), end, events);
                     }
                 }
                 if self.discarding_oversized_line {
@@ -555,7 +567,7 @@ impl ProviderPromptTail {
         }
     }
 
-    fn consume_line(&mut self, line: String, events: &mut Vec<ProviderPromptEvent>) {
+    fn consume_line(&mut self, line: String, end: u64, events: &mut Vec<ProviderPromptEvent>) {
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             self.messages.skipped_record(self.record_bytes);
             return;
@@ -606,7 +618,13 @@ impl ProviderPromptTail {
                 }
                 if let Some(text) = claude_enqueued_text(&value, &self.source.session_id) {
                     // Delivery proof must never compare a truncated preview.
-                    self.claude_enqueued.push(text.into_owned());
+                    self.claude_enqueued
+                        .push(receipt_transcript::QueuedPrompt::new(
+                            &value,
+                            &self.source.session_id,
+                            text.into_owned(),
+                            end,
+                        ));
                     return;
                 }
                 if let Some(prompt) = parse_claude_last_prompt(&line, &self.source.session_id) {

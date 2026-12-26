@@ -27,10 +27,11 @@ impl ImageCaption {
         super::image_prompt(text, cwd).as_ref().and_then(Self::new)
     }
 
-    pub(crate) fn matches(&self, queued: &str) -> bool {
+    pub(crate) fn matches(&self, queued: &str, unwrap: impl FnOnce(&str) -> Option<&str>) -> bool {
         queued.starts_with("[Image #")
             && after_image_labels(queued, self.count)
-                .is_some_and(|rest| input_digest(rest.trim_start()) == self.digest)
+                .and_then(|rest| unwrap(rest.trim_start()))
+                .is_some_and(|rest| input_digest(rest) == self.digest)
     }
 }
 

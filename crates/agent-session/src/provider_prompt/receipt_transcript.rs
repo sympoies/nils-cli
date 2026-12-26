@@ -23,7 +23,26 @@ pub(crate) struct Turn {
 pub(crate) struct Observation {
     pub(crate) turn: Option<Turn>,
     pub(crate) saw_user_row: bool,
-    pub(crate) saw_queue_match: bool,
+    pub(crate) queue: Option<QueuedPrompt>,
+}
+
+#[derive(Debug)]
+pub(crate) struct QueuedPrompt {
+    pub(crate) text: String,
+    pub(crate) key: String,
+}
+
+impl QueuedPrompt {
+    pub(super) fn new(value: &Value, conversation: &str, text: String, end: u64) -> Self {
+        // Claude records the enqueue time again on the queued_command, even
+        // when the attachment arrives after another dispatch. Untimed rows
+        // are identified by their position in the pinned transcript.
+        let stamp = provider_timestamp(&value["attachment"])
+            .or_else(|| provider_timestamp(value))
+            .unwrap_or_else(|| end.to_string());
+        let key = sha256(format!("{conversation}\0{stamp}\0{text}").as_bytes());
+        Self { text, key }
+    }
 }
 
 pub(crate) fn matches_queue(
@@ -32,7 +51,7 @@ pub(crate) fn matches_queue(
     exact: impl FnOnce(&str) -> bool,
 ) -> bool {
     match caption {
-        Some(caption) => caption.matches(queued),
+        Some(caption) => caption.matches(queued, queue_text),
         None => queue_text(queued).is_some_and(exact),
     }
 }
@@ -96,7 +115,9 @@ impl Baseline {
 
         let mut observed = Observation::default();
         let mut seen = std::collections::HashSet::new();
+        let mut end = self.stamp.eof;
         for row in appended.split_inclusive(|byte| *byte == b'\n') {
+            end += row.len() as u64;
             if row.len() > MAX_PROVIDER_LINE_BYTES {
                 return None;
             }
@@ -107,8 +128,19 @@ impl Baseline {
             if row_classes::claude_boundary(&value) {
                 return None;
             }
-            observed.saw_queue_match |= claude_enqueued_text(&value, &self.conversation)
-                .is_some_and(|text| matches_queue(&text, self.image_caption.as_ref(), &matches));
+            if let Some(text) = claude_enqueued_text(&value, &self.conversation)
+                && matches_queue(&text, self.image_caption.as_ref(), &matches)
+            {
+                let queue = QueuedPrompt::new(&value, &self.conversation, text.into_owned(), end);
+                if observed
+                    .queue
+                    .as_ref()
+                    .is_some_and(|prior| prior.key != queue.key)
+                {
+                    return None;
+                }
+                observed.queue = Some(queue);
+            }
             // Shell and other user rows can prove activity without carrying
             // whole prompt text that can be bound to this receipt.
             observed.saw_user_row |=

@@ -22,8 +22,9 @@ pub(super) async fn await_claude_prompt_ack(
     baseline: &crate::activity::PromptTurnBaseline,
     mut prompt_tail: Option<ProviderPromptTail>,
     queue_before: Option<&str>,
-    (text, caption): (
+    (text, attempt, caption): (
         &str,
+        Option<&str>,
         Option<crate::prompt_delivery::image_composer::ImageCaption>,
     ),
     wait: Duration,
@@ -37,17 +38,26 @@ pub(super) async fn await_claude_prompt_ack(
         let tmux_bin = state.tmux_bin.clone();
         let mut tail = prompt_tail.take();
         let caption = caption.clone();
+        let attempt = attempt.map(str::to_owned);
         let (ack, tail) = tokio::task::spawn_blocking(move || {
             let (record, baseline, text) = observed;
             let transcript_queued = tail.as_mut().is_some_and(|tail| {
-                tail.poll_queued_prompts().is_ok_and(|prompts| {
-                    prompts.iter().any(|prompt| {
+                tail.poll_queue_records().is_ok_and(|prompts| {
+                    let mut matching = prompts.iter().filter(|prompt| {
                         crate::provider_prompt::receipt_transcript::matches_queue(
-                            prompt,
+                            &prompt.text,
                             caption.as_ref(),
                             |candidate| candidate == text,
                         )
-                    })
+                    });
+                    let Some(queue) = matching.next() else {
+                        return false;
+                    };
+                    matching.all(|other| other.key == queue.key)
+                        && attempt.as_deref().is_some_and(|attempt| {
+                            prompt_receipts::evidence::bind_queue(&context, &record, attempt, queue)
+                                .unwrap_or(false)
+                        })
                 })
             });
             let pane_queued = queue_count_before.is_some_and(|before| {
