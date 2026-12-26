@@ -396,7 +396,10 @@ agy starts a fresh conversation on the live ACP bridge connection (a second
 - Idle admission is mandatory with or without `--expect-idle`; busy, blocked,
   starting, unknown, stopped, and unsupported sessions are refused.
 - `--wait-idle <seconds>` (1 to 120) waits for verified idle and an empty
-  composer instead of refusing at invocation. `--initial-prompt-file <path>`
+  composer instead of refusing at invocation. A waiting Claude Code clear can
+  follow one runtime relaunch before submission if the managed session and
+  provider conversation remain the same. It rechecks idle and input safety
+  within the original wait. `--initial-prompt-file <path>`
   submits one UTF-8 prompt to the confirmed new conversation. Both options, the
   mailbox and composer checks they change, and the clear receipt are in the
   [turn-state contract](../turn-state-contract.md#conversation-transitions).

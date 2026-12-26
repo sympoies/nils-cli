@@ -29,6 +29,8 @@ mod agy_receipts;
 mod claude_compaction_queue;
 #[path = "claude_prompt_ack.rs"]
 mod claude_prompt_ack;
+#[path = "claude_provider_event_wait.rs"]
+mod claude_provider_event_wait;
 #[path = "claude_stopped_runtime.rs"]
 mod claude_stopped_runtime;
 #[path = "codex_prompt_outcomes.rs"]
