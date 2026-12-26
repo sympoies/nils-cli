@@ -67,6 +67,7 @@ pub(crate) fn launch_plan(
             conversation: None,
         });
     }
+    crate::session_config_dir::local_claude::validate(&context.state_dir, record)?;
     let (resume, agent) = crate::validate_resume_metadata(record)?;
     Ok(LaunchPlan {
         agent,

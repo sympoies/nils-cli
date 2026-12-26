@@ -358,3 +358,62 @@ fn replica_credential_wait_gives_up_with_no_resume() {
     assert_eq!(log(tmp.path()), before);
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
 }
+
+#[test]
+fn local_claude_refuses_account_switch_before_queue_or_stop() {
+    use crate::runtime_environment::local_claude_fixture as fixture;
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let context = context(root);
+    let tmux = fake_tmux(root);
+    let _env = fixture::install(&lock, root, &tmux);
+    fixture::start(&context, root, &tmux, ID).unwrap();
+    let _broker = failover_broker(root, &lock, json!("beta"));
+    let mut record = load_session_record(&context, ID).unwrap();
+    let launch = launch_id(&record).unwrap();
+    claude_hook(
+        &context,
+        &launch,
+        json!({"hook_event_name":"SessionStart","source":"startup",
+        "session_id":record.provider_resume.as_ref().unwrap().session_id}),
+    );
+    let path = crate::session_dir(&context, ID).join("session.json");
+    let before = fs::read(&path).unwrap();
+    fs::write(root.join("exit-on-probe"), "").unwrap();
+    for may_restart in [true, false] {
+        let result = crate::session_account::claude_switch(
+            &context,
+            ID,
+            "beta",
+            &launch,
+            &tmux,
+            may_restart,
+        );
+        assert!(
+            !crate::claude_account::has_binding_state(&load_session_record(&context, ID).unwrap()),
+            "switch wrote an account intent"
+        );
+        assert_eq!(crate::session_status(&context, &tmux, &record), "running");
+        assert_eq!(
+            result.err().unwrap().code(),
+            "local-claude-account-conflict"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    // A daemon may still see a switch queued before the isolation check.
+    record.extra.insert(
+        "claude_account_next".into(),
+        json!({
+            "schema_version":crate::claude_account::NEXT_SCHEMA_VERSION,
+            "account":"beta","revision":1,"state":"queued","updated_at":record.updated_at
+        }),
+    );
+    crate::write_session_record(&context, &record).unwrap();
+    let before = fs::read(&path).unwrap();
+    let result = crate::session_account::claude_idle::apply_queued(&context, ID, &tmux);
+    assert_eq!(crate::session_status(&context, &tmux, &record), "running");
+    assert_eq!(result.unwrap_err().code(), "local-claude-account-conflict");
+    assert_eq!(fs::read(&path).unwrap(), before);
+}

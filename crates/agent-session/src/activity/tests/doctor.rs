@@ -248,6 +248,26 @@ fn claude_dispatch_registration_is_configured() {
 }
 
 #[test]
+fn local_claude_settings_include_only_the_managed_dispatch_groups() {
+    let lock = GlobalStateLock::new();
+    let fixture = ClaudeRegistrationFixture::new(&lock);
+    let path = fixture.settings_path();
+    fs::write(
+        &path,
+        br#"{"model":"unrelated","env":{"EXAMPLE":"do-not-import"}}"#,
+    )
+    .unwrap();
+    let bytes = agent_hook::setup::claude_session_settings().unwrap();
+    let settings: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(settings.as_object().unwrap().len(), 1);
+    assert!(settings["hooks"].is_object());
+    fs::write(&path, bytes).unwrap();
+    let readiness = agent_hook_claude_readiness(&path).unwrap();
+    assert!(readiness.configured);
+    assert!(readiness.missing_owned_events.is_empty());
+}
+
+#[test]
 fn claude_missing_dispatch_event_is_reported_by_name() {
     let lock = GlobalStateLock::new();
     let fixture = ClaudeRegistrationFixture::new(&lock);

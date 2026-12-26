@@ -432,6 +432,7 @@ pub(crate) fn queue_next(record: &mut SessionRecord, account: &str) -> Result<()
     if record.agent != PROVIDER {
         return Err(agent_conflict_error());
     }
+    crate::session_config_dir::local_claude::ensure_switch_allowed(record)?;
     if broker_argv()?.is_none() {
         return Err(unsupported_error());
     }

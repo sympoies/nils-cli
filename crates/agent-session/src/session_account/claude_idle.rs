@@ -101,6 +101,7 @@ pub(crate) fn apply_queued_at(
     if record.agent != "claude" || !crate::claude_account::has_queued_next(&record) {
         return Ok(());
     }
+    crate::session_config_dir::local_claude::ensure_switch_allowed(&record)?;
     if let Some(reason) = blocking_reason(context, &record, tmux, true, now) {
         return store_reason(context, &mut record, Some(reason));
     }
