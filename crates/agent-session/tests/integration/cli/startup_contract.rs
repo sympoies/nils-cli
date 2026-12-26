@@ -62,6 +62,7 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
             &tmux_arg,
             "--agent-bin",
             &codex_arg,
+            "--agent-arg=--model",
             "--agent-arg",
             "dangerous value; $(nope)",
             "--paste-delay-ms",
@@ -242,6 +243,7 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
             "--cd".to_string(),
             cwd_arg.clone(),
             "--no-alt-screen".to_string(),
+            "--model".to_string(),
             "dangerous value; $(nope)".to_string(),
         ]
     );

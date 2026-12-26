@@ -102,6 +102,49 @@ fn run(f: &Fixture, extra: &[&str]) -> nils_test_support::cmd::CmdOutput {
     out
 }
 #[test]
+fn codex_options_required_on_resume() {
+    check_options(&["--agent-arg=CANARY"]);
+}
+
+#[test]
+fn codex_options_required_on_preflight() {
+    check_options(&["--check-resume", "--agent-arg=CANARY"]);
+}
+
+fn check_options(extra: &[&str]) {
+    let f = fixture();
+    executable(
+        &f.tmp.path().join("provider"),
+        r#"#!/bin/sh
+touch "$CODEX_HOME/invoked"
+case "$*" in
+--version) echo 'codex-cli 0.177.3';;
+'app-server --help') echo '--listen <URL> unix://PATH';;
+*) exit 1;;
+esac
+"#,
+    );
+    let before = deleted_source::snapshot(&f.state);
+    let history = deleted_source::snapshot(&f.root);
+    let out = run(&f, extra);
+    assert_eq!(out.code, 64);
+    let error = &out.stdout_json()["error"];
+    assert_eq!(error["code"], "reserved-agent-arg");
+    assert_eq!(
+        error["details"],
+        json!({"session_created":false,"safe_to_retry":false})
+    );
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("only options") && message.contains("start --resume"));
+    assert!(!out.stdout_text().contains("CANARY"));
+    assert!(!out.stderr_text().contains("CANARY"));
+    assert_eq!(deleted_source::snapshot(&f.state), before);
+    assert_eq!(deleted_source::snapshot(&f.root), history);
+    assert!(!f.tmp.path().join("broker-calls").exists());
+    assert!(!f.tmp.path().join("tmux.log").exists());
+}
+
+#[test]
 fn codex_preflight_is_exact_read_only_and_resolves_original_account() {
     let f = fixture();
     let before = deleted_source::snapshot(&f.state);
