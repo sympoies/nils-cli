@@ -118,7 +118,7 @@ if args[0] == 'metadata':''')
         self.assertLess(body.index('name: Cache cargo'), body.index('name: Nils CLI checks'))
         full = (fixtures.ROOT / '.github/workflows/full-validation.yml').read_text()
         full_linux = full.split('\n  test:\n', 1)[1].split('\n  test_containment:\n', 1)[0]
-        partitions = full.split('\n  test_macos_partition:\n', 1)[1].split('\n  macos_retry_plan:\n', 1)[0]
+        partitions = full.split('\n  test_macos_partition_p1:\n', 1)[1].split('\n  test_macos_partition_p2:\n', 1)[0]
         self.assertNotIn('NILS_CLI_MERGE_PLAN_PREPARE_METADATA', full_linux)
         self.assertEqual(partitions.count('NILS_CLI_MERGE_PLAN_PREPARE_METADATA'), 1)
         clippy = next(step for step in partitions.split('      - name: ')
