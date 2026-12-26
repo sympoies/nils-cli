@@ -101,7 +101,11 @@ fn close_one(role_dir: &Path, month: &str, host: &str) -> io::Result<Option<Path
     Ok(Some(closed))
 }
 
-fn compress_and_verify(original: &Path, partial: &Path, content: &[u8]) -> io::Result<()> {
+pub(crate) fn compress_and_verify(
+    original: &Path,
+    partial: &Path,
+    content: &[u8],
+) -> io::Result<()> {
     zstd::compress_file(original, partial)?;
     zstd::test(partial)?;
     let round_trip = zstd::decompress(partial)?;

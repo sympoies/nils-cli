@@ -203,7 +203,9 @@ Supported canonical events are:
   and `Stop`, normalized respectively from native `tools/pre-execute`,
   `tools/post-execute`, `agent/pre-step`, and `agent/turn-stopping` ingress.
 
-When a Claude adapter supplies `Interrupt`, dispatch records an observed stop.
+When a Claude adapter supplies `Interrupt`, dispatch records `stop_observed`
+with `completion_candidate: true` and `completion_candidate_reason: "interrupted"`.
+The session checks the prompt and subsequent idle evidence before settling.
 The private archive projection uses the supplied final text or an empty answer
 and marks the turn cancelled. No interruption is inferred from a missing hook.
 

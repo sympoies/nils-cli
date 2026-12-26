@@ -1,5 +1,6 @@
 use super::*;
 use pretty_assertions::assert_eq;
+use serde_json::json;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -324,6 +325,50 @@ fn abort_receipt_is_bound_to_the_exact_authenticated_stop_proof() {
         .verify_no_writer_receipt(&signed, "host-b")
         .unwrap();
     assert_eq!(verified.check(&proof), Err(Refusal::MoveMismatch));
+}
+
+/// The move source reads the same account view as resume, so it tolerates the
+/// same one reported reason. A session that cannot use an account at all keeps
+/// that reason beside `unsupported`, and this state was always refused here: a
+/// conversation that ran on another endpoint must not be moved onto the bound
+/// account by a directory a relaunch would repair.
+#[test]
+fn move_source_refuses_an_unsupported_record_beside_the_directory_mismatch() {
+    let root = tempfile::tempdir().unwrap();
+    let record: crate::SessionRecord = serde_json::from_value(json!({
+        "schema_version": "agent-session.session.v1",
+        "id": "source",
+        "agent": "claude",
+        "mode": "interactive",
+        "cwd": root.path(),
+        "tmux_session": "hs-claude-source",
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "agent_args": ["--settings", "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://gateway.invalid\"}}"],
+        "runtime": {
+            "kind": "tmux",
+            "tmux_session": "hs-claude-source",
+            "generation": 1,
+            "started_at": "2026-01-01T00:00:00Z",
+            "launch_id": "source-runtime",
+            "agent_profile_provider_config_dir": root.path().join("frozen-account"),
+        },
+        "claude_account_binding": {
+            "schema_version": "agent-session.claude-account-binding.v1",
+            "selected_account": "original",
+            "selection_source": "explicit",
+            "revision": 1,
+            "state": "bound",
+            "applied_runtime_id": "source-runtime",
+            "config_dir": root.path().join("account"),
+            "updated_at": "2026-01-01T00:00:00Z",
+        },
+    }))
+    .unwrap();
+    assert_eq!(
+        source::binding(&record).unwrap_err().code(),
+        "resume-source-unknown"
+    );
 }
 
 mod source_work;

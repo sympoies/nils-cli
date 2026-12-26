@@ -1,4 +1,5 @@
 use super::*;
+use agent_hook::stop_completion::CompletionCandidateReason;
 
 /// The activity clock; tests freeze it to exercise time-dependent views.
 pub(super) fn now() -> String {
@@ -112,9 +113,16 @@ pub(super) fn reopened_extra(document: &ActivityDocument, event: &TurnEvent) -> 
 }
 
 pub(super) fn observe_stop(document: &mut ActivityDocument, event: &TurnEvent, at: &str) {
-    record_background_tasks(document, event);
-    // Stop ends same-turn permission UI even if another hook continues.
-    if claude_event_matches_open_turn(document, event) {
+    let interrupted =
+        event.completion_candidate_reason == Some(CompletionCandidateReason::Interrupted);
+    // Interrupt has no task list and cannot supersede a different prompt.
+    let same_turn = claude_event_matches_open_turn(document, event);
+    if !interrupted {
+        record_background_tasks(document, event);
+    } else if !same_turn {
+        return;
+    }
+    if same_turn {
         document
             .pending_attention
             .retain(|pending| pending.kind != "approval");
@@ -123,10 +131,13 @@ pub(super) fn observe_stop(document: &mut ActivityDocument, event: &TurnEvent, a
             document.state.phase = TurnPhase::Working;
         }
     }
-    // Matching Stop hooks run concurrently. Only an inactive Stop with
-    // no background tasks is a candidate; later accepted events cancel it.
+    // A stop observation may race with more work. The next accepted
+    // event cancels the candidate unless idle has already confirmed it.
     if event.completion_candidate
         && document.state.current_turn.as_ref().is_some_and(|turn| {
+            if interrupted {
+                return !turn.extra.contains_key(BACKGROUND_TASKS) && turn.attention.is_none();
+            }
             event.provider_turn_id.is_none()
                 || turn.provider_turn_id.is_none()
                 || event.provider_turn_id == turn.provider_turn_id

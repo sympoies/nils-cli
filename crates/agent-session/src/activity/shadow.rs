@@ -690,6 +690,11 @@ mod tests {
             shell_words::quote(counter.to_str().unwrap()),
         )).unwrap();
         fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+        // The first start of a new script can be slow. Without arguments it does nothing.
+        nils_test_support::cmd::retry_executable_file_busy(|| {
+            std::process::Command::new(&tmux).status()
+        })
+        .unwrap();
         // Each case owns a session so an earlier detached sampler cannot hold
         // the shadow lock of the next case.
         let view = |id: &str, cached_revision: u64, activity: &str| {

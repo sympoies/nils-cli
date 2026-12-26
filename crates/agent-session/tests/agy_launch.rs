@@ -957,12 +957,21 @@ fn named_launch_runs_under_the_isolated_home_and_a_refused_one_creates_nothing()
     let f = Scenario::new();
     let (cwd, _) = git_checkout(&f);
     let bound = install_account_home(&f, "bound");
-
     // The fixture version stops the launch after its probe under the isolated home.
     let output = start_named(&f, &cwd, "bound");
     assert_eq!(error_code(&output), "agy-autonomous-version-unsupported");
     assert!(bound.join("provider-version-probed").is_file());
     assert!(!f.version_marker().exists());
+
+    use nils_common::provider_runtime::agy::{LoginKind, marker};
+    fs::rename(
+        LoginKind::Original.file(&bound),
+        LoginKind::Unified.file(&bound),
+    )
+    .unwrap();
+    write_private_file(&marker(&bound), "");
+    let output = start_named(&f, &cwd, "bound");
+    assert_eq!(error_code(&output), "agy-autonomous-version-unsupported");
 
     // An unusable nickname is refused before any probe or session record.
     let before = state_paths(&f);

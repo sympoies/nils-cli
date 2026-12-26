@@ -81,6 +81,7 @@ async fn assert_overlapping_glance_observes_current_pane(update_registry: bool) 
         &temp.path().join("tmux"),
         &format!(
             r#"#!/bin/sh
+[ "$#" -gt 0 ] || exit 0
 root={}
 if [ -f "$root/replace" ]; then
     printf '99|$2|100|%%2|102|1\nreplacement pane\n'
@@ -93,6 +94,12 @@ fi
             shell_words::quote(temp.path().to_str().unwrap()),
         ),
     );
+    // The first start of a new script can be slow (sympoies/nils-cli#4949).
+    // Finish it before the captures run against their time limit.
+    nils_test_support::cmd::retry_executable_file_busy(|| {
+        std::process::Command::new(&tmux).status()
+    })
+    .unwrap();
     let app = router(state(&context.state_dir, Some(TOKEN), tmux));
     let old = tokio::spawn(call(app.clone(), get("/sessions/first/glance")));
     tokio::time::timeout(Duration::from_secs(2), async {

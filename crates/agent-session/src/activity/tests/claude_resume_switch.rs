@@ -128,13 +128,17 @@ impl Fixture {
     }
 
     fn switch_view(&self) -> Value {
+        self.view()["conversation_switch"].clone()
+    }
+
+    fn view(&self) -> Value {
         let view = crate::session_view(
             &self.context,
             &self.record(),
             Some("running".into()),
             Some(&self.tmux),
         );
-        serde_json::to_value(view).unwrap()["conversation_switch"].clone()
+        serde_json::to_value(view).unwrap()
     }
 
     fn refused_account_switch(&self) -> CliError {
@@ -198,6 +202,31 @@ fn the_resume_start_of_a_restart_records_no_link() {
                 .phase,
             TurnPhase::Waiting
         );
+    }
+}
+
+/// A relaunch kept the conversation that the previous runtime had shown.
+#[test]
+fn a_followed_switch_ends_the_hint_about_an_unopened_conversation() {
+    let hidden =
+        projected_provider_identifier("runtime-before", AgentKind::Claude, "session", "session-2")
+            .unwrap();
+    for shown in ["session-2", hidden.as_str()] {
+        let session = fixture();
+        let mut record = session.record();
+        record
+            .extra
+            .insert("conversation_not_opened".into(), shown.into());
+        crate::write_session_record(&session.context, &record).unwrap();
+        let hint = || session.view()["conversation_not_opened"].clone();
+
+        // The resume start of the relaunch names the bound conversation.
+        session.start("resume", "session-1");
+        assert!(hint().is_object(), "{shown}");
+        session.start("resume", "session-2");
+        assert_eq!(hint(), Value::Null, "{shown}");
+        session.start("clear", "session-3");
+        assert_eq!(hint(), Value::Null, "{shown}");
     }
 }
 

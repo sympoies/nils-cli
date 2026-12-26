@@ -6,7 +6,12 @@
 use super::*;
 use crate::session_model::provider_session_matches;
 
-#[derive(Debug, Serialize)]
+/// The record entry with the conversation that the previous runtime showed and
+/// the relaunch did not open. It ends when the session follows a switch, and
+/// the next relaunch replaces or removes it.
+const NOT_OPENED_KEY: &str = "conversation_not_opened";
+
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct UnfollowedSwitch {
     reason: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -14,6 +19,18 @@ pub(crate) struct UnfollowedSwitch {
     /// The other live managed session that owns the observed conversation.
     #[serde(skip_serializing_if = "Option::is_none")]
     owner_session_id: Option<String>,
+}
+
+/// The conversation that a relaunch did not open, because the session was
+/// bound to another one.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct NotOpened {
+    #[serde(flatten)]
+    conversation: UnfollowedSwitch,
+    /// Opens the conversation. A `/resume` is typed in this session, and the
+    /// session follows it. Absent while the identity is unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open_command: Option<String>,
 }
 
 /// The conversation facts of a session view.
@@ -24,10 +41,10 @@ pub(crate) struct ConversationView {
     /// The provider shows another conversation than the bound one.
     #[serde(skip_serializing_if = "Option::is_none")]
     conversation_switch: Option<UnfollowedSwitch>,
-    /// Present on a resume result that opened the bound conversation although
-    /// the stopped provider had shown another one.
+    /// This runtime opened the bound conversation although the previous one
+    /// had shown another.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) conversation_not_opened: Option<UnfollowedSwitch>,
+    pub(crate) conversation_not_opened: Option<NotOpened>,
 }
 
 pub(crate) fn view(
@@ -39,7 +56,7 @@ pub(crate) fn view(
     ConversationView {
         provider_continuity: crate::provider_continuity::projection(record, status),
         conversation_switch: projection(context, record, tmux),
-        conversation_not_opened: None,
+        conversation_not_opened: not_opened(context, record, tmux),
     }
 }
 
@@ -59,16 +76,69 @@ impl UnfollowedSwitch {
     }
 }
 
-/// What a resume says when it opened `bound` instead of the conversation that
-/// the stopped provider showed.
-pub(crate) fn not_opened_text(switch: &UnfollowedSwitch, bound: &str) -> String {
-    format!(
-        "warning: opened the bound conversation {bound}; the conversation the provider showed before it stopped was not opened: {}\n",
-        switch
+/// Keep what `previous` showed in the record of its relaunch, which retires
+/// the observation.
+pub(crate) fn keep_not_opened(
+    context: &CliContext,
+    previous: &SessionRecord,
+    next: &mut SessionRecord,
+) {
+    next.extra.remove(NOT_OPENED_KEY);
+    if let Some(shown) = observed(context, previous) {
+        next.extra
+            .insert(NOT_OPENED_KEY.into(), json!(shown.session_id));
+    }
+}
+
+/// The session follows another conversation, so the relaunch is history. This
+/// also ends an entry with a hidden identity, which nothing can compare.
+pub(crate) fn forget_not_opened(record: &mut SessionRecord) {
+    record.extra.remove(NOT_OPENED_KEY);
+}
+
+/// The owner is read now, because it can start or stop after the relaunch.
+pub(crate) fn not_opened(
+    context: &CliContext,
+    record: &SessionRecord,
+    tmux: &Path,
+) -> Option<NotOpened> {
+    let session_id = record.extra.get(NOT_OPENED_KEY)?.as_str()?;
+    let conversation = describe(context, record, session_id, tmux);
+    let open_command = match &conversation.owner_session_id {
+        Some(owner) => Some(format!(
+            "{} attach {owner}",
+            crate::command_identity::executable()
+        )),
+        None => conversation
             .observed_provider_session_id
-            .as_deref()
-            .unwrap_or("identity unknown")
-    )
+            .as_ref()
+            .map(|id| format!("/resume {id}")),
+    };
+    Some(NotOpened {
+        conversation,
+        open_command,
+    })
+}
+
+/// The warning for people about a conversation that was not opened.
+pub(crate) fn not_opened_text(view: &crate::SessionView) -> Option<String> {
+    let not_opened = view.conversation_view.conversation_not_opened.as_ref()?;
+    let bound = &view.provider_resume.as_ref()?.session_id;
+    let shown = not_opened
+        .conversation
+        .observed_provider_session_id
+        .as_deref()
+        .unwrap_or("identity unknown");
+    let open = match &not_opened.open_command {
+        Some(command) if command.starts_with('/') => {
+            format!("; to open it, type `{command}` in this session")
+        }
+        Some(command) => format!("; to open it, run `{command}`"),
+        None => String::new(),
+    };
+    Some(format!(
+        "warning: opened the bound conversation {bound}; the conversation the provider showed before it stopped was not opened: {shown}{open}"
+    ))
 }
 
 fn observed(context: &CliContext, record: &SessionRecord) -> Option<LiveConversation> {
@@ -89,23 +159,32 @@ pub(crate) fn projection(
     tmux: &Path,
 ) -> Option<UnfollowedSwitch> {
     let session_id = observed(context, record)?.session_id;
-    if !valid_id(&session_id) {
-        return Some(UnfollowedSwitch {
+    Some(describe(context, record, &session_id, tmux))
+}
+
+fn describe(
+    context: &CliContext,
+    record: &SessionRecord,
+    session_id: &str,
+    tmux: &Path,
+) -> UnfollowedSwitch {
+    if !valid_id(session_id) {
+        return UnfollowedSwitch {
             reason: "conversation-identity-hidden",
             observed_provider_session_id: None,
             owner_session_id: None,
-        });
+        };
     }
-    let (reason, owner_session_id) = match live_owner(context, record, &session_id, tmux) {
+    let (reason, owner_session_id) = match live_owner(context, record, session_id, tmux) {
         Ok(None) => ("conversation-rebind-required", None),
         Ok(Some(owner)) => ("conversation-live-elsewhere", Some(owner)),
         Err(_) => ("conversation-owner-unknown", None),
     };
-    Some(UnfollowedSwitch {
+    UnfollowedSwitch {
         reason,
-        observed_provider_session_id: Some(session_id),
+        observed_provider_session_id: Some(session_id.into()),
         owner_session_id,
-    })
+    }
 }
 
 /// Refuse an operation that would relaunch the previous conversation.

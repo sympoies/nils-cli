@@ -200,6 +200,9 @@ pub(crate) fn list_line(view: &crate::SessionView) -> String {
             text.push_str(&format!(" ({reason})"));
         }
     }
+    if let Some(warning) = crate::conversation::unfollowed::not_opened_text(view) {
+        text.push_str(&format!("\n  {warning}"));
+    }
     if let Some(exit) = &view.runtime_exit {
         text.push_str(&format!("\n  {}", exit.message));
         if let Some(resume) = &exit.recovery {

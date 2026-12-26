@@ -168,6 +168,7 @@ fn options(dir: &TempDir, dry_run: bool) -> ImportOptions {
         notice: |_| None,
         owners: Default::default(),
         capture: "import",
+        batch: None,
         session: None,
         unchanged: None,
         repeated_text: false,

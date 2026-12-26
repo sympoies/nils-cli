@@ -356,6 +356,7 @@ pub(super) async fn create_handler_inner(
         initial_provider_config_dir: launch_profile
             .as_ref()
             .and_then(|profile| profile.provider_config_dir.clone()),
+        initial_claude_account_dir: None,
         initial_profile_auto_resume_supported: launch_profile
             .as_ref()
             .map(|profile| profile.auto_resume_supported),

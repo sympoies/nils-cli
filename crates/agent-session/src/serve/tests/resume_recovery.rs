@@ -1,6 +1,8 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+mod not_opened;
+
 #[tokio::test]
 async fn list_runtime_exit_recovery_tracks_daemon_resume_readiness() {
     let tmp = tempfile::TempDir::new().unwrap();

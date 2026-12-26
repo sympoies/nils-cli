@@ -31,23 +31,26 @@ pub(super) fn run(context: &CliContext, args: Args) -> Result<Value, CliError> {
     let dir = context.state_dir.join("archive-reconcile");
     let _lock = lock(&dir)?;
     let (owners, roots, mut failures) = super::inventory(context);
+    let batch = super::batch::Run::start(context, "reconcile")?;
     let options = ImportOptions {
+        batch: Some(batch.id()),
         session: args.session,
         unchanged: args.changed.then(|| dir.join("unchanged.json")),
         held_texts: Some(dir.join("held-texts.json")),
         ..super::options(owners, "reconcile")
     };
     let spool = Archive::new(options.config.clone()).drain_whole_spool(&mut failures);
-    let view = |report: &Report, spool: Drained| {
+    let view = |report: &Report, spool: Drained, failed| {
         let mut value = super::view(report);
+        value["batch"] = batch.finish(report, failed);
         value["unchanged"] = report.unchanged.into();
         value["spool"] = json!(spool);
         value
     };
     import_roots(&roots, &options, failures)
-        .map(|report| view(&report, spool))
+        .map(|report| view(&report, spool, false))
         .map_err(|incomplete| {
-            let mut details = view(&incomplete.report, spool);
+            let mut details = view(&incomplete.report, spool, true);
             details["failures"] = json!(incomplete.failures);
             CliError::runtime(
                 "archive-reconcile-incomplete",
