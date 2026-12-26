@@ -2519,6 +2519,7 @@ mod test_integrity;
 #[path = "pr_review_handoff/wrong_reviewer.rs"]
 mod wrong_reviewer;
 
+mod app_assignment;
 mod persistence;
 
 mod current_contract;

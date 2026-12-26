@@ -416,12 +416,9 @@ impl BackendRunner for ProcessRunner {
             }
         };
 
-        if let Some(identity) = identity {
+        if let Some(identity) = &identity {
             identity.redact_output(&mut output);
             identity.observe_output(&output);
-            identity
-                .finish(output.status.success(), None)
-                .map_err(|e| ForgeError::validation(schema(), e.code, e.to_string(), None))?;
         }
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr_full = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -433,14 +430,26 @@ impl BackendRunner for ProcessRunner {
         // Distinguish "binary launched but auth failed" from a generic backend
         // error. Both `gh` and `glab` print recognisable cues on auth failure.
         let lower = stderr.to_ascii_lowercase();
-        if !status_success
+        let unauthenticated = !status_success
             && (lower.contains("authentication required")
                 || lower.contains("not authenticated")
                 || lower.contains("could not prompt")
                 || lower.contains("auth login")
                 || lower.contains("token")
-                    && (lower.contains("invalid") || lower.contains("expired")))
-        {
+                    && (lower.contains("invalid") || lower.contains("expired")));
+        let rate_limited = !status_success && !unauthenticated && is_rate_limit_stderr(&stderr);
+        if let Some(identity) = identity {
+            if rate_limited
+                && identity.selection.operation
+                    == nils_common::forge_identity::Operation::CommentWrite
+            {
+                identity.finish_rate_limited()
+            } else {
+                identity.finish(status_success, None)
+            }
+            .map_err(|e| ForgeError::validation(schema(), e.code, e.to_string(), None))?;
+        }
+        if unauthenticated {
             return Err(ForgeError::backend_unauthenticated(
                 schema(),
                 "backend reports authentication required",
@@ -455,7 +464,7 @@ impl BackendRunner for ProcessRunner {
         // conclusion (sympoies/nils-cli#1051). The
         // `crate::rate_limit::RateLimitedRunner` gate keys its reactive retry
         // off this `backend_rate_limited` discriminator.
-        if !status_success && is_rate_limit_stderr(&stderr) {
+        if rate_limited {
             return Err(ForgeError::unavailable(
                 schema(),
                 crate::rate_limit::RATE_LIMITED_KIND,
@@ -1075,17 +1084,9 @@ mod tests {
         assert_eq!(BackendProgram::Glab.default_executable(), "glab");
     }
 
-    /// Serializes the tests that mutate the process-global `ENV_GH_BIN`
-    /// override. `std::env::set_var` / `remove_var` are not thread-safe, so
-    /// without this guard a concurrently-running env-mutating test can leave
-    /// the override pointing at the wrong binary and flip the expected
-    /// `backend_missing` / `backend_timeout` outcome. Poison is recovered so a
-    /// panic in one test does not cascade-fail the other.
-    static ENV_GH_BIN_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// Point forge identity and config lookups at an empty per-test directory,
     /// so the developer's forge profiles cannot leak into a process-runner test.
-    /// The returned directory must outlive the test.
+    /// Hold the same GlobalStateLock as the identity tests for the entire test.
     fn isolate_forge_config() -> tempfile::TempDir {
         let dir = tempfile::TempDir::new().expect("isolated config dir");
         unsafe {
@@ -1100,7 +1101,7 @@ mod tests {
     fn process_runner_applies_call_local_host_over_ambient_hosts() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _guard = ENV_GH_BIN_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = nils_test_support::GlobalStateLock::new();
         let _config = isolate_forge_config();
         let dir = tempfile::TempDir::new().expect("tempdir");
         let stub = dir.path().join("gh");
@@ -1131,7 +1132,7 @@ mod tests {
 
     #[test]
     fn process_runner_reports_missing_backend() {
-        let _guard = ENV_GH_BIN_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = nils_test_support::GlobalStateLock::new();
         let _config = isolate_forge_config();
         let runner = ProcessRunner;
         // Use a path that definitely does not exist.
@@ -1150,7 +1151,7 @@ mod tests {
     fn process_runner_reports_backend_timeout() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _guard = ENV_GH_BIN_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = nils_test_support::GlobalStateLock::new();
         let _config = isolate_forge_config();
         let dir = tempfile::TempDir::new().expect("tempdir");
         let stub = dir.path().join("gh");
@@ -1193,7 +1194,7 @@ mod tests {
     fn process_runner_timed_call_drains_large_stdout_without_deadlock() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _guard = ENV_GH_BIN_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = nils_test_support::GlobalStateLock::new();
         let _config = isolate_forge_config();
         let dir = tempfile::TempDir::new().expect("tempdir");
         let stub = dir.path().join("gh");
@@ -1229,7 +1230,7 @@ mod tests {
             }
         }
 
-        let _guard = ENV_GH_BIN_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = nils_test_support::GlobalStateLock::new();
         let config = isolate_forge_config();
         let dir = tempfile::TempDir::new().expect("tempdir");
         let policy_dir = config.path().join("xdg-config/forge-cli");
@@ -1291,7 +1292,7 @@ mod tests {
     fn process_runner_timed_call_rejects_output_above_capture_limit() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _guard = ENV_GH_BIN_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = nils_test_support::GlobalStateLock::new();
         let _config = isolate_forge_config();
         let dir = tempfile::TempDir::new().expect("tempdir");
         let stub = dir.path().join("gh");
@@ -1352,7 +1353,7 @@ mod tests {
     fn process_runner_classifies_rate_limit_exit_as_backend_rate_limited() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _guard = ENV_GH_BIN_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = nils_test_support::GlobalStateLock::new();
         let _config = isolate_forge_config();
         let dir = tempfile::TempDir::new().expect("tempdir");
         let stub = dir.path().join("gh");
@@ -1381,7 +1382,7 @@ mod tests {
     fn process_runner_non_rate_limit_failure_keeps_generic_kind() {
         use std::os::unix::fs::PermissionsExt;
 
-        let _guard = ENV_GH_BIN_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = nils_test_support::GlobalStateLock::new();
         let _config = isolate_forge_config();
         let dir = tempfile::TempDir::new().expect("tempdir");
         let stub = dir.path().join("gh");

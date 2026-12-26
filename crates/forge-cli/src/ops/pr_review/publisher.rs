@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::state_reader::{
-    MAX_REVIEW_STATE_PAGE_BYTES, MAX_REVIEW_STATE_PAGES, ReviewStateComment, ReviewStateSnapshot,
+    LedgerComments, MAX_REVIEW_STATE_PAGE_BYTES, MAX_REVIEW_STATE_PAGES, ReviewStateComment,
+    ReviewStateSnapshot,
 };
 use crate::backend::{BackendCall, BackendProgram, BackendRunner};
 use crate::error::ForgeError;
@@ -104,16 +105,100 @@ struct App {
     id: u64,
 }
 
-pub(super) fn verify_publishers<R: BackendRunner>(
-    runner: &R,
-    ctx: &ProviderContext,
-    repository: &str,
-    number: u64,
+pub(super) struct Publishers<'a> {
+    repository: String,
+    scope: Option<&'a RepositoryScope>,
+    configured: Option<ReviewHandoffPublishers>,
+    comments: BTreeMap<u64, Option<IssueComment>>,
+}
+
+impl<'a> Publishers<'a> {
+    pub(super) fn read<R: BackendRunner>(
+        runner: &R,
+        ctx: &ProviderContext,
+        repository: &str,
+        number: u64,
+        scope: Option<&'a RepositoryScope>,
+        ledger: &mut LedgerComments,
+        include_provenance: bool,
+    ) -> Result<Self, ForgeError> {
+        let LedgerComments {
+            trusted,
+            candidates,
+        } = ledger;
+        let target = Target::new(&ctx.host, repository).ok();
+        let configured = match &target {
+            Some(target) => review_handoff_publishers(target).map_err(|_| unavailable())?,
+            None => None,
+        };
+        let require = configured.as_ref().is_some_and(|policy| policy.require);
+        let mut result = Self {
+            repository: target.map_or_else(
+                || format!("{}/{repository}", ctx.host),
+                |target| target.key(),
+            ),
+            scope,
+            configured,
+            comments: BTreeMap::new(),
+        };
+        if result.binding().is_some() && (!candidates.is_empty() || include_provenance || require) {
+            let mut ids = BTreeSet::new();
+            if include_provenance || require {
+                ids.extend(
+                    trusted
+                        .iter()
+                        .filter(|c| c.unedited && c.body.contains(review_state::STATE_MARKER_OPEN))
+                        .filter_map(|c| c.comment_id),
+                );
+            }
+            ids.extend(candidates.iter().filter_map(|(_, c)| c.comment_id));
+            let comments = read_issue_comments(runner, ctx, repository, number, &ids);
+            result.comments = comments.unwrap_or_default();
+            // Missing provider data must not silently turn an assignment into an empty chain.
+            if candidates.iter().any(|(_, c)| {
+                c.comment_id
+                    .is_none_or(|id| !matches!(result.comments.get(&id), Some(Some(_))))
+            }) {
+                return Err(unavailable());
+            }
+            if !candidates.is_empty() {
+                let mut original = std::mem::take(trusted).into_iter();
+                let mut preceding = 0;
+                for (index, comment) in candidates.drain(..) {
+                    if result.attribution(&comment).is_some() {
+                        trusted.extend(original.by_ref().take(index - preceding));
+                        preceding = index;
+                        trusted.push(comment);
+                    }
+                }
+                trusted.extend(original);
+            }
+        }
+        Ok(result)
+    }
+
+    fn binding(&self) -> Option<(&RepositoryScope, &ReviewHandoffPublishers)> {
+        self.scope
+            .zip(self.configured.as_ref())
+            .filter(|(scope, policy)| scope.id == policy.repository_id)
+    }
+
+    fn attribution(&self, comment: &ReviewStateComment) -> Option<Attribution> {
+        let (scope, policy) = self.binding()?;
+        let provider = self.comments.get(&comment.comment_id?)?.as_ref()?;
+        verify_publisher(scope, policy, comment, provider)
+    }
+}
+pub(super) fn verify_publishers(
+    publishers: &Publishers<'_>,
     snapshot: &ReviewStateSnapshot,
     include_provenance: bool,
 ) -> Result<Option<PublisherProvenance>, ForgeError> {
     let chain = &snapshot.chain;
-    let scope = snapshot.repository_scope.as_ref();
+    let require = publishers
+        .configured
+        .as_ref()
+        .is_some_and(|policy| policy.require);
     if !chain
         .records
         .iter()
@@ -122,12 +207,6 @@ pub(super) fn verify_publishers<R: BackendRunner>(
         return Ok(None);
     }
 
-    let target = Target::new(&ctx.host, repository).ok();
-    let configured = match &target {
-        Some(target) => review_handoff_publishers(target).map_err(|_| unavailable())?,
-        None => None,
-    };
-    let require = configured.as_ref().is_some_and(|policy| policy.require);
     if !include_provenance && !require {
         return Ok(None);
     }
@@ -142,35 +221,14 @@ pub(super) fn verify_publishers<R: BackendRunner>(
                 .or_insert(comment);
         }
     }
-    let binding = scope
-        .zip(configured.as_ref())
-        .filter(|(scope, policy)| scope.id == policy.repository_id);
-    let provider_comments = match binding {
-        Some(_) => {
-            let ids = chain
-                .records
-                .iter()
-                .filter_map(|record| {
-                    let comment = first_by_digest.get(&record.record_digest)?;
-                    comment.comment_id.filter(|_| comment.unedited)
-                })
-                .collect();
-            read_issue_comments(runner, ctx, repository, number, &ids).unwrap_or_default()
-        }
-        None => BTreeMap::new(),
-    };
     let records = chain
         .records
         .iter()
         .map(|record| {
             let observed = first_by_digest.get(&record.record_digest).copied();
             let comment_id = observed.and_then(|comment| comment.comment_id);
-            let attribution = binding
-                .zip(observed)
-                .and_then(|((scope, policy), observed)| {
-                    let provider = provider_comments.get(&comment_id?)?.as_ref()?;
-                    verify_publisher(scope, policy, observed, provider)
-                })
+            let attribution = observed
+                .and_then(|comment| publishers.attribution(comment))
                 .unwrap_or(Attribution::Unavailable);
             PublisherEvidence {
                 record_digest: record.record_digest.clone(),
@@ -191,15 +249,11 @@ pub(super) fn verify_publishers<R: BackendRunner>(
 
     Ok(Some(PublisherProvenance {
         schema_version: "forge-cli.review-handoff-publisher.v1",
-        repository: target.map_or_else(
-            || format!("{}/{repository}", ctx.host),
-            |target| target.key(),
-        ),
-        repository_id: scope.map(|scope| scope.id.clone()),
+        repository: publishers.repository.clone(),
+        repository_id: publishers.scope.map(|scope| scope.id.clone()),
         records,
     }))
 }
-
 fn verify_publisher(
     scope: &RepositoryScope,
     policy: &ReviewHandoffPublishers,

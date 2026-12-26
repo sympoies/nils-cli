@@ -163,9 +163,9 @@ pub fn principal() -> Result<String> {
     Ok(p)
 }
 impl LoadedPolicy {
-    pub fn select(&self, target: &Target, path: Option<&Path>, op: Operation) -> Result<Selection> {
+    fn bound_principal(&self) -> Result<(String, Option<session::SessionDecision>)> {
         if !self.policy.require_session_binding {
-            return self.policy.resolve(&principal()?, target, path, op);
+            return Ok((principal()?, None));
         }
         probe::with_deadline(None, || {
             let (principal, decision) = self.policy.session_decision(session::current()?)?;
@@ -174,10 +174,33 @@ impl LoadedPolicy {
             {
                 return Err(Error::new("identity_session_principal_mismatch"));
             }
-            let mut selected = self.policy.resolve(&principal, target, path, op)?;
-            selected.session_binding = Some(decision);
-            Ok(selected)
+            Ok((principal, Some(decision)))
         })
+    }
+
+    /// Classify the actual request before checking the selected profile's operations.
+    pub fn uses_github_app(&self, target: &Target, path: Option<&Path>) -> Result<bool> {
+        if !self
+            .policy
+            .credentials
+            .values()
+            .any(|c| matches!(c, Credential::GithubApp(_)))
+        {
+            return Ok(false);
+        }
+        let (principal, _) = self.bound_principal()?;
+        let (id, _) = self.policy.resolve_profile(&principal, target, path)?;
+        Ok(matches!(
+            self.policy.credentials[&self.policy.profiles[&id].credential],
+            Credential::GithubApp(_)
+        ))
+    }
+
+    pub fn select(&self, target: &Target, path: Option<&Path>, op: Operation) -> Result<Selection> {
+        let (principal, binding) = self.bound_principal()?;
+        let mut selected = self.policy.resolve(&principal, target, path, op)?;
+        selected.session_binding = binding;
+        Ok(selected)
     }
     pub fn authorize(
         &self,
@@ -240,7 +263,7 @@ impl LoadedPolicy {
             Credential::Env { name } => std::env::var(name).ok(),
             Credential::GithubApp(app) => {
                 return app
-                    .installation_token(&selection.target.host, &selection.profile, None)
+                    .installation_token(selection, None)
                     .map(|(token, _)| token);
             }
             Credential::Unsupported { .. } => {
@@ -553,14 +576,32 @@ pub fn clean_gh(cmd: &mut Command) {
 }
 impl Authorization {
     pub fn finish(&self, success: bool, object: Option<&str>) -> Result<()> {
-        append_audit(&serde_json::json!({
+        self.finish_execution(success, object, None)
+    }
+
+    /// Record a throttled execution without implying a fallback or queued write.
+    pub fn finish_rate_limited(&self) -> Result<()> {
+        self.finish_execution(false, None, Some("backend_rate_limited"))
+    }
+
+    fn finish_execution(
+        &self,
+        success: bool,
+        object: Option<&str>,
+        reason: Option<&str>,
+    ) -> Result<()> {
+        let mut record = serde_json::json!({
             "schema_version":"forge.identity.audit.v1","timestamp":jiff::Timestamp::now().to_string(),
             "policy_version":1,"policy_digest":self.policy_digest,"principal":self.selection.principal,
             "target":self.selection.target,"operation":self.selection.operation,"profile_id":self.selection.profile_id,
             "matched_rule":self.selection.matched_rule,"actor":self.actor,"session_binding":self.selection.session_binding,
             "signer":(self.selection.operation == Operation::Commit).then_some(&self.selection.profile.signing_fingerprint),
             "outcome":if success {"execution_succeeded"} else {"execution_failed"},"object":object
-        })).map_err(|_| Error::new("identity_audit_failed_after_execution"))
+        });
+        if let Some(reason) = reason {
+            record["reason"] = reason.into();
+        }
+        append_audit(&record).map_err(|_| Error::new("identity_audit_failed_after_execution"))
     }
 
     pub fn apply_api(&self, cmd: &mut Command) {

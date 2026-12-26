@@ -4,6 +4,8 @@
 //! an `-H` argument would expose the JWT in the process list. The request is therefore
 //! described on curl's stdin, so the JWT is never an argument or environment value.
 use super::super::{Error, Profile, Result, probe, rate_limit};
+use super::GithubApp;
+use serde_json::{Value, json};
 use std::process::Command;
 
 pub(super) struct Minted {
@@ -50,12 +52,14 @@ fn unavailable(classification: &'static str, status: Option<u16>, retryable: boo
     )
 }
 
-pub(super) fn mint(
-    host: &str,
-    installation_id: u64,
+fn request(
+    app: &GithubApp,
     jwt: &str,
     profile: &Profile,
-) -> Result<Minted> {
+    method: &str,
+    suffix: &str,
+    body: Option<Value>,
+) -> Result<(u16, Value)> {
     // The JWT is base64url segments joined by dots, so it needs no quoting in curl's config syntax.
     if !jwt
         .bytes()
@@ -63,10 +67,18 @@ pub(super) fn mint(
     {
         return Err(Error::new("identity_app_key_unusable"));
     }
-    let config = format!(
-        "url = \"{}/app/installations/{installation_id}/access_tokens\"\nrequest = \"POST\"\nheader = \"Authorization: Bearer {jwt}\"\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\n",
-        api_base(host)
+    let mut config = format!(
+        "url = \"{}/app/installations/{}{suffix}\"\nrequest = \"{method}\"\nheader = \"Authorization: Bearer {jwt}\"\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\n",
+        api_base(&app.host),
+        app.installation_id
     );
+    if let Some(body) = body {
+        // Encode the JSON as a single quoted curl config value on stdin.
+        config.push_str(&format!(
+            "header = \"Content-Type: application/json\"\ndata = {}\n",
+            Value::String(body.to_string())
+        ));
+    }
     let mut command = Command::new("curl");
     // The JWT is a bearer secret: do not let the environment swap the trust store,
     // log TLS session keys, or relocate curl's configuration. Proxies stay operator-owned.
@@ -124,6 +136,37 @@ pub(super) fn mint(
     }
     let invalid = || unavailable("invalid_response", Some(status), false);
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| invalid())?;
+    Ok((status, value))
+}
+
+pub(super) fn mint(
+    app: &GithubApp,
+    jwt: &str,
+    profile: &Profile,
+    comment_repo: Option<&str>,
+) -> Result<Minted> {
+    let body = if let Some(repo) = comment_repo {
+        let (_, name) = repo
+            .split_once('/')
+            .ok_or(Error::new("identity_operation_denied"))?;
+        Some(json!({"repositories":[name], "permissions":{"issues":"write"}}))
+    } else if app.operations.contains(&super::Operation::CommentWrite) {
+        // Preserve the installation's read coverage without minting a general write token.
+        let (status, installation) = request(app, jwt, profile, "GET", "", None)?;
+        let grants = installation["permissions"]
+            .as_object()
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| unavailable("invalid_response", Some(status), false))?;
+        let permissions: serde_json::Map<_, _> = grants
+            .keys()
+            .map(|name| (name.clone(), json!("read")))
+            .collect();
+        Some(json!({"permissions": permissions}))
+    } else {
+        None
+    };
+    let (status, value) = request(app, jwt, profile, "POST", "/access_tokens", body)?;
+    let invalid = || unavailable("invalid_response", Some(status), false);
     let token = value["token"].as_str().ok_or_else(invalid)?;
     let expires_at = value["expires_at"]
         .as_str()
@@ -132,14 +175,21 @@ pub(super) fn mint(
     if !valid_token(token) || expires_at <= jiff::Timestamp::now() {
         return Err(invalid());
     }
-    // The token carries whatever the installation grants, and the policy only gates it
-    // on this side: refuse one with write or admin access, so a read-only profile can
-    // never hold a write-capable token. The App must be installed with read permissions.
     let permissions = value["permissions"].as_object().ok_or_else(invalid)?;
-    if permissions
-        .values()
-        .any(|level| !matches!(level.as_str(), Some("read")))
-    {
+    if let Some(repo) = comment_repo {
+        let repositories = value["repositories"].as_array().ok_or_else(invalid)?;
+        if repositories.len() != 1
+            || !repositories[0]["full_name"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(repo))
+            || value["permissions"]["issues"] != "write"
+            || permissions
+                .iter()
+                .any(|(name, level)| name != "issues" && !(name == "metadata" && level == "read"))
+        {
+            return Err(invalid());
+        }
+    } else if permissions.values().any(|level| level != "read") {
         return Err(unavailable("write_permission", Some(status), false));
     }
     Ok(Minted {
