@@ -234,7 +234,6 @@ fn assert_exits_for_restart(change: impl FnOnce(&Install)) {
 
 fn assert_exited_for_restart(mut serve: Serve) {
     let status = serve.wait_exit(Duration::from_secs(20));
-    assert!(status.is_some(), "serve kept running: {}", serve.stderr());
     assert_eq!(
         status.and_then(|status| status.code()),
         Some(BINARY_REPLACED_EXIT),
