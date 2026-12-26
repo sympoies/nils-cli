@@ -7,6 +7,12 @@ mod activity_setup;
 mod admission;
 #[path = "integration/archive_commands.rs"]
 mod archive_commands;
+#[path = "integration/archive_dropped_links.rs"]
+mod archive_dropped_links;
+#[path = "integration/archive_reconcile.rs"]
+mod archive_reconcile;
+#[path = "integration/archive_roles.rs"]
+mod archive_roles;
 #[path = "integration/attested_create.rs"]
 mod attested_create;
 #[path = "integration/board.rs"]

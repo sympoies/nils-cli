@@ -3,8 +3,12 @@ pub(crate) mod archive;
 mod clear;
 pub(crate) mod clear_card;
 mod native_clear;
+pub(crate) mod unfollowed;
 pub(crate) use clear::{ensure_input_available, input_fenced};
-pub(crate) use native_clear::observe_clear_hook;
+pub(crate) use native_clear::{
+    Switch, follow, observe_clear_hook, observe_codex_start, observe_refused_resume,
+    observe_resume_hook,
+};
 
 /// Provider conversations this session ran before its current one, from its
 /// continuity links and its clear receipts.
@@ -38,6 +42,7 @@ use crate::{
 };
 
 const LIVE_FILE: &str = "provider-conversation.json";
+const PROJECTED_PREFIX: &str = "local:v1:";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -80,11 +85,35 @@ fn provider(record: &SessionRecord) -> Result<AgentKind, CliError> {
     }
 }
 
+/// The providers a clear can drive: Codex and Claude clear through their
+/// native TUI command, agy clears in place through its live ACP bridge
+/// (#4934). Rebind stays with the native-hook providers.
+fn clear_provider(record: &SessionRecord) -> Result<AgentKind, CliError> {
+    match AgentKind::from_name(&record.agent) {
+        Some(agent @ (AgentKind::Codex | AgentKind::Claude | AgentKind::Agy))
+            if record.mode == "interactive" =>
+        {
+            Ok(agent)
+        }
+        _ => Err(error(
+            "conversation-provider-unsupported",
+            "conversation clearing and rebinding require interactive Codex, Claude Code or agy",
+            record,
+        )),
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
         && !id.chars().any(char::is_control)
-        && !id.starts_with("local:v1:")
+        && !id.starts_with(PROJECTED_PREFIX)
+}
+
+/// An observation may hold only the runtime-scoped digest of an identity. It
+/// can be compared with the binding but never bound.
+fn observable_id(id: &str) -> bool {
+    valid_id(id.strip_prefix(PROJECTED_PREFIX).unwrap_or(id))
 }
 
 fn live(
@@ -147,7 +176,7 @@ fn live(
     })?;
     if value.schema_version != "agent-session.provider-conversation.v1"
         || value.provider != record.agent
-        || !valid_id(&value.session_id)
+        || !observable_id(&value.session_id)
     {
         return Err(error(
             "conversation-observation-mismatch",
@@ -167,15 +196,14 @@ fn live(
 pub(crate) fn binding_is_current(context: &CliContext, record: &SessionRecord) -> bool {
     live(context, record).is_ok_and(|live| {
         live.is_none_or(|observed| {
-            record.provider_resume.as_ref().is_some_and(|resume| {
-                resume.provider == observed.provider && resume.session_id == observed.session_id
-            })
+            crate::session_model::provider_session_matches(record, &observed.session_id)
         })
     })
 }
 
-/// Called only for a primary native thread/start response or Claude SessionStart(clear).
+/// Called only for a conversation that the managed provider itself opened.
 /// Retain the observation before mutation so a failed persistence has a supported recovery path.
+#[cfg(test)]
 pub(crate) fn observe_native(
     context: &CliContext,
     expected: &SessionRecord,
@@ -220,6 +248,14 @@ pub(crate) fn retain_observation(
             expected,
         ));
     }
+    write_observation(context, expected, session_id)
+}
+
+fn write_observation(
+    context: &CliContext,
+    expected: &SessionRecord,
+    session_id: &str,
+) -> Result<(), CliError> {
     let current = load_session_record(context, &expected.id)?;
     ensure_same_session_identity(expected, &current)?;
     let runtime = current.runtime.as_ref().ok_or_else(|| {
@@ -242,6 +278,13 @@ pub(crate) fn retain_observation(
     )
 }
 
+fn changes_conversation(record: &SessionRecord, session_id: &str) -> bool {
+    record
+        .provider_resume
+        .as_ref()
+        .is_none_or(|resume| resume.session_id != session_id)
+}
+
 /// Persist the observed conversation. `link` is the continuity kind to record
 /// for a changed conversation; only an owned or clear-evidenced change has one.
 fn persist_locked(
@@ -252,10 +295,7 @@ fn persist_locked(
     link: Option<crate::provider_continuity::Kind>,
 ) -> Result<(), CliError> {
     let agent = provider(current)?;
-    let changed = current
-        .provider_resume
-        .as_ref()
-        .is_none_or(|resume| resume.session_id != session_id);
+    let changed = changes_conversation(current, session_id);
     let mut next = current.clone();
     if changed {
         let now = Timestamp::now().to_string();
@@ -291,7 +331,8 @@ fn persist_locked(
         })?;
     activity::with_conversation_rebind(context, &next, changed || recover, || {
         let result = (|| {
-            if agent == AgentKind::Codex {
+            // A Codex session in plain tmux mode has no thread marker.
+            if codex_app_server::app_server_owns_resume_binding(current) {
                 codex_app_server::replace_thread_binding(&next, session_id)?;
             }
             if changed {
@@ -341,6 +382,52 @@ fn require_idle(
     }
 }
 
+/// The conversation the Claude hook reported, when it can be bound.
+fn claude_observation(context: &CliContext, record: &SessionRecord) -> Result<String, CliError> {
+    let observed = live(context, record)?
+        .ok_or_else(|| {
+            error(
+                "conversation-observation-unavailable",
+                "Claude rebind requires a native clear or resume hook observation",
+                record,
+            )
+        })?
+        .session_id;
+    if !valid_id(&observed) {
+        return Err(error(
+            "conversation-identity-hidden",
+            "the hook reported only a digest of the conversation identity; update agent-hook and resume the conversation again",
+            record,
+        ));
+    }
+    Ok(observed)
+}
+
+/// Agy idleness for in-place clear (#4934). The activity projection stays
+/// `Starting` until the first observed turn settles it, and a session that
+/// never ran a prompt has no turn to settle, so an unchanged startup with no
+/// current turn is idle here exactly where `Waiting` is for the TUI
+/// providers. The bridge re-checks its own live view when it dispatches the
+/// clear, so a stale projection can only postpone, never wrongly admit.
+fn require_agy_idle(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
+    match activity::state_for_view(context, record) {
+        Some(turn)
+            if turn.current_turn.is_none()
+                && matches!(
+                    turn.phase,
+                    activity::TurnPhase::Waiting | activity::TurnPhase::Starting
+                ) =>
+        {
+            Ok(())
+        }
+        _ => Err(error(
+            "conversation-session-not-idle",
+            "conversation operation requires a verified idle session",
+            record,
+        )),
+    }
+}
+
 fn require_claude_recovery_idle(
     context: &CliContext,
     record: &SessionRecord,
@@ -351,16 +438,10 @@ fn require_claude_recovery_idle(
     // A crash after projection commit but before record commit leaves exactly
     // this runtime's new idle projection. Require both the native receipt and
     // the matching projection; a working or unverified state stays refused.
-    let observation = live(context, record)?.ok_or_else(|| {
-        error(
-            "conversation-observation-unavailable",
-            "Claude rebind requires a native clear hook observation",
-            record,
-        )
-    })?;
+    let observation = claude_observation(context, record)?;
     let mut projected = record.clone();
     if let Some(resume) = projected.provider_resume.as_mut() {
-        resume.session_id = observation.session_id;
+        resume.session_id = observation;
     } else {
         return require_idle(context, record, false);
     }
@@ -426,18 +507,25 @@ fn operation(
     request: Operation,
 ) -> Result<ResultView, CliError> {
     let expected = load_session_record(context, &args.id)?;
-    let agent = provider(&expected)?;
+    let agent = match request {
+        Operation::Clear(_) => clear_provider(&expected)?,
+        Operation::Rebind => provider(&expected)?,
+    };
     let _operation_guard = operation_guard(context, &expected)?;
     match request {
         Operation::Clear(options) => {
             let mut attempt = clear::Attempt::start(context, &expected, &options)?;
-            let result = transition(
-                context,
-                args,
-                &expected,
-                agent,
-                Some((&options, &mut attempt)),
-            );
+            let result = if agent == AgentKind::Agy {
+                agy_clear(context, args, &expected, &options, &mut attempt)
+            } else {
+                transition(
+                    context,
+                    args,
+                    &expected,
+                    agent,
+                    Some((&options, &mut attempt)),
+                )
+            };
             attempt.finish(result)
         }
         Operation::Rebind => transition(context, args, &expected, agent, None),
@@ -446,6 +534,31 @@ fn operation(
 
 /// Margin past the clear's wait and confirmation deadlines.
 const WAKE_DEFERRAL_GRACE_SECS: i64 = 5;
+
+/// Hold wake notices off the session for the duration of a clear wait so
+/// mailbox wakes cannot start turns that postpone the idle window. `None`
+/// when the clear requested no wait.
+fn clear_wake_deferral<'a>(
+    context: &'a CliContext,
+    record: &SessionRecord,
+    options: &ClearOptions,
+    timeout: u64,
+) -> Result<Option<crate::coordination::wake_deferral::Guard<'a>>, CliError> {
+    let Some(seconds) = options.wait_idle else {
+        return Ok(None);
+    };
+    Ok(Some(crate::coordination::wake_deferral::Guard::acquire(
+        context,
+        &record.id,
+        &crate::coordination::incarnation(record)?,
+        // The wait, the post-submit confirmation and a margin: a clear
+        // killed without unwinding releases no later than this.
+        crate::coordination::now_epoch()
+            .saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX / 4))
+            .saturating_add(i64::try_from(timeout).unwrap_or(i64::MAX / 4))
+            .saturating_add(WAKE_DEFERRAL_GRACE_SECS),
+    )?))
+}
 
 fn transition(
     context: &CliContext,
@@ -462,18 +575,8 @@ fn transition(
         .map(|resume| resume.session_id.clone());
     // Held until the transition ends, whatever its outcome, so wake notices
     // cannot start turns that postpone the idle window.
-    let _wake_deferral = match request.as_ref().and_then(|(options, _)| options.wait_idle) {
-        Some(seconds) => Some(crate::coordination::wake_deferral::Guard::acquire(
-            context,
-            &expected.id,
-            &crate::coordination::incarnation(expected)?,
-            // The wait, the post-submit confirmation and a margin: a clear
-            // killed without unwinding releases no later than this.
-            crate::coordination::now_epoch()
-                .saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX / 4))
-                .saturating_add(i64::try_from(args.timeout).unwrap_or(i64::MAX / 4))
-                .saturating_add(WAKE_DEFERRAL_GRACE_SECS),
-        )?),
+    let _wake_deferral = match request.as_ref() {
+        Some((options, _)) => clear_wake_deferral(context, expected, options, args.timeout)?,
         None => None,
     };
     if let Some((options, attempt)) = request.as_mut() {
@@ -558,18 +661,12 @@ fn transition(
             );
         }
     } else if agent == AgentKind::Codex {
-        let candidate = live(context, expected)?.map(|value| value.session_id);
+        let candidate = live(context, expected)?
+            .map(|value| value.session_id)
+            .filter(|id| valid_id(id));
         codex_app_server::probe_idle_conversation(context, expected, candidate.as_deref())?
     } else {
-        let observation = live(context, expected)?
-            .ok_or_else(|| {
-                error(
-                    "conversation-observation-unavailable",
-                    "Claude rebind requires a native clear hook observation",
-                    expected,
-                )
-            })?
-            .session_id;
+        let observation = claude_observation(context, expected)?;
         if Some(&observation) == old.as_ref() {
             return Err(error(
                 "conversation-observation-stale",
@@ -615,6 +712,15 @@ fn transition(
         require_idle(context, &current, false)?;
     }
     if !clear {
+        if changes_conversation(&current, &session_id)
+            && let Some(owner) = unfollowed::live_owner(context, &current, &session_id, &tmux)?
+        {
+            return Err(CliError::runtime(
+                "conversation-live-elsewhere",
+                "another live managed session owns the observed conversation",
+                Some(json!({"id": current.id, "owner_session_id": owner})),
+            ));
+        }
         persist_locked(context, &current, &session_id, true, None)?;
     }
     let mut confirmed = load_session_record(context, &expected.id)?;
@@ -843,6 +949,231 @@ fn admit_clear(
     })
 }
 
+/// Clear an agy session in place (#4934): the live ACP bridge starts a fresh
+/// conversation on the same managed runtime, then the record is re-bound to
+/// the fresh identity under the same fences a native clear passes through.
+/// The bridge never writes records; a switch this command does not confirm
+/// leaves the old binding on disk while the bridge serves the fresh one,
+/// which stays inert while the provider is quiescent. The next managed start
+/// resumes the recorded conversation, so the window closes on restart.
+fn agy_clear(
+    context: &CliContext,
+    args: ConversationArgs,
+    expected: &SessionRecord,
+    options: &ClearOptions,
+    attempt: &mut clear::Attempt,
+) -> Result<ResultView, CliError> {
+    let tmux = crate::resolve_tmux_bin(args.tmux_bin.as_deref());
+    let old = expected
+        .provider_resume
+        .as_ref()
+        .map(|resume| resume.session_id.clone());
+    // Held until the clear ends, whatever its outcome, so wake notices
+    // cannot start turns that postpone the idle window.
+    let _wake_deferral = clear_wake_deferral(context, expected, options, args.timeout)?;
+    let deadline = options
+        .wait_idle
+        .map(|seconds| Instant::now() + Duration::from_secs(seconds));
+    let mut last_refusal = None;
+    let cleared = loop {
+        let result = (|| {
+            let _record_lock = match deadline {
+                Some(deadline) => crate::acquire_session_record_lock_timed(
+                    context,
+                    &expected.id,
+                    deadline.saturating_duration_since(Instant::now()),
+                )?,
+                None => acquire_session_record_lock(context, &expected.id)?,
+            };
+            let current = load_session_record(context, &expected.id)?;
+            check_runtime(context, expected, &current, &tmux, deadline)?;
+            admit_agy_clear(context, &current, deadline, options, attempt)
+        })();
+        match result {
+            Err(err) if deadline.is_some() && waitable(&err) => {
+                let remaining = deadline
+                    .expect("wait requested")
+                    .saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(idle_timeout_with_refusal(expected, &err));
+                }
+                last_refusal = Some(err);
+                thread::sleep(remaining.min(Duration::from_millis(100)));
+            }
+            Err(err) if err.code() == "conversation-idle-timeout" && last_refusal.is_some() => {
+                return Err(idle_timeout_with_refusal(
+                    expected,
+                    last_refusal.as_ref().unwrap(),
+                ));
+            }
+            result => break result?,
+        }
+    };
+    #[cfg(test)]
+    if let Some(runtime) = &expected.runtime {
+        crate::restart::test_control::fire(
+            context,
+            crate::restart::test_control::Phase::ClearSubmitted,
+            &runtime.launch_id,
+        );
+    }
+    // The bridge already switched; the record must follow under a fresh lock.
+    let lock = crate::acquire_session_record_lock_timed(
+        context,
+        &expected.id,
+        Duration::from_secs(args.timeout),
+    )
+    .map_err(|err| {
+        if err.code() == "session-record-lock-timeout" {
+            crate::agy::clear::unconfirmed(expected)
+        } else {
+            err
+        }
+    })?;
+    let current = load_session_record(context, &expected.id)?;
+    ensure_same_session_identity(expected, &current)?;
+    if current
+        .provider_resume
+        .as_ref()
+        .map(|resume| resume.session_id.as_str())
+        != old.as_deref()
+    {
+        return Err(error(
+            "conversation-state-changed",
+            "provider conversation changed during the clear; retry from current state",
+            &current,
+        ));
+    }
+    require_agy_idle(context, &current)?;
+    // The binding commit also appends the continuity link, so the reloaded
+    // record needs no second write.
+    persist_agy_clear(context, &current, &cleared)?;
+    let confirmed = load_session_record(context, &expected.id)?;
+    if confirmed
+        .provider_resume
+        .as_ref()
+        .map(|resume| resume.session_id.as_str())
+        != Some(cleared.conversation_id.as_str())
+    {
+        return Err(error(
+            "conversation-rebind-unconfirmed",
+            "provider identity persistence did not confirm the cleared conversation",
+            &confirmed,
+        ));
+    }
+    attempt.confirmed_clear(&cleared.conversation_id)?;
+    attempt.submit_prompt(context, &confirmed, &tmux, lock)?;
+    let new = cleared.conversation_id;
+    Ok(ResultView {
+        id: expected.id.clone(),
+        provider: AgentKind::Agy.as_str().into(),
+        changed: old.as_deref() != Some(new.as_str()),
+        old_provider_session_id: old,
+        new_provider_session_id: new,
+        support: "acp-bridge",
+        receipt: None,
+        receipt_path: None,
+    })
+}
+
+/// Admit and execute one agy clear attempt: the fences a native clear passes
+/// through, minus the composer and native-transition checks only the TUI
+/// providers need, plus the capability gate for the live bridge (#4934).
+fn admit_agy_clear(
+    context: &CliContext,
+    current: &SessionRecord,
+    deadline: Option<Instant>,
+    options: &ClearOptions,
+    attempt: &mut clear::Attempt,
+) -> Result<crate::agy::clear::Cleared, CliError> {
+    if !crate::agy::clear::supported(current) {
+        return Err(error(
+            "agy-clear-unsupported",
+            "agy conversation clearing requires the current agy runtime; stop and resume with the upgraded runtime first",
+            current,
+        ));
+    }
+    let enhanced = options.wait_idle.is_some() || options.initial_prompt_file.is_some();
+    let _activity_lock = activity::acquire_coordination_activity_lock(context, &current.id)?;
+    activity::refuse_if_blocked(
+        context,
+        current,
+        "resolve the provider prompt before retrying clear",
+    )?;
+    require_agy_idle(context, current)?;
+    let ingress = activity::pending::probe_lock(context, &current.id)?.ok_or_else(|| {
+        error(
+            "send-provider-event-pending",
+            "provider event ingestion is pending",
+            current,
+        )
+    })?;
+    let _ingress = activity::pending::hold(context, &current.id, ingress);
+    coordination::unread::check(
+        context,
+        &current.id,
+        options.allow_unread_mail || enhanced,
+        "retry_conversation_clear",
+    )?;
+    if enhanced {
+        attempt.fence_input(context, current)?;
+    }
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(idle_timeout(current));
+    }
+    crate::auto_resume::cancel_for_manual_input_locked(
+        context,
+        &current.id,
+        &Timestamp::now().to_string(),
+    )?;
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(idle_timeout(current));
+    }
+    attempt.submitted_clear()?;
+    // Safe under the record lock: the bridge call takes no record lock, it
+    // exchanges with the live ACP connection and switches the conversation
+    // the bridge serves before answering. The idle wait bounds admission
+    // only; the bridge always gets the full confirmation bound, whatever
+    // remains of an --wait-idle deadline (turn-state contract: the idle wait
+    // is separate from the confirmation bound).
+    crate::agy::clear::clear(context, current, crate::agy::CLEAR_TIMEOUT)
+}
+
+/// Re-bind the record to the conversation the bridge now serves (#4934),
+/// mirroring the launch confirmation: the fresh identity becomes the resume
+/// binding and history source, and a negotiated model binds to it the same
+/// way `wait_ready` binds the launch model.
+fn persist_agy_clear(
+    context: &CliContext,
+    current: &SessionRecord,
+    cleared: &crate::agy::clear::Cleared,
+) -> Result<(), CliError> {
+    let model = cleared.model.clone();
+    let mut next = current.clone();
+    let now = Timestamp::now().to_string();
+    next.provider_resume = Some(ProviderResume {
+        provider: AgentKind::Agy.as_str().into(),
+        session_id: cleared.conversation_id.clone(),
+        captured_at: now.clone(),
+        capture_method: "agy-acp-session-new".into(),
+        resume_args: Vec::new(),
+        extra: Default::default(),
+    });
+    next.updated_at = now;
+    if let Some(model) = model {
+        crate::session_model::ModelSettings {
+            model: Some(model),
+            reasoning_effort: None,
+        }
+        .store(&mut next, Some(&cleared.conversation_id));
+    }
+    crate::provider_continuity::append(current, &mut next, crate::provider_continuity::Kind::Clear);
+    activity::with_conversation_rebind(context, &next, true, || {
+        write_session_record(context, &next)?;
+        Ok(())
+    })
+}
+
 fn check_composer(
     context: &CliContext,
     record: &SessionRecord,
@@ -928,6 +1259,10 @@ fn clear_timeout(record: &SessionRecord) -> CliError {
 #[cfg(test)]
 #[path = "conversation/clear_admission_tests.rs"]
 mod clear_admission_tests;
+
+#[cfg(test)]
+#[path = "conversation/agy_clear_tests.rs"]
+mod agy_clear_tests;
 
 #[cfg(test)]
 mod tests {

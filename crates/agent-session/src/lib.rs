@@ -1230,8 +1230,8 @@ pub struct SessionView {
     repo_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider_resume: Option<ProviderResumeView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    provider_continuity: Option<provider_continuity::ProviderContinuity>,
+    #[serde(flatten)]
+    conversation_view: conversation::unfollowed::ConversationView,
     attach_command: String,
     ssh_attach_command: Option<String>,
     prompt_file: Option<String>,
@@ -5912,7 +5912,7 @@ fn session_view_from_parts(
             .filter(|launch_id| !launch_id.is_empty()),
         cwd: record.cwd.clone(),
         tmux_session: record.tmux_session.clone(),
-        provider_continuity: provider_continuity::projection(record, &status),
+        conversation_view: conversation::unfollowed::view(context, record, &status, tmux_bin),
         runtime_exit: lifecycle::recovery::projection(context, record, &status),
         boot_recovery: runtime_environment::boot_recovery::projection(record),
         terminal_access: agy::TerminalAccess::for_record(context, record),

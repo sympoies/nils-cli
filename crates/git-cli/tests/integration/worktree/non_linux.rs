@@ -69,3 +69,32 @@ fn real_inventory_retains_mapping_without_a_descriptor() {
     assert_eq!(parse_json(&result)["error"]["details"]["pid"], child.id());
     assert!(path.exists());
 }
+
+#[test]
+fn removal_completes_when_the_launch_symlink_disappears() {
+    // A package upgrade relinks `bin/git-cli` while the running version's own
+    // file stays in place. The fence must keep using the running executable.
+    let fixture = RemovalFixture::new();
+    let bin = tempfile::TempDir::new().unwrap();
+    let launch = bin.path().join("git-cli");
+    std::os::unix::fs::symlink(fixture.harness.git_cli_bin(), &launch).unwrap();
+    // The session inventory is an early fence probe; later probes still follow.
+    fixture.probes.write_exe(
+        "agent-session",
+        &format!(
+            "#!/bin/sh\nrm -f '{}'\nprintf '%s\\n' '{{\"ok\":true,\"data\":[]}}'\n",
+            launch.display()
+        ),
+    );
+    let result = nils_test_support::cmd::run_with(
+        &launch,
+        &["worktree", "remove", "safe", "--format", "json"],
+        &fixture.options(fixture.repo.path()),
+    );
+    assert!(
+        fs::symlink_metadata(&launch).is_err(),
+        "the launch symlink must be gone before the later probes"
+    );
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    assert!(!Path::new(&fixture.target).exists());
+}

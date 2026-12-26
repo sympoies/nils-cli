@@ -5,9 +5,43 @@ Part of [Serve API v1](serve-api-v1.md). Its scope and shared rules also apply h
 ## Health and session projections
 
 Running session snapshots may include identifier-only `provider_continuity`
-for daemon-owned clear, restart, and resume operations and for an in-TUI Claude clear. Its schema, bounded
+for daemon-owned clear, restart, and resume operations and for an in-TUI Claude or Codex switch of the conversation. Its schema, bounded
 chain, persistence, and relay ownership rules are defined by
 [Owned provider lifecycle continuity](coordination-federation-v1.md#owned-provider-lifecycle-continuity).
+
+A session whose provider shows another conversation than the bound one carries
+`conversation_switch`. The field is absent while the two agree. While a switch
+is being followed, it can show `conversation-rebind-required` for a moment. It
+holds:
+
+- `reason`:
+  - `conversation-live-elsewhere`: another managed session that is not stopped
+    is bound to that conversation.
+  - `conversation-owner-unknown`: the other session records could not be read.
+  - `conversation-identity-hidden`: the hook sent only a digest of the
+    conversation identity. An older `agent-hook` does so, and a Codex prompt hook
+    does so before its private receipt or in a side chat.
+  - `conversation-rebind-required`: the switch was seen but not bound;
+    `agent-session rebind` can follow it.
+- `observed_provider_session_id`: the conversation the provider shows, when its
+  identity is known.
+- `owner_session_id`: the other session, only with `conversation-live-elsewhere`.
+
+While the field is present, `restart` (also with `--force`) and an account
+switch refuse with `conversation-switch-unfollowed` before anything is typed,
+stopped, or written, because the relaunch would open the bound conversation.
+The error details repeat the field. An already queued Claude switch stays queued
+with the blocking reason `conversation_switch_unfollowed`. The error message
+names the ways out: resume the previous conversation in the provider, or make
+the current one followable and use `rebind`. For a stopped session it names
+`agent-session resume`. The automatic Claude
+[failover](auth-failover-v1.md) and
+[same-account recovery](claude-auth-recovery-v1.md) refuse in the same way.
+
+A `resume` of a stopped session is not refused. It opens the bound conversation.
+If the stopped provider had shown another one, the resume result of the CLI and
+of `POST /sessions/{id}/resume` carries `conversation_not_opened` with the same
+fields as `conversation_switch`, and the CLI text output has a warning.
 
 `GET /healthz` additively reports the distinguishable health states a console
 needs. `data.status` keeps its historical meaning — this handler answered — so an
@@ -112,11 +146,23 @@ recorded in `sympoies/nils-cli#1409`.
 
   The list reads the stored boundary. An on-demand background batch probes
   up to four eligible sessions, with a shared one-second observation budget
-  and at most one batch in flight per daemon. List rendering does not await
-  these provider reads. Slow or unobservable sessions may omit readiness
-  until a later list. Repeating positive observations with the same evidence
-  reuses the available token. The dispatch path rechecks the live admission
-  and watermark, so a cached list does not grant an input by itself.
+  and at most one batch in flight per daemon. All list requests share these
+  batches and one pace for each session:
+
+  - A session is probed again after 2 seconds when the list shows it as idle
+    without `idle_ready_boundary`, and after 5 seconds in every other case.
+  - A changed turn state or incarnation makes a session due at the next list
+    request.
+  - A probe that could not run does not count. The next list request tries it
+    again.
+  - The sessions that have waited longest come first.
+
+  A draft that a user types or deletes can therefore show in the list up to 5
+  seconds late, or later when more than four sessions are due. List rendering
+  does not await these provider reads. Slow or unobservable sessions may omit
+  readiness until a later list. Repeating positive observations with the same
+  evidence reuses the available token. The dispatch path rechecks the live
+  admission and watermark, so a cached list does not grant an input by itself.
 
   `data.capabilities.last_prompt` advertises the list `last_prompt` preview: the most recent user prompt
   for a running Codex/Claude session, resolved from the exact provider transcript so it reflects prompts

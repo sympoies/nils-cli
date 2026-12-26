@@ -126,6 +126,10 @@ fn a_role_that_leaves_the_list_keeps_its_rows_and_adds_none() {
         Outcome::Disabled
     );
     assert_eq!(after.drain_spool(), 0);
+    let mut failures = Vec::new();
+    let drained = after.drain_whole_spool(&mut failures);
+    assert_eq!((drained.drained, drained.kept), (0, 1));
+    assert_eq!(failures, Vec::<String>::new());
     assert!(waiting.exists());
     assert_eq!(fs::read(&month).unwrap(), stored);
 }

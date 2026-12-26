@@ -12,7 +12,8 @@ mod fresh_startup;
 #[cfg(not(all(test, target_os = "linux")))]
 use crate::live_status_with_timeout;
 pub(crate) use fresh_startup::{
-    LaunchPlan, conversation_guards, eligible as fresh_startup, launch_plan, release_bootstrap,
+    LaunchPlan, conversation_guards, eligible as fresh_startup, ensure_relaunchable, launch_plan,
+    release_bootstrap,
 };
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::Duration;
@@ -817,6 +818,9 @@ fn request_provider_exit(
     if fresh && status == "stopped" {
         return Ok((false, RestartFence::acquire(context, &current, launch)?));
     }
+    // --force overrides idle quiescence only, never the conversation.
+    crate::conversation::unfollowed::ensure_followed(context, &current, tmux)?;
+    ensure_relaunchable(context, &current, tmux)?;
     let guards = GuardArgs {
         expect_runtime: Some(launch.to_string()),
         require_idle: !fresh,
@@ -983,10 +987,6 @@ fn status_before(tmux: &Path, record: &SessionRecord, deadline: Instant) -> Stri
         crate::PANE_INPUT_COMMAND_TIMEOUT.min(remaining),
     )
 }
-
-#[cfg(test)]
-#[path = "../tests/support/short_roots.rs"]
-mod short_roots;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "restart_tests.rs"]

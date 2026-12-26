@@ -100,6 +100,20 @@ pub(super) fn provider_resume_from_user_prompt_hook(
     {
         return Ok(());
     }
+    // A prompt in another primary thread proves that the TUI switched. The hook
+    // sends the exact identity of such a thread after its event was refused, and
+    // sends the event again when this receipt is accepted.
+    if dispatched
+        && runtime_matches
+        && provider_session_requires_classification
+        && observed.provider_resume.is_some()
+        && !codex_app_server::app_server_owns_resume_binding(&observed)
+        && crate::conversation::unfollowed::hook_is_in_pane(&observed)
+        && crate::conversation::follow(context, &observed, session_id)?
+            == crate::conversation::Switch::Followed
+    {
+        return Ok(());
+    }
     mutate_session_record(context, id, |record| {
         let Some(runtime) = record
             .runtime

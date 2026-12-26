@@ -138,6 +138,13 @@ The command lists `GET /v1/ssh/hosts` (`crew.ssh-hosts.v1`) and keeps the entrie
 the configured selector and whose `name` equals the target; none or several
 refuse. It then fetches `GET /v1/ssh/config?from=<selector>` and requires:
 
+- the list names `schema_version` `crew.ssh-hosts.v1`. A missing or other
+  version is `crew-schema-unsupported`, refused before the fields are
+  validated, because another contract version may use other field names;
+- `expires_at` is an RFC 3339 time that has not passed. A past, missing or
+  unreadable expiry is `crew-list-expired`: the error says the crew inventory
+  refresh is overdue, so a stale list is not mistaken for a host or key
+  problem. Only for a past expiry does it also name the expiry time;
 - a `text/plain` body and an `X-Crew-Ssh-Revision` header, recorded as
   `config_revision`;
 - a non-empty `sources.inventory_pin` in the host list. When the config response also
@@ -146,8 +153,9 @@ refuse. It then fetches `GET /v1/ssh/config?from=<selector>` and requires:
   `fingerprint` of the form `SHA256:<unpadded base64>`. The wrapper verifies
   both itself when running with `--via crew`; `resolve` only checks their form;
 - config that uses only allowlisted directives, never sets
-  `UserKnownHostsFile` or `GlobalKnownHostsFile` (the wrapper owns them), and
-  never runs a local command or includes other files;
+  `UserKnownHostsFile`, `GlobalKnownHostsFile`, `IdentityFile` or
+  `IdentitiesOnly` (the wrapper owns them), and never runs a local command or
+  includes other files;
 - an effective config for the alias, taking the first value in file order as
   OpenSSH does, with `BatchMode yes`, `StrictHostKeyChecking yes`,
   `UpdateHostKeys no`, a positive `ConnectTimeout` and a `HostKeyAlias`. The
@@ -164,9 +172,9 @@ refuse. It then fetches `GET /v1/ssh/config?from=<selector>` and requires:
   `crew-invalid`.
 
 Requests do not follow redirects and time out after 5 seconds to connect and 10
-seconds in total. There is no fallback to `~/.ssh/config`, raw `ssh`, or a
-cached config. Output never contains the config text, the service URL, the
-token, or response bodies.
+seconds in total. There is no fallback to raw `ssh` or a cached config, and
+`crew resolve` does not read the local ssh configuration. Output never contains
+the config text, the service URL, the token, or response bodies.
 
 JSON mode uses the schema `cli.remote-cli.crew-resolve.v1`; `data` holds
 `target`, `alias`, `from`, `inventory_pin`, `config_revision`, `host_key` (the
@@ -180,6 +188,8 @@ Text mode prints the same values, one `name: value` per line.
 | `69` | `crew-error` | Any other non-2xx status, including a redirect. |
 | `69` | `crew-unreachable` | Connection, read, or timeout failure. |
 | `65` | `crew-invalid` | Malformed JSON, missing or empty required field or header, or oversized body. |
+| `65` | `crew-schema-unsupported` | The host list's `schema_version` is missing or is not `crew.ssh-hosts.v1`. |
+| `65` | `crew-list-expired` | `expires_at` is in the past, missing or unreadable. The error says the inventory refresh is overdue and names a past expiry time. |
 | `65` | `crew-no-route` / `crew-ambiguous-route` | Zero or several host-list entries match the target. |
 | `65` | `crew-inventory-mismatch` | The two responses name different inventory pins. |
 | `65` | `crew-config-rejected` | The config failed validation above. |
@@ -194,41 +204,75 @@ remote-cli shell server --via crew --script-file ./check.sh
 
 With `--via crew`, `exec` and `shell` resolve the host exactly as
 `crew resolve` does, using the same `REMOTE_CLI_CREW_*` variables, and `host`
-has to be a crew alias. Before OpenSSH starts, every step below must succeed;
-any failure ends the run with a fixed error, never starts `ssh`, and never
-falls back to `~/.ssh/config`, plain `ssh` or a cached config.
+has to be a crew alias. On top of the `crew resolve` checks, the matched host
+entry's `purposes` must list the purpose the subcommand runs: `exec` for
+`exec --via crew`, `shell` for `shell --via crew`. One purpose does not imply
+the other, the purpose is never taken from a jump host, and `crew resolve`
+does not check purposes at all. Before OpenSSH starts, every step below must
+succeed; any failure ends the run with a fixed error, never starts the ssh
+login, and never falls back to plain `ssh` or a cached config. From the local
+ssh configuration only the identity settings are read.
 
-1. Resolve and validate the route and config (see above).
-2. Scan the effective `HostName` and `Port` with `ssh-keyscan`, hash each
+1. Resolve and validate the route and config (see above), including the
+   purpose check.
+2. Read the alias's [identity settings](#identity-settings) from the local ssh
+   configuration.
+3. Scan the effective `HostName` and `Port` with `ssh-keyscan`, hash each
    scanned public key and keep only the key whose type and `SHA256:` fingerprint
    equal crew's. The scanner's exit status is not trusted: ssh-keyscan can exit
    non-zero while still printing a valid key. No key at all is
-   `crew-host-key-scan-failed`; keys that all differ are
+   `crew-host-key-scan-failed`; keys that all differ in type or fingerprint are
    `crew-host-key-mismatch`. The scan is bounded by the config's
    `ConnectTimeout`.
-3. Write a private directory (mode `0700`, files `0600`) with the crew config
+4. Write a private directory (mode `0700`, files `0600`) with the crew config
    verbatim, followed by one `Host *` block that adds only `UserKnownHostsFile`
-   (a file holding the single verified key under the effective `HostKeyAlias`)
-   and `GlobalKnownHostsFile /dev/null`. OpenSSH keeps the first value it
-   finds, so crew's directives stay in force.
-4. Run `ssh -F <file> -T [-n] -- <alias> <command>`. No `-o` option is used,
+   (a file holding the single verified key under the effective `HostKeyAlias`),
+   `GlobalKnownHostsFile /dev/null`, and the `IdentityFile` and
+   `IdentitiesOnly` values from step 2. OpenSSH keeps the first value it finds,
+   so crew's directives stay in force.
+5. Run `ssh -F <file> -T [-n] -- <alias> <command>`. No `-o` option is used,
    OpenSSH ignores the user and system `ssh_config`, and the destination
    follows `--`. The directory is removed on success, failure, the local
    deadline and handled interruptions.
 
 Every `REMOTE_CLI_CREW_*` variable is removed from the environment of
-`ssh-keyscan` and `ssh`, so no diagnostic can echo them.
+`ssh-keyscan` and `ssh`, `ssh -G` included, so no diagnostic can echo them.
+
+### Identity settings
+
+Keys and their paths stay on the client, so crew never sends them. The wrapper
+runs `ssh -T -G -- <alias>` without stdin, for at most 5 seconds. This prints the
+effective local settings and does not connect. Like plain `ssh`, it evaluates
+the `Match exec` rules in your own ssh configuration, which run local commands.
+
+- Only `IdentityFile` and `IdentitiesOnly` are read. The destination, user, port
+  and host key come only from crew, whatever a local entry for the alias says.
+- `IdentityFile` values keep their order and are copied literally. A leading
+  `~/` and the value `none` are allowed. A value with `%`, `$`, `"`, a backslash
+  or a control character is refused, and so is one that is not UTF-8.
+- An alias without a local entry gets OpenSSH's default identity files. OpenSSH
+  prints `no such identity` for each configured file that does not exist.
+- An ssh-agent keeps working, within `IdentitiesOnly`.
+- `IdentityAgent` and `CertificateFile` are not copied. A host that logs in only
+  through one of them fails on the crew route.
+
+If `ssh -G` cannot run, fails, times out or prints unusable values, the run ends
+with `crew-local-identity`. The error names the alias, never a path.
 
 The JSON result keeps the `exec` and `shell` schemas and adds the provenance
 fields listed above. `connect_timeout_ms` is the crew config's value. Output
 never contains the config text, the private path (it appears as
-`<crew-config>` in captured ssh stderr), the service URL or the token. The
-private directory is not cleaned up if remote-cli is killed with SIGKILL.
+`<crew-config>` in captured ssh stderr), the service URL or the token. A local
+identity path appears as `<identity-file>` in captured stderr, also where the
+remote command printed the same path. The private directory is not cleaned up if
+remote-cli is killed with SIGKILL.
 
 Additional exit codes on this path, besides those of `crew resolve`:
 
 | Exit status | JSON error code | Meaning |
 | --- | --- | --- |
-| `65` | `crew-host-key-mismatch` | Every scanned key has a fingerprint other than crew's. |
+| `65` | `crew-purpose-not-listed` | The matched host entry does not list the purpose the subcommand runs (`exec` or `shell`). |
+| `69` | `crew-local-identity` | `ssh -G` could not run, failed, timed out, or printed identity settings that cannot be copied. |
+| `65` | `crew-host-key-mismatch` | No scanned key has both crew's key type and its `SHA256:` fingerprint. |
 | `69` | `crew-host-key-scan-failed` | `ssh-keyscan` could not run, timed out, or printed no usable key. |
 | `1` | `local-io` | The private directory or its files could not be created. |

@@ -384,7 +384,10 @@ dashboard tiles (cheaper than a full attach).
 
 `clear <id> --expect-idle --format json` clears an idle interactive
 conversation in place: Codex uses native `/new` through its managed app-server
-TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
+TUI, Claude Code uses `/clear` plus the paired `agent-hook` clear receipt, and
+agy starts a fresh conversation on the live ACP bridge connection (a second
+`session/new`; runtimes without the `agy_clear_v1` capability refuse as
+`agy-clear-unsupported` until stop and resume with the upgraded runtime).
 
 - It preserves the managed session/runtime identity, records the new exact
   provider resume ID, and resets the turn snapshot.
@@ -399,7 +402,18 @@ TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
   [turn-state contract](../turn-state-contract.md#conversation-transitions).
 - `--timeout` bounds clear confirmation (default 15 seconds). A confirmation
   timeout is not success and must not be blindly retried: inspect the native
-  prompt/dialog and use `rebind <id> --format json`.
+  prompt/dialog and use `rebind <id> --format json`. `rebind` covers Codex
+  and Claude Code only.
+- The agy refusal codes mark different states: `agy-clear-unavailable` means
+  the bridge refused before switching, the record is unchanged and a refused
+  attempt's late frames are dropped, so a retry is safe. The exception is a
+  failed login reload before the switch: it closes input, every retry and
+  send is refused, and the recovery below applies.
+  `agy-clear-unconfirmed` means the bridge may have switched while the record
+  still names the old conversation. A retried `clear` confirms only when the
+  bridge had not switched; a persistent `conversation-state-changed` refusal
+  means it had. Recovery: stop the managed session, then `agent-session
+  resume` it, which loads the recorded conversation.
 
 ## Rebind a stale provider binding
 
@@ -411,14 +425,20 @@ TUI and Claude Code uses `/clear` plus the paired `agent-hook` clear receipt.
 - Codex also requires a live proxy advertising conversation-rebind support. An
   older already-running proxy is refused before terminal input: stop and resume
   the same managed session through the upgraded installation first.
-- Claude requires a runtime-bound clear hook receipt and an idle snapshot, and
-  the matching `agent-hook` binary on the launch and resume PATH.
+- Claude requires a runtime-bound clear or resume hook receipt and an idle
+  snapshot, and the matching `agent-hook` binary on the launch and resume PATH.
+- A conversation that another live managed session is bound to is refused with
+  `conversation-live-elsewhere`. Stop that session first, or resume the previous
+  conversation in the provider.
+- agy has no rebind path: its in-place identity change happens only through
+  `clear` on the live bridge.
 - Rebinding older proxy process state or selecting among ambiguous unobserved
   threads is unsafe; neither is inferred from transcript order.
 
 Raw provider IDs remain private lifecycle metadata; activity events continue to
-use projected identities. Native primary clears are also observed
-automatically; auxiliary threads and compaction do not rebind the managed
+use projected identities. Native primary clears and a `/resume` in Claude or Codex
+are also observed automatically, in Codex tmux mode with the next prompt; a `claude --resume` inside a tool call is not, because
+its process runs outside the managed pane's terminal session. Auxiliary threads and compaction do not rebind the managed
 conversation. The next provider turn and a later `resume` use the new ID. The
 [turn-state contract](../turn-state-contract.md#conversation-transitions)
 defines the observation and recovery rules.
@@ -545,6 +565,13 @@ agent-session restart <id> --force --stop-timeout 30 --ready-timeout 60
   notification submission already in progress refuses the restart before
   anything is typed. For Claude Code, a footer showing running background
   tasks or monitors also returns `restart-session-not-idle` before `/exit`.
+- A session whose provider shows another conversation than the bound one is
+  refused with `conversation-switch-unfollowed`, also with `--force`. The error
+  names the reason and the next action.
+- A restart also refuses before anything is typed while the relaunch could not
+  open the bound conversation, because another managed session is bound to it
+  and is not proven stopped (`resume-source-live`, `resume-source-unknown`).
+  An account switch keeps its queued intent with the same code.
 - Before the exit command, the restart fences the incarnation: new
   notification attempts and `send` input (`session-restarting`) are refused
   until the old runtime is stopped. A second restart of the session while
@@ -946,19 +973,21 @@ that attempt before creating another session.
 
 ## Per-session temporary directory
 
-Every managed tmux session launches with a short `TMPDIR` symlink to its
-mode-0700 `${AGENT_HOME}/tmp/<session-id>` directory. This keeps socket paths
-short while harness scratch directories and `mktemp` output stay under
-`AGENT_HOME`. The session owner removes the symlink along with the directory. This is the `tmp` class of the agent
-write-location contract in agent-runtime-kit
+Every managed tmux session launches with its own mode-0700
+`${AGENT_HOME}/tmp/<short-id>` directory as `TMPDIR`. The name is eight characters
+derived from the session ID. The value is the resolved path, so no component is a
+symlink and guards that reject symlink ancestors accept it. The short name leaves
+room for socket paths: an `AGENT_HOME` of at most 48 bytes, measured after
+resolving symlinks, keeps browser sockets within the macOS and Linux limits.
+This is the `tmp` class of the agent write-location contract in agent-runtime-kit
 ([`write-locations.md`](https://github.com/sympoies/agent-runtime-kit/blob/main/core/policies/write-locations.md)).
 `AGENT_HOME` defaults to `${XDG_STATE_HOME:-$HOME/.local/state}/agent-runtime-kit`.
 Only the new tmux session sees `TMPDIR`; `TMUX_TMPDIR`, the launching process and
 launchd services are unchanged.
 
 - The directory is created at start, resume and restart, and `agent-session` records
-  an owner file in it. A sweep only touches directories whose owner file names the
-  same session and `--state-dir`.
+  an owner file in it. The owner file, not the directory name, identifies the session.
+  A sweep only touches directories whose owner file names the same `--state-dir`.
 - When the runtime exits, the grace period starts (default 24 hours, set with
   `AGENT_SESSION_TMP_GRACE_SECS`). Relaunching the session within the grace period
   keeps the contents; after it, the contents are removed before the relaunch.

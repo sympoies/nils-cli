@@ -12,6 +12,8 @@ struct Turn {
     model: Option<String>,
     effort: Option<String>,
     final_text: Option<(String, String)>,
+    /// The last commentary, which is all that a turn without an answer has.
+    last_text: Option<(String, String)>,
     stop_reason: Option<String>,
 }
 
@@ -104,8 +106,10 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                         model: None,
                         effort: None,
                         stop_reason: None,
+                        incomplete: false,
                     })),
                     Message::Answer(text) => turn.final_text = Some((text, ts.to_string())),
+                    Message::Commentary(text) => turn.last_text = Some((text, ts.to_string())),
                 }
             }
             (Some("event_msg"), Some("task_complete")) => {
@@ -121,29 +125,33 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
             _ => {}
         }
     }
-    flush(&mut turn, build, &mut rows);
+    if build.keeps_last(turn.as_ref().is_some_and(|turn| turn.final_text.is_none())) {
+        flush(&mut turn, build, &mut rows);
+    }
     rows
 }
 
 enum Message {
     Prompt(String),
     Answer(String),
+    /// Intermediate output, which has another phase or none.
+    Commentary(String),
 }
 
-/// A prompt or final answer. A legacy rollout has `user_message` and
+/// A prompt or text of the agent. A legacy rollout has `user_message` and
 /// `agent_message`; a paginated one has the same as completed items.
 fn message(payload: &Value) -> Option<Message> {
-    // Commentary-phase messages are intermediate output.
-    let is_final = |message: &Value| message["phase"].as_str() == Some("final_answer");
+    let agent = |message: &Value, text: String| match message["phase"].as_str() {
+        Some("final_answer") => Message::Answer(text),
+        _ => Message::Commentary(text),
+    };
     let legacy = || payload["message"].as_str().map(str::to_string);
     let item = &payload["item"];
     match (payload["type"].as_str()?, item["type"].as_str()) {
         ("user_message", _) => legacy().map(Message::Prompt),
-        ("agent_message", _) if is_final(payload) => legacy().map(Message::Answer),
+        ("agent_message", _) => legacy().map(|text| agent(payload, text)),
         ("item_completed", Some("UserMessage")) => Some(Message::Prompt(item_text(item, "text"))),
-        ("item_completed", Some("AgentMessage")) if is_final(item) => {
-            Some(Message::Answer(item_text(item, "Text")))
-        }
+        ("item_completed", Some("AgentMessage")) => Some(agent(item, item_text(item, "Text"))),
         _ => None,
     }
 }
@@ -167,6 +175,7 @@ fn new_turn(id: Option<&str>, provider: &str, unattributed: &mut usize) -> Optio
         model: None,
         effort: None,
         final_text: None,
+        last_text: None,
         stop_reason: None,
     })
 }
@@ -177,10 +186,15 @@ fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Vec<Row>) {
         provider,
         model,
         effort,
-        final_text: Some((text, ts)),
+        final_text,
+        last_text,
         stop_reason,
     }) = turn.take().filter(|turn| !turn.provider.is_empty())
     else {
+        return;
+    };
+    let incomplete = final_text.is_none();
+    let Some((text, ts)) = final_text.or(last_text) else {
         return;
     };
     rows.extend(build.build(Draft {
@@ -193,5 +207,6 @@ fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Vec<Row>) {
         model: model.as_deref(),
         effort: effort.as_deref(),
         stop_reason: stop_reason.as_deref(),
+        incomplete,
     }));
 }

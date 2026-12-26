@@ -115,6 +115,14 @@ pub(super) fn deliver(
             delivery.dispatch();
             Err(refused(&record, "agy-no-provider-work", "submit", true))
         }
+        Err(SendRefusal::QuotaExhausted { resets_at }) => {
+            delivery.dispatch();
+            let mut error = refused(&record, agy::QUOTA_EXHAUSTED, "submit", true);
+            if let Some(details) = error.0.details.as_mut() {
+                details["resets_at"] = json!(resets_at.and_then(agy::epoch_text));
+            }
+            Err(error)
+        }
         // The prompt may be in the provider; the consumed claim stays.
         Err(SendRefusal::Unconfirmed) => {
             delivery.dispatch();

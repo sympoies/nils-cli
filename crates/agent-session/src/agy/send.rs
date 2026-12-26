@@ -47,8 +47,9 @@ impl Confirmation {
 
 /// Nothing reached the provider for `Busy`, `LoginExpired`,
 /// `WorkerUnsettled`, `Unavailable` and `TargetChanged`.
-/// NoProviderWork received a terminal response without work. Unconfirmed
-/// may have written the prompt. Neither permits replay.
+/// NoProviderWork received a terminal response without work, QuotaExhausted
+/// one that followed only a quota error. Unconfirmed may have written the
+/// prompt. None of these permits replay.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SendRefusal {
@@ -58,6 +59,10 @@ pub(crate) enum SendRefusal {
     TargetChanged,
     Unavailable,
     NoProviderWork,
+    QuotaExhausted {
+        /// Epoch seconds, when agy names a reset.
+        resets_at: Option<i64>,
+    },
     Unconfirmed,
 }
 

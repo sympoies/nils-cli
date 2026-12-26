@@ -223,6 +223,29 @@ fn wrapped_owner_edit_with_failed_join_withholds_enter() {
 }
 
 #[test]
+fn owner_edit_read_while_the_paste_settles_withholds_enter() {
+    // Only the idle-guarded route reads the composer while the paste settles.
+    let fixture = fixture(&["inject-draft", "capture-once-after-paste"], None);
+    let (status, response) = submit(&fixture, true, false);
+    assert_eq!(enter_count(&fixture), 0, "{response}");
+    assert!(status >= 400, "{response}");
+}
+
+#[test]
+fn owner_edit_read_after_a_swallowed_enter_withholds_the_retry() {
+    // Longer than the probe, so the edited composer still looks pending.
+    let text = "inspect the fixture and report every issue ".repeat(3);
+    let text = text.trim_end();
+    for require_idle in [false, true] {
+        let fixture = fixture(&["edit-shown-once-after-enter"], None);
+        let (status, response) = submit_text(&fixture, require_idle, false, text);
+        assert!(fixture.root().join("edit-shown").exists(), "{response}");
+        assert_eq!(enter_count(&fixture), 1, "{response}");
+        assert!(status >= 400, "{response}");
+    }
+}
+
+#[test]
 fn owned_marker_submits_long_prompt_once_with_hook() {
     let mut outcomes = Vec::new();
     for require_idle in [false, true] {

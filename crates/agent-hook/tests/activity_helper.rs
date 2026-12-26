@@ -686,16 +686,9 @@ fn claude_resume_session_start_forwards_readiness_without_model_metadata() {
     .unwrap();
     assert_eq!(forwarded["hook_event_name"], "SessionStart");
     assert_eq!(forwarded["source"], "resume");
-    assert!(
-        forwarded["session_id"]
-            .as_str()
-            .unwrap()
-            .starts_with("local:v1:")
-    );
-    let projected = forwarded.to_string();
-    for private in ["provider-session-canary", "transcript-canary"] {
-        assert!(!projected.contains(private));
-    }
+    // The helper must be able to bind the conversation of a `/resume`.
+    assert_eq!(forwarded["session_id"], "provider-session-canary");
+    assert!(!forwarded.to_string().contains("transcript-canary"));
 }
 
 #[test]

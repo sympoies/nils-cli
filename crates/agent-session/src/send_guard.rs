@@ -36,7 +36,7 @@ pub(crate) use composer::require_empty_composer;
 pub(crate) use composer::require_empty_composer_within;
 pub(crate) mod key;
 mod multiline;
-pub(crate) use multiline::{capture_joined, verify_claude_before_enter};
+pub(crate) use multiline::{capture_joined, readable_conflict, verify_claude_before_enter};
 mod observation;
 use observation::IdentityRead;
 mod ownership;
@@ -52,6 +52,10 @@ pub struct GuardArgs {
     /// Structured Claude prompt with an empty composer admitted before paste.
     #[arg(skip)]
     pub(crate) claude_structured_prompt: bool,
+    /// A read of this structured send showed a composer conflict. No later
+    /// Enter is sent, whatever later reads show.
+    #[arg(skip)]
+    pub(crate) composer_conflict: std::cell::Cell<bool>,
     /// Structured prompt claim whose dispatch evidence is captured before paste.
     #[arg(skip)]
     pub(crate) receipt_request_id: Option<String>,
@@ -289,6 +293,12 @@ impl Admission<'_> {
                     |(logical, physical, cursor)| {
                         reason = send_submit::Unobserved::PasteNotVerified;
                         let expected = pasted_text?;
+                        if [&logical, &physical]
+                            .into_iter()
+                            .any(|pane| observation.note_read(pane, expected))
+                        {
+                            return None;
+                        }
                         let logical_input =
                             observation.pasted_composer_input(&logical, Some(expected), stage)?;
                         let physical_input =
@@ -351,6 +361,9 @@ impl Admission<'_> {
                     }
                 }
                 pane.and_then(|pane| {
+                    if pasted_text.is_some_and(|text| self.note_read(&pane, text)) {
+                        return None;
+                    }
                     // The short retry bounds getting a fresh pane, not the
                     // cursor proof after a complete wrapped layout appears.
                     let input = self.pasted_composer_input(&pane, pasted_text, stage);
@@ -378,6 +391,8 @@ impl Admission<'_> {
                     input
                 })
             };
+            // A readable conflict is terminal; only unreadable panes are retried.
+            self.refuse_seen_conflict(stage)?;
             if paste_landing {
                 retry_until = Some(self.deadline);
                 self.idle(stage)?;

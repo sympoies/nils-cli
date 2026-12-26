@@ -67,7 +67,7 @@ pub(crate) struct Harness {
     // tmux server stop, then the scoped tempdir they write into is removed.
     pub(crate) tmux: Tmux,
     pub(super) sessions: Mutex<Vec<String>>,
-    pub(super) lock: GlobalStateLock,
+    pub(crate) lock: GlobalStateLock,
     _env: Vec<EnvGuard>,
     _dir: nils_test_support::tempdir::ScopedTempDir,
     pub(crate) root: std::path::PathBuf,
@@ -213,7 +213,7 @@ impl Harness {
     }
 
     /// Switches the scripted provider reads when it receives the prompt.
-    pub(super) fn start_with(&self, id: &str, switches: &[&str]) -> Value {
+    pub(crate) fn start_with(&self, id: &str, switches: &[&str]) -> Value {
         self.launch(id, switches, true)
     }
 

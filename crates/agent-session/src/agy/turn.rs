@@ -22,10 +22,12 @@ use crate::activity::agy_turn::{
 };
 use crate::{CliContext, CliError};
 
+use super::clear::{ClearRefusal, Cleared, Conversation};
 use super::protocol;
 use super::send::{Confirmation, SendRefusal};
 
 mod command_exits;
+mod quota;
 use command_exits::CommandExits;
 
 /// Prompt request ids start above the handshake ids.
@@ -80,6 +82,8 @@ pub(crate) enum Refusal {
 
 pub(super) type Reply = oneshot::Sender<Result<Outcome, Refusal>>;
 pub(super) type SendReply = oneshot::Sender<Result<Confirmation, SendRefusal>>;
+/// The reply of a clear: the confirmed fresh conversation or its refusal (#4934).
+pub(super) type ClearReply = oneshot::Sender<Result<Cleared, ClearRefusal>>;
 
 struct Active {
     request: u64,
@@ -95,7 +99,8 @@ struct Active {
 }
 
 pub(super) struct Tracker {
-    conversation: String,
+    /// The conversation the bridge serves now; a clear replaces it in place.
+    conversation: Conversation,
     next_request: u64,
     sequence: u64,
     active: Option<Active>,
@@ -113,14 +118,21 @@ pub(super) struct Tracker {
     view: SharedView,
 }
 
+/// Epoch seconds as the RFC 3339 text of the views and receipts.
+pub(crate) fn epoch_text(epoch: i64) -> Option<String> {
+    jiff::Timestamp::from_second(epoch)
+        .ok()
+        .map(|at| at.to_string())
+}
+
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
 impl Tracker {
-    pub(super) fn new(conversation: &str, view: SharedView) -> Self {
+    pub(super) fn new(conversation: Conversation, view: SharedView) -> Self {
         let tracker = Self {
-            conversation: conversation.to_string(),
+            conversation,
             next_request: FIRST_PROMPT_REQUEST,
             sequence: 0,
             active: None,
@@ -251,6 +263,7 @@ impl Tracker {
                 restricted_denial_count: 0,
                 stop_reason: None,
                 continuation_refused: None,
+                usage_resets_at: None,
             },
         );
         Some((request, observation))
@@ -328,6 +341,7 @@ impl Tracker {
             restricted_denial_count: active.denials,
             stop_reason: None,
             continuation_refused: None,
+            usage_resets_at: None,
         };
         self.confirm_send();
         Some(self.observation(TurnEventKind::Progress, turn))
@@ -346,7 +360,10 @@ impl Tracker {
             return None;
         }
         let params = &message["params"];
-        if text(params, "sessionId") != Some(&self.conversation) {
+        // A clear replaces the served conversation; every frame is correlated
+        // with the live value, never a snapshot from an earlier generation.
+        let current = self.conversation.get();
+        if text(params, "sessionId") != Some(current.as_str()) {
             self.close();
             return None;
         }
@@ -411,6 +428,19 @@ impl Tracker {
             active.failure = Some(FailureCause::LoginExpired);
             return None;
         }
+        if kind == "agent_message_chunk" {
+            // The quota error is the last text of its turn. Later text shows
+            // that an ordinary answer continued.
+            if matches!(active.failure, Some(FailureCause::QuotaExhausted { .. })) {
+                active.failure = None;
+            }
+            if let Some(resets_at) = text(&update["content"], "text")
+                .and_then(|text| quota::exhausted(text, jiff::Timestamp::now()))
+            {
+                active.failure = Some(FailureCause::QuotaExhausted { resets_at });
+                return None;
+            }
+        }
         // A provider can echo the user's prompt and immediately end the turn.
         // Neither the echo nor an empty text chunk demonstrates agent work.
         let work = match kind {
@@ -437,6 +467,7 @@ impl Tracker {
             restricted_denial_count: active.denials,
             stop_reason: None,
             continuation_refused: None,
+            usage_resets_at: None,
         };
         Some(self.observation(TurnEventKind::Progress, turn))
     }
@@ -475,7 +506,11 @@ impl Tracker {
         let denials = active.denials;
         let failure = active.failure.filter(|_| reason == "end_turn");
         let expired = matches!(failure, Some(FailureCause::LoginExpired));
-        if open_tools && !expired {
+        let quota = match failure {
+            Some(FailureCause::QuotaExhausted { resets_at }) => Some(resets_at),
+            _ => None,
+        };
+        if open_tools && !expired && quota.is_none() {
             // The response arrived while provider work has no terminal status.
             self.close();
             return None;
@@ -500,9 +535,16 @@ impl Tracker {
                 restricted_denial_count: denials,
                 stop_reason: Some(reason.to_string()),
                 continuation_refused: refusal,
+                usage_resets_at: quota.flatten().and_then(epoch_text),
             },
         );
         observation.failure = failure;
+        if open_tools && quota.is_some() {
+            // The quota error ends the turn, but the open command does not
+            // prove idle. agy reports its end outside any turn.
+            self.close();
+            return Some(observation);
+        }
         if open_tools {
             // The matched expiry identifies the failure without proving idle
             // or settling an interrupt while the tool remains open. A newer
@@ -516,7 +558,10 @@ impl Tracker {
             self.ended_request = active.request;
             // A still-armed sender saw no provider work before the terminal response.
             if let Some(reply) = active.send {
-                let _ = reply.send(Err(SendRefusal::NoProviderWork));
+                let _ = reply.send(Err(match quota {
+                    Some(resets_at) => SendRefusal::QuotaExhausted { resets_at },
+                    None => SendRefusal::NoProviderWork,
+                }));
             }
             if let Some(reply) = active.interrupt {
                 let _ = reply.send(Ok(outcome));
@@ -536,6 +581,10 @@ pub(super) enum Command {
         text: String,
         reply: SendReply,
         finished: oneshot::Receiver<()>,
+    },
+    /// Start a fresh conversation on the live connection (#4934).
+    Clear {
+        reply: ClearReply,
     },
 }
 
@@ -562,7 +611,7 @@ pub(super) fn projector(
     context: CliContext,
     id: String,
     runtime_id: String,
-    conversation: String,
+    conversation: Conversation,
     view: SharedView,
 ) -> Sink<'static> {
     let (send, receive) = std::sync::mpsc::sync_channel::<Report>(PROJECTION_QUEUE);
@@ -585,11 +634,13 @@ pub(super) fn projector(
             };
             let deadline = Instant::now() + PROJECTION_DEADLINE;
             loop {
+                // The live conversation: a clear before an observation lands
+                // projects it against the conversation the bridge now serves.
                 let reported = crate::activity::agy_turn::ingest(
                     &context,
                     &id,
                     &runtime_id,
-                    &conversation,
+                    &conversation.get(),
                     observation.clone(),
                 );
                 if reported.is_ok() {
@@ -697,6 +748,13 @@ impl<'a> Turns<'a> {
             .view
             .lock()
             .is_ok_and(|view| *view == View::NeedsWorker)
+    }
+
+    pub(super) fn closed(&self) -> bool {
+        self.tracker
+            .view
+            .lock()
+            .map_or(true, |view| *view == View::Closed)
     }
 
     pub(super) fn approval_turn(&self) -> Option<u64> {
@@ -818,19 +876,24 @@ mod tests {
     use serde_json::json;
 
     const SESSION: &str = "fixture-session";
+    const NEXT: &str = "f9bff36a-8b35-4a34-8be3-706623580c78";
 
     fn fixture() -> (Tracker, SharedView) {
         let view = Arc::new(Mutex::new(View::Idle));
-        (Tracker::new(SESSION, view.clone()), view)
+        (Tracker::new(Conversation::new(SESSION), view.clone()), view)
     }
 
-    fn update(kind: &str, extra: Value) -> Value {
+    fn update_for(session: &str, kind: &str, extra: Value) -> Value {
         let mut update = json!({"sessionUpdate": kind});
         update
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":update}})
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}})
+    }
+
+    fn update(kind: &str, extra: Value) -> Value {
+        update_for(SESSION, kind, extra)
     }
 
     fn response(id: u64, stop: &str) -> Value {
@@ -846,6 +909,28 @@ mod tests {
         tracker.observe(&update("agent_message_chunk", json!({"content":{
             "type":"text", "text":"The logged failure was ⚠ agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"
         }})));
+        assert_eq!(result.try_recv().unwrap(), Ok(Confirmation::ProviderWork));
+        assert_eq!(
+            tracker.observe(&response(id, "end_turn")).unwrap().kind,
+            TurnEventKind::TurnCompleted
+        );
+    }
+
+    #[test]
+    fn an_answer_that_continues_after_a_quoted_quota_error_is_still_work() {
+        let (mut tracker, _) = fixture();
+        let (id, _) = tracker.begin().unwrap();
+        let (reply, mut result) = oneshot::channel();
+        tracker.arm_send(reply);
+        for text in [
+            "\n⚠ RESOURCE_EXHAUSTED (code 429): Synthetic. Resets in 3h.\n",
+            "This line in the log means that the quota was used up.",
+        ] {
+            tracker.observe(&update(
+                "agent_message_chunk",
+                json!({"content":{"type":"text","text":text}}),
+            ));
+        }
         assert_eq!(result.try_recv().unwrap(), Ok(Confirmation::ProviderWork));
         assert_eq!(
             tracker.observe(&response(id, "end_turn")).unwrap().kind,
@@ -942,6 +1027,32 @@ mod tests {
         tracker.observe(&update(
             "tool_call",
             json!({"toolCallId":"t2","status":"in_progress"}),
+        ));
+        assert_eq!(*view.lock().unwrap(), View::Closed);
+    }
+
+    #[test]
+    fn a_switched_conversation_correlates_its_frames_and_closes_on_the_old() {
+        // A clear replaces the served conversation mid-bridge: the new
+        // conversation's frames correlate, a late frame for the old one is
+        // unattributable and closes admission (#4934).
+        let (mut tracker, view) = fixture();
+        let conversation = tracker.conversation.clone();
+        let (request, _) = tracker.begin().unwrap();
+        conversation.set(NEXT);
+        tracker.observe(&update_for(
+            NEXT,
+            "agent_message_chunk",
+            json!({"content":{"type":"text","text":"synthetic work"}}),
+        ));
+        assert_eq!(*view.lock().unwrap(), View::Active);
+        let done = tracker.observe(&response(request, "end_turn")).unwrap();
+        assert_eq!(done.kind, TurnEventKind::TurnCompleted);
+        assert_eq!(*view.lock().unwrap(), View::Idle);
+        tracker.observe(&update_for(
+            SESSION,
+            "agent_message_chunk",
+            json!({"content":{"type":"text","text":"late"}}),
         ));
         assert_eq!(*view.lock().unwrap(), View::Closed);
     }

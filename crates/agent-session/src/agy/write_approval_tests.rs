@@ -233,7 +233,7 @@ fn every_path_and_the_single_allow_option_are_checked() {
         assert_eq!(check(request), Err("path-outside-workspace"), "{case}");
     }
 
-    let edits: [(&str, &str, EditCall); 4] = [
+    let edits: [(&str, &str, EditCall); 7] = [
         ("outside diff path", "path-outside-workspace", |call| {
             call["content"][0]["path"] = json!("/etc/hosts");
         }),
@@ -248,6 +248,24 @@ fn every_path_and_the_single_allow_option_are_checked() {
             call["rawInput"] = json!({ "Content": "x" });
             call["args"] = call["rawInput"].clone();
         }),
+        ("append not a boolean", "unexpected-input", |call| {
+            call["rawInput"]["Append"] = json!("true");
+            call["args"] = call["rawInput"].clone();
+        }),
+        ("unknown field next to append", "unexpected-input", |call| {
+            call["rawInput"]["Append"] = json!(true);
+            call["rawInput"]["Mode"] = json!("0755");
+            call["args"] = call["rawInput"].clone();
+        }),
+        (
+            "outside path with append",
+            "path-outside-workspace",
+            |call| {
+                call["rawInput"]["Path"] = json!("/etc/hosts");
+                call["rawInput"]["Append"] = json!(true);
+                call["args"] = call["rawInput"].clone();
+            },
+        ),
     ];
     for (case, reason, edit) in edits {
         let mut request = write_request(&notes);
@@ -285,6 +303,29 @@ fn every_path_and_the_single_allow_option_are_checked() {
     }
 }
 
+/// The append request shape agy 1.6.4 sends for `write_file` (#5181):
+/// `rawInput` carries a boolean `Append` beside `Path` and `Content`,
+/// repeated as `args`.
+#[test]
+fn a_write_file_with_a_boolean_append_is_approved() {
+    let workspace = nils_test_support::tempdir::ScopedTempDir::new();
+    let private_tmp = nils_test_support::tempdir::ScopedTempDir::new();
+    let root = workspace.path();
+    let roots = [
+        root.canonicalize().unwrap(),
+        private_tmp.path().canonicalize().unwrap(),
+    ];
+    let check = |request: Value| super::write_approval::check(&request["params"], &roots);
+
+    for append in [json!(true), json!(false)] {
+        let mut request = write_request(&inside(root, "in.txt"));
+        let call = &mut request["params"]["toolCall"];
+        call["rawInput"]["Append"] = append.clone();
+        call["args"] = call["rawInput"].clone();
+        assert_eq!(check(request), Ok(()), "the observed Append flag");
+    }
+}
+
 #[test]
 fn inherited_system_tmp_is_not_a_write_root() {
     use crate::runtime_environment::session_tmp;
@@ -311,7 +352,10 @@ fn only_the_owning_session_can_write_to_its_private_tmp() {
     h.start_idle(ID);
     let workspace = h.root.join("workspace");
     fs::create_dir(&workspace).unwrap();
-    let tmp = h.home().join("agent-home/tmp").join(ID);
+    let tmp = h
+        .home()
+        .join("agent-home/tmp")
+        .join(crate::runtime_environment::session_tmp::dir_name(ID));
     assert!(tmp.is_dir());
     let _tmp = nils_test_support::EnvGuard::set(&h.lock, "TMPDIR", tmp.to_str().unwrap());
     let request = write_request(&inside(&tmp, "scratch.txt"));

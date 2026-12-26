@@ -190,6 +190,9 @@ _agent__session() {
             agent__session__archive,import)
                 cmd="agent__session__archive__import"
                 ;;
+            agent__session__archive,reconcile)
+                cmd="agent__session__archive__reconcile"
+                ;;
             agent__session__attempt,recover)
                 cmd="agent__session__attempt__recover"
                 ;;
@@ -784,7 +787,7 @@ _agent__session() {
             return 0
             ;;
         agent__session__archive)
-            opts="-h --state-dir --host --help import close-month"
+            opts="-h --state-dir --host --help import reconcile close-month"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -845,6 +848,39 @@ _agent__session() {
             fi
             case "${prev}" in
                 --since)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --state-dir)
+                    COMPREPLY=()
+                    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+                        compopt -o plusdirs
+                    fi
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        agent__session__archive__reconcile)
+            opts="-h --session --changed --format --state-dir --host --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --session)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

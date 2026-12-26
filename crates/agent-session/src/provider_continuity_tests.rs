@@ -56,6 +56,108 @@ fn failed_relaunch_restores_the_previous_continuity_chain() {
     assert_eq!(record.runtime.unwrap().launch_id, launch);
 }
 
+#[test]
+fn a_switch_that_was_not_followed_refuses_a_restart_before_anything_is_typed() {
+    let lock = nils_test_support::GlobalStateLock::new();
+    let _provider = nils_test_support::EnvGuard::remove(&lock, "CLAUDE_PID");
+    let tmp = tempfile::tempdir().unwrap();
+    let context = context(tmp.path());
+    seed_exited_session(&context, tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let launch = running_session(&context, &tmux);
+    session_ready(&context, &launch);
+    let digest =
+        crate::activity::projected_provider_identifier(&launch, AgentKind::Claude, "session", NEXT)
+            .unwrap();
+    claude_hook(
+        &context,
+        &launch,
+        json!({"hook_event_name":"SessionStart","source":"resume","session_id":digest}),
+    );
+
+    for force in [false, true] {
+        let error = restart(&context, &restart_args(&tmux, force, 1)).unwrap_err();
+        assert_eq!(error.code(), "conversation-switch-unfollowed");
+        assert_eq!(
+            details(&error)["conversation_switch"]["reason"],
+            "conversation-identity-hidden"
+        );
+        let message = error.message().to_string();
+        assert!(
+            message.contains("resume the previous conversation in the provider")
+                && message.contains("resume the current one again"),
+            "the refusal does not name both ways out"
+        );
+    }
+
+    let record = load_session_record(&context, ID).unwrap();
+    assert_eq!(launch_id(&record).as_deref(), Some(launch.as_str()));
+    assert_eq!(crate::session_status(&context, &tmux, &record), "running");
+    let log = log(tmp.path());
+    assert!(
+        !log.contains("send-keys") && !log.contains("if-shell") && !log.contains("paste-buffer"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_conversation_with_another_writer_refuses_a_restart_before_anything_is_typed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let context = context(tmp.path());
+    seed_exited_session(&context, tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let launch = running_session(&context, &tmux);
+    session_ready(&context, &launch);
+    // A second record is bound to the same conversation and is not stopped.
+    let mut other = load_session_record(&context, ID).unwrap();
+    other.id = "other-writer".into();
+    std::fs::create_dir_all(crate::session_dir(&context, &other.id)).unwrap();
+    crate::write_session_record(&context, &other).unwrap();
+    drop(crate::acquire_session_record_lock(&context, &other.id).unwrap());
+
+    for force in [false, true] {
+        let error = restart(&context, &restart_args(&tmux, force, 1)).unwrap_err();
+        assert_eq!(error.code(), "resume-source-live");
+    }
+
+    let record = load_session_record(&context, ID).unwrap();
+    assert_eq!(launch_id(&record).as_deref(), Some(launch.as_str()));
+    assert_eq!(crate::session_status(&context, &tmux, &record), "running");
+    let log = log(tmp.path());
+    assert!(
+        !log.contains("send-keys") && !log.contains("if-shell") && !log.contains("paste-buffer"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_resume_says_that_it_did_not_open_the_conversation_the_user_switched_to() {
+    let tmp = tempfile::tempdir().unwrap();
+    let context = context(tmp.path());
+    let stopped = seed_exited_session(&context, tmp.path());
+    crate::conversation::retain_observation(&context, &stopped, NEXT).unwrap();
+    let tmux = fake_tmux(tmp.path());
+
+    let view = crate::resume_session_by_id(&context, ID, &tmux).unwrap();
+
+    let text = crate::resume_session::render_resumed_text(&view);
+    assert!(
+        text.contains(CONVERSATION) && text.contains(NEXT) && text.contains("not opened"),
+        "{text}"
+    );
+    let view = serde_json::to_value(view).unwrap();
+    assert_eq!(view["provider_resume"]["session_id"], CONVERSATION);
+    assert_eq!(
+        view["conversation_not_opened"]["observed_provider_session_id"],
+        NEXT
+    );
+    // The new runtime is on the bound conversation, so nothing is pending.
+    assert_eq!(view["conversation_switch"], Value::Null);
+    let again = crate::resume_session_by_id(&context, ID, &tmux).unwrap();
+    let again = serde_json::to_value(again).unwrap();
+    assert_eq!(again["conversation_not_opened"], Value::Null);
+}
+
 fn snapshot(context: &CliContext, tmux: &Path) -> Value {
     let record = load_session_record(context, ID).unwrap();
     serde_json::to_value(crate::session_view(

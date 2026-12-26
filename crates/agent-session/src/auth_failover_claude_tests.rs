@@ -215,6 +215,58 @@ fn auth_failover_claude_no_candidate_keeps_the_failed_runtime_quarantined() {
     assert_eq!(log(tmp.path()), before);
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
 }
+
+#[test]
+fn auth_failover_claude_refuses_when_a_relaunch_would_not_open_the_shown_conversation() {
+    for (case, reason) in Unsafe::ALL {
+        let lock = GlobalStateLock::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let _broker = failover_broker(tmp.path(), &lock, json!("beta"));
+        let context = context(tmp.path());
+        let tmux = fake_tmux(tmp.path());
+        let record = failed_runtime(&context, tmp.path(), &tmux, true);
+        let launch = launch_id(&record).unwrap();
+        exhausted(&context, &record, &tmux);
+        case.start(&context, &record);
+        fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
+        let launches = log(tmp.path()).matches("new-session").count();
+
+        crate::auth_incident::failover::tick(
+            &context,
+            &record,
+            &tmux,
+            jiff::Timestamp::now().as_second(),
+        )
+        .unwrap();
+
+        let receipt = failover_receipt(&context);
+        assert_eq!(receipt["reason"], reason, "{receipt}");
+        assert_eq!(receipt["target_account"], Value::Null);
+        let current = load_session_record(&context, ID).unwrap();
+        assert_eq!(launch_id(&current).as_deref(), Some(launch.as_str()));
+        assert_eq!(crate::session_status(&context, &tmux, &current), "running");
+        assert_eq!(log(tmp.path()).matches("new-session").count(), launches);
+        assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &current).is_err());
+
+        // The way out: settle the conversation, then switch by hand.
+        case.end(&context, &record);
+        crate::session_account::claude_switch(&context, ID, "beta", &launch, &tmux, true).unwrap();
+        let switched = load_session_record(&context, ID).unwrap();
+        assert_ne!(launch_id(&switched).as_deref(), Some(launch.as_str()));
+        assert_eq!(
+            crate::claude_account::view_for_record(&switched)
+                .unwrap()
+                .selected_account
+                .as_deref(),
+            Some("beta")
+        );
+        assert_eq!(
+            switched.provider_resume.as_ref().unwrap().session_id,
+            CONVERSATION
+        );
+    }
+}
+
 #[test]
 fn replica_credential_wait_resumes_once_after_publication() {
     let lock = GlobalStateLock::new();
