@@ -84,6 +84,13 @@ setting. Quota auto-resume is independent of boot recovery.
 `shutdown-intent-expired`, `host-opt-out`, `session-opt-out`, and
 `resume-metadata-missing`.
 
+Recovery always opens the bound conversation. If the provider showed another one
+before the shutdown, the `resumed` receipt in `list --format json` also carries
+`conversation_not_opened`, and `list` prints a warning. Both name the command
+that opens the other conversation. See
+[the session view](../specs/serve-observation-v1.md#health-and-session-projections).
+The board does not carry this part.
+
 Failure codes come from the existing resume path. `recovery-interrupted` means
 the one-shot mark was consumed before recovery completed. Inspect the session
 and use manual `resume` where appropriate.

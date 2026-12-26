@@ -15,7 +15,7 @@ pub struct MessageAuditArgs {
     /// Include healthy metadata for joining source and destination observations.
     #[arg(long)]
     pub include_healthy: bool,
-    /// Filter records by projected mailbox state: unread, read, acknowledged, expired.
+    /// Filter records by projected mailbox state: unread, read, acknowledged, expired, transferred.
     #[arg(long)]
     pub mailbox_state: Option<String>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]

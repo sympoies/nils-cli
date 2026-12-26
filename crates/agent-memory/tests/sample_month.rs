@@ -146,6 +146,7 @@ fn write_month(dir: &Path) -> Vec<u8> {
             notice: |_| None,
             owners: Owners::default(),
             capture,
+            batch: None,
             session: None,
             unchanged: None,
             repeated_text: false,

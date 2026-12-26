@@ -53,6 +53,9 @@ or integrating a specific subsystem.
   discovery, delegated relay binding, and authenticated destination status.
 - [Console succession stop v1](specs/console-succession-stop-v1.md):
   delegated, fenced predecessor stop and receipt for regular start succession.
+- [Serve session modes v1](specs/serve-session-modes-v1.md): terminal and
+  structured modes, the host default, admission, reason codes and the
+  per-session projection.
 - [Console attested session creation v1](specs/console-attested-create-v1.md):
   relay admission, server-set role provenance, and broker verification.
 - [Session notices v1](specs/session-notices-v1.md): display-only envelope,

@@ -160,6 +160,12 @@ has bound. The session is already logically deleted and a same-id replacement
 is never touched by that cleanup. A symlinked or non-directory quarantine root
 fails closed before live metadata moves.
 
+A `resumed` result also carries `conversation_not_opened` when the stopped
+provider had shown another conversation than the bound one. The object is the one
+in the [session view](serve-observation-v1.md#health-and-session-projections).
+It names that conversation, or says that its identity is hidden, and gives the
+command that opens it.
+
 ## Failure and privacy contract
 
 An unsafe or failed maintenance action retains metadata and returns a typed,

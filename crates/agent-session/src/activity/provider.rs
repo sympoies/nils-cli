@@ -180,8 +180,8 @@ pub(super) fn normalize_provider_hook(
         TurnEventKind::AttentionCleared => exact_attention_id,
         _ => None,
     };
-    let completion_candidate_reason = (agent == AgentKind::Claude && event_name == "Stop")
-        .then(|| raw.as_object().map(agent_hook::stop_completion::classify))
+    let completion_candidate_reason = (agent == AgentKind::Claude)
+        .then(|| agent_hook::stop_completion::classify(event_name, raw.as_object()?))
         .flatten();
     let event_id = uuid::Uuid::new_v4().to_string();
     Ok(Some(TurnEvent {
@@ -203,7 +203,7 @@ pub(super) fn normalize_provider_hook(
             .flatten()
             .and_then(|fields| agent_hook::tool_call::evidence(runtime_id, event_name, fields)),
         completion_candidate: completion_candidate_reason
-            == Some(agent_hook::stop_completion::CompletionCandidateReason::Candidate),
+            .is_some_and(|reason| reason.is_candidate()),
         completion_candidate_reason,
         confidence,
         source_kind: SourceKind::ProviderHook,
