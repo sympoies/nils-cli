@@ -18,6 +18,10 @@ pub(super) fn operation_of(call: &BackendCall) -> Option<Operation> {
         return None;
     }
     let document = args.iter().find_map(|arg| arg.strip_prefix("query="))?;
+    document_operation(document)
+}
+
+pub(super) fn document_operation(document: &str) -> Option<Operation> {
     match leading_keyword(document) {
         Some("mutation") => Some(Operation::ApiWrite),
         Some("query") | Some("{") => Some(Operation::ApiRead),

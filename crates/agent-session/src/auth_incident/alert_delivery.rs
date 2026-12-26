@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 const FILE: &str = "auth-alerts.json";
 const SCHEMA: &str = "agent-session.auth-alerts.v1";
+/// Withdrawn before delivery, because its incident ended.
+const SETTLED: &str = "settled";
 const MAX_ALERTS: usize = 64;
 const MAX_BYTES: usize = 128 * 1024;
 
@@ -109,6 +111,58 @@ fn targets() -> Result<Vec<Target>, CliError> {
     }
 }
 
+/// The incident ended without anything left for a person to do.
+fn needs_nobody(incident: &AuthIncident) -> bool {
+    matches!(
+        incident.recovery_result.as_deref(),
+        Some("healthy" | "runtime_replaced")
+    )
+}
+
+/// Settle the alerts that nobody received before their incident ended. A
+/// received alert keeps its receipt, and its result alert stays pending.
+pub(super) fn withdraw(
+    context: &CliContext,
+    id: &str,
+    incidents: &[AuthIncident],
+) -> Result<(), CliError> {
+    if !incidents.iter().any(needs_nobody) {
+        return Ok(());
+    }
+    let mut alerts = read_alerts(context, id)?;
+    let mut changed = false;
+    for incident in incidents.iter().filter(|incident| needs_nobody(incident)) {
+        let received = received(&alerts, &incident.incident_id);
+        for alert in alerts.alerts.iter_mut().filter(|alert| {
+            alert.incident_id == incident.incident_id
+                && alert.state == "pending"
+                && !(received && incident.recovery_result.as_deref() == Some(alert.result.as_str()))
+        }) {
+            alert.state = SETTLED.into();
+            for delivery in alert.delivery.values_mut() {
+                if delivery.state == "pending" {
+                    delivery.state = SETTLED.into();
+                }
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        save_alerts(context, id, &alerts)?;
+    }
+    Ok(())
+}
+
+fn received(alerts: &Alerts, incident_id: &str) -> bool {
+    alerts.alerts.iter().any(|alert| {
+        alert.incident_id == incident_id
+            && alert
+                .delivery
+                .values()
+                .any(|delivery| delivery.receipt.is_some())
+    })
+}
+
 pub(super) fn enqueue(
     context: &CliContext,
     incident: &AuthIncident,
@@ -162,7 +216,7 @@ pub(super) fn enqueue(
         let Some(index) = alerts
             .alerts
             .iter()
-            .position(|alert| alert.state == "delivered")
+            .position(|alert| alert.state != "pending")
         else {
             return Err(unavailable());
         };
@@ -198,11 +252,16 @@ pub(super) fn enqueue(
             ) {
             None
         } else if recovery
-            && result == "recheck_exhausted"
-            && incident
-                .auto_settle
-                .as_ref()
-                .is_some_and(auto_settle::Receipt::requires_same_account_restart)
+            && (result == "recheck_exhausted"
+                && incident
+                    .auto_settle
+                    .as_ref()
+                    .is_some_and(auto_settle::Receipt::requires_same_account_restart)
+                || result == recovery::deadline::RESULT
+                    && incident
+                        .same_account_recovery
+                        .as_ref()
+                        .is_some_and(recovery::verified_restart_pending))
         {
             Some("restart_same_account".into())
         } else {
@@ -214,7 +273,8 @@ pub(super) fn enqueue(
         state: "pending".into(),
         delivered_at: None,
     });
-    save_alerts(context, &record.id, &alerts)
+    save_alerts(context, &record.id, &alerts)?;
+    withdraw(context, &record.id, &store.incidents)
 }
 
 pub(crate) fn list(context: &CliContext, limit: usize) -> Result<Value, CliError> {
@@ -242,10 +302,10 @@ pub(crate) fn list(context: &CliContext, limit: usize) -> Result<Value, CliError
             crate::acquire_session_record_lock_timed(context, &id, Duration::from_millis(250))?;
         alerts.extend(read_alerts(context, &id)?.alerts);
     }
-    // Pending work is always first; delivered audit cannot starve a consumer.
+    // Pending work is always first; finished audit cannot starve a consumer.
     alerts.sort_by(|a, b| {
-        (a.state == "delivered", &a.recorded_at, &a.alert_id).cmp(&(
-            b.state == "delivered",
+        (a.state != "pending", &a.recorded_at, &a.alert_id).cmp(&(
+            b.state != "pending",
             &b.recorded_at,
             &b.alert_id,
         ))

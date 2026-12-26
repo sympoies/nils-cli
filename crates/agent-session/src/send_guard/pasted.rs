@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{run_status_with_timeout, send_submit};
 use std::{
+    cell::Cell,
     process::Command,
     thread,
     time::{Duration, Instant},
@@ -80,22 +81,24 @@ impl Admission<'_> {
         let text = pasted?;
         let agent = self.record.agent.as_str();
         if let Some(layout) = send_submit::wrapped_layout(agent, pane, text, stage == "recovery") {
-            return self.prove_layout(text, stage, layout, false);
+            return self.prove_layout(text, stage, layout, false, &Cell::default());
         }
         if agent != "claude" || self.args.notice_envelope {
             return None;
         }
-        self.prove_terminal_wrap(pane, text, stage)
+        self.prove_terminal_wrap(pane, text, stage, &Cell::default())
     }
 
+    /// `timed_out` reports a tmux call that used up its own timeout.
     pub(super) fn prove_terminal_wrap(
         &self,
         pane: &str,
         text: &str,
         stage: &str,
+        timed_out: &Cell<bool>,
     ) -> Option<String> {
         let layout = send_submit::terminal_layout(pane, text)?;
-        let (input, _, _) = self.terminal_sample(text, stage, layout.end)?;
+        let (input, _, _) = self.terminal_sample(text, stage, layout.end, timed_out)?;
         if input != text {
             return Some(input);
         }
@@ -108,6 +111,7 @@ impl Admission<'_> {
                 checkpoints: Vec::new(),
             },
             true,
+            timed_out,
         )
     }
 
@@ -116,10 +120,12 @@ impl Admission<'_> {
         text: &str,
         stage: &str,
         end: (usize, usize),
+        timed_out: &Cell<bool>,
     ) -> Option<(String, String, (usize, usize))> {
         let target = format!("{}:0.0", self.record.tmux_session);
-        let (logical, physical, cursor) =
-            multiline::capture(self.tmux_bin, &target, self.timeout(stage).ok()?)?;
+        let (logical, physical, cursor) = self.bounded_call(stage, timed_out, |timeout| {
+            multiline::capture(self.tmux_bin, &target, timeout)
+        })?;
         self.note_read(&logical, text);
         let input = send_submit::claude_joined_input(&logical)?;
         // A readable change is a veto, even if its geometry is no longer usable.
@@ -139,6 +145,7 @@ impl Admission<'_> {
         stage: &str,
         layout: send_submit::WrappedLayout,
         terminal: bool,
+        timed_out: &Cell<bool>,
     ) -> Option<String> {
         let agent = self.record.agent.as_str();
         let send_submit::WrappedLayout {
@@ -154,6 +161,11 @@ impl Admission<'_> {
             return Some(input);
         }
         let target = format!("{}:0.0", self.record.tmux_session);
+        let identity = || {
+            self.bounded_call(stage, timed_out, |_| {
+                self.identity_with(stage, IdentityRead::Batch).ok()
+            })
+        };
         let steps = text.chars().count();
         let last_cells = text.chars().next_back()?.width()?;
         // A visual layout may omit or pad spaces. Check the logical length:
@@ -188,22 +200,23 @@ impl Admission<'_> {
             (&["Right"][..], 1, Some(end)),
         ]);
         for (keys, count, endpoint) in navigation {
-            self.identity_with(stage, IdentityRead::Batch).ok()?;
+            identity()?;
             let mut command = Command::new(self.tmux_bin);
             command.args(["send-keys", "-t", &target, "-N", &count.to_string()]);
             command.args(keys);
-            run_status_with_timeout(command, "tmux send-keys", self.timeout(stage).ok()?).ok()?;
+            self.bounded_call(stage, timed_out, |timeout| {
+                run_status_with_timeout(command, "tmux send-keys", timeout).ok()
+            })?;
             let until = Instant::now() + crate::POST_PASTE_KEY_SETTLE_DELAY;
             loop {
                 let (observed, current, cursor) = if terminal {
-                    let (value, pane, cursor) = self.terminal_sample(text, stage, end)?;
+                    let (value, pane, cursor) =
+                        self.terminal_sample(text, stage, end, timed_out)?;
                     (Some(value), pane, cursor)
                 } else {
-                    let (pane, cursor) = observation::pane_and_cursor(
-                        self.tmux_bin,
-                        &target,
-                        self.timeout(stage).ok()?,
-                    )?;
+                    let (pane, cursor) = self.bounded_call(stage, timed_out, |timeout| {
+                        observation::pane_and_cursor(self.tmux_bin, &target, timeout)
+                    })?;
                     if self.note_read(&pane, text) {
                         return None;
                     }
@@ -229,7 +242,7 @@ impl Admission<'_> {
                 thread::sleep(Duration::from_millis(50).min(self.timeout(stage).ok()?));
             }
         }
-        self.identity_with(stage, IdentityRead::Batch).ok()?;
+        identity()?;
         Some(input)
     }
 }

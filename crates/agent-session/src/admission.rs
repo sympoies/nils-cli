@@ -246,9 +246,9 @@ fn state_error() -> CliError {
     )
 }
 
-/// Serialize the capacity check with initial persistence, never provider or
-/// tmux launch. The persisted record plus existing lifecycle lock is the
-/// reservation, so independent processes and daemon restarts share capacity.
+/// Serialize the capacity check until occupancy can see the reservation.
+/// A new session reserves its directory under the lifecycle lock. A stopped
+/// session being resumed must first publish its starting state.
 pub(super) fn reserve(
     context: &CliContext,
     tmux_bin: Option<&Path>,
@@ -325,7 +325,7 @@ pub(super) fn create_record_with_lineage(
         title_slug.as_deref(),
     )?;
     let state_root = private_session_state_root(request.context)?;
-    let _admission = reserve(request.context, tmux_bin, None)?;
+    let admission = reserve(request.context, tmux_bin, None)?;
     let lifecycle_lock = acquire_new_session_record_lock(request.context, &state_root, &id)?;
     let tmux_session = format!("hs-{}-{id}", request.agent.as_str());
     let session_dir = session_dir(request.context, &id);
@@ -337,6 +337,10 @@ pub(super) fn create_record_with_lineage(
         ));
     }
     let session_storage = private_session_dir(request.context, &state_root, &session_dir)?;
+    // Occupancy counts a busy directory even before session.json exists.
+    // Keep the lifecycle lock through launch, but let other creators check
+    // capacity while this one syncs its journal, record and activity files.
+    drop(admission);
     if let Err(error) = pause_session_ancestor_for_test("session-dir-created") {
         session_storage.cleanup_if_current();
         return Err(error);

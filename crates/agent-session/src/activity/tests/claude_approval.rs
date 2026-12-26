@@ -526,6 +526,7 @@ fn malformed_tool_call_evidence_is_rejected() {
             call_id: call_id.map(str::to_string),
             input_digest: input.map(str::to_string),
             tool_name: name.map(str::to_string),
+            subagent: false,
         };
     let valid = hook("PreToolUse", "turn-1", Some("call-1"), "Bash", COMMAND_A);
     validate_event(&valid, EventAdmission::Generic).expect("normalized evidence is valid");

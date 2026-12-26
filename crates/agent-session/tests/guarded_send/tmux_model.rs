@@ -237,6 +237,21 @@ impl Model {
         }
     }
 
+    /// Outlast the production per-call timeout on each cleanup call whose
+    /// number the `slow-cleanup-calls` marker lists.
+    fn slow_cleanup_call(&self) {
+        if self.on("slow-cleanup-calls") {
+            let call = self.count("cleanup-calls").to_string();
+            if self
+                .text("slow-cleanup-calls")
+                .split_whitespace()
+                .any(|slow| slow == call)
+            {
+                std::thread::sleep(Duration::from_millis(1300));
+            }
+        }
+    }
+
     fn start_turn(&self) {
         let path = "state/sessions/guarded/activity.json";
         let mut activity = self.json(path);
@@ -422,6 +437,9 @@ impl Model {
         self.log(&args.iter().map(String::as_str).collect::<Vec<_>>());
         self.args = args;
         self.sleep_marker("tmux-latency-ms");
+        if self.on("cleanup-started") {
+            self.slow_cleanup_call();
+        }
         if self.on("paste-completed") {
             self.sleep_marker("tmux-latency-after-paste-ms");
             if self.on("slow-cleanup-roundtrip") {
@@ -485,6 +503,8 @@ impl Model {
         let submitting = std::env::var_os("LC_ALL").is_some_and(|locale| locale == "C");
         if !submitting && self.on("paste-completed") && self.on("lose-submit") {
             self.remove("lose-submit");
+            self.touch("cleanup-started");
+            self.slow_cleanup_call();
         }
         let args = self.args.clone();
         for command in args.split(|arg| arg == ";") {

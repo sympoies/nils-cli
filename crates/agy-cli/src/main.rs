@@ -147,6 +147,9 @@ enum RemoteCommand {
         /// Refresh, or refuse, a token that expires within this many seconds
         #[arg(long, value_name = "seconds", default_value_t = remote::DEFAULT_MARGIN_SECONDS)]
         margin: i64,
+        /// Print the payload even though stdout is a terminal
+        #[arg(long)]
+        allow_tty: bool,
     },
 }
 
@@ -329,8 +332,14 @@ fn run_account(command: Auth) -> i32 {
                     access_only,
                     margin,
                     name,
+                    allow_tty,
                 },
-        } => Ok(remote::export(access_only, margin, name.as_deref())),
+        } => Ok(remote::export(
+            access_only,
+            margin,
+            name.as_deref(),
+            allow_tty,
+        )),
         Auth::Remote {
             command:
                 RemoteCommand::Pull {
