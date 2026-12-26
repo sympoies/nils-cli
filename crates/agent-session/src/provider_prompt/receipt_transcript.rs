@@ -33,8 +33,24 @@ pub(crate) fn matches_queue(
 ) -> bool {
     match caption {
         Some(caption) => caption.matches(queued),
-        None => exact(queued),
+        None => queue_text(queued).is_some_and(exact),
     }
+}
+
+/// Claude Code 2.1.354 puts the same id on both tags of a queued paste.
+/// Only the two framing newlines belong to the wrapper.
+fn queue_text(queued: &str) -> Option<&str> {
+    if !queued.contains("<pasted_content") && !queued.contains("</pasted_content") {
+        return Some(queued);
+    }
+    let (id, body) = queued
+        .strip_prefix("<pasted_content id=\"")?
+        .split_once("\">\n")?;
+    if id.len() != 4 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let text = body.strip_suffix(&format!("\n</pasted_content id=\"{id}\">"))?;
+    (!text.contains("<pasted_content") && !text.contains("</pasted_content")).then_some(text)
 }
 
 impl Baseline {

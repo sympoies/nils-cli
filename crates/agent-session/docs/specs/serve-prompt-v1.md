@@ -41,6 +41,9 @@ the contract below describes implemented behavior.
   Acknowledgement snapshots are captured under the same session-record lock as their own paste, so concurrent
   requests cannot reuse an earlier lock holder's evidence. A pre-existing
   sibling or identical entry alone cannot acknowledge the new attempt; a shared prefix never suffices.
+  A queued paste can carry one outer `pasted_content` wrapper. The opening
+  and closing IDs must agree, the enclosed text must match exactly, and
+  nested wrappers do not count. The same rule applies on receipt lookup.
   Missing or ambiguous baseline pane evidence cannot prove a queue transition, but a new matching provider
   queue record can still confirm it. A tool-call turn can absorb the queue at its next tool call, so any proven
   sighting within the wait suffices. The queued case adds `queued: true` and the client MUST NOT resend it.

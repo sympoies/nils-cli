@@ -165,3 +165,7 @@ async fn only_the_late_exact_image_attachment_resolves_the_receipt() {
     )
     .await;
 }
+
+mod paste {
+    include!("busy_paste.rs");
+}
