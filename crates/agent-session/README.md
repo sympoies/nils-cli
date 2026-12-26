@@ -114,6 +114,8 @@ at `$AGENT_SESSION_AGY_ACCOUNT_ROOT/NICKNAME`. Install that home with
 `agy-cli auth remote pull --ssh HOST --name NICKNAME --access-only --into ROOT`.
 The nickname must match exactly. The home must be distinct from the caller's
 home and hold an unexpired access-only login in an owner-private regular file.
+The agy 1.6.4 session marker selects the unified file. Without it, agy
+opens the original file. Only the selected file can authorize a launch or renewal.
 The session keeps the nickname on relaunch and refuses to start if the binding
 is unusable. Other sessions keep their accounts, and credits stay disabled.
 

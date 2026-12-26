@@ -243,7 +243,9 @@ rejection or cancellation.
 [ACP tool calls and permissions](https://agentclientprotocol.com/protocol/v1/tool-calls).
 
 agy owns authentication. For an access-only login, the launcher checks the
-owner-private login file and keeps only the expiry in memory. It never
+owner-private login file and keeps only the expiry in memory. Both admission
+and expiry checks use the file selected by the agy 1.6.4 session marker, even
+when a second file is present. It never
 copies a credential into a session record or log. Login renewal remains
 external. The expiry does not establish account identity.
 
