@@ -436,8 +436,8 @@ agy starts a fresh conversation on the live ACP bridge connection (a second
   threads is unsafe; neither is inferred from transcript order.
 
 Raw provider IDs remain private lifecycle metadata; activity events continue to
-use projected identities. Native primary clears and a Claude `/resume` are also
-observed automatically; a `claude --resume` inside a tool call is not, because
+use projected identities. Native primary clears and a `/resume` in Claude or Codex
+are also observed automatically, in Codex tmux mode with the next prompt; a `claude --resume` inside a tool call is not, because
 its process runs outside the managed pane's terminal session. Auxiliary threads and compaction do not rebind the managed
 conversation. The next provider turn and a later `resume` use the new ID. The
 [turn-state contract](../turn-state-contract.md#conversation-transitions)
@@ -977,19 +977,21 @@ that attempt before creating another session.
 
 ## Per-session temporary directory
 
-Every managed tmux session launches with a short `TMPDIR` symlink to its
-mode-0700 `${AGENT_HOME}/tmp/<session-id>` directory. This keeps socket paths
-short while harness scratch directories and `mktemp` output stay under
-`AGENT_HOME`. The session owner removes the symlink along with the directory. This is the `tmp` class of the agent
-write-location contract in agent-runtime-kit
+Every managed tmux session launches with its own mode-0700
+`${AGENT_HOME}/tmp/<short-id>` directory as `TMPDIR`. The name is eight characters
+derived from the session ID. The value is the resolved path, so no component is a
+symlink and guards that reject symlink ancestors accept it. The short name leaves
+room for socket paths: an `AGENT_HOME` of at most 48 bytes, measured after
+resolving symlinks, keeps browser sockets within the macOS and Linux limits.
+This is the `tmp` class of the agent write-location contract in agent-runtime-kit
 ([`write-locations.md`](https://github.com/sympoies/agent-runtime-kit/blob/main/core/policies/write-locations.md)).
 `AGENT_HOME` defaults to `${XDG_STATE_HOME:-$HOME/.local/state}/agent-runtime-kit`.
 Only the new tmux session sees `TMPDIR`; `TMUX_TMPDIR`, the launching process and
 launchd services are unchanged.
 
 - The directory is created at start, resume and restart, and `agent-session` records
-  an owner file in it. A sweep only touches directories whose owner file names the
-  same session and `--state-dir`.
+  an owner file in it. The owner file, not the directory name, identifies the session.
+  A sweep only touches directories whose owner file names the same `--state-dir`.
 - When the runtime exits, the grace period starts (default 24 hours, set with
   `AGENT_SESSION_TMP_GRACE_SECS`). Relaunching the session within the grace period
   keeps the contents; after it, the contents are removed before the relaunch.
@@ -1152,6 +1154,10 @@ same allowlist on the caller and target daemon for custom switches. Resume,
 account switching, clear/rebind, and runtime recreation retain the saved map;
 a recreated provider receives the same overrides. Recreation revalidates the
 current allowlist and refuses a saved key that is no longer approved.
+
+Use `start --agent agy --account NAME` locally or with `--via-console`. Install
+the access-only home on the destination before starting. The destination checks
+[account and usage admission](../specs/serve-session-create-v1.md#session-creation).
 
 An agy Console start carries `AGENT_SESSION_AGY_MODEL` from the caller unless
 an explicit `--env AGENT_SESSION_AGY_MODEL=MODEL` selects it. The destination

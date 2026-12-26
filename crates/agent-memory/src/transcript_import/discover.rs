@@ -13,6 +13,9 @@ use super::{Harness, Owner, Source};
 const CODEX_HEADER_LIMIT: u64 = 16 << 20;
 /// `sessions/<year>/<month>/<day>/rollout-*.jsonl`.
 const CODEX_DEPTH: usize = 3;
+/// Codex moves the rollout of an archived thread to this directory next to
+/// `sessions`. It has no date directories.
+const CODEX_ARCHIVED: &str = "archived_sessions";
 const AGY_LOG: &str = ".system_generated/logs/transcript_full.jsonl";
 
 /// A provider directory: Claude `projects`, Codex `sessions` or agy `brain`.
@@ -66,20 +69,31 @@ impl Owners {
 
 /// Every transcript under `roots`, one source per conversation with its files
 /// in chronological order. A path that cannot be read is added to `failures`.
-pub fn discover(roots: &[Root], owners: &Owners, failures: &mut Vec<String>) -> Vec<Source> {
+/// The number is that of the compressed Codex rollouts, which are not read.
+pub fn discover(
+    roots: &[Root],
+    owners: &Owners,
+    failures: &mut Vec<String>,
+) -> (Vec<Source>, usize) {
     let mut scan = Scan {
         found: BTreeMap::new(),
+        compressed: 0,
         seen: HashSet::new(),
         failures,
     };
     for root in roots {
         match root.harness {
             Harness::Claude => scan.claude(&root.path),
-            Harness::Codex => scan.codex(&root.path, 0),
+            Harness::Codex => {
+                scan.codex(&root.path, 0);
+                scan.codex(&root.path.with_file_name(CODEX_ARCHIVED), CODEX_DEPTH);
+            }
             Harness::Agy => scan.agy(&root.path),
         }
     }
-    scan.found
+    let compressed = scan.compressed;
+    let sources = scan
+        .found
         .into_iter()
         .map(|((harness, conversation), mut files)| {
             files.sort();
@@ -92,12 +106,13 @@ pub fn discover(roots: &[Root], owners: &Owners, failures: &mut Vec<String>) -> 
                 conversation,
                 files: files.into_iter().map(|(_, path)| path).collect(),
             }
-        })
-        .collect()
+        });
+    (sources.collect(), compressed)
 }
 
 struct Scan<'a> {
     found: BTreeMap<(Harness, String), Vec<(SystemTime, PathBuf)>>,
+    compressed: usize,
     /// Account directories can link to one shared tree.
     seen: HashSet<PathBuf>,
     failures: &'a mut Vec<String>,
@@ -126,6 +141,11 @@ impl Scan<'_> {
                 if depth < CODEX_DEPTH {
                     self.codex(&path, depth + 1);
                 }
+            } else if is_compressed_rollout(&path) {
+                // The plain file can exist too, and it is read.
+                let physical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                let new = !path.with_extension("").exists() && self.seen.insert(physical);
+                self.compressed += usize::from(new);
             } else if entry.file_type().is_ok_and(|kind| kind.is_file())
                 && let Some(stem) = jsonl_stem(&path).filter(|s| s.starts_with("rollout-"))
             {
@@ -188,6 +208,11 @@ fn is_dir(entry: &DirEntry) -> bool {
 
 fn jsonl_stem(path: &Path) -> Option<&str> {
     path.file_name()?.to_str()?.strip_suffix(".jsonl")
+}
+
+fn is_compressed_rollout(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl.zst"))
 }
 
 enum Thread {

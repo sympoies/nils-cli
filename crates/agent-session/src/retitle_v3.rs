@@ -3,12 +3,11 @@
 //! The marker is private daemon state. It retains small, sanitized semantic
 //! facts and integrity hashes, never raw provider frames or model prompts.
 
-#[cfg(test)]
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+
+mod commit_fence;
 
 use crate::provider_history::{
     HistoryCatalog, HistoryError, HistoryMessage, IncrementalHistoryCursor,
@@ -1095,6 +1094,14 @@ pub(crate) fn inference_context(
 ) -> Result<InferenceContext, CliError> {
     let record = load_session_record(context, id)?;
     let memory = memory_from_record(&record)?;
+    inference_from_snapshot(&record, &memory, operation_hash)
+}
+
+fn inference_from_snapshot(
+    record: &SessionRecord,
+    memory: &SemanticMemory,
+    operation_hash: &str,
+) -> Result<InferenceContext, CliError> {
     let ready_receipt = memory
         .receipts
         .iter()
@@ -1105,7 +1112,7 @@ pub(crate) fn inference_context(
     // A caught-up manual retry may use a cached degraded title while a
     // previously failed provider recovers. The ready receipt proves that the
     // current request passed its bounded history refresh.
-    if readiness_allows_inference && ready_receipt.is_some() && !usable_memory(&memory) {
+    if readiness_allows_inference && ready_receipt.is_some() && !usable_memory(memory) {
         return Err(v3_error(
             "retitle-v3-objective-unavailable",
             "no usable objective exists in the verified session history",
@@ -1118,7 +1125,7 @@ pub(crate) fn inference_context(
         ));
     }
     let receipt = ready_receipt.expect("ready receipt exists");
-    if selected_operation(&memory).map(|selected| selected.operation_hash.as_str())
+    if selected_operation(memory).map(|selected| selected.operation_hash.as_str())
         != Some(operation_hash)
     {
         return Err(v3_error(
@@ -1127,11 +1134,11 @@ pub(crate) fn inference_context(
         ));
     }
     Ok(InferenceContext {
-        input: render_provider_input(&memory)?,
+        input: render_provider_input(memory)?,
         existing: record.title_state.clone(),
         memory_revision: memory.revision,
         title_revision: record.title_revision,
-        incarnation: incarnation(&record),
+        incarnation: incarnation(record),
         cursor: memory.cursor.clone(),
         last_turn_id: memory.last_turn_id.clone(),
         last_delta_hash: memory.last_delta_hash.clone(),
@@ -1319,12 +1326,19 @@ pub(crate) fn complete_manual_locally(
     id: &str,
     operation_hash: &str,
 ) -> Result<Option<RetitleV3Response>, CliError> {
-    let inference = inference_context(context, id, operation_hash)?;
     let record = load_session_record(context, id)?;
+    let memory = memory_from_record(&record)?;
+    // Another evaluation of this operation may have ended before this read.
+    let observed = incarnation(&record);
+    if let Some(recorded) =
+        commit_fence::recorded_response(&record, &memory, operation_hash, observed.as_deref())
+    {
+        return Ok(Some(recorded));
+    }
+    let inference = inference_from_snapshot(&record, &memory, operation_hash)?;
     if inference.trigger != "manual" {
         return Ok(None);
     }
-    let memory = memory_from_record(&record)?;
     let existing_user_topic = inference
         .existing
         .as_ref()
@@ -1399,27 +1413,14 @@ pub(crate) fn commit_inference(
     let mut memory = memory_from_record(&authority.record)?;
     let initial_automatic_commit =
         initial_automatic_fence_matches(&authority.record, &memory, inference);
-    if (!initial_automatic_commit && memory.revision != inference.memory_revision)
-        || authority.record.title_revision != inference.title_revision
-        || incarnation(&authority.record) != inference.incarnation
-        || (!initial_automatic_commit && memory.cursor != inference.cursor)
-        || (!initial_automatic_commit && memory.last_turn_id != inference.last_turn_id)
-        || (!initial_automatic_commit && memory.last_delta_hash != inference.last_delta_hash)
-        || !memory.receipts.iter().any(|receipt| {
-            receipt.operation_hash == inference.operation_hash
-                && receipt.state == "ready"
-                && receipt.attempt_generation == inference.attempt_generation
-                && receipt
-                    .execution_claim
-                    .as_ref()
-                    .map(|claim| claim.token_hash.as_str())
-                    == inference.execution_claim_hash.as_deref()
-        })
-    {
-        return Err(v3_error(
-            "retitle-v3-state-conflict",
-            "session state changed before retitle v3 provider commit",
-        ));
+    if let Some(recorded) = commit_fence::check(
+        &authority.record,
+        &memory,
+        inference,
+        initial_automatic_commit,
+        "provider",
+    )? {
+        return Ok(recorded);
     }
     if !initial_automatic_commit {
         validate_history_fence(catalog, &authority.record, &memory)?;
@@ -1498,27 +1499,14 @@ pub(crate) fn complete_provider_failure(
     let mut memory = memory_from_record(&authority.record)?;
     let initial_automatic_failure =
         initial_automatic_fence_matches(&authority.record, &memory, inference);
-    if (!initial_automatic_failure && memory.revision != inference.memory_revision)
-        || authority.record.title_revision != inference.title_revision
-        || incarnation(&authority.record) != inference.incarnation
-        || (!initial_automatic_failure && memory.cursor != inference.cursor)
-        || (!initial_automatic_failure && memory.last_turn_id != inference.last_turn_id)
-        || (!initial_automatic_failure && memory.last_delta_hash != inference.last_delta_hash)
-        || !memory.receipts.iter().any(|receipt| {
-            receipt.operation_hash == inference.operation_hash
-                && receipt.state == "ready"
-                && receipt.attempt_generation == inference.attempt_generation
-                && receipt
-                    .execution_claim
-                    .as_ref()
-                    .map(|claim| claim.token_hash.as_str())
-                    == inference.execution_claim_hash.as_deref()
-        })
-    {
-        return Err(v3_error(
-            "retitle-v3-state-conflict",
-            "session state changed before retitle v3 failure commit",
-        ));
+    if let Some(recorded) = commit_fence::check(
+        &authority.record,
+        &memory,
+        inference,
+        initial_automatic_failure,
+        "failure",
+    )? {
+        return Ok(recorded);
     }
     if !initial_automatic_failure {
         validate_history_fence(catalog, &authority.record, &memory)?;
@@ -3636,7 +3624,9 @@ fn v3_error(code: &str, message: &str) -> CliError {
 
 #[cfg(test)]
 mod tests {
+    mod same_operation;
     use super::*;
+    use std::collections::BTreeMap;
     use std::fs;
     use std::io::{BufWriter, Write};
     use std::path::{Path, PathBuf};

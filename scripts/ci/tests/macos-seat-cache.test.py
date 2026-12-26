@@ -14,8 +14,8 @@ SCRIPT = ROOT / 'scripts/ci/macos-seat-cache.py'
 class WorkflowTests(unittest.TestCase):
     def test_partition_configures_and_trims_only_the_seat_cache(self):
         workflow = (ROOT / '.github/workflows/full-validation.yml').read_text()
-        partition = workflow.split('\n  test_macos_partition:\n', 1)[1]
-        partition = partition.split('\n  macos_retry_plan:\n', 1)[0]
+        partition = workflow.split('\n  test_macos_partition_p1:\n', 1)[1]
+        partition = partition.split('\n  test_macos_partition_p2:\n', 1)[0]
         self.assertIn('      - name: Prepare seat build cache\n'
                       '        id: seat_cache\n'
                       "        if: runner.environment == 'self-hosted'\n"

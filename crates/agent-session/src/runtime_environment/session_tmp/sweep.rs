@@ -12,13 +12,12 @@ pub(crate) struct SweepReport {
     pub(crate) retained: BTreeMap<&'static str, usize>,
 }
 
-pub(super) fn reclaim_for_launch(root: &Path, id: &str) -> io::Result<()> {
+pub(super) fn reclaim_for_launch(root: &Path, name: &str) -> io::Result<()> {
     let boundary = filesystem::Boundary::open(root)?;
-    if !boundary.trusted_tree(id) {
+    if !boundary.trusted_tree(name) {
         return Err(io::Error::other("session tmp tree is untrusted"));
     }
-    remove_short_path(&root.join(id))?;
-    boundary.remove_tree(id)
+    boundary.remove_tree(name)
 }
 
 impl SweepReport {
@@ -36,7 +35,7 @@ pub(super) fn owned_metadata(path: &Path) -> Option<fs::Metadata> {
     .then_some(metadata)
 }
 
-pub(super) fn read_owned_owner(dir: &Path, id: &str) -> Option<Owner> {
+pub(super) fn read_owned_owner(dir: &Path) -> Option<Owner> {
     if !owned_metadata(dir)?.is_dir() {
         return None;
     }
@@ -51,7 +50,8 @@ pub(super) fn read_owned_owner(dir: &Path, id: &str) -> Option<Owner> {
         .open(path)
         .ok()?;
     let owner: Owner = serde_json::from_reader(file).ok()?;
-    (owner.schema_version == OWNER_SCHEMA && owner.session_id == id).then_some(owner)
+    (owner.schema_version == OWNER_SCHEMA && validate_id(&owner.session_id).is_ok())
+        .then_some(owner)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -178,22 +178,24 @@ pub(super) fn sweep_with_runtime_check(
             None,
         )
     })?;
-    let mut ids: Vec<String> = entries
+    let mut names: Vec<String> = entries
         .flatten()
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| validate_id(name).is_ok())
         .collect();
-    ids.sort();
+    names.sort();
     let started = Instant::now();
-    for id in ids {
+    for name in names {
         if budget.is_some_and(|budget| started.elapsed() >= budget) {
             break;
         }
-        let dir = root.join(&id);
-        let Some(mut owner) = read_owned_owner(&dir, &id) else {
+        let dir = root.join(&name);
+        // The owner file, not the directory name, says whose directory this is.
+        let Some(mut owner) = read_owned_owner(&dir) else {
             report.keep("untrusted");
             continue;
         };
+        let id = owner.session_id.clone();
         // A missing foreign root is not authority to reclaim its directories.
         if owner.state_dir != display_path(&context.state_dir) {
             report.keep("foreign");
@@ -237,12 +239,12 @@ pub(super) fn sweep_with_runtime_check(
         };
         if !due {
             report.keep("grace");
-        } else if !boundary.trusted_tree(&id)
+        } else if !boundary.trusted_tree(&name)
             || !owner_of(&dir, &id, &context.state_dir)
                 .is_some_and(|current| current.stopped_at_epoch == owner.stopped_at_epoch)
         {
             report.keep("untrusted");
-        } else if remove_short_path(&dir).is_ok() && boundary.remove_tree(&id).is_ok() {
+        } else if boundary.remove_tree(&name).is_ok() {
             report.removed += 1;
         } else {
             report.keep("remove-failed");

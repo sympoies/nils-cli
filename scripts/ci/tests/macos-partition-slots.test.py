@@ -10,7 +10,7 @@ SELECT = "${{ runner.environment == 'self-hosted' && env.NILS_MACOS_SELF_HOSTED_
 
 
 def partition_step():
-    body = WORKFLOW.split('\n  test_macos_partition:\n', 1)[1].split('\n  macos_retry_plan:\n', 1)[0]
+    body = WORKFLOW.split('\n  test_macos_partition_p1:\n', 1)[1].split('\n  test_macos_partition_p2:\n', 1)[0]
     return body.split('      - name: Nextest partition (', 1)[1].split('        run:', 1)[0]
 
 
@@ -25,7 +25,9 @@ class MacosPartitionSlots(unittest.TestCase):
         self.assertEqual(values, ['8'])
 
     def test_every_retry_wave_reuses_the_partition_steps(self):
-        for job in ('test_macos_partition_retry', 'test_macos_partition_retry2', 'test_macos_partition_retry3'):
+        jobs = [f'test_macos_partition{wave}_p{partition}' for partition in (1, 2)
+                for wave in ('_retry', '_retry2', '_retry3')] + ['test_macos_partition_p2']
+        for job in jobs:
             body = WORKFLOW.split(f'\n  {job}:\n', 1)[1].split('\n  macos_', 1)[0]
             self.assertIn('    steps: *macos_partition_steps\n', body, job)
 

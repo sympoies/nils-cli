@@ -14,11 +14,16 @@ use super::Verified;
 use crate::Failure;
 use crate::transport::LOCAL_IO;
 
-const REDACTED: &[u8] = b"<crew-config>";
+const CONFIG_LABEL: &[u8] = b"<crew-config>";
+const IDENTITY_LABEL: &[u8] = b"<identity-file>";
 
 pub(crate) struct Composed {
-    dir: TempDir,
+    /// Removed on drop.
+    _dir: TempDir,
     config: PathBuf,
+    /// Paths that must not reach any output, each with its replacement. The
+    /// first match wins, so a longer path comes before its own prefix.
+    private: Vec<(Vec<u8>, &'static [u8])>,
 }
 
 impl Composed {
@@ -27,17 +32,21 @@ impl Composed {
         &self.config
     }
 
-    /// Replace the private directory path in captured ssh output.
+    /// Replace the private directory and the client's key paths in captured
+    /// ssh output.
     pub fn redact(&self, output: &mut Vec<u8>) {
-        let dir = self.dir.path().as_os_str().as_encoded_bytes();
         let mut redacted = Vec::with_capacity(output.len());
         let mut rest = output.as_slice();
-        while let Some(at) = rest.windows(dir.len()).position(|window| window == dir) {
-            redacted.extend_from_slice(&rest[..at]);
-            redacted.extend_from_slice(REDACTED);
-            rest = &rest[at + dir.len()..];
+        while let Some(byte) = rest.first() {
+            let found = self.private.iter().find(|(path, _)| rest.starts_with(path));
+            if let Some((path, label)) = found {
+                redacted.extend_from_slice(label);
+                rest = &rest[path.len()..];
+            } else {
+                redacted.push(*byte);
+                rest = &rest[1..];
+            }
         }
-        redacted.extend_from_slice(rest);
         *output = redacted;
     }
 }
@@ -69,16 +78,27 @@ pub(crate) fn compose(verified: &Verified) -> Result<Composed, Failure> {
         ),
     )?;
     // ssh keeps the first value it finds. Crew's config is first and
-    // verbatim; the wrapper only adds the directives crew never sets.
+    // verbatim; the wrapper only adds the directives crew must not set.
     let mut text = verified.route.config.clone();
     if !text.ends_with('\n') {
         text.push('\n');
     }
     text.push_str(&format!(
-        "\nHost *\n    UserKnownHostsFile {path}\n    GlobalKnownHostsFile /dev/null\n"
+        "\nHost *\n    UserKnownHostsFile {path}\n    GlobalKnownHostsFile /dev/null\n{}",
+        verified.identity.directives()
     ));
     private_file(&config, &text)?;
-    Ok(Composed { dir, config })
+    let mut private = vec![(
+        dir.path().as_os_str().as_encoded_bytes().to_vec(),
+        CONFIG_LABEL,
+    )];
+    let identity = verified.identity.printed().iter();
+    private.extend(identity.map(|path| (path.clone(), IDENTITY_LABEL)));
+    Ok(Composed {
+        _dir: dir,
+        config,
+        private,
+    })
 }
 
 fn private_file(path: &Path, contents: &str) -> Result<(), Failure> {
@@ -97,19 +117,22 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     #[test]
-    fn redaction_replaces_every_occurrence_of_the_private_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().display().to_string();
+    fn redaction_replaces_every_occurrence_of_a_private_path() {
         let composed = Composed {
-            config: dir.path().join("ssh_config"),
-            dir: TempDir::new_in(dir.path()).unwrap(),
+            _dir: tempfile::tempdir().unwrap(),
+            config: PathBuf::new(),
+            private: vec![
+                (b"/run/dir".to_vec(), CONFIG_LABEL),
+                (b"/keys/id_two".to_vec(), IDENTITY_LABEL),
+                (b"/keys/id".to_vec(), IDENTITY_LABEL),
+            ],
         };
-        let inner = composed.dir.path().display().to_string();
-        let mut output = format!("a {inner}/x and {inner}\n{path} stays").into_bytes();
+        let mut output =
+            b"a /run/dir/x and /run/dir\n/keys/id_two /keys/id.pub\xff /run stays".to_vec();
         composed.redact(&mut output);
         assert_eq!(
-            String::from_utf8(output).unwrap(),
-            format!("a <crew-config>/x and <crew-config>\n{path} stays")
+            output,
+            b"a <crew-config>/x and <crew-config>\n<identity-file> <identity-file>.pub\xff /run stays"
         );
     }
 }

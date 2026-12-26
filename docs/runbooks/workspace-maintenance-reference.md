@@ -692,14 +692,17 @@ CI gives unacquired macOS jobs one retry in the same workflow attempt
 for nightly or manual validation on main and for a stable release tag. A merge
 group gets up to three retry waves (`_retry`, `_retry2`, `_retry3`), each after a
 short backoff, because one capacity miss otherwise ejects every queued pull
-request (issue #4760). The plan reads the current attempt through the Actions and Checks APIs. It retries only a cancelled
-expected job on the exact commit with zero steps, `runner_id=0`, an empty runner
-name, and GitHub's exact runner-acquisition failure annotation. A real failure,
-timeout, ordinary cancellation, or missing evidence blocks retry. Each retried
-job repeats the same validation. When `NILS_MACOS_RUNNER` selects a self-hosted
-runner, each wave moves the partition to the other pool. The
-macOS gate requires success for each selected job, including every requested
-retry, before coverage can proceed.
+request (issue #4760). Each partition is planned and retried on its own, so
+neither waits for the other one to end.
+
+A plan reads the current attempt through the Actions and Checks APIs. It retries
+only a cancelled expected job on the exact commit with zero steps, `runner_id=0`,
+an empty runner name, and GitHub's exact runner-acquisition failure annotation.
+A real failure, timeout, ordinary cancellation, or missing evidence blocks that
+partition's retry. Each retried job repeats the same validation. When
+`NILS_MACOS_RUNNER` selects a self-hosted runner, each wave moves the partition
+to the other pool. The macOS gate requires success for each selected job,
+including every requested retry, before coverage can proceed.
 
 The same retry limit covers a runner set-up failure: a job on the exact event
 commit whose only failed step is `Set up job` or `Set up runner`, with no user
@@ -708,8 +711,8 @@ The allowlist holds the action-manifest load failure from a corrupt download
 ([issue #4020](https://github.com/sympoies/nils-cli/issues/4020)) and, on a
 self-hosted runner only, the admission refusal that exits 78
 ([issue #4913](https://github.com/sympoies/nils-cli/issues/4913)). The comparison is an exact full-message match, never a
-substring search. An unknown annotation, a failure in any user step, a mixed
-run, or missing evidence blocks this retry as they block the capacity retry.
+substring search. An unknown annotation, a failure in any user step or missing
+evidence blocks this retry as they block the capacity retry.
 The run summary names the matched set-up error so a reviewer can tell it from
 a capacity miss, and a set-up failure in the last allowed wave reports
 `set-up error, retries exhausted`.

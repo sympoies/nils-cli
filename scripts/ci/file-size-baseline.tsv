@@ -1,6 +1,5 @@
 path	kind	lines
 crates/agent-hook/src/dsh_policy.rs	impl	5712
-crates/agent-hook/src/evaluator.rs	impl	2003
 crates/agent-hook/src/finish_line.rs	impl	5179
 crates/agent-hook/src/finish_line/acceptance.rs	impl	2106
 crates/agent-hook/src/setup.rs	impl	2046
@@ -8,13 +7,13 @@ crates/agent-hook/src/workspace_lease.rs	impl	2389
 crates/agent-hook/tests/dsh_policy.rs	test	4490
 crates/agent-out/src/lib.rs	impl	2211
 crates/agent-session/src/activity.rs	impl	4948
-crates/agent-session/src/codex_app_server.rs	impl	4569
+crates/agent-session/src/codex_app_server.rs	impl	4526
 crates/agent-session/src/codex_app_server/tests/mod.rs	test	7911
 crates/agent-session/src/lib.rs	impl	11147
 crates/agent-session/src/lib.rs	test	6115
 crates/agent-session/src/provider_history.rs	impl	2160
 crates/agent-session/src/retitle.rs	impl	3326
-crates/agent-session/src/retitle_v3.rs	impl	3634
+crates/agent-session/src/retitle_v3.rs	impl	3624
 crates/agent-session/src/retitle_v3.rs	test	3635
 crates/agent-session/src/serve.rs	impl	9509
 crates/agent-session/src/serve/tests.rs	test	21426
@@ -33,6 +32,6 @@ crates/forge-cli/src/ops/repo_bootstrap.rs	impl	2361
 crates/forge-cli/tests/integration/pr_deliver_chain.rs	test	3025
 crates/forge-cli/tests/integration/pr_pending_review.rs	test	3433
 crates/forge-cli/tests/integration/pr_review.rs	test	4840
-crates/git-cli/src/worktree/dirty_checkout_adoption.rs	impl	8292
+crates/git-cli/src/worktree/dirty_checkout_adoption.rs	impl	8283
 crates/git-cli/tests/integration/dirty_checkout_adoption.rs	test	3158
 crates/semantic-commit/src/commit.rs	impl	2098

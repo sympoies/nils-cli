@@ -3,7 +3,7 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `32d76badc0b699bff9cd462ee6ad637d7a0856f8d2fcdaf2194077c1a23197a5`
+- Cargo.lock SHA256: `a69225f8edb17361ba61c13eccccd9c9fa9be9b3950e9fb7acfa81305ad4c6be`
 - Third-party crates (`source != null`): 481
 
 ## Notice Extraction Policy
