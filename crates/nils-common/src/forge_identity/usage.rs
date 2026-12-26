@@ -82,6 +82,7 @@ fn summarize_dir(dir: &Path, since: Timestamp, until: Timestamp) -> Result<Usage
                     "execution_succeeded"
                     | "execution_failed"
                     | "language_mismatch_bypass"
+                    | "private_terms_bypass"
                     | "read_fallback"
                     | "write_queued"
                     | "write_replayed"
@@ -262,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn language_bypass_events_count_as_neither_calls_nor_refusals() {
+    fn guard_bypass_events_count_as_neither_calls_nor_refusals() {
         let dir = tempfile::tempdir().unwrap();
         let lines = [
             rec("2026-01-02T00:00:00Z", Some("one"), None, "authorized"),
@@ -271,6 +272,12 @@ mod tests {
                 Some("one"),
                 None,
                 "language_mismatch_bypass",
+            ),
+            rec(
+                "2026-01-02T00:00:02Z",
+                Some("one"),
+                None,
+                "private_terms_bypass",
             ),
         ];
         fs::write(

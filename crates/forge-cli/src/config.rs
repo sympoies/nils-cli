@@ -34,6 +34,8 @@ use crate::cli::parse_duration;
 
 mod language_check;
 pub use language_check::{Language, LanguageCheck, LanguageRule};
+mod private_terms;
+pub use private_terms::{PrivateTerms, PrivateTermsPolicy};
 mod test_first;
 pub use test_first::TestFirstPolicy;
 
@@ -179,6 +181,7 @@ where
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ForgeConfig {
     pub language_check: LanguageCheck,
+    pub private_terms: PrivateTerms,
     pub merge_method: Option<MergeMethod>,
     pub merge_delete_branch: Option<bool>,
     /// Additional hold labels; compatibility defaults cannot be removed.
@@ -462,6 +465,7 @@ impl ForgeConfig {
                 .or(self.review_convergence_timeout),
             review_convergence_bots,
             language_check: self.language_check,
+            private_terms: self.private_terms,
             review_handoff_supervisors: top
                 .review_handoff_supervisors
                 .or(self.review_handoff_supervisors),
@@ -689,6 +693,9 @@ fn parse_global(value: &Value) -> ForgeConfig {
     if let Some(section) = value.get("language_check") {
         cfg.language_check = LanguageCheck::parse(section, &mut cfg.warnings);
     }
+    if let Some(section) = value.get("private_terms") {
+        cfg.private_terms = PrivateTerms::parse(section, &mut cfg.warnings);
+    }
     cfg
 }
 
@@ -700,8 +707,8 @@ fn parse_value(value: &Value) -> ForgeConfig {
         return cfg;
     };
     for (section, section_value) in table {
-        // Only parse this section in the user-global loader.
-        if section == "language_check" {
+        // Only parse these sections in the user-global loader.
+        if matches!(section.as_str(), "language_check" | "private_terms") {
             continue;
         }
         if !KNOWN_SECTIONS.contains(&section.as_str()) {

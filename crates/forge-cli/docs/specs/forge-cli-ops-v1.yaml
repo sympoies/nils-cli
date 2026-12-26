@@ -59,6 +59,10 @@ validations_catalog:
     rule: "when the user-global [language_check] policy is enabled and a rule or default selects en or zh-Hant for the resolved repository, authored titles and bodies (issue create|edit|comment, pr create|edit|comment, and pr review summaries and thread bodies) must match that language outside fenced blocks and quoted lines; checked before any provider call; --allow-language-mismatch <reason> lets one intentional write through and the reason is shown in the output warnings and recorded in the private identity audit"
     error_kind: language_mismatch
     exit: DATA
+  private_terms:
+    rule: "when the user-global [private_terms] policy is present, authored titles, bodies, comments, review threads, lens names and replies (issue create|edit|comment|comment-edit, comment edit, pr create|deliver|edit|comment|comment-edit|review, pr review edit, pr review-threads reply|resolve) must not name a listed term unless private_repos lists the resolved repository or private_hosts its host; terms match whole names in any case, code and quotes included; checked before any provider call; --allow-private-terms <reason> lets one write through, prints a warning and is recorded in the private identity audit; an invalid section refuses the write with private_terms_config_invalid"
+    error_kind: private_terms_present | private_terms_config_invalid
+    exit: DATA
   worktree_clean:
     rule: "git status --porcelain is empty"
     error_kind: dirty_worktree
@@ -484,7 +488,8 @@ operations:
       - { name: --body, type: string, optional: true }
       - { name: --body-file, type: path-or-stdin, optional: true }
       - { name: --expected-updated-at, type: string, optional: true }
-    validations: [no_local_path, no_agent_attribution]
+      - { name: --allow-private-terms, type: string, optional: true }
+    validations: [no_local_path, no_agent_attribution, private_terms]
     backends:
       github:
         - { program: gh, argv: [api, user], notes: "GET the authenticated actor under the edit's api_write identity scope" }
@@ -573,6 +578,7 @@ operations:
       - { name: --test-first-evidence, type: path,    required: false } # required when the resolved evidence policy applies
       - { name: --supersedes,  type: integer,         required: false } # requires --test-first-evidence; verifies that record at the old PR head and admits a new head that adds only default-branch merges
       - { name: --allow-language-mismatch, type: string, optional: true }
+      - { name: --allow-private-terms, type: string, optional: true }
     validations:
       - branch_name
       - branch_kind_matches
@@ -580,6 +586,7 @@ operations:
       - no_local_path # title + body
       - no_agent_attribution # title + body
       - language_check # configured repository language; --allow-language-mismatch "<reason>" lets one intentional write through
+      - private_terms # user-global private names; --allow-private-terms "<reason>" lets one write through
       - body_summary
       - body_test_plan
       - body_test_changes
@@ -676,11 +683,13 @@ operations:
       - { name: --remove-label, type: list<string>, default: [] }
       - { name: --add-reviewer, type: list<string>, default: [] }
       - { name: --allow-language-mismatch, type: string, optional: true }
+      - { name: --allow-private-terms, type: string, optional: true }
     validations:
       - title_length   # when --title supplied
       - no_local_path  # title when --title; body when --body / --body-file
       - no_agent_attribution # title when --title; body when --body / --body-file
       - language_check # configured repository language; --allow-language-mismatch "<reason>" lets one intentional write through
+      - private_terms # user-global private names; --allow-private-terms "<reason>" lets one write through
       - body_summary   # when --body or --body-file supplied
       - body_test_plan # when --body or --body-file supplied
       - body_test_changes # when --body or --body-file supplied
@@ -696,10 +705,12 @@ operations:
       - { name: --body,      type: string,  required: false }
       - { name: --body-file, type: path,    required: false }
       - { name: --allow-language-mismatch, type: string, optional: true }
+      - { name: --allow-private-terms, type: string, optional: true }
     validations:
       - no_local_path # comment body
       - no_agent_attribution # comment body
       - language_check # configured repository language; --allow-language-mismatch "<reason>" lets one intentional write through
+      - private_terms # user-global private names; --allow-private-terms "<reason>" lets one write through
     backends:
       github: { program: gh,   argv: [pr, comment, "{id}", --body, "{body_or_file}"] }
       gitlab: { program: glab, argv: [mr, note,    "{id}", --message, "{body_or_file}"] }
@@ -711,9 +722,11 @@ operations:
       - { name: <comment-id>, type: integer, required: true }
       - { name: --parent, type: integer, required: false } # required on GitLab
       - { name: --body-file, type: path, required: true }
+      - { name: --allow-private-terms, type: string, optional: true }
     validations:
       - no_local_path
       - no_agent_attribution
+      - private_terms # user-global private names; --allow-private-terms "<reason>" lets one write through
     backends:
       github: { program: gh, argv: [api, "repos/{repo}/issues/comments/{comment-id}", --method, PATCH] }
       gitlab: { program: glab, argv: [api, "projects/{repo}/merge_requests/{parent}/notes/{comment-id}", --method, PUT] }
@@ -738,10 +751,12 @@ operations:
       - { name: --native-review-url, type: string, required: false } # Required with --metadata-only and must identify this exact repo/PR's #pullrequestreview- object.
       - { name: --native-review-author, type: string, required: false } # Required with --metadata-only; exact expected App login, verified with provider read-back together with URL, decision state, and commit_id before mutation.
       - { name: --allow-language-mismatch, type: string, optional: true }
+      - { name: --allow-private-terms, type: string, optional: true }
     validations:
       - no_local_path # review comment body, thread spec bodies/paths, AND the generated issue mirror (lens values are user-controlled), validated before any post
       - no_agent_attribution # review comment body, thread spec bodies, AND the generated issue mirror, validated before any post (thread paths carry no prose)
       - language_check # configured repository language; --allow-language-mismatch "<reason>" lets one intentional write through
+      - private_terms # user-global private names; --allow-private-terms "<reason>" lets one write through
       - no_escaped_control_markdown # review comment body, thread spec bodies/paths, AND the generated issue mirror, validated before any post
     # Op-specific error kinds:
     #   issue_required (DATA 65)       — --mirror-issue without --issue
@@ -828,7 +843,8 @@ operations:
       - { name: <id>, type: integer, required: true }
       - { name: --review, type: integer, required: true }
       - { name: --body-file, type: path, required: true }
-    validations: [no_local_path, no_agent_attribution, no_escaped_control_markdown]
+      - { name: --allow-private-terms, type: string, optional: true }
+    validations: [no_local_path, no_agent_attribution, private_terms, no_escaped_control_markdown]
     dry_run:
       offline: false
       note: Reads the review and current identity and returns before and after bodies without writing.
@@ -930,9 +946,11 @@ operations:
       - { name: --thread,    type: string,  required: true }   # thread node id (PRRT_...)
       - { name: --note,      type: string,  required: false }  # optional reply posted before resolving
       - { name: --note-file, type: path,    required: false }
+      - { name: --allow-private-terms, type: string, optional: true }
     validations:
       - no_local_path # optional reply note
       - no_agent_attribution # optional reply note
+      - private_terms # user-global private names; --allow-private-terms "<reason>" lets one write through
       - review_thread_pr_mismatch # live GitHub only: --thread must belong to <id> before mutation
       - review_snapshot_incomplete # root comment id and viewer permissions must be available
       - review_thread_resolve_forbidden # unresolved thread: permission checked before an optional reply
@@ -965,9 +983,11 @@ operations:
       - { name: --thread,    type: string,  required: true }   # thread node id (PRRT_...)
       - { name: --body,      type: string,  required: false }
       - { name: --body-file, type: path,    required: false }
+      - { name: --allow-private-terms, type: string, optional: true }
     validations:
       - no_local_path # reply body
       - no_agent_attribution # reply body
+      - private_terms # user-global private names; --allow-private-terms "<reason>" lets one write through
       - review_thread_pr_mismatch # live GitHub only: --thread must belong to <id> before mutation
       - review_snapshot_incomplete # root comment id and viewer permissions must be available
     backends:
@@ -2519,8 +2539,11 @@ macros:
       - { name: --allow-unchecked-tasks-reason, type: string,                   default: null }
       - { name: --allow-no-checks,          type: bool,                         default: false } # requires --allow-no-checks-reason
       - { name: --allow-no-checks-reason,   type: string,                       default: null }
+      - { name: --allow-private-terms,      type: string,                       default: null }
       - { name: --test-first-evidence,      type: path,                         required: false } # forwarded to create and enforced on the adopt path when [test_first].require resolves true
     sequence:
+      # The private_terms check of --title and the body runs first, before any
+      # provider access, and also applies when an open PR is adopted.
       # Before dry-run/live branching and before provider access, validate
       # strict label inputs for the provider target. This applies equally to
       # create and adopt delivery paths.

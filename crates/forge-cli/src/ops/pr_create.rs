@@ -38,7 +38,7 @@ use crate::rate_limit::default_runner;
 use crate::validations::{
     BodyHeadings, PrKind, body_sections, branch_kind_matches, branch_name, branch_pushed,
     delivery_base_matches, git_branch_state, git_status_porcelain, language_check,
-    no_agent_attribution, no_local_path, title_length, worktree_clean,
+    no_agent_attribution, no_local_path, private_terms, title_length, worktree_clean,
 };
 
 mod supersede;
@@ -700,6 +700,13 @@ pub fn run_with<R: BackendRunner>(
     // Resolve the body first so a configured-language mismatch stops the
     // write before any base lookup reaches the backend.
     let body = read_body(args.body.as_deref(), args.body_file.as_deref())?;
+    private_terms::check_write(
+        &ctx,
+        &[("title", &args.title), ("body", &body)],
+        &args.private_terms,
+        "pr create",
+        !global.dry_run,
+    )?;
     let language_mismatch_reason = language_check::check_write(
         ctx.repo.as_deref(),
         &[("title", &args.title), ("body", &body)],
@@ -1032,7 +1039,7 @@ fn render_text(payload: &PrCreatePayload) {
 /// Read body content from `--body`, `--body-file`, or `--body-file -`
 /// (stdin). Returns an empty string when neither flag is set (the body
 /// validators then reject with `body_missing_summary`).
-fn read_body(inline: Option<&str>, file: Option<&str>) -> Result<String, ForgeError> {
+pub(crate) fn read_body(inline: Option<&str>, file: Option<&str>) -> Result<String, ForgeError> {
     if let Some(s) = inline {
         return Ok(s.to_string());
     }
@@ -1556,6 +1563,7 @@ mod tests {
             test_first_evidence: None,
             supersedes: None,
             language: Default::default(),
+            private_terms: Default::default(),
         }
     }
 

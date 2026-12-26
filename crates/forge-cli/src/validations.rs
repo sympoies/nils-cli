@@ -16,6 +16,7 @@
 
 mod body_headings;
 pub mod language_check;
+pub mod private_terms;
 
 use std::path::Path;
 use std::process::Command;

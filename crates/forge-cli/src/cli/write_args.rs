@@ -1,4 +1,4 @@
-//! Argument structs for the provider writes covered by the language check.
+//! Argument structs for the provider writes covered by the write guards.
 
 use super::*;
 
@@ -9,6 +9,15 @@ pub struct LanguageGuardArgs {
     /// the output and recorded privately, never sent to the provider.
     #[arg(long = "allow-language-mismatch", value_name = "REASON")]
     pub allow_language_mismatch: Option<String>,
+}
+
+/// Shared override for the user-global `[private_terms]` check.
+#[derive(Args, Debug, Clone, Default)]
+pub struct PrivateTermsArgs {
+    /// Let this one write name private terms in a public repository. The
+    /// reason is recorded privately, never sent to the provider.
+    #[arg(long = "allow-private-terms", value_name = "REASON")]
+    pub allow_private_terms: Option<String>,
 }
 
 /// `pr edit` arguments. Maps to
@@ -40,6 +49,8 @@ pub struct PrEditArgs {
     pub add_reviewers: Vec<String>,
     #[command(flatten)]
     pub language: LanguageGuardArgs,
+    #[command(flatten)]
+    pub private_terms: PrivateTermsArgs,
 }
 
 /// `pr comment` arguments. Maps to
@@ -56,6 +67,8 @@ pub struct PrCommentArgs {
     pub body_file: Option<String>,
     #[command(flatten)]
     pub language: LanguageGuardArgs,
+    #[command(flatten)]
+    pub private_terms: PrivateTermsArgs,
 }
 
 /// `issue create` arguments.
@@ -78,6 +91,8 @@ pub struct IssueCreateArgs {
     pub assignees: Vec<String>,
     #[command(flatten)]
     pub language: LanguageGuardArgs,
+    #[command(flatten)]
+    pub private_terms: PrivateTermsArgs,
 }
 
 /// `issue edit` arguments.
@@ -106,6 +121,8 @@ pub struct IssueEditArgs {
     pub add_assignee: Vec<String>,
     #[command(flatten)]
     pub language: LanguageGuardArgs,
+    #[command(flatten)]
+    pub private_terms: PrivateTermsArgs,
 }
 
 /// `issue comment` arguments.
@@ -121,4 +138,6 @@ pub struct IssueCommentArgs {
     pub body_file: Option<String>,
     #[command(flatten)]
     pub language: LanguageGuardArgs,
+    #[command(flatten)]
+    pub private_terms: PrivateTermsArgs,
 }

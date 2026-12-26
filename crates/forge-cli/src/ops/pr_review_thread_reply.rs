@@ -96,6 +96,13 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     }
     no_local_path(&body, "reply")?;
     no_agent_attribution(&body, "reply")?;
+    crate::validations::private_terms::check_write(
+        &ctx,
+        &[("body", &body)],
+        &args.private_terms,
+        "pr review-threads reply",
+        !global.dry_run,
+    )?;
 
     let call = build_reply_call(&ctx, args.id, "${root_comment_id}", &body)?;
 
@@ -351,6 +358,7 @@ mod tests {
 
     fn args(thread: &str, body: Option<&str>, body_file: Option<&str>) -> PrReviewThreadReplyArgs {
         PrReviewThreadReplyArgs {
+            private_terms: Default::default(),
             id: 7,
             thread: thread.to_string(),
             body: body.map(str::to_string),

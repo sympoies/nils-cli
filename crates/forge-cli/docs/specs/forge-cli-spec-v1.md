@@ -1112,6 +1112,8 @@ Violations map to `DATA 65` with one of these `data.error.kind` values:
 | `local_path_present`                       | 11                    |
 | `agent_attribution_present`                | 17                    |
 | `language_mismatch`                        | `DATA 65`             |
+| `private_terms_present`                    | `DATA 65`             |
+| `private_terms_config_invalid`             | `DATA 65`             |
 | `pr_hold_active`                           | 19                    |
 | `invalid_hold_labels_config`               | 19                    |
 | `pr_hold_labels_unavailable`               | 19 (`UNAVAILABLE 69`) |
@@ -1685,6 +1687,48 @@ the warning `language_mismatch_allowed: <reason>`, and the private identity
 audit gets one `language_mismatch_bypass` record. The reason never reaches the
 provider and is not counted as a call or a refusal. A blank, oversized or
 credential-shaped reason is rejected. Other guards still apply.
+
+### `[private_terms]` — private names in public repositories
+
+Only `${XDG_CONFIG_HOME:-$HOME/.config}/forge-cli/config.toml` supplies this
+policy. A repository cannot set, extend or clear it, and forge-cli ships no
+terms of its own. Without the section nothing is checked.
+
+```toml
+[private_terms]
+terms = ["host-a", "tail-example.ts.net", "Example Family", "example-private/notes"]
+private_repos = ["example-private/*", "example/internal"]
+private_hosts = ["gitlab.example.com"]
+```
+
+`private_repos` takes `owner/repo` or `owner/*` on any host. `private_hosts`
+takes exact host names and covers every repository there, for example on a
+company GitLab. Every other repository counts as public, including one that
+cannot be resolved, so a missing entry refuses a write instead of leaking a
+name. The local provider publishes nothing and is not checked. forge-cli does
+not ask the provider for the visibility: the check runs before any provider
+call.
+
+A term matches as a whole name in any letter case: `host-a` matches `HOST-A`
+and `ssh host-a.example`, but not `ghost-a`. Code blocks, quotes and links
+count, because they are published too.
+
+These commands check their authored text: `issue create|edit|comment|comment-edit`,
+`comment edit`, `pr create|deliver|edit|comment|comment-edit`, `pr review`
+(summary, lens names and `--thread-file` bodies), `pr review edit` and
+`pr review-threads reply|resolve`. `pr deliver` checks `--title` and the body
+even when it then adopts an open PR.
+
+A match exits `DATA 65` with `error.code = private_terms_present`. The message
+and `details.matches` list every matched field, one-based line and term.
+`--allow-private-terms "<reason>"` lets that one invocation through after a
+false positive. It prints `warning: private_terms_allowed: <reason>` on stderr
+and adds one `private_terms_bypass` record with the matched terms to the
+private identity audit. The reason never reaches the provider; a blank,
+oversized or credential-shaped reason is rejected.
+
+An invalid section, such as a misspelled key or a blank term, refuses the
+listed writes with `private_terms_config_invalid`. It never turns the check off.
 
 ### `[review_handoff]` — retired coordinator takeover
 

@@ -1,4 +1,4 @@
-use super::{LanguageGuardArgs, PrKindFlag};
+use super::{LanguageGuardArgs, PrKindFlag, PrivateTermsArgs};
 use clap::{ArgAction, Args};
 
 /// `pr create` arguments. Maps to the inputs declared in
@@ -55,4 +55,6 @@ pub struct PrCreateArgs {
     pub supersedes: Option<u64>,
     #[command(flatten)]
     pub language: LanguageGuardArgs,
+    #[command(flatten)]
+    pub private_terms: PrivateTermsArgs,
 }

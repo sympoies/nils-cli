@@ -61,7 +61,9 @@ pub fn check_write(
     command: &str,
     record: bool,
 ) -> Result<Option<String>, ForgeError> {
-    let reason = reason.map(validated_reason).transpose()?;
+    let reason = reason
+        .map(|reason| validated_reason("language_mismatch_reason_invalid", reason))
+        .transpose()?;
     let policy = ForgeConfig::load_global().language_check;
     let Some(repo) = repo else { return Ok(None) };
     let Some((rule, language)) = policy.resolve(repo) else {
@@ -77,8 +79,13 @@ pub fn check_write(
         return Err(mismatch(repo, rule, language, field, text, line));
     };
     if record
-        && let Err(error) =
-            nils_common::forge_identity::audit_language_bypass(command, repo, rule, &reason)
+        && let Err(error) = nils_common::forge_identity::audit_guard_bypass(
+            "language_mismatch_bypass",
+            command,
+            repo,
+            rule,
+            &reason,
+        )
     {
         return Err(ForgeError::validation(
             schema_version_for(BINARY, "error", 1),
@@ -98,15 +105,11 @@ pub fn bypass_warnings(reason: &Option<String>) -> Vec<String> {
         .collect()
 }
 
-fn validated_reason(reason: &str) -> Result<String, ForgeError> {
+/// A usable guard-override reason; `kind` names the error of the calling guard.
+pub(super) fn validated_reason(kind: &'static str, reason: &str) -> Result<String, ForgeError> {
     let reason = reason.trim();
     let invalid = |message: &str| {
-        ForgeError::validation(
-            schema_version_for(BINARY, "error", 1),
-            "language_mismatch_reason_invalid",
-            message,
-            None,
-        )
+        ForgeError::validation(schema_version_for(BINARY, "error", 1), kind, message, None)
     };
     if reason.is_empty() || reason.len() > 2000 {
         return Err(invalid("reason must contain 1 to 2000 bytes"));
