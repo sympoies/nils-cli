@@ -407,10 +407,9 @@ fn launch_profile_readiness_is_single_flight_across_parallel_reads() {
 #[test]
 fn launch_profile_readiness_probes_profiles_in_parallel_and_preserves_order() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let launcher = executable(
-        &tmp.path().join("profile-readiness"),
-        "#!/usr/bin/env sh\nsleep 0.25\n",
-    );
+    let launcher = tmp.path().join("profile-readiness");
+    fs::write(&launcher, "#!/usr/bin/env sh\nsleep 0.25\n").unwrap();
+    nils_test_support::make_executable_and_warm(&launcher);
     let configs = (0..4)
         .map(|index| {
             json!({
@@ -11691,6 +11690,7 @@ async fn maintenance_retry_resume_uses_the_preview_and_returns_a_safe_result() {
     );
     let log = tmp.path().join("tmux.log");
     let tmux = resume_tmux(tmp.path(), &log);
+    nils_test_support::make_executable_and_warm(&tmux);
     let codex = fake_agent(tmp.path(), "codex");
     let _codex_bin = EnvGuard::set(&lock, "AGENT_SESSION_CODEX_BIN", codex.to_str().unwrap());
     let st = state(tmp.path(), Some(TOKEN), tmux);
@@ -11705,7 +11705,6 @@ async fn maintenance_retry_resume_uses_the_preview_and_returns_a_safe_result() {
     .await;
     assert_eq!(status, StatusCode::OK, "body={preview}");
     let maintenance = &preview["data"]["maintenance"];
-
     let (status, body) = call(
         router(st),
         post_json(
@@ -12096,11 +12095,9 @@ fn reused_numeric_tmux_fixture(root: &Path) -> (Arc<ServeState>, PathBuf) {
     );
     let path = root.join("sessions").join(id).join("session.json");
     let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    record.as_object_mut().unwrap().remove("startup");
-    record
-        .as_object_mut()
-        .unwrap()
-        .remove("tmux_runtime_never_launched");
+    let fields = record.as_object_mut().unwrap();
+    fields.remove("startup");
+    fields.remove("tmux_runtime_never_launched");
     record["runtime"]["launch_id"] = json!("pre-boot-launch");
     record["delete_tmux_identity"] = json!({
         "launch_id": "pre-boot-launch", "session_id": "$91", "pane_id": "%91",
@@ -12108,14 +12105,17 @@ fn reused_numeric_tmux_fixture(root: &Path) -> (Arc<ServeState>, PathBuf) {
     });
     std::fs::write(path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
     let calls = root.join("tmux-calls");
-    let tmux = executable(
-        &root.join("reused-tmux"),
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = has-session ]; then\n  if [ \"$3\" = '$91' ]; then exit 0; fi\n  if [ \"$3\" = '=hs-codex-reused-numeric-tmux' ] && [ -f '{}' ]; then exit 0; fi\nfi\nprintf '%s\\n' \"can't find session: managed\" >&2\nexit 1\n",
+    let tmux = root.join("reused-tmux");
+    fs::write(
+        &tmux,
+        format!(
+            "#!/bin/sh\n[ \"$1\" != warm ] || exit 0\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = has-session ]; then\n  if [ \"$3\" = '$91' ]; then exit 0; fi\n  if [ \"$3\" = '=hs-codex-reused-numeric-tmux' ] && [ -f '{}' ]; then exit 0; fi\nfi\nprintf '%s\\n' \"can't find session: managed\" >&2\nexit 1\n",
             calls.display(),
             root.join("managed-name-present").display(),
         ),
-    );
+    )
+    .unwrap();
+    nils_test_support::make_executable_and_warm(&tmux);
     (state(root, Some(TOKEN), tmux), calls)
 }
 

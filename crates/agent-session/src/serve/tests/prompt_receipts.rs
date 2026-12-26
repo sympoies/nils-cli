@@ -316,6 +316,7 @@ async fn closed_codex_control_with_stopped_runtime_remains_unknown() {
     );
     fs::write(&tmux, script).unwrap();
     observe_fixture_pane(&tmux, record["tmux_session"].as_str().unwrap(), 97);
+    nils_test_support::make_executable_and_warm(&tmux);
     let st = state(tmp.path(), Some(TOKEN), tmux);
     let (handle, commands) = codex_app_server::control_channel();
     st.codex_controls.lock().unwrap().insert(
@@ -949,6 +950,7 @@ async fn exercise_structured_prompt_waits_for_control_startup_before_record_lock
 
 /// Stub the inventory and exact identity probe. Delegate composer, provider,
 /// and stopped-runtime outcome probes to the original fixture.
+/// With a shell transport, `warm` falls through to exec and starts both scripts.
 fn observe_fixture_pane(tmux: &Path, session: &str, pane: u32) {
     let transport = tmux.with_extension("transport");
     fs::rename(tmux, &transport).unwrap();

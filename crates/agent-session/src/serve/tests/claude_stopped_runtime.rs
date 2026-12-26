@@ -11,6 +11,7 @@ fn stopping_tmux(dir: &Path, id: &str, stop_after_submit: bool) -> PathBuf {
     let wrapper = fs::read_to_string(&bin).unwrap().replacen(
         "#!/bin/sh\n",
         r#"#!/bin/sh
+[ "$1" != warm ] || exit 0
 unset TMUX TMUX_TMPDIR
 socket="${0%/*}/fixture.sock"
 if [ "$1" != -S ]; then
@@ -22,6 +23,7 @@ shift 2
         1,
     );
     fs::write(&bin, wrapper).unwrap();
+    nils_test_support::make_executable_and_warm(&bin);
     bin
 }
 
