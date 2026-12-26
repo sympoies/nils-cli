@@ -741,6 +741,8 @@ fn read_exact_record(context: &CliContext, id: &str) -> Result<SessionRecord, Cl
         return Err(record_untrusted("open-failed"));
     }
     let mut file = unsafe { fs::File::from_raw_fd(descriptor) };
+    #[cfg(debug_assertions)]
+    replace_record_for_test(&storage, 0);
     let metadata = file
         .metadata()
         .map_err(|_| record_untrusted("metadata-unavailable"))?;
@@ -809,6 +811,19 @@ impl ExactSessionStorage {
         validate_session_ancestor_path_identity(&self.state_path, &self.state, "state-root")?;
         validate_session_ancestor_path_identity(&self.sessions_path, &self.sessions, "sessions")?;
         validate_session_ancestor_path_identity(&self.session_path, &self.session, "session")
+    }
+}
+
+/// Replace the record like another writer, right after it was opened. The
+/// variable holds the number of attempts that find such a replacement.
+#[cfg(all(unix, debug_assertions))]
+fn replace_record_for_test(storage: &ExactSessionStorage, attempt: usize) {
+    let replacements = std::env::var("NILS_AGENT_SESSION_TEST_METADATA_RECORD_REPLACEMENTS");
+    if replacements.is_ok_and(|count| count.parse().is_ok_and(|count: usize| attempt < count)) {
+        let record = storage.session_path.join("session.json");
+        let new = storage.session_path.join("session.json.replacement");
+        fs::copy(&record, &new).expect("copy the record");
+        fs::rename(&new, &record).expect("replace the record");
     }
 }
 

@@ -754,6 +754,80 @@ fn metadata_operations_reject_symlinked_state_and_untrusted_record_ownership() {
     );
 }
 
+/// Run `show` or `attach` on a session whose record another writer replaces
+/// between the open and the check, in the first `replacements` attempts of each
+/// read. Returns the output and whether the record kept its contents.
+fn run_while_replaced(command: &str, replacements: usize) -> (CmdOutput, bool) {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let state_dir = tmp.path().join("state");
+    seed_session(&state_dir, "replaced");
+    let request = tmp.path().join("metadata.json");
+    write_private(
+        &request,
+        br#"{"schema_version":"agent-session.metadata-attachment.request.v1","label":"topic","value":"replaced"}"#,
+    );
+    let request = request.to_string_lossy();
+    let mut args = vec!["metadata", command, "replaced", "--format", "json"];
+    if command == "attach" {
+        args.extend(["--request-file", &request, "--if-revision", "0"]);
+        args.extend(["--idempotency-key", "replaced-record-key"]);
+    }
+    let record = state_dir.join("sessions/replaced/session.json");
+    let before = fs::read(&record).expect("record");
+    let output = run_with_env(
+        &state_dir,
+        &args,
+        &[(
+            "NILS_AGENT_SESSION_TEST_METADATA_RECORD_REPLACEMENTS",
+            &replacements.to_string(),
+        )],
+    );
+    let after = fs::read(&record).expect("record");
+    (output, before == after)
+}
+
+#[test]
+fn a_record_that_is_replaced_during_a_read_is_opened_again() {
+    for command in ["show", "attach"] {
+        for replacements in [1, 4] {
+            let (output, _) = run_while_replaced(command, replacements);
+            assert_eq!(output.code, 0, "{command}: {}", output.stdout_text());
+        }
+    }
+}
+
+#[test]
+fn a_record_that_is_replaced_in_every_attempt_is_a_retryable_error() {
+    for command in ["show", "attach"] {
+        let (output, unchanged) = run_while_replaced(command, usize::MAX);
+        assert_eq!(output.code, 65, "{command}");
+        let error = &output.stdout_json()["error"];
+        assert_eq!(error["code"], "metadata-session-record-busy", "{command}");
+        assert_eq!(error["details"]["retryable"], true, "{command}");
+        assert_eq!(error["details"]["next_action"], "retry-metadata-request");
+        assert!(unchanged, "{command}");
+    }
+}
+
+#[test]
+fn a_record_with_a_second_link_or_an_open_mode_is_still_untrusted() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let state_dir = tmp.path().join("state");
+    for id in ["linked", "open-mode"] {
+        seed_session(&state_dir, id);
+    }
+    let record = |id: &str| state_dir.join("sessions").join(id).join("session.json");
+    fs::hard_link(record("linked"), tmp.path().join("second-link")).expect("hard link");
+    fs::set_permissions(record("open-mode"), fs::Permissions::from_mode(0o644)).expect("mode");
+    for id in ["linked", "open-mode"] {
+        let output = run(&state_dir, &["metadata", "show", id, "--format", "json"]);
+        assert_eq!(output.code, 65, "{id}");
+        let error = &output.stdout_json()["error"];
+        assert_eq!(error["code"], "metadata-session-record-untrusted", "{id}");
+        assert_eq!(error["details"]["retryable"], false, "{id}");
+    }
+}
+
 #[test]
 fn concurrent_exact_replays_serialize_to_one_attachment() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
