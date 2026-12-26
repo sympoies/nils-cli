@@ -1,47 +1,8 @@
 use nils_common::rate_limits::schema::{
-    LOCAL_DATETIME_WITH_OFFSET, RateLimitSummary, RateLimitWindow, percent_i64,
-    remaining_to_used_percent,
+    LOCAL_DATETIME_WITH_OFFSET, RateLimitSummary, RateLimitWindow,
 };
 
 const WEEK_MINUTES: i64 = 7 * 24 * 60;
-
-pub(super) fn response_window(line: &str) -> Option<RateLimitWindow> {
-    // Split before trimming so an empty final reset column survives.
-    let mut fields = line.split('\t').map(str::trim);
-    let group = fields.next()?;
-    let (label, minutes) = match fields.next()? {
-        "Weekly Limit Remaining" => ("Weekly", WEEK_MINUTES),
-        "Five Hour Limit Remaining" => ("5h", 300),
-        _ => return None,
-    };
-    let percent = fields.next()?;
-    let remaining = percent
-        .strip_suffix('%')
-        .unwrap_or(percent)
-        .parse::<f64>()
-        .ok()?;
-    if group.is_empty() || !(0.0..=100.0).contains(&remaining) {
-        return None;
-    }
-    let reset_at_epoch = match fields.next()? {
-        "" => None,
-        reset => Some(reset.parse::<jiff::Timestamp>().ok()?.as_second()),
-    };
-    if fields.next().is_some() {
-        return None;
-    }
-    let remaining_percent = percent_i64(remaining);
-    Some(RateLimitWindow {
-        label: label.into(),
-        window_minutes: Some(minutes),
-        used_percent: remaining_to_used_percent(remaining_percent),
-        remaining_percent,
-        reset_at_epoch,
-        kind: None,
-        model: Some(group.into()),
-        allowance_percent_of_weekly: None,
-    })
-}
 
 pub(super) fn summary(windows: &[RateLimitWindow]) -> Option<RateLimitSummary> {
     // The shared summary has room for one pair. Keep both limits in the first group.
