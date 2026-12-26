@@ -258,6 +258,55 @@ fn claude_account_state_requires_the_bound_directory_at_the_current_runtime() {
     assert_ne!(state("unapplied", &context), json!("bound"));
 }
 
+/// An earlier release froze the admitting account's directory beside the
+/// binding it had already applied to that runtime, which is exactly the state
+/// the reported defect leaves behind. Until the relaunch repairs the record the
+/// runtime still runs in the frozen directory, so the view must not name the
+/// bound account.
+#[test]
+fn claude_account_state_reports_a_directory_frozen_beside_an_applied_binding() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let broker = claude_broker_fixture(&lock, tmp.path());
+    let context = CliContext {
+        state_dir: tmp.path().into(),
+        host: None,
+    };
+    seed_bound_claude_session(tmp.path(), "unapplied", tmp.path(), "alpha");
+    let record_path = tmp.path().join("sessions/unapplied/session.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    value["claude_account_binding"]["config_dir"] = json!(broker.config_dir("beta"));
+    value["claude_account_binding"]["applied_runtime_id"] =
+        json!(value["runtime"]["launch_id"].as_str().unwrap());
+    value["runtime"][crate::AGENT_PROFILE_PROVIDER_CONFIG_DIR_RUNTIME_KEY] =
+        json!(broker.config_dir("alpha"));
+    fs::write(&record_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+    let record = load_session_record(&context, "unapplied").unwrap();
+    assert_eq!(
+        crate::session_effective_provider_config_dir(&record),
+        Some(broker.config_dir("alpha")),
+        "the runtime runs in the directory recorded on the record"
+    );
+    let view =
+        serde_json::to_value(crate::claude_account::view_for_record(&record).unwrap()).unwrap();
+    assert_ne!(
+        view["state"],
+        json!("bound"),
+        "the record names beta while the runtime runs in alpha"
+    );
+    assert_eq!(view["failure_reason"], json!("runtime_config_dir_mismatch"));
+
+    // The relaunch that applies the binding repairs the record, after which the
+    // binding's own directory is what the runtime receives.
+    let mut repaired = record.clone();
+    crate::session_config_dir::drop_frozen_account_directory(&mut repaired);
+    assert_eq!(
+        crate::session_effective_provider_config_dir(&repaired),
+        Some(broker.config_dir("beta"))
+    );
+}
+
 fn compatible_switch(queued: bool) {
     let lock = GlobalStateLock::new();
     let (tmp, _runtime) = short_runtime_tempdir(&lock);

@@ -276,7 +276,7 @@ fn source_account(
     let mut bound = record.clone();
     let pending = claude_account::abandon_next_for_resume(&mut bound).map_err(|_| unknown())?;
     let view = claude_account::view_for_record(&bound).ok_or_else(unknown)?;
-    if view.state != "bound" {
+    if claude_account::state_blocks_relaunch(&view) {
         return Err(unknown());
     }
     let account = view.selected_account.ok_or_else(unknown)?;
