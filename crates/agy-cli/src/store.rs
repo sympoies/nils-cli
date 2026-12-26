@@ -113,7 +113,24 @@ pub fn read_live() -> StoreResult<Option<Login>> {
     read_in(&home()?)
 }
 
-fn has_unrecognized_login(home: &Path) -> std::io::Result<bool> {
+#[derive(PartialEq, Eq)]
+pub struct InstallState {
+    // A marker change matters even when both selected files are absent.
+    kind: LoginKind,
+    pub login: Option<Login>,
+}
+
+pub fn before_install() -> StoreResult<InstallState> {
+    read_selection(&home()?, ReadPurpose::Install)
+}
+
+#[derive(Clone, Copy)]
+enum ReadPurpose {
+    Inspect,
+    Install,
+}
+
+fn has_unrecognized_login(home: &Path, purpose: ReadPurpose) -> std::io::Result<bool> {
     let entries = match std::fs::read_dir(agy::directory(home)) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -124,8 +141,17 @@ fn has_unrecognized_login(home: &Path) -> std::io::Result<bool> {
         .file_name()
         .expect("login filename")
         .to_string_lossy();
+    let unified = LoginKind::Unified.file(home);
+    let marker = agy::marker(home);
     for entry in entries {
-        if entry?
+        let entry = entry?;
+        if matches!(purpose, ReadPurpose::Install) {
+            let path = entry.path();
+            if path == original || path == unified || path == marker {
+                continue;
+            }
+        }
+        if entry
             .file_name()
             .to_string_lossy()
             .starts_with(prefix.as_ref())
@@ -137,6 +163,10 @@ fn has_unrecognized_login(home: &Path) -> std::io::Result<bool> {
 }
 
 pub fn read_in(home: &Path) -> StoreResult<Option<Login>> {
+    Ok(read_selection(home, ReadPurpose::Inspect)?.login)
+}
+
+fn read_selection(home: &Path, purpose: ReadPurpose) -> StoreResult<InstallState> {
     let kind = selected(home)?;
     let path = kind.file(home);
     let failed = || StoreError::new("login-read-failed", "the live login could not be read");
@@ -144,10 +174,12 @@ pub fn read_in(home: &Path) -> StoreResult<Option<Login>> {
         Ok(meta) if meta.is_file() => (),
         Ok(_) => return Err(unsupported()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if kind == LoginKind::Unified || has_unrecognized_login(home).map_err(|_| failed())? {
+            if (matches!(purpose, ReadPurpose::Inspect) && kind == LoginKind::Unified)
+                || has_unrecognized_login(home, purpose).map_err(|_| failed())?
+            {
                 return Err(unsupported());
             }
-            return Ok(None);
+            return Ok(InstallState { kind, login: None });
         }
         Err(_) => return Err(failed()),
     }
@@ -155,7 +187,10 @@ pub fn read_in(home: &Path) -> StoreResult<Option<Login>> {
     if payload.is_empty() {
         return Err(unsupported());
     }
-    Ok(Some(Login { kind, payload }))
+    Ok(InstallState {
+        kind,
+        login: Some(Login { kind, payload }),
+    })
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -251,7 +251,7 @@ pub fn pull(
     if !write_active {
         return usage("write-active-required", "--write-active is required");
     }
-    let before = match store::read_live() {
+    let before = match store::before_install() {
         Ok(live) => live,
         Err(error) => return out.fail(error.code, error.message, None, error.exit),
     };

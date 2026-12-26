@@ -420,9 +420,48 @@ fn unified_save_and_failed_install_keep_the_previous_selection() {
 }
 
 #[test]
+fn missing_selected_original_can_be_restored_without_importing_the_inactive_file() {
+    let env = Env::new();
+    let original = env.token();
+    let unified = original.with_file_name("antigravity-oauth-token-unified");
+    let saved = std::process::id().to_be_bytes();
+    fs::write(&original, saved).unwrap();
+    assert_eq!(env.json(&["auth", "save", "slot"]).0, 0);
+    fs::write(&unified, [1]).unwrap();
+    fs::remove_file(&original).unwrap();
+    for args in [&["auth", "current"][..], &["auth", "save", "other"]] {
+        let (code, result) = env.json(args);
+        assert_ne!(code, 0);
+        assert!(result["error"]["code"] == "unsupported-login-format");
+    }
+    assert_eq!(env.json(&["auth", "use", "slot"]).0, 0);
+    assert!(fs::read(original).unwrap() == saved);
+    assert!(fs::read(unified).unwrap() == [1]);
+    assert!(!env.secrets().join(".previous-login.json").exists());
+}
+
+#[test]
+fn missing_selected_unified_can_be_replaced_by_a_saved_original() {
+    let env = Env::new();
+    let original = env.token();
+    let marker = original.with_file_name("antigravity-oauth-token-unified-session");
+    let saved = std::process::id().to_le_bytes();
+    fs::write(&original, saved).unwrap();
+    assert_eq!(env.json(&["auth", "save", "slot"]).0, 0);
+    fs::remove_file(&original).unwrap();
+    fs::write(&marker, []).unwrap();
+    assert_eq!(env.json(&["auth", "use", "slot"]).0, 0);
+    assert!(!marker.exists() && fs::read(original).unwrap() == saved);
+    assert!(!env.secrets().join(".previous-login.json").exists());
+}
+
+#[test]
 fn unsupported_layouts_have_a_redacted_error_and_never_install() {
     let env = Env::new();
     let original = env.token();
+    fs::write(&original, std::process::id().to_le_bytes()).unwrap();
+    assert_eq!(env.json(&["auth", "save", "saved"]).0, 0);
+    fs::remove_file(&original).unwrap();
     let future = original.with_file_name("antigravity-oauth-token-unknown");
     fs::write(&future, std::process::id().to_le_bytes()).unwrap();
     let (_, result) = env.json(&["auth", "save", "slot"]);
@@ -430,6 +469,9 @@ fn unsupported_layouts_have_a_redacted_error_and_never_install() {
     let (code, stdout, stderr) = env.run(&["auth", "remote", "export", "--access-only"]);
     assert_ne!(code, 0);
     assert!(stdout.is_empty() && stderr.contains("unsupported-login-format"));
+    let (_, result) = env.json(&["auth", "use", "saved"]);
+    assert!(result["error"]["code"] == "unsupported-login-format");
+    assert!(!original.exists());
     fs::remove_file(future).unwrap();
     fs::write(&original, std::process::id().to_be_bytes()).unwrap();
     assert_eq!(env.json(&["auth", "save", "slot"]).0, 0);

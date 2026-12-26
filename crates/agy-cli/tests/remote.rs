@@ -736,6 +736,42 @@ fn unified_export_and_both_install_destinations_preserve_only_access() {
 }
 
 #[test]
+fn missing_selected_file_allows_retry_of_an_interrupted_first_unified_pull() {
+    let env = Env::new();
+    env.login("authority", &unified_login());
+    select_unified(&env.token("authority"));
+    let original = env.token("replica");
+    let unified = original.with_file_name("antigravity-oauth-token-unified");
+    let marker = original.with_file_name("antigravity-oauth-token-unified-session");
+    fs::write(&unified, std::process::id().to_be_bytes()).unwrap();
+    let (code, stdout, stderr) = env.run("replica", &["auth", "remote", "export", "--access-only"]);
+    assert_ne!(code, 0);
+    assert!(stdout.is_empty() && stderr.contains("unsupported-login-format"));
+    assert_eq!(env.run("replica", &PULL).0, 0);
+    assert!(marker.is_file() && !original.exists());
+    let installed: Value = serde_json::from_slice(&fs::read(unified).unwrap()).unwrap();
+    assert!(installed["token"]["access_token"] == ACCESS);
+    assert!(installed["token"].get("refresh_token").is_none());
+}
+
+#[test]
+fn missing_selected_file_does_not_hide_a_marker_change_during_pull() {
+    let env = Env::new();
+    env.login("authority", &authority_login());
+    let original = env.token("replica");
+    let marker = original.with_file_name("antigravity-oauth-token-unified-session");
+    let (code, stdout, _) = env.run_env(
+        "replica",
+        &[PULL.as_slice(), &["--format", "json"]].concat(),
+        &[("TOUCH_ON_EXIT", marker.to_str().unwrap())],
+    );
+    assert_eq!(code, 1);
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(result["error"]["code"] == "login-changed-during-pull");
+    assert!(marker.is_file() && !original.exists());
+}
+
+#[test]
 fn unified_fetch_detects_a_selection_change_with_identical_bytes() {
     let env = Env::new();
     for home in ["authority", "replica"] {

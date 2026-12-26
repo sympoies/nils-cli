@@ -1,7 +1,7 @@
 //! Stage the destination while agy still selects the previous file. A switch
 //! commits with one marker change. An interrupted switch leaves the inactive
 //! file alone until a later install targets that layout.
-use super::{Login, LoginKind, StoreError, StoreResult, agy, fs, home};
+use super::{InstallState, Login, LoginKind, StoreError, StoreResult, agy, fs, home};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 
@@ -13,11 +13,11 @@ pub fn install(home: &Path, login: &Login) -> StoreResult<()> {
     commit(home, login, None)
 }
 
-pub fn install_if_unchanged(login: &Login, before: Option<Login>) -> StoreResult<()> {
+pub fn install_if_unchanged(login: &Login, before: InstallState) -> StoreResult<()> {
     commit(&home()?, login, Some(&before))
 }
 
-fn commit(home: &Path, login: &Login, expected: Option<&Option<Login>>) -> StoreResult<()> {
+fn commit(home: &Path, login: &Login, expected: Option<&InstallState>) -> StoreResult<()> {
     let failed = || StoreError::new("login-write-failed", "the live login could not be written");
     let dir = agy::directory(home);
     std::fs::DirBuilder::new()
@@ -28,7 +28,7 @@ fn commit(home: &Path, login: &Login, expected: Option<&Option<Login>>) -> Store
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|_| failed())?;
     let _writer = super::writer_lock(&dir)?;
     if let Some(before) = expected
-        && &super::read_in(home)? != before
+        && &super::read_selection(home, super::ReadPurpose::Install)? != before
     {
         return Err(StoreError::new(
             "login-changed-during-pull",

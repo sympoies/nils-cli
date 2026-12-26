@@ -237,8 +237,8 @@ pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
         }
         AccountResolution::NotFound => return secret_not_found(&out, target),
     };
-    let previous = match store::read_live() {
-        Ok(previous) => previous,
+    let previous = match store::before_install() {
+        Ok(previous) => previous.login,
         Err(error) => return store_fail(&out, error),
     };
     let email = previous.as_ref().and_then(|_| login_email());

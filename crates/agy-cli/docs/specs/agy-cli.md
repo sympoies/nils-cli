@@ -55,9 +55,12 @@ agy 1.6.4 selects one live file in `$HOME/.gemini/antigravity-cli/`.
 With `antigravity-oauth-token-unified-session` present, it opens
 `antigravity-oauth-token-unified`. Otherwise it opens `antigravity-oauth-token`.
 The marker decides even when both files exist. The provider field `unified`
-does not select a file. A missing selected file with
-another layout on disk or an unknown layout tag yields
-`unsupported-login-format`. An empty store yields `login-not-found`.
+does not select a file. Reading, saving or exporting a login with a missing
+selected file and another layout on disk yields `unsupported-login-format`.
+An empty store yields `login-not-found`. When the selected file is missing,
+`auth use` and `auth remote pull --write-active` can install a replacement
+in either known layout. They never read or back up the inactive file.
+Unknown layout tags are rejected.
 
 Every provider invocation sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`. The
 provider override `AGY_UNIFIED_LOGIN=false` selects the original file and
