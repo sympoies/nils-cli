@@ -4397,14 +4397,14 @@ fn open_provider_turn(document: &mut ActivityDocument, provider_turn_id: Option<
 }
 
 fn reduce(document: &mut ActivityDocument, event: &TurnEvent, at: &str) -> bool {
-    if matches!(
-        event.kind,
-        TurnEventKind::TurnCompleted | TurnEventKind::TurnFailed
-    ) && !completion_admission::applies(document, event)
-    {
-        return false;
+    match event.kind {
+        TurnEventKind::TurnCompleted | TurnEventKind::TurnFailed => {
+            if !completion_admission::applies(document, event) {
+                return false;
+            }
+        }
+        _ => document.pending_completion = None,
     }
-    document.pending_completion = None;
     let previous_phase = document.state.phase.clone();
     let source = codex_completion::source_for_event(document, event);
     match event.kind {

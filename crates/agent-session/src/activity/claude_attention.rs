@@ -44,8 +44,7 @@ pub(super) fn late_claude_attention_for_closed_turn(
 // only when exactly one open call of the turn matches. A bound request is then
 // cleared by that call's own `PostToolUse`, `PostToolUseFailure` or
 // `PermissionDenied`. Anything else stays on the conservative latch that only a
-// same-turn Stop, a new turn or a completion clears. A manual denial and an
-// interrupt emit no hook at all, so they end only the same way.
+// same-turn Stop or Interrupt, a new turn or a completion clears.
 
 const MAX_OPEN_TOOL_CALLS: usize = 64;
 const TOOL_CALL_TRACKING_INCOMPLETE: &str = "tool_call_tracking_incomplete";

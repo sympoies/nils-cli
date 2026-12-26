@@ -170,6 +170,7 @@ impl Builder<'_> {
             images: None,
             truncated: None,
             incomplete: None,
+            batch: None,
         }
     }
 

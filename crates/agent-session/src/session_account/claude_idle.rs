@@ -50,7 +50,7 @@ fn turn_blocking_reason(
 }
 
 /// Work an idle phase does not show but a restart would drop: a prompt Claude
-/// has not reported yet, and background tasks that outlive a completed turn.
+/// has not reported yet, and background tasks that outlive a completed or interrupted turn.
 /// After a failed turn the tasks do not hold the switch, because the current
 /// account may be unable to handle their result.
 fn pending_work_reason(
@@ -63,8 +63,10 @@ fn pending_work_reason(
     if crate::send::input_origin::unacknowledged(context, record, turn, now) {
         return Some("input_unacknowledged");
     }
-    last.is_some_and(|last| last.outcome == "completed" && last.has_background_tasks())
-        .then_some("background_tasks_running")
+    last.is_some_and(|last| {
+        matches!(last.outcome.as_str(), "completed" | "interrupted") && last.has_background_tasks()
+    })
+    .then_some("background_tasks_running")
 }
 
 fn store_reason(

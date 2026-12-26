@@ -43,6 +43,26 @@ class NativeNoticeAcceptance(unittest.TestCase):
             self.assertEqual(home, Path(directory) / "home")
             self.assertNotIn("CLAUDE_CONFIG_DIR", os.environ)
 
+    def test_worker_drops_inherited_tmux_before_launch(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory, \
+                mock.patch.object(runtime, "ROOT", Path(directory)), \
+                mock.patch.dict(os.environ, {"TMUX": f"{directory}/other.sock,1,0"}, clear=True):
+            runtime.configure()
+            self.assertNotIn("TMUX", os.environ)
+            self.assertNotIn("TMUX_TMPDIR", os.environ)
+            # Record the actual daemon wrapper's argv without a live provider.
+            fake = Path(directory) / "tmux-client" / "tmux"
+            fake.parent.mkdir()
+            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            fake.chmod(0o700)
+            argv = subprocess.check_output(
+                [os.environ["AGENT_SESSION_TMUX_BIN"], "list-sessions"],
+                env={**os.environ, "PATH": str(fake.parent)}, text=True, timeout=5,
+            )
+            self.assertEqual(argv.splitlines(), [
+                "-S", str(Path(directory) / "tmux/notice.sock"), "-f", "/dev/null", "list-sessions",
+            ])
+
     def test_dry_run_reports_bounded_plan(self):
         plan = self.invoke("--dry-run")
         self.assertEqual(plan["status"], "DRY_RUN")

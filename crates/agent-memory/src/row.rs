@@ -75,6 +75,9 @@ pub struct Row {
     /// The turn had not ended when its transcript was read for the last time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incomplete: Option<bool>,
+    /// The import or reconcile run that added the row from a transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
 }
 
 const AGENT_KEYS: [&str; 4] = ["model", "effort", "account", "stop_reason"];

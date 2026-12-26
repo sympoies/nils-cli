@@ -391,7 +391,7 @@ version = "2026.01.01.1"
 [[rules]]
 id = "activity"
 products = ["claude"]
-events = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied", "Stop"]
+events = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied", "PermissionRequest", "Interrupt", "Stop"]
 priority = 10
 mode = "enforce"
 failure_posture = "closed"
@@ -593,6 +593,7 @@ fn dispatcher_terminal_calls_allow_idle_delete() {
         "denied",
         "blocked",
         "interrupted",
+        "manual-denial",
         "oversized",
         "oversized-failure",
     ] {
@@ -628,7 +629,24 @@ fn dispatcher_terminal_calls_allow_idle_delete() {
             }
             _ => {}
         }
-        dispatch(&fixture, stop("p1"), false);
+        if case == "manual-denial" {
+            dispatch(
+                &fixture,
+                event(
+                    "PermissionRequest",
+                    "p1",
+                    json!({"tool_name":"Bash","tool_input":{"command":"true"}}),
+                ),
+                false,
+            );
+            dispatch(
+                &fixture,
+                event("Interrupt", "p1", json!({"reason":"permission_denied"})),
+                false,
+            );
+        } else {
+            dispatch(&fixture, stop("p1"), false);
+        }
         sample_idle_via_clear(&fixture);
         let shadow: Value = serde_json::from_slice(
             &fs::read(fixture.session.join("activity.shadow.json")).unwrap(),
@@ -636,7 +654,7 @@ fn dispatcher_terminal_calls_allow_idle_delete() {
         .unwrap();
         assert_eq!(
             shadow["observation"]["tool_calls_closed"],
-            if case == "interrupted" {
+            if matches!(case, "interrupted" | "manual-denial") {
                 json!("closed-at-turn-end")
             } else {
                 Value::Null

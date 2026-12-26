@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::mailbox_admission::is_terminal;
 use super::{
     CliError, IdempotencyReceipt, MAX_RECEIPTS_GLOBAL, RECEIPT_TTL_SECS, Registry,
     TERMINAL_RETENTION_SECS,
@@ -95,7 +96,7 @@ fn finished(
     match messages.get(message_id) {
         None => true,
         Some((state, terminal_at)) => {
-            matches!(*state, "acknowledged" | "expired" | "deleted")
+            is_terminal(state)
                 && terminal_at
                     .is_some_and(|terminal| terminal <= now.saturating_sub(TERMINAL_RETENTION_SECS))
         }

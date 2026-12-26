@@ -309,6 +309,7 @@ fn persist_locked(
             extra: BTreeMap::new(),
         });
         next.updated_at = now;
+        unfollowed::forget_not_opened(&mut next);
         if let Some(kind) = link {
             crate::provider_continuity::append(current, &mut next, kind);
         }

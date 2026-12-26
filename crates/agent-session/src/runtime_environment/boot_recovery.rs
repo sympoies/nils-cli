@@ -170,7 +170,9 @@ pub(crate) fn recover(
                                 None,
                             )
                         })?;
-                        receipt(&mut current, json!({"state":"resumed"}), &boot);
+                        let launch_id = &outcome.session_incarnation;
+                        let value = json!({"state":"resumed", "launch_id":launch_id});
+                        receipt(&mut current, value, &boot);
                         write_session_record(context, &current)
                     });
                     crate::restart::release_bootstrap(outcome.bootstrap, lock);
@@ -283,11 +285,27 @@ fn receipt(record: &mut SessionRecord, value: serde_json::Value, boot: &str) {
     entry["receipt_boot_id"] = json!(boot);
 }
 
-/// Public projection contains only the last recovery result.
-pub(crate) fn projection(record: &SessionRecord) -> Option<serde_json::Value> {
+/// Public projection contains only the last recovery result. While the runtime
+/// that the recovery started lasts, the result names a conversation that it did
+/// not open.
+pub(crate) fn projection(
+    context: &CliContext,
+    record: &SessionRecord,
+    tmux: &std::path::Path,
+) -> Option<serde_json::Value> {
     let receipt = record.extra.get(KEY)?.get("receipt")?;
     match receipt.get("state")?.as_str()? {
-        "resumed" => Some(json!({"state":"resumed"})),
+        "resumed" => {
+            let mut value = json!({"state":"resumed"});
+            let launch_id = record.runtime.as_ref().map(|runtime| &runtime.launch_id);
+            if receipt.get("launch_id") == Some(&json!(launch_id))
+                && let Some(not_opened) =
+                    crate::conversation::unfollowed::not_opened(context, record, tmux)
+            {
+                value["conversation_not_opened"] = json!(not_opened);
+            }
+            Some(value)
+        }
         "skipped" => {
             let reason = receipt.get("reason")?.as_str()?;
             if !matches!(

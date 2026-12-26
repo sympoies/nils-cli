@@ -30,7 +30,7 @@ pub mod supersession;
 mod observation_regressions;
 
 pub const REVIEW_STATE_SCHEMA: &str = "forge-cli.review-loop.v1";
-const STATE_MARKER_OPEN: &str = "<!-- forge-cli:review-state:v1 ";
+pub(super) const STATE_MARKER_OPEN: &str = "<!-- forge-cli:review-state:v1 ";
 const STATE_MARKER_CLOSE: &str = " -->";
 const MAX_PROVIDER_STATE_MARKER_BYTES: usize = 64 * 1024;
 /// GitHub caps an issue-comment body at 65536 bytes, and the marker is only one

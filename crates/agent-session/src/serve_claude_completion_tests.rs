@@ -24,7 +24,6 @@ async fn assert_claude_completion_stream(
     attention_event: Option<&str>,
     expected_phase: crate::activity::TurnPhase,
 ) {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::TempDir::new().unwrap();
     let context = CliContext {
         state_dir: tmp.path().join("state"),
@@ -84,7 +83,7 @@ async fn assert_claude_completion_stream(
     }
     let tmux = tmp.path().join("fake-tmux");
     fs::write(&tmux, "#!/bin/sh\ncase \"$1\" in\n list-panes) printf 'hs-claude-completion-stream|100|99|$1|100|%%1|123|0|0\\n' ;;\n *) exit 42 ;;\nesac\n").unwrap();
-    fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+    nils_test_support::make_executable_and_warm(&tmux);
     let collector = default_session_collector();
     let broker = ActivityBroker::for_test_with_session_collector(
         MACHINE,

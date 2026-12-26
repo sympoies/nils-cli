@@ -4,7 +4,6 @@ use crate::codex_app_server::tests::resume_binding::{
 };
 use nils_test_support::{EnvGuard, GlobalStateLock, short_socket_path};
 use pretty_assertions::assert_eq;
-use std::os::unix::fs::PermissionsExt;
 
 const CLAUDE_RULE: &str = "────────────────────────────────";
 const DRAFT: &str = "synthetic human draft";
@@ -117,7 +116,8 @@ esac
 "#,
     )
     .unwrap();
-    fs::set_permissions(tmux, fs::Permissions::from_mode(0o700)).unwrap();
+    // The first has-session probe runs inside the idle deadline.
+    nils_test_support::make_executable_and_warm(tmux);
 }
 
 async fn check_clear(
@@ -365,7 +365,7 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
             "#!/bin/sh\n[ \"$*\" = 'agents --json' ] || exit 42\nexec cat \"${0%/*}/claude-agents.json\"\n",
         )
         .unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        nils_test_support::make_executable_and_warm(&bin);
         let status = if matches!(scenario, InitialPrompt::NeverIdle) {
             "busy"
         } else {
@@ -423,6 +423,7 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
     if matches!(scenario, InitialPrompt::PasteFails) {
         fs::write(tmp.path().join("fail-paste"), "").unwrap();
     }
+    const OBSERVER_WAIT: Duration = Duration::from_secs(30);
     let observer = confirms.then(|| {
         let context = context.clone();
         let record = record.clone();
@@ -431,7 +432,11 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
         let pane_before = pane_before.clone();
         let probes = tmp.path().join("status-probes");
         thread::spawn(move || {
-            for _ in 0..200 {
+            // Each transition is driven by observed state. Bound a stuck fixture
+            // without assuming that the command has already started.
+            let deadline = Instant::now() + OBSERVER_WAIT;
+            loop {
+                assert!(Instant::now() < deadline, "expected two status probes");
                 if fs::read_to_string(&probes).is_ok_and(|calls| calls.lines().count() >= 2) {
                     assert!(
                         !submissions.exists(),
@@ -450,7 +455,9 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
                 }
                 thread::sleep(Duration::from_millis(10));
             }
-            for _ in 0..250 {
+            let deadline = Instant::now() + OBSERVER_WAIT;
+            loop {
+                assert!(Instant::now() < deadline, "expected the native clear");
                 if fs::read_to_string(&submissions).is_ok_and(|value| value == format!("{slash}\n"))
                 {
                     let incarnation = coordination::incarnation(&record).unwrap();
@@ -473,7 +480,8 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
                     );
                     fs::write(&pane_file, &pane_before).unwrap();
                     observe_native(&context, &record, "new-conversation").unwrap();
-                    for _ in 0..300 {
+                    let deadline = Instant::now() + OBSERVER_WAIT;
+                    while Instant::now() < deadline {
                         let mut quiescence = coordination::lock_session_quiescence_observational(
                             &context,
                             &record.id,
@@ -501,6 +509,7 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
             }
         })
     });
+    let observer_wait = OBSERVER_WAIT.as_secs().to_string();
     let args = [
         "agent-session",
         "clear",
@@ -509,10 +518,12 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
         context.state_dir.to_str().unwrap(),
         "--tmux-bin",
         tmux.to_str().unwrap(),
+        // The confirmation cases wait for the observer to publish both changes.
+        // Keep short deadlines for the refusal and timeout scenarios.
         "--wait-idle",
-        "2",
+        if confirms { &observer_wait } else { "2" },
         "--timeout",
-        "1",
+        if confirms { &observer_wait } else { "1" },
         "--initial-prompt-file",
         prompt.to_str().unwrap(),
         "--format",
@@ -814,7 +825,7 @@ fn claude_stop_fixture(
         "#!/bin/sh\n[ \"$*\" = 'agents --json' ] || exit 42\nexec cat \"${0%/*}/claude-agents.json\"\n",
     )
     .unwrap();
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    nils_test_support::make_executable_and_warm(&bin);
     fs::write(
         tmp.path().join("claude-agents.json"),
         json!([{"sessionId": "old-conversation", "status": status}]).to_string(),
