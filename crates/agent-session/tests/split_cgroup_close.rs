@@ -185,8 +185,9 @@ esac
     )
     .unwrap();
     fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_agent-session"));
-    nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
+    // A delete reads the transcripts and the archive below the home directory.
+    let (mut command, _home) =
+        nils_test_support::hermetic::command(env!("CARGO_BIN_EXE_agent-session"));
     command
         .args(["--state-dir"])
         .arg(&state)

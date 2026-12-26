@@ -29,7 +29,8 @@ pub struct ImportOptions {
     pub capture: &'static str,
     /// The `batch` value of the rows, which names this run.
     pub batch: Option<String>,
-    /// Only the conversations of this session.
+    /// Only the conversations that this session ran, also those that it resumed
+    /// from another session.
     pub session: Option<String>,
     /// Skip a conversation that has not changed since the run that this file
     /// records.
@@ -151,8 +152,8 @@ fn run(
         .map(|path| Unchanged::load(path, options));
     let selected = |source: &Source| {
         options.session.as_ref().is_none_or(|session| {
-            let owner = source.owner.as_ref();
-            owner.is_some_and(|owner| owner.session_id == *session)
+            let owners = &options.owners;
+            owners.claimed_by(source.harness, &source.conversation, session)
         })
     };
     let too_early = |ts: &str| {
