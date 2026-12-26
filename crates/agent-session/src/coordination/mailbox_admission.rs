@@ -8,7 +8,10 @@ const PAIR_BURST: usize = 10;
 
 /// Terminal mail is retained history: it is never delivered or handled again.
 pub(super) fn is_terminal(state: &str) -> bool {
-    matches!(state, "acknowledged" | "expired" | "deleted")
+    matches!(
+        state,
+        "acknowledged" | "expired" | "deleted" | "transferred"
+    )
 }
 
 pub(super) fn check_pair_rate(
@@ -131,8 +134,10 @@ fn evict_terminal_messages(
         .messages
         .iter()
         .filter(|message| {
-            matches!(message.state.as_str(), "acknowledged" | "expired")
-                && Some(message.message_id.as_str()) != keep_message_id
+            matches!(
+                message.state.as_str(),
+                "acknowledged" | "expired" | "transferred"
+            ) && Some(message.message_id.as_str()) != keep_message_id
         })
         .map(|message| {
             (

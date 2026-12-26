@@ -18,6 +18,7 @@ pub mod mailbox;
 mod mailbox_admission;
 mod mailbox_quota;
 mod mailbox_sender_relation;
+mod mailbox_transfer;
 mod mailbox_wait;
 mod notice_delay;
 mod notification;
@@ -337,6 +338,7 @@ pub(crate) fn run_message(context: &CliContext, args: cli::MessageArgs) -> i32 {
             args.format,
             mailbox::forward(context, args),
         ),
+        MessageCommand::Transfer(args) => return mailbox_transfer::run(context, args),
         MessageCommand::Inbox(args) => {
             ("message-inbox", args.format, mailbox::inbox(context, args))
         }

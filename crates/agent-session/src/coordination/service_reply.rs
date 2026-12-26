@@ -272,6 +272,7 @@ pub(super) fn commit(
         notification_suppressed: false,
         forwarding: None,
         resume_carry: None,
+        transfer: None,
         body_bytes: request.body.len(),
         body: request.body,
     };

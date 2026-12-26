@@ -16,7 +16,7 @@ pub(crate) fn verify_stopped_runtime(
     if actual != Some(expected_incarnation) {
         return Err(CliError::data(
             "session-incarnation-conflict",
-            "session runtime changed before conditional delete",
+            "session runtime does not match the expected incarnation",
             Some(json!({
                 "id": record.id,
                 "expected_session_incarnation": expected_incarnation,
@@ -37,7 +37,7 @@ pub(crate) fn verify_stopped_runtime(
     {
         return Err(CliError::runtime(
             "session-termination-in-progress",
-            "conditional deletion must recover interrupted termination before removing session state",
+            "an interrupted termination must be recovered by retrying delete first",
             Some(json!({"id": record.id, "action": "retry-delete", "retryable": true})),
         ));
     }

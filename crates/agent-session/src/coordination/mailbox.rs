@@ -83,6 +83,8 @@ pub(crate) struct StoredMessage {
     pub forwarding: Option<super::forwarding::Provenance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_carry: Option<ResumeCarry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<super::mailbox_transfer::TransferRecord>,
     pub body_bytes: usize,
     pub body: String,
 }
@@ -456,7 +458,7 @@ impl InboxFilters<'_> {
         if self.state.is_some_and(|state| {
             !matches!(
                 state,
-                "unread" | "read" | "acknowledged" | "quarantined" | "expired"
+                "unread" | "read" | "acknowledged" | "quarantined" | "expired" | "transferred"
             )
         }) {
             return Err(CliError::usage(
@@ -1255,6 +1257,7 @@ fn send_authenticated(
         notification_suppressed: false,
         forwarding,
         resume_carry: None,
+        transfer: None,
         body_bytes: body.len(),
         body,
     };
@@ -1752,7 +1755,8 @@ pub(super) fn maintain_retention(registry: &mut Registry, now: i64) -> bool {
         .iter()
         .filter(|message| {
             message.terminal_at_epoch.is_some_and(|terminal| {
-                let retention = if message.state == "acknowledged" {
+                let retention = if matches!(message.state.as_str(), "acknowledged" | "transferred")
+                {
                     super::ACKNOWLEDGED_MESSAGE_RETENTION_SECS
                 } else {
                     super::TERMINAL_RETENTION_SECS
@@ -1913,6 +1917,7 @@ mod tests {
             notification_suppressed: false,
             forwarding: None,
             resume_carry: None,
+            transfer: None,
             body_bytes: bytes,
             body: String::new(),
         }
@@ -2226,6 +2231,7 @@ mod tests {
             notification_suppressed: false,
             forwarding: None,
             resume_carry: None,
+            transfer: None,
             body_bytes: 6,
             body: "canary".to_string(),
         };

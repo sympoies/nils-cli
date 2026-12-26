@@ -206,7 +206,7 @@ fn known<'a>(value: &str, allowed: &'a [&'static str]) -> &'a str {
         .find(|v| *v == value)
         .unwrap_or("unknown")
 }
-static MAILBOX_STATES: [&str; 4] = ["unread", "read", "acknowledged", "expired"];
+static MAILBOX_STATES: [&str; 5] = ["unread", "read", "acknowledged", "expired", "transferred"];
 /// Projected mailbox state of one retained inbox message: expiry maps live
 /// unread/read mail to `expired` without altering the stored state. The audit
 /// filter and the record projection must agree on this value.

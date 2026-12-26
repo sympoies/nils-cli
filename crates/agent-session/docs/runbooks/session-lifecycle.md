@@ -815,6 +815,10 @@ list read is unnecessary. The predicate counts stored unread messages for the
 session across incarnations; read or acknowledged messages do not block it.
 A missing registry represents an empty store.
 
+When a successor continues the work, first move the unread mail with
+[`message transfer`](../specs/coordination-mailbox-v1.md#transfer-from-a-stopped-session),
+then run the guarded delete. Transferred messages do not block it.
+
 An unread message returns
 `session-mailbox-not-empty` with `details.predicate: "unread-empty"` and
 `details.unread_message_count`. An unread state that cannot be verified (such as
