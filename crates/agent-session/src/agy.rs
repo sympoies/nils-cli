@@ -12,6 +12,8 @@ mod approval_tests;
 pub(crate) mod clear;
 mod config;
 mod control;
+#[cfg(test)]
+mod conversation_deadline_tests;
 mod last_denial;
 pub(crate) use last_denial::LastDenial;
 mod launch;
