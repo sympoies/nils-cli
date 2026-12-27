@@ -3,7 +3,7 @@ pub(crate) use agent_memory::capture::Origin;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, BufRead, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -114,6 +114,11 @@ impl Store {
         let result = f(&mut entries);
         let excess = entries.len().saturating_sub(CAP);
         entries.drain(..excess);
+        // A typed prompt with no delivery store must reach the archive
+        // spool without waiting for an empty file to sync.
+        if entries.is_empty() && !path.exists() {
+            return Ok(result);
+        }
         let bytes = serde_json::to_vec(&entries).map_err(io::Error::other)?;
         nils_common::fs::write_atomic(&path, &bytes, nils_common::fs::SECRET_FILE_MODE)
             .map_err(io::Error::other)?;
@@ -152,8 +157,8 @@ impl Store {
         });
         entries
     }
-    /// Hook and notify can observe the same provider prompt. Bind the row id
-    /// under the store lock so a replay never takes the next equal delivery.
+    /// A hook and notify may report the same prompt. Check and record its
+    /// first observation under the same lock that binds the delivery.
     pub(crate) fn claim(
         &self,
         session: &str,
@@ -169,14 +174,23 @@ impl Store {
                 .iter()
                 .find(|e| eligible(e) && e.archive_id.as_deref() == Some(id))
             {
-                return previous.origin.clone();
+                return Ok(previous.origin.clone());
             }
-            let entry = entries
+            let observations = self
+                .root
+                .join(format!("{}.archive-ids", digest(session.as_bytes())));
+            if !first_observation(&observations, id)? {
+                return Ok(None);
+            }
+            let Some(entry) = entries
                 .iter_mut()
-                .find(|e| eligible(e) && e.archive_id.is_none())?;
+                .find(|e| eligible(e) && e.archive_id.is_none())
+            else {
+                return Ok(None);
+            };
             entry.archive_id = Some(id.into());
-            entry.origin.clone()
-        })
+            Ok(entry.origin.clone())
+        })?
     }
 
     pub(crate) fn consume_hash(
@@ -262,20 +276,31 @@ pub(crate) fn sender(label: String) -> Result<Origin, crate::CliError> {
     Ok(Origin::Send { who: Some(label) })
 }
 
+/// Remember only archive row ids, separately from expiring deliveries.
+/// Even a prompt with no matching delivery can be replayed by notify.
+fn first_observation(path: &Path, id: &str) -> io::Result<bool> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    for line in io::BufReader::new(&file).lines() {
+        if line? == id {
+            return Ok(false);
+        }
+    }
+    writeln!(file, "{id}")?;
+    Ok(true)
+}
+
 pub(crate) fn for_archive(
     context: &crate::CliContext,
     session: &str,
     runtime: &str,
     row: &agent_memory::Row,
 ) -> Option<Origin> {
-    let root = context.state_dir.join("input-origin");
-    if !root
-        .join(format!("{}.json", digest(session.as_bytes())))
-        .exists()
-    {
-        return None;
-    }
-    Store::new(&root)
+    Store::new(&context.state_dir.join("input-origin"))
         .claim(
             session,
             runtime,
