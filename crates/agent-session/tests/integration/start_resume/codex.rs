@@ -2,7 +2,7 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let f = Fixture::new();
     fs::create_dir_all(f.root.join("sessions/2026/01/01")).unwrap();
     fs::write(f.root.join(format!("sessions/2026/01/01/rollout-{CONVERSATION}.jsonl")),
@@ -49,7 +49,7 @@ esac
     );
     f
 }
-fn run(f: &Fixture, extra: &[&str]) -> nils_test_support::cmd::CmdOutput {
+pub(super) fn run(f: &Fixture, extra: &[&str]) -> nils_test_support::cmd::CmdOutput {
     let (_runtime, socket) = nils_test_support::short_socket_path("resume.sock");
     let runtime_root = socket.parent().unwrap();
     fs::set_permissions(runtime_root, fs::Permissions::from_mode(0o700)).unwrap();

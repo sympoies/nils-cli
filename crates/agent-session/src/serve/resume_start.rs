@@ -33,11 +33,14 @@ fn response(result: Result<Value, CliError>) -> Response {
         Err(error) => {
             let mut response = envelope_err(error.clone());
             let inner = error.into_inner();
-            *response.body_mut() = Body::from(
-                json!({"schema_version":PREFLIGHT_SCHEMA,"ok":false,
-                "error":{"code":inner.code,"message":inner.message,"details":inner.details}})
-                .to_string(),
-            );
+            let mut body = json!({"schema_version":PREFLIGHT_SCHEMA,"ok":false,
+                "error":{"code":inner.code,"message":inner.message,"details":inner.details}});
+            if inner.code == "resume-history-missing"
+                && let Some(hint) = inner.hint
+            {
+                body["error"]["hint"] = json!(hint);
+            }
+            *response.body_mut() = Body::from(body.to_string());
             response
         }
     }
