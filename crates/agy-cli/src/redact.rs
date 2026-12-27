@@ -78,12 +78,15 @@ fn credential_field(key: &str) -> bool {
 
 fn redact_text(text: &mut String) {
     static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+        // Start at the same position as the generic name so it cannot hide
+        // a credential suffix such as the one in X-Session-Id or x.key.
+        let prefix = r"(?:\b[\w.-]*[.-])?";
         Regex::new(&format!(
             r#"(?ix)
             \b[a-z][a-z0-9+.-]*://(?<userinfo>[^/?\#\s]+)@
             | (?<bearer>\bbearer[\x20\t]+[a-z0-9._~+/=-]+)
-            | {}
-            | (?:\bkey\s*=|(?<name>\b[\w.-]+)"?\s*[:=])\s*(?<param>"[^"]*"|'[^']*'|[^\s,;&\#}}\]]+)
+            | {prefix}{}
+            | (?:{prefix}\bkey\s*=|(?<name>\b[\w.-]+)"?\s*[:=])\s*(?<param>"[^"]*"|'[^']*'|[^\s,;&\#}}\]]+)
             "#,
             assignment_secret_regex().as_str()
         ))
