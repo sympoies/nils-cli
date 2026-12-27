@@ -16,6 +16,25 @@ spec.loader.exec_module(reports_module)
 
 
 class GateReports(unittest.TestCase):
+    def test_nextest_counter_is_optional_and_preserves_output_and_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cargo = root / 'cargo'
+            cargo.write_text('#!/bin/sh\necho "    Starting 5 tests across 1 binary" >&2\n'
+                             'echo "        PASS [   0.001s] (1/5) example first" >&2\nexit 23\n')
+            cargo.chmod(0o755)
+            progress = root / 'progress'
+            for target in (progress, root / 'missing' / 'progress'):
+                env = dict(os.environ, NILS_CLI_REPORT_DIR=directory,
+                           NILS_CLI_GATE_PROGRESS=str(target))
+                result = subprocess.run(['python3', str(ROOT / 'scripts/ci/gate-reports.py'),
+                                         str(cargo), 'nextest', 'run'],
+                                        env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 23, result.stderr)
+                self.assertEqual(result.stderr, '    Starting 5 tests across 1 binary\n'
+                                 '        PASS [   0.001s] (1/5) example first\n')
+            self.assertRegex(progress.read_text(), r'^nextest 1 5 [1-9]\d*\n$')
+
     def test_default_is_unique_and_independent_of_cargo_target(self):
         with tempfile.TemporaryDirectory() as directory:
             env = {'XDG_STATE_HOME': directory, 'CARGO_TARGET_DIR': str(ROOT / 'target')}

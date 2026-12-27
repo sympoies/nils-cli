@@ -279,6 +279,38 @@ class GateUnits(unittest.TestCase):
             finally:
                 holder.close()
 
+    def test_waiter_sees_holder_progress_without_affecting_admission(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            root = Path(directory)
+            holder = stack.enter_context(contextlib.closing(
+                resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS)))
+            waiter = resources.GateSemaphore(root, 1)
+            with self.cancelled_wait('progress unknown'):
+                waiter.acquire(SLOW_HOST_SECONDS)
+            for invalid in (b'broken data', b'nextest 8 7 1', b'\xff'):
+                holder.progress.write_bytes(invalid)
+                with self.cancelled_wait('progress unknown'):
+                    waiter.acquire(SLOW_HOST_SECONDS)
+            holder.progress.write_text('lane clippy\n')
+            with self.cancelled_wait('lane=clippy'):
+                waiter.acquire(SLOW_HOST_SECONDS)
+            with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()',
+                                   '--exact', 'suite::example'], stdin=subprocess.PIPE) as child:
+                try:
+                    holder.progress.write_text(f'nextest 17 20 {os.getpid()}\n')
+                    os.utime(holder.progress, (100, 100))
+                    with patch.object(resources.time, 'time', return_value=142):
+                        message = waiter.holders()
+                    self.assertIn('lane=nextest 17/20 running=suite::example changed=42s ago',
+                                  message)
+                    self.assertIn(f'worktree={Path.cwd().name}', message)
+                    self.assertNotIn(str(Path.cwd().parent), message)
+                    self.assertIsNone(child.poll())
+                finally:
+                    child.stdin.close()
+            holder.close()
+            self.assertFalse(holder.progress.exists())
+
     @also_on_a_slow_host
     def test_previous_normal_consumer_defers_to_live_urgent_after_holder_exits(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
