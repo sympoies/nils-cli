@@ -289,6 +289,8 @@ fn submit(context: &CliContext, mut args: BatchArgs) -> Result<Receipt, CliError
     let send = send::send_to_session(
         context,
         cli::SendArgs {
+            sender: None,
+            origin: None,
             id: record.id.clone(),
             text: Some(text),
             text_stdin: false,

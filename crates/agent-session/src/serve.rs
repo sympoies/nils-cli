@@ -3288,22 +3288,6 @@ where
 }
 
 #[derive(Debug, Deserialize)]
-struct SendBody {
-    text: Option<String>,
-    #[serde(default)]
-    keys: Vec<String>,
-    /// Opt in to dialog text; Claude approvals use per-session admission.
-    #[serde(default)]
-    allow_blocked: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct StructuredPromptBody {
-    text: String,
-    expected_session_incarnation: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
 struct AutoResumeBody {
     enabled: bool,
     #[serde(default)]
@@ -6366,24 +6350,6 @@ async fn session_account_handler_inner(
             )
         }
     }
-}
-
-async fn structured_prompt_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    Json(body): Json<StructuredPromptBody>,
-) -> Response {
-    if let Some(resp) = deny_unauthorized(&state, &headers) {
-        return resp;
-    }
-    structured_prompt::submit_structured_prompt_handler(
-        state,
-        id,
-        body.text,
-        body.expected_session_incarnation,
-    )
-    .await
 }
 
 pub(crate) mod prompt_receipts;

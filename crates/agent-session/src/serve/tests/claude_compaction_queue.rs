@@ -76,8 +76,18 @@ async fn prompt_submitted_during_compaction_is_delivered_once_after_it_ends() {
         fs::remove_file(marker).unwrap();
     });
 
-    let (status, body) = submit(&st, id, &launch).await;
+    let (status, body) = call(
+        router(st.clone()),
+        post_json(
+            &format!("/sessions/{id}/prompt/v2"),
+            Some(TOKEN),
+            json!({"text": PROMPT, "expected_session_incarnation": launch,
+                "request_id": "compact-attempt", "telegram_message_id": "789"}),
+        ),
+    )
+    .await;
     finish.await.unwrap();
+    assert_telegram_origin(tmp.path(), id, "789");
 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["receipt"]["outcome"], "submitted", "{body}");

@@ -8,6 +8,42 @@ use serde_json::Value;
 use crate::key::{dedup_id, human_component, text_key};
 use crate::row::{Cls, Row, Source, Speaker, UNASSIGNED};
 
+/// Labels attached to an exact delivery. They do not authenticate the caller.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "source", rename_all = "lowercase")]
+pub enum Origin {
+    Send { who: Option<String> },
+    Console,
+    Telegram { msg_id: String },
+    Mailbox,
+    Notice,
+}
+
+impl Origin {
+    pub fn apply(self, row: &mut Row) {
+        // A wake can summarize many messages. Keep the envelope's notice id.
+        if row.cls == Cls::Notice && self == Self::Mailbox {
+            row.source.kind = "mailbox".into();
+            return;
+        }
+        if row.cls != Cls::Human {
+            return;
+        }
+        let (kind, who, msg_id) = match self {
+            Self::Send { who } => ("send", who, None),
+            Self::Console => ("console", None, None),
+            Self::Telegram { msg_id } => ("telegram", None, Some(msg_id)),
+            Self::Mailbox => ("mailbox", None, None),
+            Self::Notice => ("notice", None, None),
+        };
+        row.who = who;
+        row.source = Source {
+            kind: kind.into(),
+            msg_id,
+        };
+    }
+}
+
 /// Session facts the payload does not carry.
 #[derive(Clone, Debug, Default)]
 pub struct SessionContext {

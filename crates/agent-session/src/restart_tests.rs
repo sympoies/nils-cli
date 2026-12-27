@@ -450,6 +450,8 @@ fn exit_wait_fences_input_and_never_kills_without_force() {
             let error = crate::send::send_to_session(
                 context,
                 crate::cli::SendArgs {
+                    sender: None,
+                    origin: None,
                     id: ID.into(),
                     text: Some("new work".into()),
                     text_stdin: false,
@@ -766,6 +768,8 @@ fn overlapping_restart_is_refused_and_keeps_the_first_fence() {
             let sent = crate::send::send_to_session(
                 context,
                 crate::cli::SendArgs {
+                    sender: None,
+                    origin: None,
                     id: ID.into(),
                     text: Some("new work".into()),
                     text_stdin: false,
