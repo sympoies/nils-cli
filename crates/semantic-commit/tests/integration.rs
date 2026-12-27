@@ -19,6 +19,8 @@ mod exit_codes;
 mod identity_fixture;
 #[path = "integration/rebase.rs"]
 mod rebase;
+#[path = "integration/rebase_policy.rs"]
+mod rebase_policy;
 #[path = "integration/staged_context.rs"]
 mod staged_context;
 #[path = "integration/target_parity.rs"]

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Deserializer, de};
 
-use super::config::unverified;
+use super::config::Reason;
 use crate::CliError;
 
 #[cfg(test)]
@@ -115,11 +115,12 @@ pub(super) fn verify(path: &Path) -> Result<(), CliError> {
     let bytes = match crate::coordination::read_private_file(path, SETTINGS_LIMIT) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(unverified()),
+        Err(_) => return Err(Reason::SettingsFile.error()),
     };
     let mut input = serde_json::Deserializer::from_slice(&bytes);
-    let settings: Settings = deserialize_object(&mut input).map_err(|_| unverified())?;
-    input.end().map_err(|_| unverified())?;
+    let settings: Settings =
+        deserialize_object(&mut input).map_err(|_| Reason::SettingsSchema.error())?;
+    input.end().map_err(|_| Reason::SettingsSchema.error())?;
     if matches!(settings.agent_mode.as_str(), "" | "plan")
         && matches!(
             settings.tool_permission.as_str(),
@@ -131,6 +132,6 @@ pub(super) fn verify(path: &Path) -> Result<(), CliError> {
     {
         Ok(())
     } else {
-        Err(unverified())
+        Err(Reason::SettingsValue.error())
     }
 }
