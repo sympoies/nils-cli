@@ -161,6 +161,7 @@ impl Fixture {
             "commit",
             "--author",
             "Original Author <author@example.invalid>",
+            "--date=2001-02-03T04:05:06+05:30",
             "-m",
             "test: topic",
         ]);

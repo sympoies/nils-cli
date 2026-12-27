@@ -18,6 +18,11 @@ fn selected_identity_signs_replay_with_unavailable_ambient_key() {
     let ambient_config = fs::read(f.root.path().join(".gitconfig")).unwrap();
     let replay = f.replay(&["main"]);
     assert_eq!(replay.code, 0, "{}", replay.stderr_text());
+    assert!(
+        replay
+            .stdout_text()
+            .contains("authenticated signing policy")
+    );
     f.verify(b"topic\n");
     assert_eq!(fs::read(common.join("config")).unwrap(), local_config);
     assert_eq!(
