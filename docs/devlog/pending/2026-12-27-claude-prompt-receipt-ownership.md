@@ -15,12 +15,18 @@
 - A matching attachment can consume the queued message. Reading earlier
   rows up to the next dispatch keeps a long assistant response from hiding
   a turn that already consumed it.
+- A first send can predate the transcript file. A missing baseline or an
+  interrupted scan only blocks a later turn if there is evidence that the
+  earlier send was queued.
 
 ### Evidence
 
 - Synthetic transcript rows reproduced both false confirmations before the fix.
   Four review regressions also failed before the repair. All fifteen ownership
   tests passed afterward, including single queued and direct deliveries.
+- Five direct deliveries returned `unknown` before the final repair. Three
+  had no earlier baseline, one crossed a compaction boundary and one
+  followed an oversized row.
 
 ### Links
 

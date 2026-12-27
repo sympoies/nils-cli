@@ -170,12 +170,15 @@ impl Claude {
         record: &SessionRecord,
         matches: impl Fn(&str) -> bool,
     ) -> Option<receipt_transcript::Observation> {
-        self.transcript.as_ref()?.observe(
+        let mut observed = receipt_transcript::Observation::default();
+        self.transcript.as_ref()?.scan_into(
             record,
             self.dispatch_time(context, receipt)?,
             None,
             matches,
-        )
+            &mut observed,
+        )?;
+        Some(observed)
     }
 
     // A later paste can replace the stranded-input record without changing
@@ -216,7 +219,7 @@ impl Claude {
                 untracked = untracked.filter(|input| input.attempt_id() != attempt);
                 let confirmed = earlier && path.with_extension("claude-queue").try_exists().ok()?;
                 (
-                    store::read_json::<receipt_transcript::Baseline>(&path)?,
+                    store::read_json::<Option<receipt_transcript::Baseline>>(&path)?,
                     confirmed,
                 )
             } else {
@@ -235,21 +238,31 @@ impl Claude {
                         || store::lookup_finished(context, &other_receipt).is_some_and(|r| {
                             r.receipt.delivery_proof == Some(DeliveryProof::QueueSighting)
                         }));
-                (other.transcript?, confirmed)
+                (other.transcript, confirmed)
             };
             if !earlier {
-                if !baseline.already_contains(original, turn) {
+                if !baseline?.already_contains(original, turn) {
                     return Some(false);
                 }
                 continue;
             }
             // The enqueue may have arrived after the wait, without a lookup
             // to publish it. Check the window even without a saved sighting.
-            let prior =
-                baseline.observe(record, modified, Some(original), |text| text == turn.text)?;
+            let mut prior = receipt_transcript::Observation::default();
+            let complete = baseline.and_then(|baseline| {
+                baseline.scan_into(
+                    record,
+                    modified,
+                    Some(original),
+                    |text| text == turn.text,
+                    &mut prior,
+                )
+            });
             if !confirmed_queue && prior.queue.is_none() {
                 continue;
             }
+            // Only a competing queue needs proof that it drained.
+            complete?;
             if prior.drained_by_attachment(observed) {
                 continue;
             }

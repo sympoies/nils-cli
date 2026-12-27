@@ -339,3 +339,76 @@ async fn direct_after_a_queued_turn_and_more_than_one_mib_of_output() {
     }
     assert_direct_delivery(&attempt).await;
 }
+
+#[tokio::test]
+async fn direct_after_first_send_without_a_transcript() {
+    let attempt = Attempt::new();
+    let (status, body) = attempt.submit(attempt.state.clone(), false).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
+    attempt.append(&attempt.row("old", CONVERSATION, json!("old")));
+    assert_direct_delivery(&attempt).await;
+}
+
+#[tokio::test]
+async fn direct_after_unkeyed_first_send_without_a_transcript() {
+    let attempt = Attempt::new();
+    let first = post_json(
+        URI,
+        Some(TOKEN),
+        json!({"text":"ok", "expected_session_incarnation":attempt.launch}),
+    );
+    let (status, body) = call(router(attempt.state.clone()), first).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"]["code"], "structured-prompt-outcome-unknown");
+    attempt.append(&attempt.row("old", CONVERSATION, json!("old")));
+    assert_direct_delivery(&attempt).await;
+}
+
+#[tokio::test]
+async fn direct_after_hook_confirmed_first_send_without_a_transcript() {
+    let attempt = Attempt::new();
+    let ((), (status, body)) = tokio::join!(
+        async {
+            wait_for_file(&attempt.root.path().join("submitted")).await;
+            attempt.append(&attempt.row("first", CONVERSATION, json!("ok")));
+            let mut event = claude_turn_started_event(&attempt.launch, "first-start", "first");
+            event.provider_session_id = Some(CONVERSATION.into());
+            crate::activity::ingest_event(&attempt.state.context, ID, event).unwrap();
+        },
+        attempt.submit(attempt.state.clone(), false)
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["receipt"]["delivery_proof"], "hook_turn");
+    assert_direct_delivery(&attempt).await;
+}
+
+#[tokio::test]
+async fn direct_after_compaction_without_an_enqueue() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    attempt.append(&json!({"type":"system","subtype":"compact_boundary","sessionId":CONVERSATION}));
+    assert_direct_delivery(&attempt).await;
+}
+
+#[tokio::test]
+async fn direct_after_oversized_row_without_an_enqueue() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    attempt.append(&json!({"type":"assistant","sessionId":CONVERSATION,
+        "message":{"role":"assistant","content":"x".repeat(256 * 1024)}}));
+    assert_direct_delivery(&attempt).await;
+}
+
+#[tokio::test]
+async fn late_enqueue_still_competes_when_compaction_interrupts_the_scan() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    attempt.append(&enqueue_ok());
+    attempt.append(&json!({"type":"system","subtype":"compact_boundary","sessionId":CONVERSATION}));
+    let turn = attempt.row("queued", CONVERSATION, json!("ok"));
+    let (status, body) = submit_second_with_row(&attempt, "ok", turn).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(lookup_second(&attempt).await["outcome"], "unknown");
+    assert_eq!(attempt.input_calls(), (2, 2));
+}

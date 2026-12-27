@@ -340,6 +340,11 @@ the contract below describes implemented behavior.
   matching `queued_command` attachment before the candidate turn accounts
   for the earlier message. Later assistant output does not hide that evidence.
 
+  An earlier send competes only if the scan finds a matching enqueue or
+  the earlier send already has a queue confirmation. Missing or unreadable
+  history alone does not block a later direct delivery. An interrupted scan
+  cannot prove that a known queue entry drained.
+
   While the earlier message could still account for the turn, the later
   request needs independent evidence. A fresh queue sighting can confirm
   the later paste without binding the ambiguous turn. Otherwise the receipt

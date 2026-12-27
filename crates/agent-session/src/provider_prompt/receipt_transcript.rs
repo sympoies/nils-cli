@@ -118,13 +118,16 @@ impl Baseline {
             && self.stamp.eof >= turn.end
     }
 
-    pub(crate) fn observe(
+    // An incomplete scan cannot prove delivery. A queue match seen before
+    // the interruption can still rule out another attempt owning the turn.
+    pub(crate) fn scan_into(
         &self,
         record: &SessionRecord,
         dispatched_at: jiff::Timestamp,
         until: Option<&Self>,
         matches: impl Fn(&str) -> bool,
-    ) -> Option<Observation> {
+        observed: &mut Observation,
+    ) -> Option<()> {
         let source = ProviderPromptTail::resolve_source(record)?;
         (source.provider == ProviderKind::Claude && source.session_id == self.conversation)
             .then_some(())?;
@@ -158,7 +161,6 @@ impl Baseline {
         // bounded rows up to the next dispatch and stop at the first drain.
         let mut reader = BufReader::new((&mut file).take(length));
         let mut row = Vec::new();
-        let mut observed = Observation::default();
         let mut seen = std::collections::HashSet::new();
         let mut offset = self.stamp.eof;
         while offset < end {
@@ -238,7 +240,7 @@ impl Baseline {
         {
             return None;
         }
-        Some(observed)
+        Some(())
     }
 
     fn continuous(&self, file: &mut File) -> bool {
