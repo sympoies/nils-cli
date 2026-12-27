@@ -88,7 +88,20 @@ The verifier and lifecycle commands return typed reasons.
 
 Use `agent-session resume-move stop --session ID --incarnation UUID --format json`
 from the local owner account to gracefully exit an idle source without deleting
-its managed record or altering its history. The command waits up to 30 seconds
+its managed record or altering its history.
+
+Stop requires provider-hook activity bound to the exact runtime and conversation,
+with phase `waiting` and no current turn. It accepts authoritative waiting or
+observed Claude waiting with a completed last turn. Claude can confirm completion
+with `idle_prompt` or a native idle observation after a qualifying `Stop` at the
+same activity revision. A pending `Stop` without confirmation stays busy.
+
+Stop holds the activity and ingress locks through exit submission. A new prompt
+that has announced ingress blocks stop even while the stored phase still reads
+`waiting`. Working, starting, needs-input and current turns return
+`resume-move-source-busy`. Unknown activity returns `resume-source-unknown`.
+
+The command waits up to 30 seconds
 for the provider to exit and does not force termination. The local
 `cli.agent-session.resume-move-stop.v1` receipt reports the observed stopped
 incarnation, generation, provider conversation and settled account binding.
