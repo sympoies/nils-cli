@@ -234,8 +234,12 @@ processes inherit the same configuration root. Explicit `agent_args`
 configuration flags now reach both processes: `-c key=value`, `--config
 key=value`, their attached forms (`-ckey=value`, `--config=key=value`), and
 `--enable` / `--disable` feature flags. Codex parses the TOML values and applies
-its normal precedence and managed requirements. Arguments after `--` remain
-literal TUI input.
+its normal precedence and managed requirements.
+
+Codex `agent_args` accepts only options and their values. Use one array element
+per token. Only known value-taking options accept separate values. For unknown
+options, use a flag or `--name=value`. Use `resume` on the versioned resume
+endpoint to resume a conversation.
 
 For example, a create request can supply
 `"agent_args": ["-c", "model_auto_compact_token_limit=40000"]`. The server

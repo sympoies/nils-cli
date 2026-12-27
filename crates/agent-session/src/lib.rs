@@ -8,6 +8,8 @@ pub mod activity;
 mod activity_ingress;
 mod activity_setup;
 use activity_setup::forward_activity_setup_to_agent_hook;
+mod agent_args;
+use agent_args::{Invocation, validate_agent_args, validate_stored_agent_args};
 mod agent_bin;
 mod agy;
 mod attachment_filename;
@@ -1548,7 +1550,7 @@ fn start_session_inner_unjournaled(
             None,
         ));
     }
-    validate_agent_args(args.agent, &args.agent_args)?;
+    validate_agent_args(args.agent, &args.agent_args, Invocation::Interactive)?;
     let cwd = agy::resolve_workspace(args.agent, args.cwd.as_deref())?;
     let _worktree_lifecycle = acquire_worktree_lifecycle(context, &cwd)?;
     let prompt = read_prompt(&args.prompt, args.prompt_file.as_deref(), args.prompt_stdin)?;
@@ -1855,7 +1857,7 @@ fn start_run_session_unjournaled(
     context: &CliContext,
     args: cli::RunArgs,
 ) -> Result<StartView, CliError> {
-    validate_agent_args(args.agent, &args.agent_args)?;
+    validate_agent_args(args.agent, &args.agent_args, Invocation::Run)?;
     let cwd = resolve_cwd(args.cwd.as_deref())?;
     let _worktree_lifecycle = acquire_worktree_lifecycle(context, &cwd)?;
     let prompt = read_prompt(&args.prompt, args.prompt_file.as_deref(), args.prompt_stdin)?;
@@ -2033,7 +2035,7 @@ pub(crate) fn start_provider_resume_session_unjournaled(
     if args.ordinary_start.is_none() {
         validate_provider_resume_import_agent_args(args.agent, &args.agent_args)?;
     }
-    validate_agent_args(args.agent, &args.agent_args)?;
+    validate_agent_args(args.agent, &args.agent_args, Invocation::Interactive)?;
     let source = resolve_provider_resume_source(
         args.agent,
         &args.provider_resume_id,
@@ -2561,24 +2563,6 @@ fn write_initial_session_record(
         storage.write_private_file(SESSION_RESUME_FILE, &sidecar_bytes)?;
     }
     storage.write_private_file("session.json", &bytes)
-}
-
-fn validate_agent_args(agent: AgentKind, args: &[String]) -> Result<(), CliError> {
-    if agent != AgentKind::Claude {
-        return Ok(());
-    }
-    for arg in args {
-        if let Some(flag) = reserved_claude_resume_arg(arg) {
-            return Err(CliError::usage(
-                "reserved-agent-arg",
-                format!(
-                    "{flag} is managed by agent-session for durable Claude resume; do not pass it via --agent-arg"
-                ),
-                Some(json!({ "agent": agent.as_str(), "flag": flag })),
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn validate_provider_resume_import_agent_args(
@@ -5022,6 +5006,7 @@ pub fn load_session_record(context: &CliContext, id: &str) -> Result<SessionReco
 fn backfill_provider_resume(context: &CliContext, record: SessionRecord) -> SessionRecord {
     if record.provider_resume.is_some()
         || AgentKind::from_name(&record.agent) != Some(AgentKind::Codex)
+        || validate_stored_agent_args(&record, AgentKind::Codex).is_err()
         || record
             .runtime
             .as_ref()
@@ -9867,33 +9852,6 @@ pub(crate) fn dsh_provider_lease_scope(record: &SessionRecord) -> Result<Option<
         "{}\0{}\0{}",
         provider_resume.provider, root, provider_resume.session_id
     )))
-}
-
-fn validate_stored_agent_args(record: &SessionRecord, agent: AgentKind) -> Result<(), CliError> {
-    launch_env::from_record(record)?;
-    let flag = match agent {
-        AgentKind::Codex => record
-            .agent_args
-            .iter()
-            .find_map(|arg| reserved_codex_resume_arg(arg)),
-        AgentKind::Claude => record
-            .agent_args
-            .iter()
-            .find_map(|arg| reserved_claude_resume_arg(arg)),
-        AgentKind::Agy | AgentKind::Dsh => None,
-    };
-    if let Some(flag) = flag {
-        return Err(CliError::data(
-            "session-not-resumable",
-            "session provider arguments conflict with durable resume identity",
-            Some(json!({
-                "id": record.id.clone(),
-                "agent": record.agent.clone(),
-                "flag": flag,
-            })),
-        ));
-    }
-    Ok(())
 }
 
 fn repo_name_from_cwd(cwd: &str) -> Option<String> {
