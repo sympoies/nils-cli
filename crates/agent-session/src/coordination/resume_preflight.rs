@@ -88,6 +88,9 @@ pub(crate) fn forward_refusal(error: &Value) -> Option<CliError> {
         return None;
     }
     let code = match error["code"].as_str()? {
+        "claude-account-required" if error["details"].get("created_session_id").is_none() => {
+            return Some(crate::admission::claude_account_required());
+        }
         "resume-account-transition-pending" => {
             return Some(CliError::data(
                 "resume-account-transition-pending",

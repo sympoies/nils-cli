@@ -258,9 +258,12 @@ mismatched nickname is `claude-account-broker-invalid-response`.
   Launch profiles retain their configured directory.
 - For ordinary creates, an explicit `claude_account` wins; otherwise, when `list` advertises
   `current_default`, the daemon records that account as `default_at_launch`.
-  Without a configured broker, a Claude session keeps the host login exactly as
-  before, and an explicit `claude_account` fails with
-  `409 claude-account-unsupported`.
+  Without a configured broker, an explicit `claude_account` fails with
+  `409 claude-account-unsupported`. Unbound launches use the host login by
+  default. With [`require_claude_account`](../runbooks/session-lifecycle.md#requiring-a-claude-account)
+  enabled, no broker or no advertised default means an unselected create
+  returns `422 claude-account-required`. Existing account validation and
+  materialization errors retain their own codes.
 - Launch: the account is materialized before tmux starts and the provider runs
   with `CLAUDE_CONFIG_DIR=<config_dir>`. The session record keeps a durable
   `agent-session.claude-account-binding.v1` binding (nickname, selection

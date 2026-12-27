@@ -4,11 +4,13 @@ use crate::lifecycle::failed_close::{self, FailedClose};
 
 const OCCUPANCY_LIVENESS_BUDGET: std::time::Duration = std::time::Duration::from_millis(1_500);
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
     #[serde(default)]
     max_active_sessions: Option<u64>,
+    #[serde(default)]
+    require_claude_account: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -20,7 +22,7 @@ pub(crate) struct Snapshot {
     unknown_sessions: usize,
 }
 
-fn limit(context: &CliContext) -> Result<Option<u64>, CliError> {
+fn settings(context: &CliContext) -> Result<Settings, CliError> {
     let path = context.state_dir.join("admission.json");
     let file = match OpenOptions::new()
         .read(true)
@@ -28,7 +30,7 @@ fn limit(context: &CliContext) -> Result<Option<u64>, CliError> {
         .open(path)
     {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
         Err(_) => return Err(config_error()),
     };
     let mut bytes = Vec::new();
@@ -38,14 +40,46 @@ fn limit(context: &CliContext) -> Result<Option<u64>, CliError> {
     if bytes.len() > 4096 {
         return Err(config_error());
     }
-    let settings: Settings = serde_json::from_slice(&bytes).map_err(|_| config_error())?;
-    Ok(settings.max_active_sessions)
+    serde_json::from_slice(&bytes).map_err(|_| config_error())
+}
+
+/// The destination owns admission. A profile directory or an available broker
+/// alone provides no evidence that this launch has selected an account.
+pub(crate) fn check_claude_account(
+    context: &CliContext,
+    agent: AgentKind,
+    selected: bool,
+) -> Result<(), CliError> {
+    if agent == AgentKind::Claude && settings(context)?.require_claude_account && !selected {
+        return Err(claude_account_required());
+    }
+    Ok(())
+}
+
+pub(crate) fn check_relaunch(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
+    // Invalid binding or switch state remains the account decoder's error.
+    if record.agent == "claude" {
+        check_claude_account(
+            context,
+            AgentKind::Claude,
+            claude_account::has_binding_state(record),
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn claude_account_required() -> CliError {
+    CliError::data(
+        "claude-account-required",
+        "No Claude account is bound. For a new session, use agent-session start --agent claude --via-console --account <name>.",
+        Some(json!({"session_created":false,"safe_to_retry":false})),
+    )
 }
 
 fn config_error() -> CliError {
     CliError::data(
         "session-admission-config-invalid",
-        "admission.json must contain an optional non-negative integer max_active_sessions",
+        "admission.json accepts an optional non-negative integer max_active_sessions and an optional boolean require_claude_account",
         Some(
             json!({"retryable":false,"next_action":"repair-admission-config","recovery":{"kind":"repair_configuration","safe_to_retry":true}}),
         ),
@@ -58,7 +92,7 @@ pub(crate) fn snapshot(
     context: &CliContext,
     tmux_bin: Option<&Path>,
 ) -> Result<(Snapshot, Vec<FailedClose>), CliError> {
-    let max_active_sessions = limit(context)?;
+    let max_active_sessions = settings(context)?.max_active_sessions;
     let mut failed_closes = Vec::new();
     let (active_sessions, unknown_sessions) =
         occupancy(context, tmux_bin, None, Some(&mut failed_closes))?;
@@ -254,7 +288,7 @@ pub(super) fn reserve(
     tmux_bin: Option<&Path>,
     exclude_id: Option<&str>,
 ) -> Result<Option<fs::File>, CliError> {
-    let Some(max) = limit(context)? else {
+    let Some(max) = settings(context)?.max_active_sessions else {
         return Ok(None);
     };
     let lock = coordination::lock_private_store(context, "session-admission.lock")?;

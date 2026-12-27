@@ -42,6 +42,7 @@ pub(crate) fn ensure_relaunchable(
     record: &SessionRecord,
     tmux: &Path,
 ) -> Result<(), CliError> {
+    crate::admission::check_relaunch(context, record)?;
     let (Some(agent), Some(resume)) =
         (AgentKind::from_name(&record.agent), &record.provider_resume)
     else {
@@ -69,6 +70,7 @@ pub(crate) fn launch_plan(
     }
     crate::session_config_dir::local_claude::validate(&context.state_dir, record)?;
     let (resume, agent) = crate::validate_resume_metadata(record)?;
+    crate::admission::check_relaunch(context, record)?;
     Ok(LaunchPlan {
         agent,
         args: resume.resume_args.clone(),

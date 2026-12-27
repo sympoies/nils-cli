@@ -16,6 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "admission/claude.rs"]
+mod claude;
+
 struct Fixture {
     dir: tempfile::TempDir,
     tmux: PathBuf,
