@@ -294,6 +294,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--format)--json[Hidden alias for \`--format json\` (kept for backwards compatibility)]' \
 '-y[Remove target file without prompt (non-interactive)]' \
 '--yes[Remove target file without prompt (non-interactive)]' \
+'--force[Allow removal even if this may be the only refresh token (still requires confirmation)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':secret -- Secret name or secret.json:_default' \
