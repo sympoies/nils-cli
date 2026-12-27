@@ -71,6 +71,12 @@ the lock. Once either slot is released, a later grant can overwrite the stale
 pair. A creator that dies before writing its first record releases its lifecycle
 lock, so its empty directory no longer counts. No timer is required.
 
+While the host is over the limit, an in-place restart returns
+`session-capacity-exceeded` before asking the provider to exit. A queued
+Claude account switch stays queued, and authentication failover leaves the
+running session in place. Retry the restart once occupancy returns to the
+limit. A stopped session still needs a free slot to resume.
+
 Read the effective policy and current occupancy with:
 
 ```sh

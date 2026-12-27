@@ -186,6 +186,81 @@ fn resume_right_after_a_provider_exit_relaunches_the_stopped_incarnation() {
     );
 }
 
+// Keep both creates in flight so they occupy slots even while the
+// relaunch fixture's tmux only models the unrelated running session.
+fn hold_replacement(
+    context: &CliContext,
+    running: &SessionRecord,
+) -> (crate::CreatedRecord, crate::CreatedRecord) {
+    use crate::{RecordRequest, admission::create_record_with_lineage, cli};
+    let listing = executable(
+        &context.state_dir.join("list-sessions"),
+        &format!("#!/bin/sh\necho '$1 {}'\n", running.tmux_session),
+    );
+    fs::write(
+        context.state_dir.join("admission.json"),
+        r#"{"max_active_sessions":2}"#,
+    )
+    .unwrap();
+    let create = |id, replaces| {
+        create_record_with_lineage(
+            RecordRequest {
+                context,
+                agent: AgentKind::Codex,
+                mode: "interactive",
+                coordination_mode: cli::CoordinationMode::Advisory,
+                title: None,
+                title_state: None,
+                explicit_id: Some(id),
+                cwd: &context.state_dir,
+                prompt: None,
+                log_file_name: None,
+                provider_resume: None,
+                agent_args: Vec::new(),
+                agent_bin: None,
+            },
+            None,
+            None,
+            replaces,
+            Some(&listing),
+        )
+        .unwrap()
+    };
+    let pair = (create("old", None), create("new", Some("old")));
+    let (occupancy, _) = crate::admission::snapshot(context, Some(&listing)).unwrap();
+    assert_eq!(json!(occupancy)["active_sessions"], 3);
+    pair
+}
+
+#[test]
+fn restart_during_replacement_refuses_before_provider_exit() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let context = context(tmp.path());
+    seed_exited_session(&context, tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let launch = running_session(&context, &tmux);
+    session_ready(&context, &launch);
+    let running = load_session_record(&context, ID).unwrap();
+    let (_old, candidate) = hold_replacement(&context, &running);
+
+    let error = restart(&context, &restart_args(&tmux, false, 5)).unwrap_err();
+    assert_eq!(error.code(), "session-capacity-exceeded", "{error:?}");
+    assert_eq!(crate::session_status(&context, &tmux, &running), "running");
+    assert!(
+        !fs::read_to_string(tmp.path().join("tmux.log"))
+            .unwrap()
+            .contains("paste-buffer")
+    );
+
+    // Back at the normal limit, restart can reuse its own slot.
+    candidate.session_storage.cleanup_if_current();
+    drop(candidate);
+    let watcher = on_relaunched_prompt(&context, tmp.path(), &launch);
+    let receipt = restart(&context, &restart_args(&tmux, false, 30)).unwrap();
+    watcher.join().unwrap();
+    assert_eq!(receipt.outcome, "ready");
+}
+
 #[test]
 fn idle_restart_relaunches_in_place_and_reports_a_ready_receipt() {
     let tmp = tempfile::TempDir::new().unwrap();
