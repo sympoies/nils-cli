@@ -66,8 +66,9 @@ attach logs once when the socket closes, with the upgrade status and zero HTTP
 body bytes. WebSocket messages are excluded. Both durations include the time
 the stream was open.
 
-Delivery is best effort. Requests never wait for stderr. A full queue, a failed
-writer or process exit can lose lines. Existing diagnostic lines are separate.
+Request handlers enqueue request lines without waiting for the writer. A full
+queue, a failed writer or process exit can lose lines. Existing diagnostics
+still write synchronously to stderr and can block if the pipe is full.
 
 ## Recovery after a host reboot
 

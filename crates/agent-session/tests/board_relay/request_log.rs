@@ -137,25 +137,64 @@ fn health_completes_while_the_event_stream_waits_for_disconnect() {
 }
 
 #[test]
-fn prompt_receipt_error_line_is_unchanged() {
+fn concurrent_requests_keep_prompt_receipt_errors_and_request_lines_intact() {
+    const PROMPTS: usize = 64;
+    const CHECKS: usize = 256;
     let fixture = Fixture::new();
     let serve = fixture.serve(&[], None);
-    Client::new()
-        .post(format!(
-            "http://{}/sessions/{SESSION}/prompt/v2",
-            serve.addr
-        ))
-        .bearer_auth(OPERATOR)
-        .json(
-            &json!({"text":" ", "expected_session_incarnation":INCARNATION,
-                      "request_id":"empty-input", "require_idle":true}),
-        )
-        .send()
-        .unwrap();
-    let stderr = capture(&fixture, 1);
-    assert!(
-        stderr.contains("\nprompt-receipt request=empty-input status=400 code=empty-prompt\n"),
-        "{stderr}"
-    );
-    assert_eq!(lines(&stderr).len(), 1);
+    let startup = capture(&fixture, 0);
+    let client = Client::new();
+    let url = format!("http://{}", serve.addr);
+    let mut expected = thread::scope(|scope| {
+        let health = scope.spawn(|| {
+            let mut lines = Vec::new();
+            for _ in 0..CHECKS {
+                let bytes = size(client.get(format!("{url}/healthz")).send().unwrap(), 200);
+                lines.push(format!(
+                    "method=GET route=/healthz status=200 bytes={bytes}"
+                ));
+            }
+            lines
+        });
+        let mut lines = Vec::new();
+        for i in 0..PROMPTS {
+            // Each new receipt produces its own diagnostic, unlike a replay.
+            let id = format!("empty-input-{i}");
+            let response = client
+                .post(format!("{url}/sessions/{SESSION}/prompt/v2"))
+                .bearer_auth(OPERATOR)
+                .json(&json!({
+                    "text":" ", "expected_session_incarnation":INCARNATION,
+                    "request_id":id, "require_idle":true
+                }))
+                .send()
+                .unwrap();
+            let bytes = size(response, 400);
+            lines.push(format!(
+                "prompt-receipt request={id} status=400 code=empty-prompt"
+            ));
+            lines.push(format!(
+                "method=POST route=/sessions/{{id}}/prompt/v2 status=400 bytes={bytes}"
+            ));
+        }
+        lines.extend(health.join().unwrap());
+        lines
+    });
+
+    let stderr = capture(&fixture, PROMPTS + CHECKS);
+    let output = stderr.strip_prefix(&startup).unwrap();
+    assert!(output.ends_with('\n'));
+    let mut actual = Vec::new();
+    for line in output.lines() {
+        if line.starts_with("method=") {
+            let (fields, duration) = line.split_once(" duration_ms=").unwrap();
+            assert!(duration.parse::<u64>().is_ok(), "{line}");
+            actual.push(fields.to_owned());
+        } else {
+            actual.push(line.to_owned());
+        }
+    }
+    actual.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
 }

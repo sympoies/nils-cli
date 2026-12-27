@@ -6,9 +6,7 @@ use axum::http::{Method, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
 use futures_util::TryStreamExt;
-use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -24,17 +22,15 @@ pub(super) fn install(routes: Router) -> Router {
 
 fn writer() -> Sender<String> {
     let (tx, mut rx) = mpsc::channel::<String>(1024);
-    // A stalled write must not hold Rust's stderr lock across other diagnostics.
-    if let Ok(fd) = io::stderr().as_fd().try_clone_to_owned() {
-        let _ = std::thread::Builder::new()
-            .name("serve-log".into())
-            .spawn(move || {
-                let mut file = File::from(fd);
-                while let Some(line) = rx.blocking_recv() {
-                    let _ = file.write_all(line.as_bytes());
-                }
-            });
-    }
+    let _ = std::thread::Builder::new()
+        .name("serve-log".into())
+        .spawn(move || {
+            let stderr = io::stderr();
+            while let Some(line) = rx.blocking_recv() {
+                // Share the lock with eprintln! only while writing this line.
+                let _ = stderr.lock().write_all(line.as_bytes());
+            }
+        });
     tx
 }
 
