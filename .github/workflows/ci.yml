@@ -195,7 +195,12 @@ jobs:
         run: bash scripts/ci/cargo-deny-audit.sh
 
   test:
-    if: always() && github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    # !cancelled(), not always(): on a run cancellation the server re-evaluates
+    # this condition and ends the job as cancelled, which blocks merging, while
+    # always() would start (or keep) a queued or running copy on a runner. A
+    # failed `changes` is not a cancellation, so the job still runs and fails
+    # through the "Require change detection" step.
+    if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     needs: changes
     outputs:
       validation_scope: ${{ steps.validation.outputs.validation_scope }}
@@ -222,16 +227,6 @@ jobs:
       contents: read
       checks: write
     steps:
-      # A cancelled run re-evaluates this job's always() condition as true, so a
-      # queued copy would otherwise start and hold the runner for the whole
-      # suite. A skipped required check reports as Success and could satisfy the
-      # merge gate, so the job must never become a skip: fail in seconds instead.
-      - name: Fail fast when the run is cancelled
-        if: always() && cancelled()
-        run: |
-          echo 'error: CI run cancelled; Linux validation is blocked' >&2
-          exit 1
-
       - name: Configure gate reports
         shell: bash
         run: |

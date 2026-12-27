@@ -425,7 +425,13 @@ class DeliveryTests(unittest.TestCase):
                              if line.startswith('    if: '))
             for event in ('pull_request', 'merge_group', 'push', 'schedule', 'workflow_dispatch'):
                 with self.subTest(job=name, event=event):
-                    expression = condition.replace('github.event_name', repr(event)).replace('always()', 'True')
+                    # Strip the ${{ }} wrapper and model a run that was not
+                    # cancelled; the event predicates alone decide here.
+                    expression = condition.strip()
+                    if expression.startswith('${{ ') and expression.endswith(' }}'):
+                        expression = expression[4:-3]
+                    expression = (expression.replace('github.event_name', repr(event))
+                                  .replace('!cancelled()', 'True').replace('always()', 'True'))
                     observed = eval(expression.replace('&&', 'and').replace('||', 'or'),
                                     {'__builtins__': {}}, {})
                     self.assertEqual(observed, event in ('pull_request', 'merge_group'))
@@ -440,24 +446,23 @@ class DeliveryTests(unittest.TestCase):
                 env=dict(os.environ, CHANGES_RESULT=state), capture_output=True)
             self.assertEqual(result.returncode == 0, state == 'success')
 
-    def test_required_test_check_fails_fast_when_the_run_is_cancelled(self):
-        # A skipped job reports its status as Success and would satisfy the
-        # required check, so `test` keeps always() and must never become a
-        # skip. A queued copy of a cancelled run must still end in seconds
-        # instead of starting the whole suite on a runner.
+    def test_required_test_check_is_cancelled_not_started_on_run_cancellation(self):
+        # always() re-evaluates to true on cancellation, so a queued or running
+        # copy would keep holding a runner. !cancelled() ends the job as
+        # cancelled instead of skipped, and a cancelled required check blocks
+        # merging (only success, neutral and skipped pass). A failed `changes`
+        # is not a cancellation, so the job still runs and fails through the
+        # "Require change detection" step (see the test above).
         linux = job(workflow('ci.yml'), 'test')
         condition = next(line.removeprefix('    if: ') for line in linux.splitlines()
                          if line.startswith('    if: '))
-        self.assertIn('always()', condition)
-        guard = linux.split('      - name: ', 1)[1].split('\n      - name:', 1)[0]
-        self.assertIn('if: always() && cancelled()', guard)
-        self.assertIn('exit 1', guard)
-        script = guard.split('        run: |\n', 1)[1].split('\n      - name:', 1)[0]
-        script = '\n'.join(line[10:] for line in script.splitlines() if line.startswith('          '))
-        result = subprocess.run(['bash', '-euo', 'pipefail', '-c', script], capture_output=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertLess(linux.index('Fail fast when the run is cancelled'),
-                        linux.index('- name: Configure gate reports'))
+        self.assertEqual(
+            condition.strip(),
+            "${{ !cancelled() && github.event_name != 'push' && "
+            "(github.event_name == 'pull_request' || github.event_name == 'merge_group') }}")
+        self.assertNotIn('always()', condition)
+        self.assertNotIn('Fail fast when the run is cancelled', linux)
+        self.assertIn('      - name: Configure gate reports', linux)
 
     def test_optional_jobs_are_skipped_only_when_the_run_was_cancelled(self):
         ci = workflow('ci.yml')
