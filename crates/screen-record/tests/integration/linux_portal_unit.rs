@@ -98,10 +98,7 @@ mod linux_portal_unit {
         assert_eq!(err, "missing key session_handle");
 
         let mut wrong_type = HashMap::new();
-        wrong_type.insert(
-            "session_handle".to_string(),
-            zbus::zvariant::OwnedValue::from(7u32),
-        );
+        wrong_type.insert("session_handle".to_string(), zbus::OwnedVariant::from(7u32));
         let err =
             portal::parse_session_handle_from_results(&wrong_type).expect_err("type mismatch");
         assert_eq!(err, "key session_handle has unexpected type");
@@ -114,24 +111,21 @@ mod linux_portal_unit {
         assert_eq!(err, "missing key streams");
 
         let mut wrong_type = HashMap::new();
-        wrong_type.insert(
-            "streams".to_string(),
-            zbus::zvariant::OwnedValue::from(7u32),
-        );
+        wrong_type.insert("streams".to_string(), zbus::OwnedVariant::from(7u32));
         let err = portal::parse_streams_from_results(&wrong_type).expect_err("type mismatch");
         assert_eq!(err, "key streams has unexpected type");
     }
 
     #[test]
     fn parse_session_handle_and_streams_accept_valid_values() {
-        let session_path = zbus::zvariant::ObjectPath::try_from(
+        let session_path = zbus::ObjectPath::try_from(
             "/org/freedesktop/portal/desktop/session/1_42/screen_record",
         )
         .expect("session path");
         let mut session_dict = HashMap::new();
         session_dict.insert(
             "session_handle".to_string(),
-            zbus::zvariant::OwnedValue::from(session_path.clone()),
+            zbus::OwnedVariant::from(session_path.clone()),
         );
 
         let parsed_session =
@@ -139,18 +133,13 @@ mod linux_portal_unit {
         assert_eq!(parsed_session.to_string(), session_path.to_string());
 
         let mut stream_meta = HashMap::new();
-        stream_meta.insert(
-            "source_type".to_string(),
-            zbus::zvariant::OwnedValue::from(1u32),
-        );
+        stream_meta.insert("source_type".to_string(), zbus::OwnedVariant::from(1u32));
         let expected_streams = vec![(4242u32, stream_meta)];
         let mut stream_dict = HashMap::new();
         stream_dict.insert(
             "streams".to_string(),
-            zbus::zvariant::OwnedValue::try_from(zbus::zvariant::Value::from(
-                expected_streams.clone(),
-            ))
-            .expect("streams value"),
+            zbus::OwnedVariant::try_from(zbus::Variant::from(expected_streams.clone()))
+                .expect("streams value"),
         );
 
         let streams = portal::parse_streams_from_results(&stream_dict).expect("parse streams");
@@ -174,7 +163,7 @@ mod linux_portal_unit {
         let mut results = HashMap::new();
         results.insert(
             "kind".to_string(),
-            zbus::zvariant::OwnedValue::from(zbus::zvariant::Str::from("ok")),
+            zbus::OwnedVariant::from(zbus::Str::from("ok")),
         );
 
         let out = portal::ensure_response_code_ok(0, results).expect("zero response should pass");
