@@ -112,7 +112,20 @@ macos-agent exec \
   --intent "Press the clear button" \
   --expected "Calculator display is zero" \
   -- click --app Calculator --on C --json
+
+capture_dir="$(agent-out project --topic calculator-pixels --mkdir)"
+macos-agent exec \
+  --out-dir "$run_dir" \
+  --intent "Capture Calculator pixels" \
+  -- see --app Calculator --no-elements --path "$capture_dir/calculator.png" --json
 ```
+
+`--out-dir` selects the journal directory, not the screenshot location. Without
+an output path, Peekaboo saves some `see` captures on the user's Desktop, so
+`exec` refuses them before capture with exit 78. Pass `--path` (or `--save`,
+`--output`, `-o`) for `--no-elements`, `--region`, `--mode area`, `--mode multi`,
+and every `see` that captures an image without `--json`. A `see --json` with
+element detection needs no path.
 
 Observation responses carry `observation_scope.ax_visibility = "unverified"`.
 AX bounds, labels, and actionable status do not prove that a control is visible:
@@ -236,6 +249,17 @@ ssh_run_dir="$(agent-out project --topic calculator-inspect-ssh --mkdir)"
 macos-agent exec --host mac-role \
   --out-dir "$ssh_run_dir" \
   -- see --app Calculator --json
+```
+
+A `see --path` value names a file on the SSH target. Allocate a private
+directory there first; the image stays on the target and is not returned with
+the journal.
+
+```bash
+target_dir="$(ssh mac-role 'agent-out project --topic calculator-pixels --mkdir')"
+macos-agent exec --host mac-role \
+  --out-dir "$ssh_run_dir" \
+  -- see --app Calculator --no-elements --path "$target_dir/calculator.png" --json
 ```
 
 The same `macos-agent` version and Peekaboo lock must be present at both ends.
