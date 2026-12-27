@@ -202,7 +202,8 @@ runtime-issued checkpoint file. It does not acquire a claim or authorize
 mutations; see
 [managed-session readiness](docs/specs/session-coordination-v1.md#managed-session-readiness).
 `message transfer` is an operator command that moves a stopped session's unread
-mail to its successor on the same machine; see
+mail to its successor, on the same machine or, with `--to-machine`, through
+federation; see
 [transfer from a stopped session](docs/specs/coordination-mailbox-v1.md#transfer-from-a-stopped-session).
 `message audit` reads mailbox metadata without message bodies; see the
 [mail audit contract](docs/specs/mail-audit-v1.md).

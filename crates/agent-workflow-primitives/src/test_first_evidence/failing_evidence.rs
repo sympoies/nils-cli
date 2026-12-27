@@ -24,10 +24,30 @@ pub(super) fn run_record_failing(args: RecordFailingArgs) -> i32 {
         if let Some((code, message)) = invalid_failure(args.exit_code, observed_failure) {
             return Err(CliError::data(code, message, None));
         }
-        if !observed_failure.lines().any(is_assertion_result) {
+        let test_name = args
+            .test_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if test_name.is_some_and(|name| {
+            observed_failure
+                .lines()
+                .any(|line| is_passed_result(line, name))
+        }) {
             return Err(CliError::data(
                 "failing-test-unclassified",
-                "the output has no recognized assertion result. Supply the runner output or use record-waiver with substitute validation",
+                "the output shows that the test in --test-name passed. Supply the output of its failing run",
+                None,
+            ));
+        }
+        if !observed_failure.lines().any(is_assertion_result)
+            && !has_tap_assertion(observed_failure)
+            && !test_name
+                .is_some_and(|name| has_stated_panic(observed_failure, name, expected_failure))
+        {
+            return Err(CliError::data(
+                "failing-test-unclassified",
+                "the output has no recognized assertion result. Supply the runner output. For a Rust assertion with a custom message, pass the full test name in --test-name and repeat the first line of the message as a line of --expected-failure. Otherwise use record-waiver with substitute validation",
                 None,
             ));
         }
@@ -37,12 +57,7 @@ pub(super) fn run_record_failing(args: RecordFailingArgs) -> i32 {
             summary: redact_text(summary).value,
             expected_failure: redact_text(expected_failure).value,
             observed_failure: redact_text(observed_failure).value,
-            test_name: args
-                .test_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(|value| redact_text(value).value),
+            test_name: test_name.map(|value| redact_text(value).value),
             artifacts: normalized_paths(&args.artifact),
         };
         let duplicate = record.failing_tests.iter().any(|item| {
@@ -167,4 +182,77 @@ fn is_assertion_result(line: &str) -> bool {
             .is_some_and(|assertion| assertion.contains("` failed"))
         || line.starts_with("AssertionError:")
         || line.starts_with("assertionerror:")
+        || line.starts_with("AssertionError [ERR_ASSERTION]:")
+        || line.starts_with("assertionerror [err_assertion]:")
+}
+
+/// Node's TAP reporter prints the error name and code as separate fields of the
+/// failed test. Both must be fields of the same block, not text inside a field.
+fn has_tap_assertion(observed: &str) -> bool {
+    let mut after_failure = false;
+    let mut block = None;
+    for line in observed.lines() {
+        let field = line.trim();
+        let indent = line.len() - line.trim_start().len();
+        if let Some((block_indent, code, name)) = &mut block {
+            if indent != *block_indent {
+                continue;
+            }
+            match field {
+                "code: 'ERR_ASSERTION'" => *code = true,
+                "name: 'AssertionError'" => *name = true,
+                "..." => block = None,
+                _ => {}
+            }
+            if matches!(block, Some((_, true, true))) {
+                return true;
+            }
+        } else if after_failure && field == "---" {
+            block = Some((indent, false, false));
+        }
+        after_failure = field.starts_with("not ok ");
+    }
+    false
+}
+
+/// `assert!(condition, "message")` prints only the message, as `expect` and
+/// `panic!` in setup code do. The output cannot tell them apart, so the author
+/// must state the message, and the panic must be in the named test.
+fn has_stated_panic(observed: &str, test_name: &str, expected: &str) -> bool {
+    let thread = format!("thread '{test_name}' ");
+    let mut lines = observed.lines();
+    while let Some(line) = lines.next() {
+        if !(line.trim_start().starts_with(&thread) && line.contains(" panicked at ")) {
+            continue;
+        }
+        let message = lines.clone().next().unwrap_or_default().trim();
+        if !message.is_empty()
+            && !is_unwrap_panic(message)
+            && expected.lines().any(|line| line.trim() == message)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_unwrap_panic(message: &str) -> bool {
+    let message = message.replace('`', "");
+    message.starts_with("called Result::") || message.starts_with("called Option::")
+}
+
+/// The passed-test lines of libtest, nextest, and Node's TAP and spec reporters.
+fn is_passed_result(line: &str, test_name: &str) -> bool {
+    let line = line.trim();
+    let after = |marker: &str| line.strip_prefix(marker)?.strip_prefix(test_name);
+    let before = line.strip_suffix(test_name).unwrap_or_default();
+    matches!(after("test "), Some(" ... ok" | " - should panic ... ok"))
+        || after("✔ ").is_some_and(|rest| rest.starts_with(" ("))
+        || (before.ends_with(' ')
+            && (before.starts_with("PASS [")
+                || (before.starts_with("TRY ") && before.contains(" PASS ["))))
+        || before
+            .strip_prefix("ok ")
+            .and_then(|rest| rest.strip_suffix(" - "))
+            .is_some_and(|number| number.parse::<u32>().is_ok())
 }

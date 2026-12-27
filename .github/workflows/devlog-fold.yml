@@ -73,6 +73,22 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+      - name: Authorize release invocation
+        if: github.ref_type == 'tag'
+        id: authorize_release
+        shell: bash
+        env:
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_EVENT: ${{ github.event_name }}
+          RELEASE_RUN_ATTEMPT: ${{ github.run_attempt }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          bash .github/scripts/validate-release-invocation.sh \
+            "${RELEASE_EVENT}" \
+            "${RELEASE_ACTOR}" \
+            "${RELEASE_TRIGGERING_ACTOR}" \
+            "${RELEASE_RUN_ATTEMPT}" \
+            "${GITHUB_REF}"
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.100.0
@@ -177,7 +193,7 @@ jobs:
             await admitReleaseFold(options);
 
       - name: Retain release fold result
-        if: always() && github.ref_type == 'tag'
+        if: always() && steps.authorize_release.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: devlog-fold-result-${{ github.run_attempt }}

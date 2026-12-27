@@ -3,8 +3,8 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `b3adc29b4e9beb1819c73d13b66569db0fd2ef3a0c14dfd8d9a2ed6a3a010f8e`
-- Third-party crates (`source != null`): 481
+- Cargo.lock SHA256: `d64dc0f8be128bd54974b29b473190a55648e94164324a7003cd7af7e953b04a`
+- Third-party crates (`source != null`): 460
 
 ## Notice Extraction Policy
 
@@ -132,87 +132,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### async-broadcast 0.7.2
-
-- License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### async-channel 2.5.0
-
-- License: `Apache-2.0 OR MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### async-executor 1.14.1
-
-- License: `Apache-2.0 OR MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### async-io 2.6.0
-
-- License: `Apache-2.0 OR MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### async-lock 3.4.2
-
-- License: `Apache-2.0 OR MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### async-process 2.5.0
-
-- License: `Apache-2.0 OR MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### async-recursion 1.1.1
-
-- License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### async-signal 0.2.14
-
-- License: `Apache-2.0 OR MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### async-task 4.7.1
-
-- License: `Apache-2.0 OR MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
 ### async-trait 0.1.89
 
 - License: `MIT OR Apache-2.0`
@@ -309,7 +228,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### bitflags 2.13.0
+### bitflags 2.13.2
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -342,15 +261,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - Source: `crates.io`
 - Notice files: No explicit NOTICE file discovered.
 - License file reference: none declared
-
-### blocking 1.6.2
-
-- License: `Apache-2.0 OR MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
 
 ### borrow-or-share 0.2.4
 
@@ -556,15 +466,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### concurrent-queue 2.5.0
-
-- License: `Apache-2.0 OR MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
 ### console 0.16.4
 
 - License: `MIT`
@@ -619,15 +520,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-MIT`
 
 ### crc32fast 1.5.0
-
-- License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### crossbeam-utils 0.8.21
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -798,24 +690,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE-MIT`
 
-### enumflags2 0.7.12
-
-- License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### enumflags2_derive 0.7.12
-
-- License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
 ### equivalent 1.0.2
 
 - License: `Apache-2.0 OR MIT`
@@ -837,24 +711,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
 ### euclid 0.22.14
 
 - License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### event-listener 5.4.2
-
-- License: `Apache-2.0 OR MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### event-listener-strategy 0.5.4
-
-- License: `Apache-2.0 OR MIT`
 - Source: `crates.io`
 - Notice files: No explicit NOTICE file discovered.
 - License file references:
@@ -1007,16 +863,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### futures-lite 2.6.1
-
-- License: `Apache-2.0 OR MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-  - `LICENSE-THIRD-PARTY`
-
 ### futures-macro 0.3.34
 
 - License: `MIT OR Apache-2.0`
@@ -1148,15 +994,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-MIT`
 
 ### heck 0.5.0
-
-- License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### hermit-abi 0.5.2
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -2188,16 +2025,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### parking 2.2.1
-
-- License: `Apache-2.0 OR MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-  - `LICENSE-THIRD-PARTY`
-
 ### parking_lot 0.12.5
 
 - License: `MIT OR Apache-2.0`
@@ -2250,15 +2077,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### piper 0.2.5
-
-- License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
 ### pkg-config 0.3.33
 
 - License: `MIT OR Apache-2.0`
@@ -2271,15 +2089,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
 ### png 0.18.1
 
 - License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### polling 3.11.0
-
-- License: `Apache-2.0 OR MIT`
 - Source: `crates.io`
 - Notice files: No explicit NOTICE file discovered.
 - License file references:
@@ -2340,15 +2149,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-MIT`
 
 ### pretty_assertions 1.4.1
-
-- License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
-### proc-macro-crate 3.5.0
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -3805,6 +3605,15 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `license-mit`
   - `license-apache-2.0`
 
+### windows-link 0.101.0
+
+- License: `MIT OR Apache-2.0`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `license-mit`
+  - `license-apache-2.0`
+
 ### windows-link 0.2.1
 
 - License: `MIT OR Apache-2.0`
@@ -3824,6 +3633,15 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `license-apache-2.0`
 
 ### windows-strings 0.5.1
+
+- License: `MIT OR Apache-2.0`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `license-mit`
+  - `license-apache-2.0`
+
+### windows-sys 0.101.0
 
 - License: `MIT OR Apache-2.0`
 - Source: `crates.io`
@@ -4016,7 +3834,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### zbus 5.19.0
+### zbus 6.9.0
 
 - License: `MIT`
 - Source: `crates.io`
@@ -4024,7 +3842,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### zbus_macros 5.19.0
+### zbus_macros 6.9.0
 
 - License: `MIT`
 - Source: `crates.io`
@@ -4032,7 +3850,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### zbus_names 4.3.4
+### zbus_utils 6.2.0
 
 - License: `MIT`
 - Source: `crates.io`
@@ -4040,7 +3858,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### zcheapstr 1.1.0
+### zcheapstr 1.4.0
 
 - License: `MIT`
 - Source: `crates.io`
@@ -4134,6 +3952,22 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE-MIT`
 
+### zocket 0.2.2
+
+- License: `MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE`
+
+### zruntime 0.2.5
+
+- License: `MIT`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE`
+
 ### zune-core 0.5.1
 
 - License: `MIT OR Apache-2.0 OR Zlib`
@@ -4153,30 +3987,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
   - `LICENSE-ZLIB`
-
-### zvariant 5.14.0
-
-- License: `MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE`
-
-### zvariant_derive 5.14.0
-
-- License: `MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE`
-
-### zvariant_utils 4.0.0
-
-- License: `MIT`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE`
 
 ## Locked Runtime Backend Notice
 

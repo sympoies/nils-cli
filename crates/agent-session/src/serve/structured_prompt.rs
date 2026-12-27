@@ -1,16 +1,87 @@
 use super::*;
 use crate::codex_app_server::prompt_submit::image_input;
 use crate::prompt_delivery::{compaction, provider_event};
+use agent_memory::capture::Origin;
 
 #[path = "interrupt.rs"]
 mod interrupt;
+
+/// Reject malformed labels with a value-free error after authenticating the
+/// request, including on a keyed retry before a receipt is claimed.
+#[derive(Debug, Deserialize)]
+#[serde(from = "Value")]
+pub(super) struct ConsoleOrigin(Option<Origin>);
+
+impl Default for ConsoleOrigin {
+    fn default() -> Self {
+        Self(Some(Origin::Console))
+    }
+}
+
+impl From<Value> for ConsoleOrigin {
+    fn from(value: Value) -> Self {
+        Self(match value {
+            Value::String(msg_id)
+                if (1..=19).contains(&msg_id.len())
+                    && !msg_id.starts_with('0')
+                    && msg_id.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                Some(Origin::Telegram { msg_id })
+            }
+            _ => None,
+        })
+    }
+}
+
+impl ConsoleOrigin {
+    pub(super) fn get(&self) -> Result<Origin, CliError> {
+        self.0.clone().ok_or_else(|| CliError::usage(
+            "invalid-telegram-message-id",
+            "telegram_message_id must be a positive decimal string of at most 19 digits without leading zeros",
+            None,
+        ))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct StructuredPromptBody {
+    #[serde(default)]
+    telegram_message_id: ConsoleOrigin,
+    text: String,
+    expected_session_incarnation: Option<String>,
+}
+
+async fn structured_prompt_handler(
+    State(state): State<Arc<ServeState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    Json(body): Json<StructuredPromptBody>,
+) -> Response {
+    if let Some(resp) = deny_unauthorized(&state, &headers) {
+        return resp;
+    }
+    let origin = match body.telegram_message_id.get() {
+        Ok(origin) => origin,
+        Err(error) => return envelope_err(error),
+    };
+    submit_structured_prompt_handler(
+        state,
+        id,
+        body.text,
+        body.expected_session_incarnation,
+        origin,
+        false,
+        None,
+    )
+    .await
+}
 
 pub(super) fn routes() -> Router<Arc<ServeState>> {
     Router::new()
         .route("/sessions/{id}/prompt", post(structured_prompt_handler))
         .route(
             "/sessions/{id}/shell/v1",
-            post(prompt_receipts::agy_shell::submit),
+            post(prompt_receipts::shell::submit),
         )
         .route("/sessions/{id}/interrupt", post(interrupt::handler))
         .route(
@@ -29,6 +100,7 @@ pub(super) struct StructuredPromptGuards<'a> {
     pub(super) expected_binding: Option<(&'a str, u64)>,
     pub(super) notification: Option<CoordinationNotificationFence>,
     pub(super) request_id: Option<&'a str>,
+    pub(super) origin: Option<Origin>,
 }
 
 #[allow(clippy::result_large_err)]
@@ -59,6 +131,7 @@ pub(super) async fn submit_structured_prompt_locked(
         .map(|(account, revision)| (account.to_string(), revision));
     let direct_reply = guards.expected_binding.is_none() && guards.notification.is_none();
     let notification_fence = guards.notification;
+    let origin = guards.origin;
     let request_id = guards.request_id.map(str::to_owned);
     let prompt = text.to_owned();
     let (record_lock, session_incarnation, record, client_message_id, input) =
@@ -149,7 +222,13 @@ pub(super) async fn submit_structured_prompt_locked(
                     ));
                 }
             }
-            crate::send::input_origin::record(&lock_context, &current, &prompt, injection_kind)?;
+            crate::send::input_origin::record_with_origin(
+                &lock_context,
+                &current,
+                &prompt,
+                injection_kind,
+                origin.as_ref(),
+            )?;
             let client_message_id = request_id
                 .as_deref()
                 .and_then(|id| prompt_receipts::client_message_id(&current, id));
@@ -232,6 +311,7 @@ pub(super) struct StructuredPromptAcceptance {
 /// (`queued: true`). A tmux
 /// write that is neither is reported as an unknown outcome, never as a
 /// submission.
+#[cfg(test)]
 pub(super) async fn submit_claude_structured_prompt(
     state: &Arc<ServeState>,
     record: &SessionRecord,
@@ -247,13 +327,12 @@ pub(super) async fn submit_claude_structured_prompt(
         expected_session_incarnation,
         text,
         acknowledgement_wait,
-        None,
+        (None, Origin::Console),
     )
     .await
 }
 
-/// Like [`submit_claude_structured_prompt`]; a keyed attempt (`incarnation`,
-/// `request_id`) records its wait before the paste durably.
+/// A keyed attempt records its wait durably before the paste.
 pub(super) async fn submit_claude_structured_prompt_keyed(
     state: &Arc<ServeState>,
     record: &SessionRecord,
@@ -261,7 +340,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
     expected_session_incarnation: Option<&str>,
     text: &str,
     acknowledgement_wait: Duration,
-    keyed: Option<(&str, &str)>,
+    (keyed, origin): (Option<(&str, &str)>, Origin),
 ) -> Response {
     // A compacting session cannot accept input, and a pending provider event
     // needs the record lock to finish. Wait for either without holding it; each
@@ -281,6 +360,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
         let text = text.to_string();
         let tmux_bin = state.tmux_bin.clone();
         let paste_marker = marker.clone();
+        let origin = origin.clone();
         let request_id = keyed.map(|(_, key)| key.to_owned());
         let cache = state.tmux_cache.clone();
         let record = record.clone();
@@ -304,7 +384,7 @@ pub(super) async fn submit_claude_structured_prompt_keyed(
                         })
                     })
                 },
-                request_id.as_deref(),
+                Some((request_id.as_deref(), &origin)),
             )
         })
         .await
@@ -358,7 +438,14 @@ pub(super) async fn finish_claude_ack(
         &delivery.turn_baseline,
         delivery.prompt_tail,
         delivery.queue_before.as_deref(),
-        &delivery.acknowledgement_text,
+        (
+            &delivery.acknowledgement_text,
+            delivery
+                .stranded_evidence
+                .as_ref()
+                .map(|input| input.attempt_id()),
+            delivery.image_caption,
+        ),
         acknowledgement_wait,
     )
     .await
@@ -457,44 +544,7 @@ pub(super) async fn submit_structured_prompt_handler(
     id: String,
     text: String,
     expected_session_incarnation: Option<String>,
-) -> Response {
-    submit_structured_prompt_handler_with_fence(
-        state,
-        id,
-        text,
-        expected_session_incarnation,
-        None,
-        false,
-        None,
-    )
-    .await
-}
-
-pub(super) async fn submit_structured_prompt_handler_for_receipt(
-    state: Arc<ServeState>,
-    id: String,
-    text: String,
-    expected_session_incarnation: Option<String>,
-    request_id: Option<String>,
-) -> Response {
-    submit_structured_prompt_handler_with_fence(
-        state,
-        id,
-        text,
-        expected_session_incarnation,
-        None,
-        true,
-        request_id,
-    )
-    .await
-}
-
-pub(super) async fn submit_structured_prompt_handler_with_fence(
-    state: Arc<ServeState>,
-    id: String,
-    text: String,
-    expected_session_incarnation: Option<String>,
-    notification_fence: Option<CoordinationNotificationFence>,
+    origin: Origin,
     include_history_turn_id: bool,
     request_id: Option<String>,
 ) -> Response {
@@ -550,10 +600,7 @@ pub(super) async fn submit_structured_prompt_handler_with_fence(
             "this session does not provide structured prompt submission",
         );
     };
-    // Coordination notifications are fenced against the Codex app-server's own
-    // turn state, so a fenced request stays Codex-only until that fence has a
-    // Claude equivalent.
-    if notification_fence.is_none() && crate::claude_structured_prompt_supported(&record) {
+    if crate::claude_structured_prompt_supported(&record) {
         // Only this branch pastes the prompt into the pane, so only this branch
         // carries the blocked-input hazard. The Codex branch below submits over
         // the app-server control channel and never touches the terminal, which
@@ -569,31 +616,19 @@ pub(super) async fn submit_structured_prompt_handler_with_fence(
         ) {
             return envelope_err(err);
         }
-        return match expected_session_incarnation.zip(request_id.as_deref()) {
-            Some(keyed) => {
-                submit_claude_structured_prompt_keyed(
-                    &state,
-                    &record,
-                    &launch_id,
-                    expected_session_incarnation,
-                    &text,
-                    CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
-                    Some(keyed),
-                )
-                .await
-            }
-            None => {
-                submit_claude_structured_prompt(
-                    &state,
-                    &record,
-                    &launch_id,
-                    expected_session_incarnation,
-                    &text,
-                    CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
-                )
-                .await
-            }
-        };
+        return submit_claude_structured_prompt_keyed(
+            &state,
+            &record,
+            &launch_id,
+            expected_session_incarnation,
+            &text,
+            CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
+            (
+                expected_session_incarnation.zip(request_id.as_deref()),
+                origin,
+            ),
+        )
+        .await;
     }
     if !codex_app_server::runtime_is_supported(&record) {
         return status_json(
@@ -622,7 +657,7 @@ pub(super) async fn submit_structured_prompt_handler_with_fence(
         &launch_id,
         StructuredPromptGuards {
             expected_session_incarnation,
-            notification: notification_fence,
+            origin: Some(origin),
             request_id: request_id.as_deref(),
             ..Default::default()
         },

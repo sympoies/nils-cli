@@ -335,6 +335,9 @@ pub struct StartArgs {
     pub agent_bin: Option<PathBuf>,
 
     /// Extra argument passed to the underlying agent command.
+    ///
+    /// Codex accepts only options and their values. Repeat --agent-arg for each
+    /// option and separate value. Use agent-session start --resume to resume a session.
     #[arg(long = "agent-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub agent_args: Vec<String>,
 
@@ -465,6 +468,9 @@ pub struct RunArgs {
     pub agent_bin: Option<PathBuf>,
 
     /// Extra argument passed to the underlying agent command.
+    ///
+    /// Codex accepts only options and their values. Repeat --agent-arg for each
+    /// option and separate value. Use agent-session start --resume to resume a session.
     #[arg(long = "agent-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub agent_args: Vec<String>,
 
@@ -1449,6 +1455,13 @@ pub struct SendArgs {
     /// Claude approvals require permission answer; this flag cannot bypass it.
     #[arg(long = "allow-blocked")]
     pub allow_blocked: bool,
+
+    /// Sender label for the conversation archive (1-64 ASCII letters, digits, dots, underscores or hyphens).
+    #[arg(long, value_name = "LABEL")]
+    pub sender: Option<String>,
+
+    #[arg(skip)]
+    pub(crate) origin: Option<agent_memory::capture::Origin>,
 
     /// Require a matching destination label before delivering input.
     #[arg(long, value_name = "KEY=VALUE")]

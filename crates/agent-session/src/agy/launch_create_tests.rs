@@ -143,6 +143,16 @@ touch "$HOME/started""#,
     let bound = install(&accounts, "bound");
     let empty = install(&accounts, "empty");
     install(&accounts, "unknown-usage");
+    let disabled = "A\tFive Hour Limit Remaining\tdisabled\t";
+    for (slot, group) in [("weekly-zero", "A"), ("other-group", "B")] {
+        let home = install(&accounts, slot);
+        let response = format!("{disabled}\n{group}\tWeekly Limit Remaining\t0%\t");
+        std::fs::write(
+            home.join("usage.json"),
+            json!({"response": response}).to_string(),
+        )
+        .unwrap();
+    }
     for (home, remaining) in [(&bound, 50), (&empty, 0)] {
         std::fs::write(home.join("usage.json"),json!({"windows":[{"label":"weekly","remaining_percent":remaining,"used_percent":100-remaining}]}).to_string()).unwrap();
     }
@@ -170,6 +180,8 @@ touch "$HOME/started""#,
         ("missing", "agy-account-unavailable"),
         ("../bound", "agy-account-invalid"),
         ("empty", "agy-account-exhausted"),
+        ("weekly-zero", "agy-account-exhausted"),
+        ("other-group", "agy-account-usage-unverified"),
         ("unknown-usage", "agy-account-usage-unverified"),
     ] {
         let (status, body) = post(

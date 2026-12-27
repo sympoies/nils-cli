@@ -26,6 +26,16 @@ pub(super) async fn create_handler(
     if body.resume.is_some() || body.resume_account_explicit.is_some() {
         return envelope_err(crate::start_resume::refusal("resume-unsupported"));
     }
+    if AgentKind::from_name(&body.agent) == Some(AgentKind::Codex)
+        && body.provider_resume_id.is_none()
+        && let Err(error) = crate::validate_agent_args(
+            AgentKind::Codex,
+            &body.agent_args,
+            crate::Invocation::Interactive,
+        )
+    {
+        return envelope_err(error);
+    }
     if let Err(error) = crate::launch_env::validate(&body.launch_env) {
         return envelope_err(error);
     }

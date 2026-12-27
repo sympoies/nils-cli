@@ -454,6 +454,8 @@ agy starts a fresh conversation on the live ACP bridge connection (a second
   the same managed session through the upgraded installation first.
 - Claude requires a runtime-bound clear or resume hook receipt and an idle
   snapshot, and the matching `agent-hook` binary on the launch and resume PATH.
+- After a managed clear that timed out, `rebind` also keeps the
+  [continuity chain](../specs/coordination-federation-v1.md#owned-provider-lifecycle-continuity).
 - A conversation that another live managed session is bound to is refused with
   `conversation-live-elsewhere`. Stop that session first, or resume the previous
   conversation in the provider.
@@ -844,7 +846,9 @@ A missing registry represents an empty store.
 
 When a successor continues the work, first move the unread mail with
 [`message transfer`](../specs/coordination-mailbox-v1.md#transfer-from-a-stopped-session),
-then run the guarded delete. Transferred messages do not block it.
+then run the guarded delete. Transferred messages do not block it. A successor on
+another machine needs `--to-machine`: the first run only queues, so repeat it
+until `complete` is true.
 
 An unread message returns
 `session-mailbox-not-empty` with `details.predicate: "unread-empty"` and
@@ -859,7 +863,7 @@ ordinary delete and stopped-only behavior.
 
 ### Retire a running idle session
 
-Use `--if-idle` for a running managed Claude or Codex session. Supply the exact
+Use `--if-idle` for a running managed Claude, Codex or agy session. Supply the exact
 runtime incarnation. Add `--if-unread-empty` when unread mail should preserve the session.
 
 ```bash
@@ -867,8 +871,8 @@ agent-session delete <id> --if-idle --expected-incarnation <incarnation> --if-un
 ```
 
 The owner rechecks the incarnation, running state, and runtime-bound provider
-activity. It requires an observably empty composer and no pending provider
-ingress. The lifecycle lock serializes resume, managed input, and mailbox
+activity. It requires no pending provider ingress and, for Claude and Codex,
+an observably empty composer. The lifecycle lock serializes resume, managed input, and mailbox
 delivery. The locks stay held through ownership-checked teardown and removal.
 
 - Claude requires settled hook activity for the bound conversation with no
@@ -885,6 +889,15 @@ delivery. The locks stay held through ownership-checked teardown and removal.
 - Codex verifies the live primary thread. The proxy fences native provider
   requests such as turn starts, reviews, shell commands, and compaction.
   Read-only inspection requests can pass through.
+- agy requires recorded activity of the bound conversation in `waiting`. The
+  bridge then holds its idle state until teardown, so no prompt, mail wake or
+  clear can start. The hold is checked again immediately before teardown.
+  The pane is read-only and has no composer. The session record is removed
+  only after the bridge, the agy process and every process below it have
+  ended; otherwise deletion fails with `session-termination-failed` after the
+  runtime was stopped. The workspace may already be gone. A session that has
+  not completed a turn or a clear is still `starting` and is refused as
+  `session-status-unknown`.
 
 Success returns the ordinary delete receipt with `deleted: true` and
 `killed: true`.
@@ -901,10 +914,11 @@ session record.
 | `send-composer-unobservable` | An empty composer could not be verified. |
 | `session-mailbox-not-empty` | The optional unread predicate found unread mail. |
 | `session-mailbox-unknown` | The optional unread predicate could not verify the mailbox. |
-| `session-idle-delete-unsupported` | The runtime is not a managed Claude terminal or a live Codex proxy with retirement support. |
+| `session-idle-delete-unsupported` | The runtime is not a managed Claude terminal, a live Codex proxy with retirement support or an agy bridge with `agy_retire_v1`. The message names the requirement for the session's provider. |
 
-Unmanaged runtimes and older Codex proxies return `session-idle-delete-unsupported`
-when running. The child, process-ownership and interrupted-termination checks
+Unmanaged runtimes, older Codex proxies and older agy bridges return
+`session-idle-delete-unsupported` when running. Stop and resume such an agy
+session once to get a bridge that supports it. The child, process-ownership and interrupted-termination checks
 also apply. `--if-idle` and `--if-stopped` are mutually exclusive.
 
 ### Leave processes running explicitly
@@ -1267,6 +1281,17 @@ and starts again to pick it up.
 - Values passed with `--agent-arg` are persisted in the private session record
   so durable resume can recreate the same provider invocation. Do not put
   secrets in provider arguments.
+- For managed Codex sessions, `start` and `run` accept only options and their
+  values in `--agent-arg`. Supply each token separately, for example
+  `--agent-arg=-m --agent-arg=example --agent-arg=-c --agent-arg=web_search=disabled`.
+  You can repeat `-c`. The launcher preserves spelling and order. Only known
+  value-taking options accept separate values. Supply an unknown option as a
+  flag or use `--name=value`. A standalone `-` or `--` is refused.
+  Use `agent-session start --resume <PROVIDER_SESSION_ID>` to resume a conversation.
+  Start and resume preflight return `reserved-agent-arg` (exit 64) for invalid
+  arguments. A stopped session with invalid stored arguments reports
+  `resumable=false`. Resuming it returns `session-not-resumable` (exit 65)
+  and leaves the stored arguments unchanged.
 - For Claude sessions, provider identity/resume flags such as `--session-id`,
   `--resume`/`-r`, `--continue`/`-c`, `--fork-session`, and `--from-pr` are
   reserved for agent-session so the stored resume identity stays exact.

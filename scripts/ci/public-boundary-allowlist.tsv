@@ -6,7 +6,6 @@ credential-file	crates/nils-scrub/src/log.rs	synthetic token that exercises the 
 credential-file	crates/nils-scrub/tests/scrub.rs	synthetic tokens that exercise the scrub patterns
 credential-file	crates/nils-scrub/tests/fixtures/scrub/all-patterns.txt	synthetic scrub input covering every pattern
 credential-file	crates/nils-evidence/tests/migrate.rs	synthetic tokens that exercise evidence redaction
-credential-file	crates/agent-hook/tests/dsh_policy.rs	synthetic tokens that exercise hook policy denials
 credential-file	crates/agent-session/src/retitle.rs	synthetic tokens that exercise title redaction tests
 credential-file	crates/agent-session/src/retitle_v3.rs	synthetic tokens that exercise title redaction tests
 credential-file	crates/agent-session/src/serve_retitle_tests.rs	synthetic token that exercises title redaction tests

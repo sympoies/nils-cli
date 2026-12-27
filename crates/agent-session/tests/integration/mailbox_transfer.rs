@@ -4,6 +4,9 @@ use super::*;
 use crate::coordination::{capability, load_coordination_registry, rewrite_registry, seed_brokers};
 use pretty_assertions::{assert_eq, assert_ne};
 
+#[path = "mailbox_transfer_remote.rs"]
+mod remote;
+
 const SOURCE: &str = "guarded-delete";
 const SUCCESSOR: &str = "successor";
 const SUCCESSOR_INCARNATION: &str = "successor-incarnation";
@@ -372,15 +375,6 @@ fn transfer_refuses_mismatched_destinations() {
         SUCCESSOR,
         SUCCESSOR_INCARNATION,
     );
-    let mut remote = args.clone();
-    remote.extend_from_slice(&["--to-machine", "another-machine"]);
-    assert_refused(
-        &handoff,
-        &remote,
-        &[],
-        "message-transfer-remote-unsupported",
-    );
-
     for (field, value) in [("state", json!("stopped")), ("heartbeat_epoch", json!(1))] {
         let mut original = Value::Null;
         rewrite_registry(&handoff.fixture.state, |registry| {

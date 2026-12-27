@@ -40,6 +40,36 @@ predecessor, then exits `69` with `serve-state-root-owned` and the holder's pid
 and bind address. Give a development or test serve its own `--state-dir` or
 `AGENT_SESSION_STATE_DIR`; separate roots run side by side.
 
+## Request lines on stderr
+
+Serve logs one line per routed request, including health checks, refusals and
+unmatched paths. For example, a refused prompt can produce this line.
+
+```text
+method=POST route=/sessions/{id}/prompt/v2 status=401 bytes=134 duration_ms=2
+```
+
+The method is one of the standard HTTP methods or `-` for an extension method.
+The route is the router's matched template or `-` when unavailable. Request
+lines never include raw paths, query strings, headers, credentials or bodies.
+
+For a fixed response, `status` is the HTTP status and `bytes` is the exact body
+size (zero for HEAD). Duration runs from routing to response creation in whole
+milliseconds. If the request is cancelled before a response exists, the line
+shows `status=- bytes=-`. If the handler produces a response despite a
+disconnect, the line retains its status and known size.
+
+For an unknown-length event stream, serve logs once when the stream ends or
+the client disconnects. It counts body bytes produced up to that point,
+including event framing, without assuming the client received them. WebSocket
+attach logs once when the socket closes, with the upgrade status and zero HTTP
+body bytes. WebSocket messages are excluded. Both durations include the time
+the stream was open.
+
+Request handlers enqueue request lines without waiting for the writer. A full
+queue, a failed writer or process exit can lose lines. Existing diagnostics
+still write synchronously to stderr and can block if the pipe is full.
+
 ## Recovery after a host reboot
 
 Before a planned reboot, run `agent-session prepare-shutdown`. It marks each
@@ -234,8 +264,12 @@ processes inherit the same configuration root. Explicit `agent_args`
 configuration flags now reach both processes: `-c key=value`, `--config
 key=value`, their attached forms (`-ckey=value`, `--config=key=value`), and
 `--enable` / `--disable` feature flags. Codex parses the TOML values and applies
-its normal precedence and managed requirements. Arguments after `--` remain
-literal TUI input.
+its normal precedence and managed requirements.
+
+Codex `agent_args` accepts only options and their values. Use one array element
+per token. Only known value-taking options accept separate values. For unknown
+options, use a flag or `--name=value`. Use `resume` on the versioned resume
+endpoint to resume a conversation.
 
 For example, a create request can supply
 `"agent_args": ["-c", "model_auto_compact_token_limit=40000"]`. The server
@@ -456,6 +490,13 @@ logs `serve-binary-replaced` to stderr, stops accepting connections, gives
 in-flight HTTP requests and streams up to 10 seconds to finish, and exits `75`
 (`EX_TEMPFAIL`). Serve itself kills no tmux session; the scoped panes survive
 exactly as they do across a manual restart.
+
+The invocation link is watched on macOS and Linux, for a start by absolute path,
+by relative path, or by bare name through `PATH`. On Linux, serve takes that path
+from its `argv[0]` and uses it only when it leads to the running executable. If it
+does not, or if serve was started directly from a versioned path, serve watches
+only the executable file: a repointed link is then not noticed, and serve needs a
+manual restart after an upgrade that keeps the old release.
 
 Without the tmux scope, sessions share the service cgroup, and a supervisor
 cleaning up the exited service would kill them. Serve therefore does not watch

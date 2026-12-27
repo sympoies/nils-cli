@@ -47,6 +47,18 @@ pub(super) fn admit(tmux: &Path, record: &SessionRecord) -> Result<(), CliError>
     Ok(())
 }
 
+#[derive(Debug, Deserialize)]
+pub(super) struct SendBody {
+    #[serde(default)]
+    telegram_message_id: structured_prompt::ConsoleOrigin,
+    text: Option<String>,
+    #[serde(default)]
+    keys: Vec<String>,
+    /// Opt in to dialog text; Claude approvals use per-session admission.
+    #[serde(default)]
+    allow_blocked: bool,
+}
+
 pub(super) async fn send_handler(
     State(state): State<Arc<ServeState>>,
     headers: HeaderMap,
@@ -77,13 +89,18 @@ pub(super) async fn send_handler(
         }
     }
     let context = state.context.clone();
-    let args = crate::send::unguarded_args(
+    let origin = match body.telegram_message_id.get() {
+        Ok(origin) => origin,
+        Err(error) => return envelope_err(error),
+    };
+    let mut args = crate::send::unguarded_args(
         id,
         body.text,
         keys,
         body.allow_blocked,
         state.tmux_bin.clone(),
     );
+    args.origin = Some(origin);
     let cache = state.tmux_cache.clone();
     let tmux = state.tmux_bin.clone();
     match tokio::task::spawn_blocking(move || {

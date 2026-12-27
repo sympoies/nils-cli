@@ -1,7 +1,7 @@
 # Data-policy v1
 
 `agent-hook data-policy evaluate --format json` is a stateless, deterministic
-classifier for one DSH-normalized candidate. It accepts one strict JSON object
+classifier for one normalized candidate. It accepts one strict JSON object
 up to 1 MiB and returns one `agent-hook.data-policy.decision.v1` envelope.
 Unknown fields, invalid identities or digests, duplicate class rules, and
 unsupported schemas fail closed with exit 65.

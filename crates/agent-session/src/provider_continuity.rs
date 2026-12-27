@@ -105,9 +105,9 @@ pub(crate) fn earlier_conversations(record: &SessionRecord) -> Vec<String> {
     earlier
 }
 
-/// Call only at an owned lifecycle mutation or an observed same-runtime
-/// `clear` hook, under its record lock. Other observations and rebinds of a
-/// provider identity never call this function.
+/// Call only at an owned lifecycle mutation, an observed same-runtime `clear`
+/// hook, or a rebind that a clear receipt proves, under its record lock. Other
+/// observations and rebinds of a provider identity never call this function.
 pub(crate) fn append(previous: &SessionRecord, next: &mut SessionRecord, kind: Kind) {
     let endpoints = endpoint(previous).zip(endpoint(next));
     let proof = endpoints.and_then(
@@ -172,4 +172,4 @@ pub(crate) fn append(previous: &SessionRecord, next: &mut SessionRecord, kind: K
 
 #[cfg(test)]
 #[path = "provider_continuity_contract_tests.rs"]
-mod tests;
+pub(crate) mod tests;

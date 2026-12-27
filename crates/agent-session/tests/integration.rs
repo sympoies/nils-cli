@@ -13,6 +13,8 @@ mod archive_codex_files;
 mod archive_commands;
 #[path = "integration/archive_dropped_links.rs"]
 mod archive_dropped_links;
+#[path = "integration/archive_origin.rs"]
+mod archive_origin;
 #[path = "integration/archive_reconcile.rs"]
 mod archive_reconcile;
 #[path = "integration/archive_roles.rs"]
@@ -37,6 +39,8 @@ mod cli;
 mod cli_launch_env;
 #[path = "integration/codex_notify.rs"]
 mod codex_notify;
+#[path = "integration/codex_options.rs"]
+mod codex_options;
 #[path = "integration/codex_resume_identity.rs"]
 mod codex_resume_identity;
 #[path = "integration/conversation_archive.rs"]

@@ -24,7 +24,7 @@ impl AgyBaseline {
     /// Read before dispatch; `None` leaves any unknown outcome unreconcilable.
     pub(super) fn capture(context: &CliContext, receipt: &Receipt) -> Option<Self> {
         let claimed = store::claim_payload(context, receipt)?;
-        if claimed.fingerprint.starts_with("shell:") {
+        if claimed.is_shell() {
             return None;
         }
         let record = load_session_record(context, &receipt.session_id).ok()?;
@@ -105,7 +105,9 @@ pub(super) async fn attempt(context: &CliContext, result: ResultRecord) -> Resul
     let original = result.clone();
     let context = context.clone();
     tokio::task::spawn_blocking(move || {
-        if result.agy_baseline.is_some() {
+        if store::claim_payload(&context, &result.receipt).is_some_and(|claim| claim.is_shell()) {
+            result
+        } else if result.agy_baseline.is_some() {
             confirm_agy_history(&context, result)
         } else if result.native_confirmation.is_some() {
             confirm(&context, result)
@@ -276,25 +278,12 @@ fn confirm_by_transcript(
         let record = load_session_record(context, &receipt.session_id).ok()?;
         let claim = store::claim_payload(context, receipt)?;
         evidence.matches(&record, receipt, &claim).then_some(())?;
-        if evidence.saw_queue(context, receipt) {
-            return store::publish(context, &current, None, None, DeliveryProof::QueueSighting)
-                .ok();
-        }
-
-        let turn = evidence.transcript?.confirm(&record, |text| {
+        let observed = evidence.observe(context, receipt, &record, |text| {
             claim.matches(text, false) || claim.matches(text, true)
-        })?;
-        evidence::bind_turn(context, receipt, &turn)
+        });
+        evidence
+            .confirm_observation(context, &record, &current, observed.as_ref())
             .ok()?
-            .then_some(())?;
-        store::publish(
-            context,
-            &current,
-            Some(turn.id),
-            Some(turn.conversation),
-            DeliveryProof::TranscriptMatch,
-        )
-        .ok()
     };
     confirmed().unwrap_or(original)
 }

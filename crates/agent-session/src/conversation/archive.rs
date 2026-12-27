@@ -137,14 +137,29 @@ pub(crate) fn observe(
         };
         let archive = Archive::new(config);
         for row in &mut rows {
-            if row.cls == Cls::Human
-                && let Some(notice) = crate::notice::parse_notice(&row.text)
-            {
+            if row.cls != Cls::Human {
+                continue;
+            }
+            let notice = crate::notice::parse_notice(&row.text);
+            let enabled = if notice.is_some() {
+                archive.config.notice
+            } else {
+                archive.config.user
+            };
+            let origin = if enabled {
+                crate::send::input_origin::for_archive(&context, &id, &runtime, row)
+            } else {
+                None
+            };
+            if let Some(notice) = notice {
                 let (id, body) = (
                     notice.metadata.id().map(str::to_owned),
                     notice.body.to_owned(),
                 );
                 capture::notice(row, id.as_deref(), &body);
+            }
+            if let Some(origin) = origin {
+                origin.apply(row);
             }
         }
         let turn = rows

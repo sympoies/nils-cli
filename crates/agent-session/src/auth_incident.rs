@@ -604,22 +604,42 @@ fn sample(
         return Ok(());
     }
     let revision = state.as_ref().map(|state| state.revision);
-    let sampled_at = jiff::Timestamp::now();
+    sample_pane(
+        context,
+        record,
+        pane,
+        revision,
+        jiff::Timestamp::now(),
+        || {
+            let mut command = Command::new(tmux);
+            command.args([
+                "capture-pane",
+                "-p",
+                "-t",
+                &crate::managed_tmux_pane_target(&record.tmux_session),
+                "-S",
+                "-8",
+            ]);
+            crate::run_output_with_timeout_and_strict_cap(command, Duration::from_millis(250), 4096)
+        },
+    )
+}
+
+/// Reuse a quiet pane's sample, or capture again. Only a successful capture is
+/// cached: a failed or timed-out one says nothing about the pane.
+fn sample_pane(
+    context: &CliContext,
+    record: &SessionRecord,
+    pane: &mut PanePoll,
+    revision: Option<u64>,
+    sampled_at: jiff::Timestamp,
+    capture: impl FnOnce() -> std::io::Result<std::process::Output>,
+) -> Result<(), CliError> {
     if pane.unchanged(record, revision, sampled_at) {
         return Ok(());
     }
     pane.sample = None;
-    let mut command = Command::new(tmux);
-    command.args([
-        "capture-pane",
-        "-p",
-        "-t",
-        &crate::managed_tmux_pane_target(&record.tmux_session),
-        "-S",
-        "-8",
-    ]);
-    let output =
-        crate::run_output_with_timeout_and_strict_cap(command, Duration::from_millis(250), 4096);
+    let output = capture();
     let _lock =
         crate::acquire_session_record_lock_timed(context, &record.id, Duration::from_millis(250))?;
     let current = crate::load_session_record(context, &record.id)?;

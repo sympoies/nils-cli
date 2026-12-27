@@ -5,6 +5,14 @@ managed terminal. The JSON envelope remains `cli.agent-session.send.v1`.
 [Session lifecycle operations](../runbooks/session-lifecycle.md) describes the
 existing unguarded input and submission behavior.
 
+## Archive sender
+
+`send --sender LABEL` supplies the optional `who` label on a matching archived
+user prompt. The source is `send`. Use 1–64 ASCII letters, digits, dots,
+underscores or hyphens. Invalid or credential-shaped labels fail with
+`invalid-sender` before delivery. Keep secrets and prompt text out of the label.
+It grants no authority and changes no delivery guard.
+
 ## Printable picker keys
 
 The CLI `--key` also accepts one printable Unicode character, such as `s` or

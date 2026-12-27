@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 
 pub(crate) mod failed_close;
 pub(crate) mod recovery;
+// Activated only by the coordinated writer cutover.
+#[allow(dead_code)]
+pub(crate) mod writer;
 
 const SEGMENT_BYTES: u64 = 256 * 1024;
 const RECORD_BYTES: usize = 8192;

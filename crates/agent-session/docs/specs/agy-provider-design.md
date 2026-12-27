@@ -193,8 +193,29 @@ named exceptions. A pane keeps the environment it was created with, so a
 session started before the setting stops and starts again to pick it up.
 
 The launcher checks inherited settings before the version probe and again in
-the held bridge before ACP starts. An unverified configuration returns
-`agy-autonomous-config-unverified`. The checked surfaces are
+the held bridge before ACP starts. Both checks return
+`agy-autonomous-config-unverified` with a stable `error.details.reason`.
+The bridge records only the reason so the launcher can reproduce the same
+message without forwarding file contents, setting values or unknown keys.
+
+| Reason | Failed check |
+| --- | --- |
+| `cwd-not-canonical` | The working directory cannot be resolved or its recorded path is not canonical. |
+| `outside-git-checkout` | No ancestor of the working directory, including the directory itself, has a Git marker. |
+| `checkout-unverified` | The Git marker is invalid or the checkout root cannot be confirmed. |
+| `workspace-customization` | A workspace customization adds hooks, MCP servers, plugins or agents. |
+| `workspace-scan` | A customization directory, entry, link or scan limit prevents verification. |
+| `repository-config` | The repository contains `.gemini/config.json`. |
+| `home-unavailable` | The provider home is missing or cannot be resolved. |
+| `home-in-workspace` | The checkout contains the provider home or is itself the provider home. |
+| `personal-customization` | Personal manifests, extension directories or the MCP configuration fail admission. |
+| `directory-permissions` | A provider directory has the wrong type, owner or write permissions. |
+| `path-unreadable` | The launcher or bridge cannot inspect a configuration path. |
+| `settings-file` | The private file check or bounded read of `settings.json` failed. |
+| `settings-schema` | The JSON is malformed or has unknown keys, duplicate keys or invalid field types. |
+| `settings-value` | A recognized setting has a refused value. |
+
+The checked surfaces are
 
 - Workspace directories from the canonical caller cwd through the nearest Git
   root. A cwd outside a checkout is refused. The launch refuses executable customizations in `.agents`, `.agent`,
@@ -706,6 +727,15 @@ admits a prompt or wake. Dropping the connection releases the reservation.
 A closed bridge stays closed. ACP processing continues during execution.
 No shell input enters ACP, the pane, model accounting or provider approvals.
 
+## Conditional idle deletion
+
+A bridge that publishes `agy_retire_v1` for its launch also grants this
+reservation to `delete --if-idle`, without the workspace check: a cleanup may
+have removed the workspace. The deletion keeps the connection open through
+teardown and confirms just before it that the bridge is still reserved. Late
+provider work closes a reserved bridge, so it refuses the deletion. See
+[session lifecycle](../runbooks/session-lifecycle.md#retire-a-running-idle-session).
+
 ## Activity, completion and interrupt
 
 Project bridge observations into the existing [turn-state contract](../turn-state-contract.md)
@@ -792,8 +822,17 @@ that publish the `agy_clear_v1` capability: the bridge starts the new
 conversation with a second `session/new` on the live connection, each
 attempt under its own request-id block, and a failed attempt's late frames
 — its answers and the updates for the conversation it created — are
-dropped before the mode checks and the tracker. Resume loads the
-conversation the prior launch published, and only after it proves that
+dropped before the mode checks and the tracker. This includes replies
+split across the start of another clear or a login reload.
+
+After confirming the switch, the bridge sends `session/close` for the
+previous conversation. It keeps the transcript and does not wait for a
+reply. A refused or unanswered close leaves the new conversation usable,
+but the old worker may remain and prevent proof of worker exit during a
+later login replacement. A refused clear leaves the original conversation
+in service.
+
+Resume loads the conversation the prior launch published, and only after it proves that
 launch's bridge and provider stopped. Resume stays same-host, with exact
 IDs throughout.
 

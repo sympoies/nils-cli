@@ -544,3 +544,114 @@ authentication recognition remains for incidents without a structured failure.
 Validation here uses sanitized structured fixtures only. It claims no new live
 denial/interrupt measurement and no measurement of app-server serialization
 between TUI and control-channel turns (F4).
+
+## Codex approval answers (#5291)
+
+**None of the nine combinations passed all five gates.** In the
+[approval design](specs/codex-approval-answers-design.md#pre-implementation-probe-gates),
+P2 requires the server to refuse a response from another connection. The
+control client could decide a pending request. P5 also needs a way to identify a
+late reply after request id reuse. The observed replies lack that information.
+
+### Live results
+
+On 2026-12-27 the probe ran the exact versions in
+[`exact_attention.rs`](../src/codex_app_server/exact_attention.rs). Each method
+below expands to `item/<method>/requestApproval`. P3 gives one allow and one
+deny sample in milliseconds, in that order. Pass means the stated observation
+held in the trial. Fail means the design's required condition did not hold or
+could not be established.
+
+| Codex CLI | Method | P2 routing | P1 duplicate | P3 allow / deny (ms) | P4 interrupt | P5 safe reuse |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0.144.1 | commandExecution | Fail | Pass | Pass 0.42 / 0.89 | Pass | Fail |
+| 0.144.1 | fileChange | Fail | Pass | Pass 0.82 / 0.44 | Pass | Fail |
+| 0.144.1 | permissions | Fail | Pass | Pass 0.52 / 0.57 | Pass | Fail |
+| 0.144.3 | commandExecution | Fail | Pass | Pass 0.55 / 0.58 | Pass | Fail |
+| 0.144.3 | fileChange | Fail | Pass | Pass 1.49 / 0.52 | Pass | Fail |
+| 0.144.3 | permissions | Fail | Pass | Pass 0.84 / 0.71 | Pass | Fail |
+| 0.162.1 | commandExecution | Fail | Pass | Pass 0.48 / 0.57 | Pass | Fail |
+| 0.162.1 | fileChange | Fail | Pass | Pass 2.02 / 0.57 | Pass | Fail |
+| 0.162.1 | permissions | Fail | Pass | Pass 1.09 / 0.50 | Pass | Fail |
+
+### How to repeat
+
+Use the matching Linux x64 CLI for both processes and check `codex --version`.
+For each case create a private temporary directory with fresh home, Codex home,
+working directory and scratch space. Use a read-only sandbox, on-request
+approval, user review and `features.request_permissions_tool=true`. Keep the
+targets outside the working directory within the same temporary directory.
+
+1. Point a local model provider at a loopback Responses fixture. Stream one
+   tool call on the first request of a turn and finish after the tool output.
+   Use an escalated `exec_command` to touch an empty marker, an `apply_patch`
+   heredoc through `exec_command` to add a small file, or `request_permissions`
+   for write access to one disposable target. Check the actual request method.
+   The fixture controls tool selection only. The real CLI handles approvals.
+2. Start a private `codex app-server --listen unix://<socket>`. Initialize a
+   second client with `initialize` (experimental API) and `initialized` on that
+   socket. Connect the matching `codex --remote` TUI in a pseudo-terminal
+   through a temporary Unix WebSocket relay to the same server.
+   Start the turn from the TUI. Observe both streams and the visible dialog.
+   Hold TUI replies in memory when controlling order.
+3. Match the typed request id on `serverRequest/resolved` and the originating
+   turn on completion. Check the marker for commands and edits, or the returned
+   grant for permissions. Record only outcomes and timings. Stop both children,
+   close the relay and fixture, and remove the temporary tree after each case.
+
+### Observations
+
+- **P2.** Only the TUI received the approval request. While its dialog was open,
+  the initialized control client sent a response using the id observed by the
+  relay and the method-specific result. It needed no thread subscription,
+  thread id or turn id. The dialog closed without a TUI reply. The TUI stream
+  showed one matching resolution and the requested outcome. Across three fresh
+  trials per cell, all declines settled (27/27). Command accepts also settled
+  and created the marker (9/9, three per version). For edits and
+  permissions the control test covered denial only.
+- **P1.** Forward a TUI allow, wait for its resolution, then send the opposite
+  response on the TUI connection. Each trial produced one resolution for
+  the original id. The allow took effect. A subsequent `thread/loaded/list`
+  succeeded and the same TUI answered a second approval. This covers a settled
+  duplicate with a distinct next id.
+- **P3.** Measure monotonic time from immediately before writing the decision
+  on the TUI path to receipt of the matching resolution. Both outcomes settled
+  once and the dialog disappeared. Permissions used the requested grant or an
+  empty grant with turn scope. The samples measure local settlement only.
+  They give no upper bound on latency or guarantee of tool completion.
+- **P4.** Send `turn/interrupt` while the dialog is open. Each turn ended with
+  a matching resolution, no upstream approval answer and no visible dialog.
+  The TUI stayed connected. Writer close was not run because the gate permits
+  either termination path.
+
+### P5 races and reuse
+
+**Measured.** In a disposable relay, hold a TUI allow against an injected
+deny, then reverse the decisions. Try each winner first and withhold the loser
+past resolution. One response went upstream and its decision took effect.
+Interrupting before delivery sent zero answers. With no local keypress the
+open dialog disappeared on remote resolution and on interruption. With a
+keypress the TUI could dismiss it before the server settled.
+
+After remote denial or interruption of A, start a second turn B. The server
+assigned different integer ids to A and B. To force reuse, present A's id
+again to the real TUI for B and map B's resolution back to that id. Hold A's
+TUI allow and choose cancellation or an empty grant for B. Release A to the
+relay before B's reply, after it in another trial, then repeat without an A
+frame. The harness knew which frame it had held and discarded it. B stayed
+open until answered, resolved once from its own reply and dismissed on the
+connected TUI. This tests forced reuse on the TUI side only.
+
+**Why P5 fails.** Both TUI replies contained only `id` and `result`. The
+relay's knowledge of the delayed frame was external to those replies. An
+id-only relay cannot tell a late allow for A from a legitimate allow for B.
+Dropping the next reply also loses B when A sends nothing. The generated
+`RequestId` schemas specify the id types but give no lifetime guarantee.
+Natural reuse and a provider guarantee excluding delayed frames remain
+unverified.
+
+**Design implications.** Require a single authority over every connection
+capable of answering, including control clients, or require the server to
+bind replies to the requesting connection. Require a distinct occurrence id
+on the TUI response path or a documented no-reuse interval covering delayed
+frames. Until both conditions hold, the verified answer subset is empty.

@@ -271,7 +271,13 @@ impl Request {
         {
             return Err(refusal("resume-unsupported"));
         }
-        validate_agent_args(agent, &self.agent_args).map_err(|_| refusal("resume-unsupported"))?;
+        validate_agent_args(agent, &self.agent_args, Invocation::Interactive).map_err(|error| {
+            if agent == AgentKind::Codex {
+                error
+            } else {
+                refusal("resume-unsupported")
+            }
+        })?;
         if agent == AgentKind::Codex
             && self
                 .agent_args

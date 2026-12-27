@@ -739,7 +739,9 @@ fn transition(
                 Some(json!({"id": current.id, "owner_session_id": owner})),
             ));
         }
-        persist_locked(context, &current, &session_id, true, None)?;
+        let link = clear::submitted_unconfirmed(context, &current)
+            .then_some(crate::provider_continuity::Kind::Clear);
+        persist_locked(context, &current, &session_id, true, link)?;
     }
     let mut confirmed = load_session_record(context, &expected.id)?;
     if confirmed
@@ -965,7 +967,7 @@ fn admit_clear(
     // The enhanced clear's input fence remains held while that lock is released.
     crate::send::input::send_conversation_input_unlocked(
         context, current, Some(if codex { "/new" } else { "/clear" }),
-        &[SpecialKey::Enter], tmux, None, crate::PasteMode::Raw,
+        &[SpecialKey::Enter], tmux, None, (crate::PasteMode::Raw, None),
     )
     .map_err(|err| {
         if enhanced {

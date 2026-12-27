@@ -90,6 +90,11 @@ impl Snapshot {
     }
 }
 
+/// The processes below `front`, or nothing if their descent is not proved.
+pub(super) fn below(front: libc::pid_t) -> Option<Vec<TmuxProcessIdentity>> {
+    (0..CAPTURE_ATTEMPTS).find_map(|_| Snapshot::below(&[front])?.descendants(front))
+}
+
 /// One direct child of the agy front process and everything below it.
 struct Tree {
     root: TmuxProcessIdentity,
@@ -98,7 +103,7 @@ struct Tree {
 
 pub(super) struct OldWorker(Vec<Tree>);
 
-fn live(process: &TmuxProcessIdentity) -> bool {
+pub(super) fn live(process: &TmuxProcessIdentity) -> bool {
     // An unreadable identity counts as live, so it is never taken as ended.
     process_identity(process.pid).map_or(true, |current| current.as_ref() == Some(process))
 }

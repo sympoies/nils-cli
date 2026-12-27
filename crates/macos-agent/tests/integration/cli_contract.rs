@@ -239,6 +239,7 @@ fn upstream_failure_remains_inside_successfully_encoded_adapter_envelope() {
             cwd.path().join("failed").to_str().expect("out"),
             "--",
             "see",
+            "--json",
         ],
         options,
     );
@@ -298,6 +299,7 @@ fn signal_and_timeout_preserve_distinct_upstream_and_mutation_state() {
             signal_dir.to_str().expect("out"),
             "--",
             "see",
+            "--json",
         ],
         harness.cmd_options(cwd.path()).with_env(
             "NILS_MACOS_AGENT_PEEKABOO_BIN",
@@ -365,6 +367,7 @@ fn signal_and_timeout_preserve_distinct_upstream_and_mutation_state() {
             read_dir.to_str().expect("out"),
             "--",
             "see",
+            "--json",
         ],
         harness.cmd_options(cwd.path()).with_env(
             "NILS_MACOS_AGENT_PEEKABOO_BIN",

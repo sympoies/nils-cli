@@ -168,7 +168,12 @@ async fn target_resume_refusals_preserve_terminal_details_and_never_create() {
 
 #[tokio::test]
 async fn console_resume_operation_replay_never_rechecks_or_resubmits_and_keeps_terminal_refusals() {
-    for refused in [false, true] {
+    for refusal in [None, Some("resume-source-live"), Some("reserved-agent-arg")] {
+        let agent = if refusal == Some("reserved-agent-arg") {
+            "codex"
+        } else {
+            "claude"
+        };
         let temp = tempfile::tempdir().unwrap();
         let mut st = crate::serve::tests::state(
             temp.path(),
@@ -186,10 +191,11 @@ async fn console_resume_operation_replay_never_rechecks_or_resubmits_and_keeps_t
                 seen.lock().unwrap().push((uri.path().to_string(),body));
                 if uri.path() == "/api/coordination/resume-preflight/v1" {
                     return (StatusCode::OK,Json(json!({"schema_version":"cli.agent-session.resume-preflight.v1","ok":true,
-                        "data":{"agent":"claude","provider_session_id":ID,"machine":"target","account":"original"}})));
+                        "data":{"agent":agent,"provider_session_id":ID,"machine":"target","account":"original"}})));
                 }
-                if refused {
-                    return (StatusCode::UNPROCESSABLE_ENTITY,Json(json!({"ok":false,"error":{"code":"resume-source-live",
+                if let Some(code) = refusal {
+                    let status = if code == "reserved-agent-arg" { StatusCode::BAD_REQUEST } else { StatusCode::UNPROCESSABLE_ENTITY };
+                    return (status,Json(json!({"ok":false,"error":{"code":code,
                         "message":"fixture refusal","details":{"session_created":false,"safe_to_retry":false}}})));
                 }
                 (StatusCode::OK,Json(json!({"ok":true,"data":{"session":{"id":"new-child","provider_resume":{"session_id":ID}}}})))
@@ -207,8 +213,12 @@ async fn console_resume_operation_replay_never_rechecks_or_resubmits_and_keeps_t
         let operation = uuid::Uuid::now_v7().to_string();
         let mut request = json!({"operation_id":operation,"machine":"target","no_parent":true,"role":"coordinator",
             "work":{"issues":[{"provider":"github","repository":"example/project","number":7}],"inherit":false},
-            "session":{"agent":"claude","resume":ID,"prompt":"fixture bootstrap","workspace":"example","title":"Resume fixture","title_mode":"pinned","agent_args":["--model","fixture-model"]}});
-        request["session"][if refused { "claude_account" } else { "account" }] = json!("original");
+            "session":{"agent":agent,"resume":ID,"prompt":"fixture bootstrap","workspace":"example","title":"Resume fixture","title_mode":"pinned","agent_args":["--model","fixture-model"]}});
+        request["session"][if refusal == Some("resume-source-live") {
+            "claude_account"
+        } else {
+            "account"
+        }] = json!("original");
         for _ in 0..2 {
             let (_, result) = post(
                 router(st.clone()),
@@ -217,8 +227,17 @@ async fn console_resume_operation_replay_never_rechecks_or_resubmits_and_keeps_t
                 request.clone(),
             )
             .await;
-            if refused {
-                assert_eq!(result["error"]["code"], "resume-source-live", "{result}");
+            if let Some(code) = refusal {
+                assert_eq!(result["error"]["code"], code, "{result}");
+                if code == "reserved-agent-arg" {
+                    assert!(
+                        result["error"]["message"]
+                            .as_str()
+                            .unwrap()
+                            .contains("start --resume")
+                    );
+                    assert!(!result.to_string().contains("fixture refusal"));
+                }
                 assert_eq!(result["error"]["details"]["safe_to_retry"], false);
                 assert_eq!(result["error"]["details"]["session_created"], false);
             } else {
