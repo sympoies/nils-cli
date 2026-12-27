@@ -115,10 +115,12 @@ pub(super) fn resume_runtime<T>(
     if record.provider_resume.is_none()
         && AgentKind::from_name(&record.agent) == Some(AgentKind::Codex)
         && !restart::fresh_startup(context, &record)
-        && let Some(provider_resume) = capture_codex_resume_from_history(&record)
     {
-        record.provider_resume = Some(provider_resume);
-        write_session_record(context, &record)?;
+        validate_stored_agent_args(&record, AgentKind::Codex)?;
+        if let Some(provider_resume) = capture_codex_resume_from_history(&record) {
+            record.provider_resume = Some(provider_resume);
+            write_session_record(context, &record)?;
+        }
     }
     let plan = if agy {
         crate::agy::resume::launch_plan(&record)?

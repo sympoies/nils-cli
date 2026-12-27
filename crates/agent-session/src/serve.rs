@@ -886,14 +886,14 @@ struct ServeBinaryIdentity {
 
 impl ServeBinaryIdentity {
     fn capture() -> io::Result<Self> {
-        Self::from_invocation(std::path::absolute(std::env::current_exe()?)?)
+        Self::from_invocation(crate::stable_executable::start_path()?)
     }
 
     fn from_invocation(invocation: PathBuf) -> io::Result<Self> {
         use std::os::unix::fs::MetadataExt;
 
-        // macOS reports the invocation path, which is a link for a Homebrew
-        // `bin/` install; watch the linked release file itself.
+        // The invocation path is a link for a Homebrew `bin/` install; watch
+        // the linked release file itself.
         let path = fs::canonicalize(&invocation)?;
         let metadata = fs::metadata(&path)?;
         Ok(Self {

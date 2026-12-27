@@ -37,6 +37,8 @@ mod cli;
 mod cli_launch_env;
 #[path = "integration/codex_notify.rs"]
 mod codex_notify;
+#[path = "integration/codex_options.rs"]
+mod codex_options;
 #[path = "integration/codex_resume_identity.rs"]
 mod codex_resume_identity;
 #[path = "integration/conversation_archive.rs"]

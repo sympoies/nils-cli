@@ -339,6 +339,9 @@ pub struct StartArgs {
     pub agent_bin: Option<PathBuf>,
 
     /// Extra argument passed to the underlying agent command.
+    ///
+    /// Codex accepts only options and their values. Repeat --agent-arg for each
+    /// option and separate value. Use agent-session start --resume to resume a session.
     #[arg(long = "agent-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub agent_args: Vec<String>,
 
@@ -469,6 +472,9 @@ pub struct RunArgs {
     pub agent_bin: Option<PathBuf>,
 
     /// Extra argument passed to the underlying agent command.
+    ///
+    /// Codex accepts only options and their values. Repeat --agent-arg for each
+    /// option and separate value. Use agent-session start --resume to resume a session.
     #[arg(long = "agent-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub agent_args: Vec<String>,
 
