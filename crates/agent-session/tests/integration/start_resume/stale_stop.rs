@@ -119,6 +119,116 @@ fn lost_record_identity_with_verified_broker_runtime_exit() {
     accepts("identity-unreadable");
 }
 
+fn stop_replacement(f: &Fixture, record: &Value) {
+    let log = f.tmp.path().join("tmux.log");
+    let target = record["delete_tmux_identity"]["session_id"]
+        .as_str()
+        .unwrap();
+    let killed = std::process::Command::new(&f.tmux)
+        .args(["kill-session", "-t", target])
+        .env("AGENT_SESSION_FAKE_TMUX_LOG", &log)
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    // No panes remain. The next new-session sets this marker again.
+    fs::remove_file(log.with_extension("log.launched")).unwrap();
+
+    // Fake tmux does not run the exiting wrapper's authenticated broker stop.
+    let launch = record["runtime"]["launch_id"].as_str().unwrap();
+    let capability = f.state.join(format!(
+        "sessions/replacement/coordination/capability-{}",
+        crate::cli::sha256_hex(launch)
+    ));
+    let stopped = crate::cli::run(
+        f.tmp.path(),
+        &[
+            "--state-dir",
+            f.state.to_str().unwrap(),
+            "broker",
+            "stop",
+            "--session",
+            "replacement",
+            "--capability-file",
+            capability.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        &[],
+    );
+    assert_eq!(stopped.code, 0, "{}", stopped.stdout_text());
+}
+
+#[test]
+fn resume_replacement_by_id_with_retained_stop_gaps() {
+    let mut failures = Vec::new();
+    for agent in ["claude", "codex"] {
+        for gap in [
+            "broker-active",
+            "pending",
+            "freeze-pending",
+            "identity-missing",
+            "identity-unreadable",
+        ] {
+            let f = fixture(agent, gap);
+            let source = fs::read(f.record_path("source")).unwrap();
+            let args = &["--id", "replacement"];
+            let started = if agent == "codex" {
+                codex::run(&f, args)
+            } else {
+                f.run(args)
+            };
+            assert_eq!(started.code, 0, "{agent} {gap}: {}", started.stdout_text());
+            let replacement = || -> Value {
+                serde_json::from_slice(&fs::read(f.record_path("replacement")).unwrap()).unwrap()
+            };
+            let before = replacement();
+            stop_replacement(&f, &before);
+            let (_runtime, socket) = nils_test_support::short_socket_path("resume.sock");
+            let broker = json!([f.broker]).to_string();
+            let resumed = crate::cli::run(
+                f.tmp.path(),
+                &[
+                    "--state-dir",
+                    f.state.to_str().unwrap(),
+                    "--host",
+                    "test-machine",
+                    "resume",
+                    "replacement",
+                    "--tmux-bin",
+                    f.tmux.to_str().unwrap(),
+                    "--format",
+                    "json",
+                ],
+                &[
+                    ("HOME", f.tmp.path().to_str().unwrap()),
+                    ("CODEX_HOME", f.root.to_str().unwrap()),
+                    (
+                        "XDG_RUNTIME_DIR",
+                        socket.parent().unwrap().to_str().unwrap(),
+                    ),
+                    ("AGENT_SESSION_CODEX_ACCOUNT_BROKER", &broker),
+                    ("AGENT_SESSION_CLAUDE_ACCOUNT_BROKER", &broker),
+                    (
+                        "AGENT_SESSION_FAKE_TMUX_LOG",
+                        f.tmp.path().join("tmux.log").to_str().unwrap(),
+                    ),
+                    ("AGENT_SESSION_FAKE_TMUX_ABSENT_BEFORE_LAUNCH", "1"),
+                ],
+            );
+            if resumed.code != 0 {
+                failures.push(format!("{agent} {gap}: {}", resumed.stdout_text()));
+                continue;
+            }
+            let after = replacement();
+            assert_eq!(after["id"], "replacement");
+            assert_eq!(after["provider_resume"], before["provider_resume"]);
+            assert_eq!(after["runtime"]["generation"], 2);
+            assert_eq!(fs::read(f.record_path("source")).unwrap(), source);
+        }
+    }
+    assert_eq!(failures, Vec::<String>::new());
+}
+
 fn update_source(f: &Fixture, edit: impl FnOnce(&mut Value)) {
     let path = f.record_path("source");
     let mut record = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

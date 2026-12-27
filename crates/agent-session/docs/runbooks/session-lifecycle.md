@@ -187,6 +187,11 @@ Start repeats admission after preparation under the conversation and source
 locks and holds them through launch. A successful check grants no permission
 to skip those checks. Cross-host moves still require their signed stop proof.
 
+When you resume or restart the replacement by its managed ID, the same exit
+checks run again for other Claude or Codex records bound to that conversation.
+The original record can stay in place, even if its runtime identity is missing
+or unreadable. The replacement must still meet its own lifecycle checks.
+
 For retained sources, an omitted account resolves from the unique original
 binding; `--account` cannot rebind that source to another account. Missing or
 ambiguous account/ownership evidence refuses; the host login is never a

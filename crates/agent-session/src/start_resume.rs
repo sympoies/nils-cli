@@ -497,12 +497,22 @@ pub(super) fn guard_other_writers(
     context: &CliContext,
     agent: AgentKind,
     id: &str,
-    exclude: Option<&str>,
+    target: Option<&SessionRecord>,
     tmux: &Path,
 ) -> Result<Vec<fs::File>, CliError> {
+    let exclude = target.map(|record| record.id.as_str());
     let (records, locks) = matching_sources(context, agent, id, exclude)?;
-    for record in &records {
-        prove_stopped(context, record, tmux)?;
+    // A local relaunch must recheck the same source evidence as start --resume.
+    // Imports have no target record and still require a complete stop.
+    if let Some(target) = target
+        && matches!(agent, AgentKind::Claude | AgentKind::Codex)
+        && !records.is_empty()
+    {
+        observe_sources(context, &records, tmux, Path::new(&target.cwd))?;
+    } else {
+        for record in &records {
+            prove_stopped(context, record, tmux)?;
+        }
     }
     Ok(locks)
 }

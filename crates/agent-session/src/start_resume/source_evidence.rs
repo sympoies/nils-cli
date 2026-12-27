@@ -1,4 +1,4 @@
-//! Local new-record admission only. A stop step can be stale, a writer cannot.
+//! Local Claude and Codex admission and relaunch. A stop step can be stale, a writer cannot.
 use super::*;
 
 pub(crate) type StopGaps = std::collections::BTreeSet<&'static str>;
