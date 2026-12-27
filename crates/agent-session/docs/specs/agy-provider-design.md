@@ -193,8 +193,29 @@ named exceptions. A pane keeps the environment it was created with, so a
 session started before the setting stops and starts again to pick it up.
 
 The launcher checks inherited settings before the version probe and again in
-the held bridge before ACP starts. An unverified configuration returns
-`agy-autonomous-config-unverified`. The checked surfaces are
+the held bridge before ACP starts. Both checks return
+`agy-autonomous-config-unverified` with a stable `error.details.reason`.
+The bridge records only the reason so the launcher can reproduce the same
+message without forwarding file contents, setting values or unknown keys.
+
+| Reason | Failed check |
+| --- | --- |
+| `cwd-not-canonical` | The working directory cannot be resolved or its recorded path is not canonical. |
+| `outside-git-checkout` | No ancestor of the working directory, including the directory itself, has a Git marker. |
+| `checkout-unverified` | The Git marker is invalid or the checkout root cannot be confirmed. |
+| `workspace-customization` | A workspace customization adds hooks, MCP servers, plugins or agents. |
+| `workspace-scan` | A customization directory, entry, link or scan limit prevents verification. |
+| `repository-config` | The repository contains `.gemini/config.json`. |
+| `home-unavailable` | The provider home is missing or cannot be resolved. |
+| `home-in-workspace` | The checkout contains the provider home or is itself the provider home. |
+| `personal-customization` | Personal manifests, extension directories or the MCP configuration fail admission. |
+| `directory-permissions` | A provider directory has the wrong type, owner or write permissions. |
+| `path-unreadable` | The launcher or bridge cannot inspect a configuration path. |
+| `settings-file` | The private file check or bounded read of `settings.json` failed. |
+| `settings-schema` | The JSON is malformed or has unknown keys, duplicate keys or invalid field types. |
+| `settings-value` | A recognized setting has a refused value. |
+
+The checked surfaces are
 
 - Workspace directories from the canonical caller cwd through the nearest Git
   root. A cwd outside a checkout is refused. The launch refuses executable customizations in `.agents`, `.agent`,
