@@ -327,7 +327,8 @@ lxc exec "$guest" --user 1000 --group 1000 --cwd /tmp -- /usr/bin/env -i \
 
 Run these checks as the guest user before launching Claude. Require a working
 user bus, exactly one interface (`lo`, up), no default routes and two distinct
-leaf scopes. A server scope alone cannot establish pane isolation.
+leaf scopes. A server scope alone cannot establish pane isolation. Allow up
+to five seconds per pane for tmux to move it into its own scope.
 
 ```bash
 (
@@ -345,15 +346,27 @@ leaf scopes. A server scope alone cannot establish pane isolation.
   unset TMUX TMUX_PANE
   root=$(mktemp -d "$HOME/panes.XXXXXXXX")
   socket="$root/server.sock"
-  trap 'tmux -S "$socket" kill-server 2>/dev/null || true' EXIT
+  cleanup() {
+    local status=$?
+    tmux -S "$socket" kill-server || status=$?
+    rm -f "$socket"
+    rmdir "$root"
+    exit "$status"
+  }
+  trap cleanup EXIT
   tmux -S "$socket" -f /dev/null new-session -d -s check 'sleep 60'
   tmux -S "$socket" split-window -d -t check 'sleep 60'
   panes=$(tmux -S "$socket" list-panes -t check -F '#{pane_pid}')
   previous=
   count=0
   for pid in $panes; do
-    path=$(sed -n 's/^0:://p' "/proc/$pid/cgroup")
-    [[ ${path##*/} =~ ^tmux-spawn-[[:xdigit:]-]{36}\.scope$ ]]
+    deadline=$((SECONDS + 5))
+    while :; do
+      path=$(sed -n 's/^0:://p' "/proc/$pid/cgroup")
+      [[ ${path##*/} =~ ^tmux-spawn-[[:xdigit:]-]{36}\.scope$ ]] && break
+      (( SECONDS < deadline )) || exit 1
+      sleep 0.1
+    done
     [[ $path == /* && $path != "$previous" ]]
     group="/sys/fs/cgroup$path"
     test -r "$group/cgroup.freeze"
@@ -366,9 +379,6 @@ leaf scopes. A server scope alone cannot establish pane isolation.
     count=$((count + 1))
   done
   test "$count" = 2
-  tmux -S "$socket" kill-server
-  trap - EXIT
-  rmdir "$root"
 )
 ```
 
