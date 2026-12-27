@@ -218,6 +218,15 @@ GitHub's trusted provider ledger; other providers fail closed when assigned.
   approval cannot override a newer source-only or blocked report.
 - `inspect <id> [--expected-head <sha>] [--review-author <login>]` validates the
   supplied head and any existing assignment before private mailbox handoff.
+
+  The JSON output also reports `handoff_created_at`: the provider creation time
+  (RFC 3339, UTC) of the comment holding the record named by `handoff_digest`,
+  so both fields always describe the same record. It is `null` when there is no
+  handoff record or its creation time cannot be read; neither the current time
+  nor the tip time is ever substituted. The latest record can be a surrender or
+  a return, so this is the assignment time only while that record is an
+  assignment. The field is inspect-only; other operations omit it.
+
   Base drift returns success with `status: review-scope-changed`, the current
   provider `base_sha`, and the unchanged persisted `handoff`, `handoff_digest`,
   and exact durable `state_tip_digest`. This exposes coordinator/generation

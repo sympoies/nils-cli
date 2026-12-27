@@ -88,6 +88,13 @@ struct HandoffPayload {
     head_sha: String,
     base_sha: String,
     handoff_digest: Option<String>,
+    /// Provider creation time (RFC 3339, UTC) of the comment holding the
+    /// record named by `handoff_digest`, so the two fields always describe
+    /// the same record; `null` when there is no handoff record or its
+    /// creation time cannot be read. Inspect JSON only: the outer `Option`
+    /// omits the field for every other operation (sympoies/nils-cli#5274).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handoff_created_at: Option<Option<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     ignored_stale_records: Vec<String>,
     state_tip_digest: Option<String>,
@@ -1687,6 +1694,11 @@ fn execute(
                 )
             })
             .map(|r| r.record_digest.clone()),
+        // The state reader resolves the same latest ReviewHandoff record, so
+        // an empty provider creation time stays `null` instead of a
+        // substitution (sympoies/nils-cli#5274).
+        handoff_created_at: inspecting
+            .then(|| state.handoff_created_at.filter(|at| !at.is_empty())),
         ignored_stale_records: chain.ignored_stale_records.clone(),
         state_tip_digest: chain.tip_digest.clone(),
         handoff: latest(&chain).cloned(),
