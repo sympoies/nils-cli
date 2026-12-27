@@ -22,7 +22,7 @@ Commands:
   default-branch  Create one governed signed commit on the primary checkout's default branch
   fixup           Create a fixup! commit for staged changes
   squash          Create a squash! commit for staged changes
-  rebase          Replay a non-default managed branch with authenticated signing
+  rebase          Replay and sign commits on a non-default managed branch
   completion      Export shell completion script
   help            Display help message
 ```
@@ -124,33 +124,38 @@ semantic-commit rebase --continue [--repo <path>]
 ```
 
 Replay a linear, non-default branch in a managed linked worktree. Start from a
-clean worktree and name an upstream commit or ref. The command uses the merge
-backend and the configured, authenticated forge identity for the committer and
-signer. Original authors and messages remain intact. Signing configuration is
-applied to this operation only; the command never writes Git configuration.
-An identity policy and cached remote default-branch metadata are required.
+clean worktree with the remote's default branch cached and name an upstream
+commit or ref. The command uses Git's merge backend and preserves the original
+author names, email addresses, dates and commit messages.
 Use `--onto <new-base> <old-base>` to replay only commits after the old base
 onto the new base, for example after a dependency was squash-merged.
 
+Both start and `--continue` select the committer and signer as `commit` does.
+Without `identity.toml`, Git uses your own identity and signing configuration.
+The same applies under an `asserted-only` policy with no asserted principal
+when session binding is optional. In non-interactive runs, `warn` prints the
+usual warning, `allow` proceeds silently and `deny` refuses before replay.
+When policy applies, each invocation authenticates the selected profile and
+uses it for that operation only. An unreadable or invalid policy, an unknown
+principal or a denied commit stops the command before replay.
+
 After a conflict, inspect the files, resolve the conflict, stage the resolution,
-and run `semantic-commit rebase --continue`. Each invocation authenticates the
-selected identity again, using the original branch's remote selection even
-while HEAD is detached. Continuation accepts ordinary linear replay state with
+and run `semantic-commit rebase --continue`. The original branch still determines
+the remote while HEAD is detached. Continuation accepts ordinary linear replay state with
 keyless signing enabled; saved command programs, autostash, ref updates and
 explicit saved signing-key overrides are outside this command's contract.
 
 Preflight or authorization refusals leave Git unstarted. Once Git starts, a
 conflict, signing failure or bounded execution failure may have changed HEAD,
 the index or rebase state. The command retains that state for inspection and
-reports recovery guidance; it never automatically aborts or retries. Use
+reports recovery guidance. It never automatically aborts or retries, including
+an unsigned retry after a signing failure. Use
 `forge-cli identity doctor --operation commit` to diagnose identity or signing
 refusals. Inspect the current state before choosing continuation or Git's
 explicit abort recovery.
 
-The interface accepts only an upstream or `--continue`, plus `--repo`. It does
-not accept interactive replay, exec, onto, branch selection, skip, abort or
-signing overrides. It never fetches, pushes or updates remote Git refs;
-identity authentication still verifies the configured provider actor.
+The interface rejects interactive replay, exec, branch selection, skip, abort
+and signing overrides. It never fetches, pushes or updates remote Git refs.
 
 ## `default-branch`
 

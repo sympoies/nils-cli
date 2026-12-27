@@ -57,6 +57,10 @@ impl Scenario {
     }
 
     fn start(&self, cwd: &Path) -> Output {
+        self.start_with_format(cwd, "json")
+    }
+
+    fn start_with_format(&self, cwd: &Path, format: &str) -> Output {
         self.command(&[
             "start",
             "--agent",
@@ -66,7 +70,7 @@ impl Scenario {
             "--cwd",
             cwd.to_str().unwrap(),
             "--format",
-            "json",
+            format,
         ])
     }
 
@@ -417,6 +421,113 @@ fn launch_refuses_group_writable_provider_dirs() {
 }
 
 const SETTINGS_PATH: &str = "home/.gemini/antigravity-cli/settings.json";
+
+mod admission_reason {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn check(f: &Scenario, cwd: &Path, reason: &str, remedy: &str) {
+        let output = f.start(cwd);
+        assert_refusal(&output, "agy-autonomous-config-unverified");
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let error = &envelope["error"];
+        assert_eq!(error["details"]["reason"], reason);
+        assert!(error["message"].as_str().unwrap().contains(remedy));
+        assert!(!f.version_marker().exists());
+    }
+
+    #[test]
+    fn outside_checkout() {
+        let f = Scenario::new();
+        // Keep the ancestor walk away from any customizations above the host temp root.
+        check(
+            &f,
+            f.fixture.runtime_dir(),
+            "outside-git-checkout",
+            "inside a Git checkout",
+        );
+    }
+
+    #[test]
+    fn workspace_customization() {
+        let f = Scenario::new();
+        let (repo, cwd) = git_checkout(&f);
+        write_private_file(&repo.join(".agent/rules/hooks.json"), "{}");
+        check(&f, &cwd, "workspace-customization", "remove");
+    }
+
+    #[test]
+    fn repository_redirect() {
+        let f = Scenario::new();
+        let (repo, cwd) = git_checkout(&f);
+        write_private_file(&repo.join(".gemini/config.json"), "{}");
+        check(&f, &cwd, "repository-config", ".gemini/config.json");
+    }
+
+    #[test]
+    fn personal_customization() {
+        let f = Scenario::new();
+        let (repo, _) = git_checkout(&f);
+        write_private_file(
+            &f.fixture.temp_dir().join("home/.gemini/config/hooks.json"),
+            "{}",
+        );
+        check(&f, &repo, "personal-customization", ".gemini/config");
+    }
+
+    #[test]
+    fn unknown_settings_key() {
+        let f = Scenario::new();
+        let (repo, _) = git_checkout(&f);
+        write_private_file(
+            &f.fixture.temp_dir().join(SETTINGS_PATH),
+            r#"{"unknown":true}"#,
+        );
+        check(&f, &repo, "settings-schema", "unknown");
+    }
+
+    #[test]
+    fn refused_settings_value() {
+        let f = Scenario::new();
+        let (repo, _) = git_checkout(&f);
+        write_private_file(
+            &f.fixture.temp_dir().join(SETTINGS_PATH),
+            r#"{"useG1Credits":true}"#,
+        );
+        check(&f, &repo, "settings-value", "settings.json");
+    }
+
+    #[test]
+    fn settings_diagnostics_never_echo_keys_or_values() {
+        let f = Scenario::new();
+        let (repo, _) = git_checkout(&f);
+        for settings in [
+            r#"{"synthetic-secret-key":"synthetic-secret-value"}"#,
+            r#"{"useG1Credits":"synthetic-secret-value"}"#,
+            r#"{"statusLine":{"command":"synthetic-secret-value"}}"#,
+        ] {
+            write_private_file(&f.fixture.temp_dir().join(SETTINGS_PATH), settings);
+            let output = f.start(&repo);
+            assert_refusal(&output, "agy-autonomous-config-unverified");
+            let text = f.start_with_format(&repo, "text");
+            assert_eq!(text.status, output.status);
+            assert!(String::from_utf8_lossy(&text.stderr).contains("settings.json"));
+            for stream in [&output.stdout, &output.stderr, &text.stdout, &text.stderr] {
+                assert!(!String::from_utf8_lossy(stream).contains("synthetic-secret"));
+            }
+        }
+    }
+
+    #[test]
+    fn unsafe_directory_mode() {
+        let f = Scenario::new();
+        let (repo, _) = git_checkout(&f);
+        let dir = f.fixture.temp_dir().join("home/.gemini");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o775)).unwrap();
+        check(&f, &repo, "directory-permissions", "write");
+    }
+}
 
 fn assert_settings_file_refused(case: &str, change_file: impl FnOnce(&Path)) {
     let f = Scenario::new();

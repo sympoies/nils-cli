@@ -3,7 +3,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -788,9 +788,15 @@ impl FrameProblem {
     }
 }
 
-// Across the bridge/start boundary carry only a known reason and a count.
+// Across the bridge/start boundary carry only a known reason and, for frames, a count.
 // Never forward an arbitrary error message or provider-supplied string.
 pub(super) fn refusal_record(error: &CliError) -> String {
+    if error.code() == super::config::CODE
+        && let Some(details) = error.details()
+        && let Ok(reason) = super::config::Reason::deserialize(details)
+    {
+        return json!(reason).to_string();
+    }
     error
         .details()
         .and_then(|details| serde_json::from_value::<FrameFailure>(details.clone()).ok())
