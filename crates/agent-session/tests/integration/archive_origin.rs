@@ -23,51 +23,115 @@ fn prompt(host: &Host, turn: &str, text: &str) {
     );
 }
 
-#[test]
-fn sender_survives_codex_notify_replay_without_taking_the_next_send() {
-    let host = host("codex");
+fn send_as(host: &Host, sender: &str) {
+    let sent = run_resolved(
+        "agent-session",
+        &["send", "target", "--text", "same input", "--sender", sender],
+        &host.options(),
+    );
+    assert_eq!(sent.code, 0, "{}", sent.stderr_text());
+}
+
+fn codex_hook(host: &Host, turn: &str) {
     let options = host
         .options()
         .with_env("AGENT_SESSION_ID", "target")
         .with_env("AGENT_SESSION_RUNTIME_ID", "target-launch");
+    let payload = json!({"hook_event_name":"UserPromptSubmit", "session_id":"provider",
+        "turn_id":turn,"prompt":"same input"});
+    let hook = run_resolved(
+        "agent-session",
+        &[
+            "activity",
+            "hook",
+            "--agent",
+            "codex",
+            "--event",
+            "ConversationArchive",
+        ],
+        &options.with_stdin_str(&payload.to_string()),
+    );
+    assert_eq!(hook.code, 0, "{}", hook.stderr_text());
+}
+
+fn codex_notify(host: &Host, turn: &str) {
+    let options = host
+        .options()
+        .with_env("AGENT_SESSION_ID", "target")
+        .with_env("AGENT_SESSION_RUNTIME_ID", "target-launch");
+    let notify = json!({"type":"agent-turn-complete","thread-id":"provider","turn-id":turn,
+        "input-messages":["same input"],"last-assistant-message":"reply"});
+    let sent = run_resolved(
+        "agent-session",
+        &[
+            "activity",
+            "notify",
+            "--agent",
+            "codex",
+            &notify.to_string(),
+        ],
+        &options,
+    );
+    assert_eq!(sent.code, 0, "{}", sent.stderr_text());
+}
+
+fn prompt_origins(host: &Host) -> Vec<Value> {
+    let rows = host.rows().into_iter().map(|(_, row)| row).collect();
+    agent_memory::read::select_records(rows)
+        .into_iter()
+        .filter(|row| row["cls"] == "human")
+        .map(|row| json!([row["turn_id"], row["who"], row["source"]["kind"]]))
+        .collect()
+}
+
+#[test]
+fn codex_replay_after_miss_leaves_the_send_for_the_next_turn() {
+    let host = host("codex");
+    codex_hook(&host, "one");
+    send_as(&host, "helper");
+    codex_notify(&host, "one");
+    codex_hook(&host, "two");
+    assert_eq!(
+        prompt_origins(&host),
+        vec![
+            json!(["one", null, "terminal"]),
+            json!(["two", "helper", "send"])
+        ]
+    );
+}
+
+#[test]
+fn codex_replay_after_expiry_leaves_the_send_for_the_next_turn() {
+    let host = host("codex");
+    send_as(&host, "first");
+    codex_hook(&host, "one");
+
+    let path = host.path(&format!("state/input-origin/{}.json", hex("target")));
+    let mut entries: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    entries[0]["timestamp"] = json!(jiff::Timestamp::now().as_second() - 301);
+    fs::write(path, entries.to_string()).unwrap();
+
+    send_as(&host, "second");
+    codex_notify(&host, "one");
+    codex_hook(&host, "two");
+    assert_eq!(
+        prompt_origins(&host),
+        vec![
+            json!(["one", "first", "send"]),
+            json!(["two", "second", "send"])
+        ]
+    );
+}
+
+#[test]
+fn sender_survives_codex_notify_replay_without_taking_the_next_send() {
+    let host = host("codex");
     for sender in ["first", "second"] {
-        let sent = run_resolved(
-            "agent-session",
-            &["send", "target", "--text", "same input", "--sender", sender],
-            &host.options(),
-        );
-        assert_eq!(sent.code, 0, "{}", sent.stderr_text());
+        send_as(&host, sender);
     }
     for turn in ["one", "two"] {
-        let payload = json!({"hook_event_name":"UserPromptSubmit", "session_id":"provider",
-            "turn_id":turn,"prompt":"same input"});
-        let hook = run_resolved(
-            "agent-session",
-            &[
-                "activity",
-                "hook",
-                "--agent",
-                "codex",
-                "--event",
-                "ConversationArchive",
-            ],
-            &options.clone().with_stdin_str(&payload.to_string()),
-        );
-        assert_eq!(hook.code, 0, "{}", hook.stderr_text());
-        let notify = json!({"type":"agent-turn-complete","thread-id":"provider","turn-id":turn,
-            "input-messages":["same input"],"last-assistant-message":"reply"});
-        let sent = run_resolved(
-            "agent-session",
-            &[
-                "activity",
-                "notify",
-                "--agent",
-                "codex",
-                &notify.to_string(),
-            ],
-            &options,
-        );
-        assert_eq!(sent.code, 0, "{}", sent.stderr_text());
+        codex_hook(&host, turn);
+        codex_notify(&host, turn);
     }
     let rows = host.rows();
     assert_eq!(rows.len(), 4);
