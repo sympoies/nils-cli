@@ -1290,6 +1290,7 @@ operations:
         base_sha: string
         state_tip_digest: string|null
         handoff_digest: string|null
+        handoff_created_at: string|null # inspect JSON only; provider creation time (RFC 3339, UTC) of the comment holding the handoff_digest record; null without a handoff record or a readable creation time; the assignment time only while that record is an assignment, never the tip or current time
         handoff: object|null # base_ref (provider base branch) is recorded by assign; absent on older records
         status: string
         publisher_provenance: object<{schema_version,repository,repository_id,records}> # inspect JSON on a retained GitHub handoff only
