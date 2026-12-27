@@ -14,7 +14,14 @@ fn launch(
     let state = dir.join("state");
     let (tmux, log) = fake_tmux(dir);
     let agent = dir.join("codex");
-    write_executable(&agent, "#!/bin/sh\ntouch \"$CODEX_HOME/invoked\"\nexit 1\n");
+    write_executable(
+        &agent,
+        r#"#!/bin/sh
+touch "$CODEX_HOME/invoked"
+[ "$1" = --help ] || exit 1
+echo '  --no-daemon  Run locally' >&2
+"#,
+    );
     let mut argv = vec![
         "--state-dir",
         state.to_str().unwrap(),
@@ -124,6 +131,27 @@ fn run_preserves_codex_exec_options() {
 }
 
 #[test]
+fn start_isolates_configured_codex_once_and_leaves_remote_connections_alone() {
+    for (args, expected) in [
+        (&["-c", "model=example"][..], 1),
+        (&["--no-daemon"], 1),
+        (&["--remote", "unix://"], 0),
+        (&["--remote=unix://"], 0),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (output, calls) = launch(tmp.path(), "start", args);
+        assert_eq!(output.code, 0, "{}", output.stdout_text());
+        let launch = calls.iter().find(|call| call[0] == "new-session").unwrap();
+        assert_eq!(
+            launch.iter().filter(|arg| *arg == "--no-daemon").count(),
+            expected,
+            "{args:?}"
+        );
+        assert_eq!(&launch[launch.len() - args.len()..], args);
+    }
+}
+
+#[test]
 fn start_preserves_codex_options_and_values() {
     let mut args = vec![
         "-m",
@@ -209,6 +237,7 @@ fn preserved(command: &str, args: &[&str]) {
         .unwrap();
     if command == "run" {
         assert!(launch.last().unwrap().contains(&args.join(" ")));
+        assert!(!launch.last().unwrap().contains("--no-daemon"));
     } else {
         assert_eq!(&launch[launch.len() - args.len()..], args);
     }
