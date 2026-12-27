@@ -17,7 +17,8 @@ pub(crate) fn capture_joined(tmux: &Path, target: &str, timeout: Duration) -> Op
 }
 
 /// Return whether the joined input proves the paste. Only the first Enter
-/// after empty admission can proceed without that proof. Both reads can veto it.
+/// after empty admission can proceed without that proof. At least one pane
+/// must be visible, and either read can veto the key.
 pub(crate) fn verify_claude_before_enter(
     joined: Option<&str>,
     physical: Option<&str>,
@@ -39,6 +40,13 @@ pub(crate) fn verify_claude_before_enter(
         )
     };
     let panes = physical.into_iter().chain(joined);
+    if panes.clone().all(|pane| pane.trim().is_empty()) {
+        return Err(CliError::runtime(
+            "send-composer-unobservable",
+            "cannot rule out a Claude dialog before Enter",
+            Some(serde_json::json!({"observation": send_submit::Unobserved::CaptureFailed})),
+        ));
+    }
     if panes.clone().any(claude_composer_has_dialog) {
         return Err(mismatch());
     }
@@ -200,7 +208,16 @@ impl crate::send_guard::Admission<'_> {
             known,
             |label| self.prove_placeholder(label, pasted),
         )
-        .map_err(|error| self.refusal(error.code(), error.message(), "composer", stage))?;
+        .map_err(|error| {
+            let mut refusal = self.refusal(error.code(), error.message(), "composer", stage);
+            if let Some(reason) = error
+                .details()
+                .and_then(|details| details.get("observation"))
+            {
+                refusal.0.details.as_mut().expect("guard details")["observation"] = reason.clone();
+            }
+            refusal
+        })?;
         if verified && let Some(error) = boundary {
             return Err(error);
         }

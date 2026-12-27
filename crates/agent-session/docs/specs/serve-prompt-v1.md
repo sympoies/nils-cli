@@ -174,12 +174,20 @@ the contract below describes implemented behavior.
 
   A lone paste marker must match
   the joined read and pass the [ownership proof](send-v1.md#claude-submitted-paste-ownership)
-  before each Enter. Mixed, changed or unproven markers block the key. When
-  the composer cannot be read and no marker was observed, the first Enter may
-  proceed once. A retry requires the exact paste or the same proven marker.
+  before each Enter. Mixed, changed or unproven markers block the key. If at
+  least one capture shows a nonblank pane and neither shows a dialog, a
+  conflict or a marker, an unrecognized composer permits one Enter.
+  A retry requires the exact paste or the same proven marker.
   Guarded delivery rechecks identity and idle state before each Enter.
   A change in identity blocks the key even when the
   composer is unreadable.
+
+  If both captures fail or return only whitespace, the guard withholds Enter
+  with `send-composer-unobservable`. The receipt records
+  `observation: "capture-failed"`. If cleanup cannot verify removal, the
+  outcome stays `unknown` and the paste may remain in the composer. Check
+  `composer_cleanup` and reconcile the same request ID. Repeating that
+  request sends neither another paste nor another Enter.
 
   A Claude text prompt requires a new provider turn or matching queue evidence
   for a submitted receipt. A cleared pane or a stopped runtime alone leaves
