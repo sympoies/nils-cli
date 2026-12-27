@@ -526,6 +526,14 @@ fn usage_redacts_embedded_credentials_and_preserves_ordinary_text() {
             "Authorization: [REDACTED]",
         ),
         ("retry with bearer abc123", "retry with [REDACTED]"),
+        ("?client_secret=sample", "?client_secret=[REDACTED]"),
+        ("?id_token=sample", "?id_token=[REDACTED]"),
+        ("?auth_token=sample", "?auth_token=[REDACTED]"),
+        ("?secret_key=sample", "?secret_key=[REDACTED]"),
+        ("db_password=sample", "db_password=[REDACTED]"),
+        ("token: Bearer sample", "token: [REDACTED]"),
+        ("access_token=Bearer sample", "access_token=[REDACTED]"),
+        ("Authorization: Basic sample", "Authorization: [REDACTED]"),
         (
             "https://example.invalid/?token=sample&n=1",
             "https://example.invalid/?token=[REDACTED]&n=1",
@@ -549,6 +557,10 @@ fn usage_redacts_embedded_credentials_and_preserves_ordinary_text() {
         (
             "https://host.invalid/@name?monkey=yes&tokens=12",
             "https://host.invalid/@name?monkey=yes&tokens=12",
+        ),
+        (
+            "message: https://host.invalid/?id_token=Bearer sample&tokens=12",
+            "message: https://host.invalid/?id_token=[REDACTED]&tokens=12",
         ),
         ("weekly token limit — 42", "weekly token limit — 42"),
     ];

@@ -14,11 +14,7 @@ fn redact_value(value: &mut Value, in_tokens: bool) {
     match value {
         Value::Object(map) => {
             for (key, value) in map {
-                let key: String = key
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric())
-                    .flat_map(char::to_lowercase)
-                    .collect();
+                let key = normalized_key(key);
                 let credential_array = value.as_array().is_some_and(|items| {
                     key.strip_suffix('s').is_some_and(credential_field)
                         && !(key.ends_with("tokens") && items.iter().all(Value::is_number))
@@ -39,6 +35,13 @@ fn redact_value(value: &mut Value, in_tokens: bool) {
         Value::String(text) => redact_text(text),
         _ => {}
     }
+}
+
+fn normalized_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn credential_field(key: &str) -> bool {
@@ -74,24 +77,50 @@ fn credential_field(key: &str) -> bool {
 }
 
 fn redact_text(text: &mut String) {
-    // Match the whole bearer header before the shared assignment pattern can
-    // consume just the word "Bearer" and leave its credential behind.
     static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
             r#"(?ix)
-            (?<scheme>\b[a-z][a-z0-9+.-]*://)[^/?\#\s]+(?<at>@)
-            | (?<header>\bauthorization\s*[:=]\s*)?\bbearer[\x20\t]+[a-z0-9._~+/=-]+
-            | (?<param>\bkey\s*=\s*)("[^"]*"|'[^']*'|[^\s,;&\#]+)
+            \b[a-z][a-z0-9+.-]*://(?<userinfo>[^/?\#\s]+)@
+            | (?<bearer>\bbearer[\x20\t]+[a-z0-9._~+/=-]+)
             | {}
+            | (?:\bkey\s*=|(?<name>\b[\w.-]+)"?\s*[:=])\s*(?<param>"[^"]*"|'[^']*'|[^\s,;&\#}}\]]+)
             "#,
             assignment_secret_regex().as_str()
         ))
         .expect("valid usage credential pattern")
     });
-    if let std::borrow::Cow::Owned(masked) = CREDENTIAL.replace_all(
-        text.as_str(),
-        "$scheme$header$param$key$after_key[REDACTED]$at",
-    ) {
+    static SCHEME_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:bearer|basic)[\x20\t]+[a-z0-9._~+/=-]+")
+            .expect("valid authentication scheme pattern")
+    });
+
+    let mut masked = String::new();
+    let mut copied = 0;
+    let mut start = 0;
+    while let Some(caps) = CREDENTIAL.captures_at(text, start) {
+        if let Some(name) = caps.name("name")
+            && !credential_field(&normalized_key(name.as_str()))
+        {
+            // An ordinary parameter can itself contain a URL or another assignment.
+            start = name.end();
+            continue;
+        }
+        let secret = caps
+            .name("userinfo")
+            .or_else(|| caps.name("bearer"))
+            .or_else(|| caps.name("value"))
+            .or_else(|| caps.name("param"))
+            .expect("every credential pattern captures its secret");
+        // An unquoted assignment otherwise ends at the space after the scheme.
+        start = SCHEME_VALUE
+            .find(&text[secret.start()..])
+            .map_or(secret.end(), |m| secret.start() + m.end());
+        masked.push_str(&text[copied..secret.start()]);
+        masked.push_str(MASK);
+        copied = start;
+    }
+    if copied != 0 {
+        masked.push_str(&text[copied..]);
         *text = masked;
     }
 }
