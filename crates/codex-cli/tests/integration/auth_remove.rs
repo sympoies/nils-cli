@@ -204,3 +204,136 @@ fn auth_remove_json_requires_confirmation() {
     assert_eq!(payload["ok"], false);
     assert_eq!(payload["error"]["code"], "usage-error");
 }
+
+const REFRESH: &str = "synthetic-refresh-marker";
+const ID_TOKEN: &str = "header.eyJzdWIiOiJ1c2VyIn0.signature";
+const CURRENT: &str = "2026-01-02T00:00:00Z";
+
+fn login(last_refresh: &str) -> Value {
+    serde_json::json!({
+        "tokens": {"account_id": "account", "id_token": ID_TOKEN, "refresh_token": REFRESH},
+        "last_refresh": last_refresh
+    })
+}
+
+fn check_remove(target: Value, sibling: Option<Value>, flags: &[&str], refused: bool) {
+    check_with(target, flags, refused, |secrets, _| {
+        if let Some(other) = sibling {
+            fs::write(secrets.join("other.json"), other.to_string()).expect("other");
+        }
+    });
+}
+
+fn check_with(target: Value, flags: &[&str], refused: bool, setup: impl FnOnce(&Path, &Path)) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    let home = dir.path().join("home");
+    fs::create_dir(&secrets).expect("secrets");
+    fs::create_dir(&home).expect("home");
+    let path = secrets.join("target.json");
+    fs::write(&path, target.to_string()).expect("target");
+    let active = home.join("auth.json");
+    setup(&secrets, &active);
+
+    let mut args = vec!["auth", "remove", "--format", "json", "target"];
+    args.extend_from_slice(flags);
+    let output = run_with(
+        &args,
+        &[
+            ("HOME", dir.path()),
+            ("CODEX_HOME", &home),
+            ("CODEX_AUTH_FILE", &active),
+            ("CODEX_SECRET_DIR", &secrets),
+            ("CODEX_SECRET_CACHE_DIR", &dir.path().join("cache")),
+        ],
+        &[],
+    );
+    for marker in [REFRESH, ID_TOKEN] {
+        assert!(!stdout(&output).contains(marker));
+        assert!(!stderr(&output).contains(marker));
+    }
+    if refused {
+        assert!(path.exists(), "protected login was deleted");
+        assert_eq!(output.code, 1);
+        let payload: Value = serde_json::from_str(&stdout(&output)).expect("json");
+        assert!(payload["ok"] == false);
+        assert!(payload["error"]["code"] == "sole-refresh-token-refused");
+        assert!(payload["error"]["details"]["removed"] == false);
+    } else {
+        assert_eq!(output.code, 0);
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn auth_remove_refuses_sole_refresh_token() {
+    check_remove(login(CURRENT), None, &["--yes"], true);
+}
+
+#[test]
+fn auth_remove_force_allows_sole_refresh_token() {
+    check_remove(login(CURRENT), None, &["--yes", "--force"], false);
+}
+
+#[test]
+fn auth_remove_allows_current_copy() {
+    check_remove(login(CURRENT), Some(login(CURRENT)), &["--yes"], false);
+}
+
+#[test]
+fn auth_remove_refuses_older_copy() {
+    let older = login("2026-01-01T23:59:59Z");
+    check_remove(login(CURRENT), Some(older), &["--yes"], true);
+}
+
+#[test]
+fn auth_remove_allows_access_only_placeholder() {
+    let mut target = login(CURRENT);
+    target["tokens"]["refresh_token"] =
+        codex_cli::runtime::auth::ACCESS_ONLY_REFRESH_TOKEN_PLACEHOLDER.into();
+    check_remove(target, None, &["--yes"], false);
+}
+
+#[test]
+fn auth_remove_refuses_unknown_identity() {
+    let mut target = login(CURRENT);
+    target["tokens"]["id_token"] = Value::Null;
+    check_remove(target, None, &["--yes"], true);
+}
+
+#[test]
+fn auth_remove_checks_before_confirmation() {
+    check_remove(login(CURRENT), None, &[], true);
+}
+
+#[test]
+fn auth_remove_requires_same_account_and_real_token() {
+    let mut other = login(CURRENT);
+    other["tokens"]["account_id"] = "other".into();
+    check_remove(login(CURRENT), Some(other), &["--yes"], true);
+    let mut other = login(CURRENT);
+    other["tokens"]["refresh_token"] = Value::Null;
+    check_remove(login(CURRENT), Some(other), &["--yes"], true);
+}
+
+#[test]
+fn auth_remove_allows_active_copy_with_unknown_order() {
+    check_with(login(CURRENT), &["--yes"], false, |_, active| {
+        fs::write(active, login("unknown").to_string()).expect("active");
+    });
+}
+
+#[test]
+fn auth_remove_does_not_count_active_alias() {
+    check_with(login(CURRENT), &["--yes"], true, |secrets, active| {
+        std::os::unix::fs::symlink(secrets.join("target.json"), active).expect("alias");
+    });
+}
+
+#[test]
+fn auth_remove_refuses_malformed_sibling_even_with_a_good_copy() {
+    check_with(login(CURRENT), &["--yes"], true, |secrets, _| {
+        fs::write(secrets.join("good.json"), login(CURRENT).to_string()).expect("copy");
+        fs::write(secrets.join("bad.json"), "{").expect("malformed");
+    });
+}

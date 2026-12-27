@@ -9,14 +9,14 @@ use nils_common::fs;
 use nils_common::provider_runtime::accounts::{self, ConfirmAction, Confirmation};
 
 pub fn run(target: &str, yes: bool) -> Result<i32> {
-    run_with_json(target, yes, false)
+    run_with_json(target, yes, false, false)
 }
 
-pub fn run_with_json(target: &str, yes: bool, output_json: bool) -> Result<i32> {
+pub fn run_with_json(target: &str, yes: bool, force: bool, output_json: bool) -> Result<i32> {
     if target.is_empty() {
         return usage_error(
             output_json,
-            "codex-remove: usage: codex-remove [--yes] <secret|secret.json>",
+            "codex-remove: usage: codex-remove [--yes] [--force] <secret|secret.json>",
         );
     }
 
@@ -99,20 +99,55 @@ pub fn run_with_json(target: &str, yes: bool, output_json: bool) -> Result<i32> 
         return Ok(1);
     }
 
+    let reporter = output::account_output("auth remove", output_json);
+    let details = || {
+        Some(json!({
+            "target_file": target_file.display().to_string(),
+            "removed": false,
+        }))
+    };
+    let Ok(_target_lock) = nils_common::secret_file_lock::lock(&target_file) else {
+        return reporter.fail(
+            "remove-failed",
+            format!("codex-remove: failed to lock {}", target_file.display()),
+            details(),
+            1,
+        );
+    };
+    let _backup_lock = if force {
+        None
+    } else {
+        match auth::remove_guard::protect_copy(
+            &target_file,
+            &secret_dir,
+            paths::resolve_auth_file().as_deref(),
+        ) {
+            Ok(lock) => lock,
+            Err(_) => {
+                return reporter.fail(
+                    "sole-refresh-token-refused",
+                    format!(
+                        "codex-remove: {} may hold the only current refresh token for this identity; use --force to remove it",
+                        target_file.display()
+                    ),
+                    details(),
+                    1,
+                );
+            }
+        }
+    };
+
     let action = ConfirmAction::Remove;
     match accounts::confirm(yes, output_json, "codex-remove: remove target file?")? {
         Confirmation::Confirmed => {}
         Confirmation::Required => {
-            return output::account_output("auth remove", output_json).fail(
+            return reporter.fail(
                 action.required_error_code(),
                 format!(
                     "codex-remove: {} exists; rerun with --yes to remove",
                     target_file.display()
                 ),
-                Some(json!({
-                    "target_file": target_file.display().to_string(),
-                    "removed": false,
-                })),
+                details(),
                 action.required_exit_code(),
             );
         }
