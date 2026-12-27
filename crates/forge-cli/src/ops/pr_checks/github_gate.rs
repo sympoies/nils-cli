@@ -343,7 +343,7 @@ fn collect<R: BackendRunner>(
     memo: Option<&RequirementsMemo>,
     polling: bool,
 ) -> Result<PrChecksPayload, ForgeError> {
-    collect_rows(runner, ctx, args, memo, polling)
+    collect_rows(runner, ctx, args, memo, polling, None)
         .map_err(|error| crate::github_permission::typed(error, "GitHub check data"))
 }
 
@@ -388,12 +388,30 @@ fn rest_rows<R: BackendRunner>(
     })
 }
 
+/// A merge must evaluate base policy against the same head it will submit.
+pub(crate) struct MergeChecks<'a> {
+    pub names: &'a [String],
+    pub sha: Option<&'a str>,
+    pub base: &'a str,
+}
+
+pub(crate) fn snapshot_for_merge<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    args: &PrChecksArgs,
+    checks: MergeChecks<'_>,
+) -> Result<PrChecksPayload, ForgeError> {
+    collect_rows(runner, ctx, args, None, false, Some(checks))
+        .map_err(|error| crate::github_permission::typed(error, "GitHub check data"))
+}
+
 fn collect_rows<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     args: &PrChecksArgs,
     memo: Option<&RequirementsMemo>,
     polling: bool,
+    merge: Option<MergeChecks<'_>>,
 ) -> Result<PrChecksPayload, ForgeError> {
     let target = memo.filter(|_| polling).and_then(RequirementsMemo::target);
     let HeadRows {
@@ -415,7 +433,7 @@ fn collect_rows<R: BackendRunner>(
     }
     let recalled = memo.filter(|_| polling).and_then(|memo| memo.recall(&head));
     let from_memo = recalled.is_some();
-    let required = match recalled {
+    let mut required = match recalled {
         Some(required) => required,
         None => {
             let required = requirements(runner, ctx, &head)?;
@@ -425,6 +443,20 @@ fn collect_rows<R: BackendRunner>(
             required
         }
     };
+    if let Some(policy) = merge {
+        if policy.sha != Some(head.sha.as_str()) || policy.base != head.base {
+            return Err(invalid("merge head and base"));
+        }
+        for name in policy.names {
+            let item = Requirement {
+                name: name.clone(),
+                app: None,
+            };
+            if !required.contains(&item) {
+                required.push(item);
+            }
+        }
+    }
     let pristine = from_memo.then(|| rows.clone());
     let mut missing_checks = apply_requirements(&mut rows, &required);
     if let Some(pristine) = pristine

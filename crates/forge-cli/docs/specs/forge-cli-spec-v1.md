@@ -845,14 +845,21 @@ backend implementations cannot diverge.
    force-with-lease — the window in which delivery previously reported
    success against an unchecked head.
 
-   Be precise about what happens to the zero-required-with-visible-rows
-   case, because the two commands differ. `pr deliver` re-gates those rows
-   against the full visible set — but only on GitHub
-   (`should_gate_visible_checks`). Standalone `pr merge` does **not**
-   re-gate them on any provider: its snapshot is taken with
-   `required_only`, so a non-required failing row is not in `failed` and
-   the gate accepts the head. That gap predates this rule and is not
-   closed by it.
+   With visible rows and no provider requirements, GitHub `pr deliver`
+   waits on all visible checks. Standalone `pr merge` accepts optional
+   failures by default. On GitHub a repository can opt in to additional
+   requirements with `required = ["build", "lint"]` under `[checks]`.
+   Merge reads the root `.forge-cli.toml` directly from the target branch
+   on GitHub. This keeps a pull request from removing its own requirements
+   and avoids relying on a stale checkout or the caller's global settings.
+
+   Every listed name must match a check run or commit status on the exact
+   head. All matching apps and same-name statuses count, alongside every
+   provider requirement. A failure returns `checks_failed`. Pending or
+   missing names return `checks_pending`, even with `--allow-no-checks`.
+   Unlisted optional failures do not block merge. The value must be a
+   non-empty array of non-blank strings (`invalid_required_checks_config`).
+   A change to the list during merge requires a fresh attempt.
 
    The rule is provider-neutral, and on GitLab that is a behaviour change
    worth stating: an MR whose head has no pipeline — no `.gitlab-ci.yml`,
@@ -1379,6 +1386,7 @@ bug_prefix = "fix/"
 timeout = "30m"
 interval = "20s"
 required_only = true
+# required = ["build", "lint"]  # Optional GitHub merge requirements (rule 8)
 none = false                          # true: this repo configures no CI; a
 none_reason = "<why no CI is needed>" # head with no checks may pass (needs
                                       # a non-empty none_reason)
@@ -1425,7 +1433,8 @@ The global layer feeds the sections forge-cli actually consumes from
 config today — `[merge]`, `[inbox]`, `[test_first]`,
 `[review_convergence]`, `[body]`, plus `[checks].none` / `none_reason`.
 Repository `[body]` values override global defaults field by field, so either
-heading can be configured independently. The other `[checks]` keys and the
+heading can be configured independently. GitHub merge reads `[checks].required`
+only from the provider base as described in rule 8. The remaining `[checks]` keys and the
 `[branch]` keys are parsed (and validated) for forward-compatibility but are
 not yet wired into the corresponding command paths at either layer, so values
 placed there are accepted but currently inert.

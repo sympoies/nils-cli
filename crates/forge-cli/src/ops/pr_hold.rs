@@ -49,10 +49,11 @@ pub(crate) fn ensure_clear<R: BackendRunner>(
     id: u64,
     base: &str,
     hold_labels: &[String],
-) -> Result<(), ForgeError> {
+) -> Result<Vec<String>, ForgeError> {
     let repo = ctx.repo.as_deref().ok_or_else(unavailable)?;
     let mut hold_labels = hold_labels.to_vec();
-    for label in read_base_config(runner, ctx, repo, base)?.resolve_hold_labels() {
+    let config = read_base_config(runner, ctx, repo, base)?;
+    for label in config.resolve_hold_labels() {
         if !hold_labels.contains(&label) {
             hold_labels.push(label);
         }
@@ -94,7 +95,24 @@ pub(crate) fn ensure_clear<R: BackendRunner>(
             ));
         }
     }
-    Ok(())
+    // This read already obtained the provider base policy. Only GitHub
+    // merge uses its check names, independent of local and global settings.
+    if ctx.provider != Provider::GitHub {
+        return Ok(Vec::new());
+    }
+    if config
+        .warnings
+        .iter()
+        .any(|w| w == "invalid-config-value:checks.required")
+    {
+        return Err(ForgeError::validation(
+            SCHEMA,
+            "invalid_required_checks_config",
+            "checks.required must be a non-empty array of non-blank check names",
+            None,
+        ));
+    }
+    Ok(config.checks_required)
 }
 
 fn read_base_config<R: BackendRunner>(

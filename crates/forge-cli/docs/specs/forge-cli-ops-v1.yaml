@@ -88,7 +88,7 @@ validations_catalog:
     error_kind: draft_merge_refused
     exit: DATA
   required_checks_green:
-    rule: "every required check is success at merge time, and at least one check was reported"
+    rule: "provider requirements and GitHub base [checks].required names must pass on the merge head, with at least one reported check unless absence is allowed"
     error_kind: checks_pending     # exit DATA when pending
     failed_error_kind: checks_failed  # exit RUNTIME when failed
     absent_error_kind: checks_not_registered  # exit DATA when no required checks AND no visible rows; bypass with --allow-no-checks (+ --allow-no-checks-reason) or repo [checks] none = true (+ none_reason)
