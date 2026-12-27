@@ -100,6 +100,9 @@ pub(crate) fn forward_refusal(error: &Value) -> Option<CliError> {
         "resume-history-missing" => "resume-history-missing",
         "resume-account-mismatch" => "resume-account-mismatch",
         "resume-source-live" => "resume-source-live",
+        "resume-source-unknown" if error["details"]["reason"] == "codex-binding-unproven" => {
+            return Some(crate::start_resume::unproven_codex_binding());
+        }
         "resume-source-unknown" => "resume-source-unknown",
         "resume-unsupported" => {
             return Some(match known_reason(&error["details"]["reason"]) {

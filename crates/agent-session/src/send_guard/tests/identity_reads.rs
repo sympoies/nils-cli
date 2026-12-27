@@ -10,6 +10,10 @@ const TMUX: &str = r#"#!/bin/sh
 root=$(dirname "$0")
 printf 'client LC_ALL=%s\n' "$LC_ALL" >> "$root/clients"
 [ -e "$root/stall" ] && sleep 20
+if [ -e "$root/slow-once" ]; then
+  rm "$root/slow-once"
+  sleep 0.6
+fi
 if [ -e "$root/fail-once" ]; then
   rm "$root/fail-once"
   exit 1
@@ -275,5 +279,28 @@ fn the_proof_cost_gate_still_measures_three_tmux_clients() {
         admission.require_affordable_proof("two\nrows of text to paste")
     });
     assert_eq!(code, None);
+    assert_eq!(clients.len(), 3);
+}
+
+#[test]
+fn one_slow_identity_read_does_not_refuse_an_affordable_wrapped_paste() {
+    let fixture = Fixture::new();
+    // One 600 ms read prices 90 trips at 18 s even if the other two are instant.
+    fs::write(fixture.root.path().join("slow-once"), "").unwrap();
+    let (code, clients) = fixture.run(Duration::from_secs(15), |admission| {
+        admission.require_affordable_proof("two\nrows of text to paste")
+    });
+    assert_eq!(code, None);
+    assert_eq!(clients.len(), 6);
+}
+
+#[test]
+fn a_short_budget_cannot_be_spent_on_a_second_proof_sample() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.path().join("slow-once"), "").unwrap();
+    let (code, clients) = fixture.run(Duration::from_secs(3), |admission| {
+        admission.require_affordable_proof("two\nrows of text to paste")
+    });
+    assert_eq!(code.as_deref(), Some("send-guard-observation-timeout"));
     assert_eq!(clients.len(), 3);
 }

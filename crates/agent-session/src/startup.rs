@@ -345,6 +345,10 @@ pub(super) fn recover_prompt_failure(
 fn prompt_reason(pane: &str) -> Option<&'static str> {
     let text = pane.to_ascii_lowercase();
     if text.contains("trust this folder")
+        || (text
+            .lines()
+            .any(|line| line.trim() == "trust this repository?")
+            && text.contains("yes, i trust this repository"))
         || text.contains("do you trust the contents of this directory")
         || text.contains("do you trust the files in this folder")
     {
@@ -462,6 +466,10 @@ fn failure(
     let retryable =
         reason == "runtime-exited-during-startup" && cleanup == FailedLaunchCleanup::Completed;
     let (message, next_action) = match reason {
+        "startup-trust-required" if record.agent == "claude" => (
+            "Claude requires folder or repository trust. Review the working directory in Claude Code before retrying.",
+            "configure_provider_trust",
+        ),
         "startup-trust-required" => (
             "The provider requires folder trust. Review the working directory and configure its trust_level in the provider configuration before retrying.",
             "configure_provider_trust",
@@ -655,6 +663,24 @@ mod tests {
     use super::*;
     use nils_test_support::{EnvGuard, GlobalStateLock};
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn repository_trust_dialog_requires_a_decision() {
+        let pane = " Trust this repository?\n\n /repo\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this repository\n\n enter to confirm · esc to cancel";
+        assert_eq!(prompt_reason(pane), Some("startup-trust-required"));
+    }
+
+    #[test]
+    fn repository_trust_mentions_in_ordinary_output_are_not_prompts() {
+        for output in [
+            "Should I trust this repository? Review its hooks first.",
+            "The dialog says ‘Trust this repository?’",
+            "Trust this repository?\nReview the code before deciding.",
+            "Yes, I trust this repository",
+        ] {
+            assert_eq!(prompt_reason(output), None);
+        }
+    }
 
     #[test]
     fn a_pane_group_is_final_only_once_the_pane_leads_it() {

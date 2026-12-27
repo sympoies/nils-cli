@@ -167,13 +167,23 @@ fallback. A queued or failed Claude switch requires an explicit selection of the
 bound account to cancel it; otherwise admission returns
 `resume-account-transition-pending`. Read-only checks never settle an intent.
 
-Codex requires a retained source with a settled broker binding. Every matching
-source must agree on the original account, provider root and cwd; an unknown,
-unbound or pending account transition refuses. The selected account must still
-be listed by the Codex broker and the target Codex must advertise the ordinary
-app-server account capability. Checks probe that capability without preparing
-socket directories or resolving credentials. Start prepares the ordinary runtime
-and binds the same account; daemon creation waits for that binding before
+Codex requires proof that the broker binding was applied to the retained
+source runtime. When control disconnects, the binding becomes `pending` and
+live input stays blocked until the control rebinds. If the runtime exits
+before reconnecting, resume can use the saved proof only when its launch ID,
+account and binding revision still match and the runtime is proven stopped.
+Every matching source must agree on the original account, provider root and
+cwd. A queued, applying or failed switch still blocks resume.
+
+A pending binding without proof of prior application returns
+`resume-source-unknown` with reason `codex-binding-unproven`. An explicit
+`--account` cannot supply that proof. Use `agent-session resume <id>` with
+the existing managed session ID to reapply the account on a new runtime.
+
+The Codex broker must still list the selected account. The target Codex must
+advertise the ordinary app-server account capability. Checks probe it without
+preparing socket directories or resolving credentials. Start prepares the
+runtime and binds the same account. The daemon waits for that binding before
 delivering a deferred bootstrap prompt. Codex checks emit exactly the four
 required data fields below, with `agent` set to `codex`. Deleted Codex sources
 cannot establish original account authority from shared rollout history alone.
@@ -224,8 +234,8 @@ this supported rejection. `resume-account-transition-pending` requires an
 explicit bound-account selection or recovery of the existing account transition;
 Console preserves that code and its terminal pre-create details.
 
-For Console resume preflight refusals, `error.details.reason` is one of the
-following closed set when a transport or binding branch supplies it:
+For Console `resume-unsupported` preflight refusals, `error.details.reason`
+is one of the following when a transport or binding branch supplies it:
 `daemon-route-missing`, `daemon-answer-unreadable`, `preflight-schema-mismatch`,
 `preflight-binding-mismatch`, `relay-config-missing`, `relay-request-invalid`,
 `console-route-missing`, or `console-answer-invalid`. The public error code
@@ -984,13 +994,49 @@ The retained `session_id` makes the failed attempt addressable. Retry with a
 fresh session ID only when `retryable` is true; uncertain cleanup requires
 inspection first.
 
-`startup-trust-required` identifies a folder-trust screen. Review the requested
-working directory and configure its provider trust entry before retrying.
+`startup-trust-required` identifies a folder or repository trust screen.
+Review the requested working directory and configure its provider trust entry
+before retrying.
 `startup-prompt-required` identifies a recognized sign-in or setup screen.
 The launcher does not accept these prompts automatically and attempts verified
 cleanup so the failed create does not leave a silent live orphan.
 An unobservable or still-starting runtime is not proof of failure; reconcile
 that attempt before creating another session.
+
+## Local Claude settings
+
+A profile-free interactive Claude start with a custom `ANTHROPIC_BASE_URL`
+uses `<state-dir>/local-claude/<uuid>` as its own `CLAUDE_CONFIG_DIR`.
+Each start gets a new directory with mode `0700`. Its `settings.json` has
+mode `0600` and starts with only the managed hooks from the configured
+`agent-hook` policy, or an empty object when no policy is installed.
+The launcher passes the original inline settings, hooks, model and effort
+to Claude. It copies no credentials or settings from a login.
+
+The private `.claude.json` starts with onboarding and the auto-mode notice
+marked complete. The launcher copies a positive trust decision from
+`$HOME/.claude.json` only for the canonical working directory or its verified
+main Git repository. This covers subfolders and linked worktrees whose
+registration in the main repository points back to that checkout. Trust in
+an arbitrary parent directory or a `.git` file alone is insufficient. The
+private state names only the working directory.
+
+Missing, unreadable, malformed or linked state grants no trust. If Claude
+asks “Trust this folder?” or “Trust this repository?”, startup returns
+`startup-trust-required` and removes the pane. Review the folder or repository
+in ordinary Claude Code and retry only after accepting trust there.
+
+In-place resume and restart reuse this directory and the same conversation.
+An endpoint supplied only through the environment is read again at launch.
+Changing it does not move the conversation. A missing or unsafe directory,
+settings file or state file stops the launch with `local-claude-config-unavailable`. Sessions started without
+isolation continue running in their original location. Start a new session
+to use a custom endpoint if the original record has no private directory.
+The launcher does not move existing conversations or repair shared preferences.
+
+Claude keeps conversation history under this directory. Session deletion and
+temporary-directory cleanup leave it in place. Remove it manually only after
+retiring the session and deciding its history is no longer needed.
 
 ## Per-session temporary directory
 

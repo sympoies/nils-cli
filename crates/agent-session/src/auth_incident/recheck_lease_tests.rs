@@ -1,13 +1,15 @@
 use super::*;
 use serde_json::json;
 
+const WINDOW: i64 = 120;
+
 fn receipt(state: &str, started_at_epoch: i64) -> recovery::Receipt {
     serde_json::from_value(json!({
         "schema_version": "agent-session.auth-recovery.v1",
         "operation_id": "op",
         "state": state,
         "started_at_epoch": started_at_epoch,
-        "deadline_epoch": started_at_epoch + 120,
+        "deadline_epoch": started_at_epoch + WINDOW,
         "polls": 0,
         "last_reason": null,
         "provider_session_id": "p",
@@ -28,15 +30,15 @@ fn receipt(state: &str, started_at_epoch: i64) -> recovery::Receipt {
 fn a_recent_active_recovery_blocks_a_recheck() {
     assert!(recovery_blocks_recheck(
         &receipt("deferred_until_idle", 1_000),
-        1_000 + LEASE_SECONDS - 1
+        1_000 + WINDOW - 1
     ));
 }
 
 #[test]
-fn a_recovery_older_than_its_lease_no_longer_blocks_a_recheck() {
+fn a_deferred_recovery_past_its_deadline_no_longer_blocks_a_recheck() {
     assert!(!recovery_blocks_recheck(
         &receipt("deferred_until_idle", 1_000),
-        1_000 + LEASE_SECONDS
+        1_000 + WINDOW
     ));
 }
 
@@ -56,7 +58,7 @@ fn only_a_deferred_recovery_expires_every_other_active_state_keeps_blocking() {
         "awaiting_ready",
     ] {
         assert!(
-            recovery_blocks_recheck(&receipt(state, 1_000), 1_000 + 10 * LEASE_SECONDS),
+            recovery_blocks_recheck(&receipt(state, 1_000), 1_000 + 10 * WINDOW),
             "{state} must keep blocking"
         );
     }

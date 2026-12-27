@@ -147,6 +147,9 @@ enum RemoteCommand {
         /// Refresh, or refuse, a token that expires within this many seconds
         #[arg(long, value_name = "seconds", default_value_t = remote::DEFAULT_MARGIN_SECONDS)]
         margin: i64,
+        /// Print the payload even though stdout is a terminal
+        #[arg(long)]
+        allow_tty: bool,
     },
 }
 
@@ -329,8 +332,14 @@ fn run_account(command: Auth) -> i32 {
                     access_only,
                     margin,
                     name,
+                    allow_tty,
                 },
-        } => Ok(remote::export(access_only, margin, name.as_deref())),
+        } => Ok(remote::export(
+            access_only,
+            margin,
+            name.as_deref(),
+            allow_tty,
+        )),
         Auth::Remote {
             command:
                 RemoteCommand::Pull {
@@ -410,7 +419,7 @@ pub(crate) fn invoke_in(
         .env(FILE_TOKEN_STORAGE_ENV, "1")
         .stdin(Stdio::null());
     if let Some(home) = home {
-        command.env("HOME", home);
+        command.env("HOME", home).env_remove("AGY_UNIFIED_LOGIN");
     }
     output_with_limits(&mut command, deadline, 64 * 1024).map_err(|e| match e {
         ProcessOutputError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {

@@ -382,6 +382,7 @@ fn claude_tool_call_evidence_correlates_without_leaking_content() {
 
     assert_eq!(started["kind"], "progress");
     assert_eq!(started["tool_call"]["phase"], "started");
+    assert!(started["tool_call"].get("subagent").is_none());
     assert_eq!(requested["kind"], "attention_requested");
     assert_eq!(requested["tool_call"]["phase"], "permission");
     assert_eq!(requested["tool_call"]["tool_name"], "Bash");
@@ -572,6 +573,7 @@ fn claude_prompt_id_is_correlated_as_the_provider_turn_id() {
         subagent_json["provider_turn_id"], stop_json["provider_turn_id"],
         "a subagent request must bind to the parent's turn: {subagent_event}"
     );
+    assert_eq!(subagent_json["tool_call"]["subagent"], true);
     for field in ["agent-secret", "command-secret", "general-purpose"] {
         assert!(!subagent_event.contains(field), "leaked {field}");
     }

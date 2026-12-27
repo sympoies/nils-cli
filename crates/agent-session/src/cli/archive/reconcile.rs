@@ -5,9 +5,10 @@ use std::fs::{self, DirBuilder, File, TryLockError};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use agent_memory::Archive;
-use agent_memory::transcript_import::{ImportOptions, Report, import_roots};
+use agent_memory::transcript_import::{ImportOptions, Incomplete, Report, import_roots};
 use agent_memory::writer::Drained;
 use nils_common::cli_contract::OutputFormat;
 use serde_json::{Value, json};
@@ -23,14 +24,38 @@ pub struct Args {
     /// option.
     #[arg(long, conflicts_with = "session")]
     pub changed: bool,
+    /// How long to wait for another run on this host to end.
+    #[arg(long, value_name = "SECONDS", default_value_t = 0)]
+    pub wait: u64,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
 }
 
 pub(super) fn run(context: &CliContext, args: Args) -> Result<Value, CliError> {
+    if let Some(session) = &args.session {
+        crate::validate_id(session)?;
+    }
     let dir = context.state_dir.join("archive-reconcile");
-    let _lock = lock(&dir)?;
-    let (owners, roots, mut failures) = super::inventory(context);
+    let _lock = lock(&dir, Duration::from_secs(args.wait))?;
+    let mut failures = Vec::new();
+    let mut notes = super::deleted::notes(context, &mut failures);
+    let (owners, roots) = super::inventory(context, &mut notes, &mut failures);
+    if let Some(session) = &args.session
+        && !owners.names(session)
+        && !crate::session_dir(context, session)
+            .join("session.json")
+            .is_file()
+    {
+        return Err(CliError::data(
+            "session-not-found",
+            "no session, delete note or history entry has this id",
+            Some(json!({ "id": session })),
+        ));
+    }
+    notes.retain(|note| {
+        let session = args.session.as_ref();
+        session.is_none_or(|session| note.session.id == *session)
+    });
     let batch = super::batch::Run::start(context, "reconcile")?;
     let options = ImportOptions {
         batch: Some(batch.id()),
@@ -47,7 +72,21 @@ pub(super) fn run(context: &CliContext, args: Args) -> Result<Value, CliError> {
         value["spool"] = json!(spool);
         value
     };
-    import_roots(&roots, &options, failures)
+    let mut result = import_roots(&roots, &options, failures);
+    let complete = result.is_ok();
+    let expired: Vec<_> = notes
+        .iter()
+        .filter_map(|note| note.settle(complete))
+        .collect();
+    if !expired.is_empty() {
+        let (report, mut failures) = match result {
+            Ok(report) => (Box::new(report), Vec::new()),
+            Err(incomplete) => (incomplete.report, incomplete.failures),
+        };
+        failures.extend(expired);
+        result = Err(Incomplete { report, failures });
+    }
+    result
         .map(|report| view(&report, spool, false))
         .map_err(|incomplete| {
             let mut details = view(&incomplete.report, spool, true);
@@ -60,7 +99,7 @@ pub(super) fn run(context: &CliContext, args: Args) -> Result<Value, CliError> {
         })
 }
 
-fn lock(dir: &Path) -> Result<File, CliError> {
+fn lock(dir: &Path, wait: Duration) -> Result<File, CliError> {
     let failed = |error: io::Error| {
         CliError::runtime(
             "archive-reconcile-lock-failed",
@@ -80,14 +119,22 @@ fn lock(dir: &Path) -> Result<File, CliError> {
         .mode(0o600)
         .open(dir.join("run.lock"))
         .map_err(failed)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(CliError::runtime(
-            "archive-reconcile-busy",
-            "another reconcile run is active on this host",
-            None,
-        )),
-        Err(TryLockError::Error(error)) => Err(failed(error)),
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if started.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(CliError::runtime(
+                    "archive-reconcile-busy",
+                    "another reconcile run is active on this host",
+                    None,
+                ));
+            }
+            Err(TryLockError::Error(error)) => return Err(failed(error)),
+        }
     }
 }
 

@@ -24,7 +24,7 @@ pub(in crate::serve) async fn switch(
     let mutation = Mutation(state.tmux_cache.clone());
     match tokio::task::spawn_blocking(move || {
         let _mutation = mutation;
-        let _journal_owner = crate::lifecycle::ServeGuard::enter("account-switch");
+        let _owner = crate::lifecycle::archived(&context, &id, &tmux_bin, "account-switch");
         crate::session_account::claude_switch(
             &context,
             &id,

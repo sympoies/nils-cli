@@ -32,6 +32,8 @@ const VALUE_MAX_BYTES: usize = 256;
 const IDEMPOTENCY_KEY_MAX_BYTES: usize = 128;
 const ATTACHMENT_MAX_COUNT: usize = 8;
 const RECEIPT_MAX_COUNT: usize = ATTACHMENT_MAX_COUNT;
+#[cfg(unix)]
+const RECORD_OPEN_ATTEMPTS: usize = 5;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -730,27 +732,7 @@ fn open_exact_session_storage(
 fn read_exact_record(context: &CliContext, id: &str) -> Result<SessionRecord, CliError> {
     let storage = open_exact_session_storage(context, id)?;
     storage.validate()?;
-    let descriptor = unsafe {
-        libc::openat(
-            storage.session.as_raw_fd(),
-            c"session.json".as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if descriptor < 0 {
-        return Err(record_untrusted("open-failed"));
-    }
-    let mut file = unsafe { fs::File::from_raw_fd(descriptor) };
-    let metadata = file
-        .metadata()
-        .map_err(|_| record_untrusted("metadata-unavailable"))?;
-    if !metadata.is_file()
-        || metadata.uid() != metadata_record_effective_uid()
-        || metadata.mode() & 0o077 != 0
-        || metadata.nlink() != 1
-    {
-        return Err(record_untrusted("ownership-or-mode-invalid"));
-    }
+    let mut file = open_exact_record(&storage)?;
     let mut contents = String::new();
     file.read_to_string(&mut contents)
         .map_err(|_| record_untrusted("read-failed"))?;
@@ -777,6 +759,47 @@ fn read_exact_record(context: &CliContext, id: &str) -> Result<SessionRecord, Cl
         ));
     }
     Ok(record)
+}
+
+/// Open the record and check it. A writer replaces the record with a rename, so
+/// an open file without a link is an old record: open the new one.
+#[cfg(unix)]
+fn open_exact_record(storage: &ExactSessionStorage) -> Result<fs::File, CliError> {
+    for _attempt in 0..RECORD_OPEN_ATTEMPTS {
+        let descriptor = unsafe {
+            libc::openat(
+                storage.session.as_raw_fd(),
+                c"session.json".as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if descriptor < 0 {
+            return Err(record_untrusted("open-failed"));
+        }
+        let file = unsafe { fs::File::from_raw_fd(descriptor) };
+        #[cfg(debug_assertions)]
+        replace_record_for_test(storage, _attempt);
+        let metadata = file
+            .metadata()
+            .map_err(|_| record_untrusted("metadata-unavailable"))?;
+        if !metadata.is_file()
+            || metadata.uid() != metadata_record_effective_uid()
+            || metadata.mode() & 0o077 != 0
+            || metadata.nlink() > 1
+        {
+            return Err(record_untrusted("ownership-or-mode-invalid"));
+        }
+        if metadata.nlink() == 1 {
+            return Ok(file);
+        }
+    }
+    Err(metadata_error(
+        "metadata-session-record-busy",
+        "managed session record was replaced during every attempt to read it",
+        true,
+        "retry-metadata-request",
+        "metadata-record-retry",
+    ))
 }
 
 #[cfg(not(unix))]
@@ -809,6 +832,19 @@ impl ExactSessionStorage {
         validate_session_ancestor_path_identity(&self.state_path, &self.state, "state-root")?;
         validate_session_ancestor_path_identity(&self.sessions_path, &self.sessions, "sessions")?;
         validate_session_ancestor_path_identity(&self.session_path, &self.session, "session")
+    }
+}
+
+/// Replace the record like another writer, right after it was opened. The
+/// variable holds the number of attempts that find such a replacement.
+#[cfg(all(unix, debug_assertions))]
+fn replace_record_for_test(storage: &ExactSessionStorage, attempt: usize) {
+    let replacements = std::env::var("NILS_AGENT_SESSION_TEST_METADATA_RECORD_REPLACEMENTS");
+    if replacements.is_ok_and(|count| count.parse().is_ok_and(|count: usize| attempt < count)) {
+        let record = storage.session_path.join("session.json");
+        let new = storage.session_path.join("session.json.replacement");
+        fs::copy(&record, &new).expect("copy the record");
+        fs::rename(&new, &record).expect("replace the record");
     }
 }
 
