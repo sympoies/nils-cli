@@ -110,6 +110,7 @@ impl Baseline {
         &self,
         record: &SessionRecord,
         dispatched_at: jiff::Timestamp,
+        until: Option<&Self>,
         matches: impl Fn(&str) -> bool,
     ) -> Option<Observation> {
         let source = ProviderPromptTail::resolve_source(record)?;
@@ -118,7 +119,22 @@ impl Baseline {
         let path = source.validated_path()?;
         let (mut file, metadata) = open_regular_file(path).ok()?;
         let identity = file_identity(&metadata);
-        let length = metadata.len().checked_sub(self.stamp.eof)?;
+        // For a previous queue confirmation we only need to know whether
+        // its turn had appeared by the next dispatch. Never count the turn
+        // currently being reconciled as that earlier delivery.
+        let end = match until {
+            Some(limit) => {
+                (limit.conversation == self.conversation
+                    && limit.stamp.device == self.stamp.device
+                    && limit.stamp.inode == self.stamp.inode
+                    && limit.stamp.eof <= metadata.len()
+                    && limit.continuous(&mut file))
+                .then_some(())?;
+                limit.stamp.eof
+            }
+            None => metadata.len(),
+        };
+        let length = end.checked_sub(self.stamp.eof)?;
         if (identity.device, identity.inode) != (self.stamp.device, self.stamp.inode)
             || length > MAX_APPEND_BYTES
             || !self.continuous(&mut file)
@@ -191,6 +207,9 @@ impl Baseline {
                     text,
                     end,
                 });
+                if until.is_some() {
+                    break;
+                }
             }
         }
         Some(observed)

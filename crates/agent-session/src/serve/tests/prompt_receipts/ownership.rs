@@ -11,6 +11,149 @@ async fn lookup_second(attempt: &Attempt) -> Value {
     body["data"]["receipt"].clone()
 }
 
+#[tokio::test]
+async fn same_text_queued_turn_cannot_confirm_a_lost_second_request() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    attempt.append(&enqueue_ok());
+    let first = attempt.lookup(attempt.state.clone()).await;
+    assert_eq!(first["delivery_proof"], "queue_sighting");
+
+    let turn = attempt.row("queued", CONVERSATION, json!("ok"));
+    let (status, body) = submit_second_with_row(&attempt, "ok", turn).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
+    assert_eq!(lookup_second(&attempt).await["outcome"], "unknown");
+    assert_eq!(attempt.lookup(attempt.state.clone()).await, first);
+    let mut fresh = enqueue_ok();
+    fresh["timestamp"] = json!("2099-01-01T00:00:03Z");
+    attempt.append(&fresh);
+    let second = lookup_second(&attempt).await;
+    assert_eq!(second["outcome"], "submitted");
+    assert_eq!(second["delivery_proof"], "queue_sighting");
+    assert_eq!(attempt.input_calls(), (2, 2));
+}
+
+#[tokio::test]
+async fn same_text_unkeyed_resend_keeps_its_turn_after_a_different_paste() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    let resend = post_json(
+        URI,
+        Some(TOKEN),
+        json!({"text":"ok", "expected_session_incarnation":attempt.launch}),
+    );
+    let (status, body) = call(router(attempt.state.clone()), resend).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"]["code"], "structured-prompt-outcome-unknown");
+    attempt.append(&attempt.row("unkeyed", CONVERSATION, json!("ok")));
+    let mut different = enqueue_ok();
+    different["content"] = json!("different");
+    let (status, body) = submit_second_with_row(&attempt, "different", different).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let restarted = state(
+        attempt.root.path(),
+        Some(TOKEN),
+        attempt.state.tmux_bin.clone(),
+    );
+    assert_eq!(attempt.lookup(restarted).await["outcome"], "unknown");
+    assert_eq!(attempt.input_calls(), (3, 3));
+}
+
+#[tokio::test]
+async fn single_queued_delivery_survives_restart_before_publication() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(true).await;
+    let restarted = attempt.restart_without_result();
+    attempt.append(&enqueue_ok());
+    let receipt = attempt.lookup(restarted.clone()).await;
+    assert_eq!(receipt["outcome"], "submitted");
+    assert_eq!(receipt["delivery_proof"], "queue_sighting");
+    assert_eq!(attempt.lookup(restarted).await, receipt);
+    assert_eq!(attempt.input_calls(), (1, 1));
+}
+
+#[tokio::test]
+async fn single_direct_delivery_after_an_unrelated_old_enqueue() {
+    let attempt = Attempt::new();
+    attempt.append(&enqueue_ok());
+    attempt.send_without_ack(false).await;
+    attempt.append(&attempt.row("direct", CONVERSATION, json!("ok")));
+    let receipt = attempt.lookup(attempt.state.clone()).await;
+    assert_eq!(receipt["outcome"], "submitted");
+    assert_eq!(receipt["delivery_proof"], "transcript_match");
+    assert_eq!(attempt.input_calls(), (1, 1));
+    assert_history_binding(attempt);
+}
+
+#[tokio::test]
+async fn direct_turn_already_in_a_later_unkeyed_attempts_baseline_still_binds() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    attempt.append(&attempt.row("direct", CONVERSATION, json!("ok")));
+    let later = post_json(
+        URI,
+        Some(TOKEN),
+        json!({"text":"ok", "expected_session_incarnation":attempt.launch, "require_idle":true}),
+    );
+    let (status, body) = call(router(attempt.state.clone()), later).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "structured-prompt-outcome-unknown");
+    let receipt = attempt.lookup(attempt.state.clone()).await;
+    assert_eq!(receipt["outcome"], "submitted");
+    assert_eq!(receipt["delivery_proof"], "transcript_match");
+    assert_eq!(attempt.input_calls(), (2, 2));
+    assert_history_binding(attempt);
+}
+
+#[tokio::test]
+async fn unkeyed_queue_confirmation_cannot_lend_its_turn_to_a_lost_request() {
+    let attempt = Attempt::new();
+    attempt.append(&attempt.row("old", CONVERSATION, json!("old")));
+    let first = post_json(
+        URI,
+        Some(TOKEN),
+        json!({"text":"ok", "expected_session_incarnation":attempt.launch}),
+    );
+    let ((), (status, body)) = tokio::join!(
+        async {
+            wait_for_file(&attempt.root.path().join("submitted")).await;
+            attempt.append(&enqueue_ok());
+        },
+        call(router(attempt.state.clone()), first)
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["delivery_proof"], "queue_sighting");
+    let turn = attempt.row("queued", CONVERSATION, json!("ok"));
+    let (status, body) = submit_second_with_row(&attempt, "ok", turn).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(lookup_second(&attempt).await["outcome"], "unknown");
+    assert_eq!(attempt.input_calls(), (2, 2));
+}
+
+#[tokio::test]
+async fn a_drained_queue_does_not_block_a_new_direct_delivery() {
+    let attempt = Attempt::new();
+    attempt.append(&attempt.row("old", CONVERSATION, json!("old")));
+    let ((), (status, body)) = tokio::join!(
+        async {
+            wait_for_file(&attempt.root.path().join("submitted")).await;
+            attempt.append(&enqueue_ok());
+        },
+        attempt.submit(attempt.state.clone(), false)
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["receipt"]["delivery_proof"], "queue_sighting");
+    attempt.append(&attempt.row("queued", CONVERSATION, json!("ok")));
+    let turn = attempt.row("direct", CONVERSATION, json!("ok"));
+    let (status, body) = submit_second_with_row(&attempt, "ok", turn).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let receipt = lookup_second(&attempt).await;
+    assert_eq!(receipt["outcome"], "submitted");
+    assert_eq!(receipt["delivery_proof"], "transcript_match");
+    assert_eq!(attempt.input_calls(), (2, 2));
+}
+
 async fn intervening_resend(hook: bool) {
     let attempt = Attempt::new();
     attempt.send_without_ack(false).await;

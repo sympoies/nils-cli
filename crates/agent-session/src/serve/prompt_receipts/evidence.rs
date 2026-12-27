@@ -64,12 +64,21 @@ pub(super) fn drawn_reading(layout: &str, rendered: &str) -> Option<String> {
 pub(crate) fn capture_claude(
     context: &CliContext,
     record: &SessionRecord,
-    request_id: &str,
+    request_id: Option<&str>,
     text: &str,
     require_idle: bool,
     stranded: &crate::send::stranded::Record,
 ) -> Result<(), CliError> {
     let launch = record.runtime.as_ref().ok_or_else(store::evidence_error)?;
+    let Some(request_id) = request_id else {
+        // Keep the dispatch boundary even after another paste replaces
+        // stranded-input. An unkeyed attempt can compete but has no receipt.
+        let path = unkeyed_path(context, record, stranded);
+        let baseline = receipt_transcript::Baseline::capture(record, text);
+        return store::persist_once(&path, &baseline)?
+            .then_some(())
+            .ok_or_else(store::evidence_error);
+    };
     let receipt = Receipt::unknown(
         record.id.clone(),
         launch.launch_id.clone(),
@@ -92,6 +101,28 @@ pub(crate) fn capture_claude(
         return Err(store::evidence_error());
     }
     Ok(())
+}
+
+fn unkeyed_prefix(runtime: &str, input: &str) -> String {
+    format!("prompt-unkeyed-{}-", store::digest(&(runtime, input)))
+}
+
+fn unkeyed_path(
+    context: &CliContext,
+    record: &SessionRecord,
+    input: &crate::send::stranded::Record,
+) -> std::path::PathBuf {
+    let prefix = unkeyed_prefix(&runtime_binding(record), &input.input_sha256);
+    crate::session_dir(context, &record.id).join(format!("{prefix}{}.claude", input.attempt_id()))
+}
+
+pub(in crate::serve) fn remember_unkeyed_queue(
+    context: &CliContext,
+    record: &SessionRecord,
+    input: &crate::send::stranded::Record,
+) -> Result<(), CliError> {
+    let path = unkeyed_path(context, record, input).with_extension("claude-queue");
+    store::persist_once(&path, &true).map(|_| ())
 }
 
 pub(in crate::serve) fn remember_queue(
@@ -139,9 +170,12 @@ impl Claude {
         record: &SessionRecord,
         matches: impl Fn(&str) -> bool,
     ) -> Option<receipt_transcript::Observation> {
-        self.transcript
-            .as_ref()?
-            .observe(record, self.dispatch_time(context, receipt)?, matches)
+        self.transcript.as_ref()?.observe(
+            record,
+            self.dispatch_time(context, receipt)?,
+            None,
+            matches,
+        )
     }
 
     // A later paste can replace the stranded-input record without changing
@@ -155,55 +189,71 @@ impl Claude {
         turn: &receipt_transcript::Turn,
     ) -> Option<bool> {
         let latest = crate::send::stranded::load(context, record);
-        if latest
-            .as_ref()
-            .is_some_and(|input| input.attempt_id() == self.stranded_attempt)
-        {
-            return Some(true);
-        }
         let original = self.transcript.as_ref()?;
         let dispatch = self.dispatch_time(context, receipt)?;
         let own_path = store::path(context, receipt).with_extension("claude");
-        let mut latest_keyed = false;
+        let input_digest = crate::send_guard::key::input_digest(&turn.text);
+        let unkeyed = unkeyed_prefix(&self.runtime, &input_digest);
+        let mut untracked = latest.as_ref().filter(|input| {
+            input.attempt_id() != self.stranded_attempt && input.input_sha256 == input_digest
+        });
+        let mut drained = std::collections::HashSet::new();
         for entry in std::fs::read_dir(own_path.parent()?).ok()? {
             let path = entry.ok()?.path();
-            if path.extension().is_none_or(|ext| ext != "claude")
-                || !path.file_name()?.to_str()?.starts_with("prompt-receipt-")
-                || path == own_path
-            {
+            if path.extension().is_none_or(|ext| ext != "claude") || path == own_path {
+                continue;
+            }
+            let name = path.file_stem()?.to_str()?;
+            let unkeyed_attempt = name.strip_prefix(&unkeyed);
+            if unkeyed_attempt.is_none() && !name.starts_with("prompt-receipt-") {
                 continue;
             }
             let modified = std::fs::symlink_metadata(&path).ok()?.modified().ok()?;
-            if jiff::Timestamp::try_from(modified).ok()? < dispatch {
+            let modified = jiff::Timestamp::try_from(modified).ok()?;
+            let earlier = modified < dispatch;
+            let baseline = if let Some(attempt) = unkeyed_attempt {
+                untracked = untracked.filter(|input| input.attempt_id() != attempt);
+                if earlier && !path.with_extension("claude-queue").try_exists().ok()? {
+                    continue;
+                }
+                store::read_json::<receipt_transcript::Baseline>(&path)?
+            } else {
+                let other: Self = store::read_json(&path)?;
+                if other.runtime != self.runtime {
+                    continue;
+                }
+                untracked = untracked.filter(|input| input.attempt_id() != other.stranded_attempt);
+                let other_receipt = store::claimed_receipt(&path.with_extension("json"))?;
+                let claim = store::claim_payload(context, &other_receipt)?;
+                if !claim.matches(&turn.text, false) && !claim.matches(&turn.text, true) {
+                    continue;
+                }
+                if earlier
+                    && !other.saw_queue(context, &other_receipt)
+                    && !store::lookup_finished(context, &other_receipt).is_some_and(|r| {
+                        r.receipt.delivery_proof == Some(DeliveryProof::QueueSighting)
+                    })
+                {
+                    continue;
+                }
+                other.transcript?
+            };
+            if !earlier {
+                if !baseline.already_contains(original, turn) {
+                    return Some(false);
+                }
                 continue;
             }
-            let other: Self = store::read_json(&path)?;
-            if other.runtime != self.runtime {
-                continue;
-            }
-            latest_keyed |= latest
-                .as_ref()
-                .is_some_and(|input| input.attempt_id() == other.stranded_attempt);
-            if other
-                .transcript
-                .as_ref()
-                .is_some_and(|baseline| baseline.already_contains(original, turn))
-            {
-                continue;
-            }
-            let other_receipt = store::claimed_receipt(&path.with_extension("json"))?;
-            let claim = store::claim_payload(context, &other_receipt)?;
-            if claim.matches(&turn.text, false) || claim.matches(&turn.text, true) {
+            // A confirmed enqueue can become a user turn after our baseline.
+            // It stops competing once its matching turn was already present.
+            let prior =
+                baseline.observe(record, modified, Some(original), |text| text == turn.text)?;
+            if !drained.insert(prior.turn?.id) {
                 return Some(false);
             }
         }
-        // An unkeyed paste has no claim file.
-        Some(
-            latest_keyed
-                || latest.is_none_or(|input| {
-                    input.input_sha256 != crate::send_guard::key::input_digest(&turn.text)
-                }),
-        )
+        // Raw terminal input may have only a stranded-input record.
+        Some(untracked.is_none())
     }
 
     pub(super) fn confirm_observation(
@@ -215,10 +265,9 @@ impl Claude {
     ) -> Result<Option<ResultRecord>, CliError> {
         let receipt = &current.receipt;
         let queue = observed.and_then(|obs| obs.queue.as_ref());
-        if let Some(turn) = observed.and_then(|obs| obs.turn.as_ref()) {
-            if self.owns_turn_window(context, record, receipt, turn) != Some(true) {
-                return Ok(None);
-            }
+        if let Some(turn) = observed.and_then(|obs| obs.turn.as_ref())
+            && self.owns_turn_window(context, record, receipt, turn) == Some(true)
+        {
             if let Some(queue) = queue
                 && !reserve_queue(context, &self.stranded_attempt, queue)?
             {
