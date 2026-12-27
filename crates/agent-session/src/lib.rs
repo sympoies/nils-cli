@@ -11252,8 +11252,8 @@ fn render_doctor_text(result: &activity::DoctorResult) -> String {
     text
 }
 
-fn local_attach_command(tmux_session: &str) -> String {
-    format!("tmux attach -t {}", shell_words::quote(tmux_session))
+fn local_attach_command(session: &str) -> String {
+    format!("env -u TMUX tmux attach -t {}", shell_words::quote(session))
 }
 
 fn ssh_attach_command(host: &str, tmux_session: &str) -> String {

@@ -457,6 +457,13 @@ in-flight HTTP requests and streams up to 10 seconds to finish, and exits `75`
 (`EX_TEMPFAIL`). Serve itself kills no tmux session; the scoped panes survive
 exactly as they do across a manual restart.
 
+The invocation link is watched on macOS and Linux, for a start by absolute path,
+by relative path, or by bare name through `PATH`. On Linux, serve takes that path
+from its `argv[0]` and uses it only when it leads to the running executable. If it
+does not, or if serve was started directly from a versioned path, serve watches
+only the executable file: a repointed link is then not noticed, and serve needs a
+manual restart after an upgrade that keeps the old release.
+
 Without the tmux scope, sessions share the service cgroup, and a supervisor
 cleaning up the exited service would kill them. Serve therefore does not watch
 its binary unless the scope is enabled; an unscoped serve keeps running on the
