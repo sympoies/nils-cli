@@ -305,6 +305,8 @@ fn persist_new(
 
 /// Shared by everything that replaces or removes a spooled row.
 fn spool_lock(dir: &Path, wait: Duration) -> io::Result<Lock> {
+    #[cfg(test)]
+    tests::SPOOL_WAITS.set(tests::SPOOL_WAITS.get() + 1);
     Lock::on(File::open(dir)?, wait)
 }
 
@@ -475,4 +477,44 @@ fn existing(mut input: impl BufRead, rows: &[Row], known: &mut Known) -> io::Res
         line.clear();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SessionContext, capture};
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    thread_local! {
+        pub(super) static SPOOL_WAITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn the_rows_of_one_turn_share_one_wait_for_a_held_spool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = ArchiveConfig::with_dir(tmp.path().join("archive"));
+        config.roles.push("role-a".into());
+        let archive = Archive::new(config);
+        let ctx = SessionContext {
+            host: "example".into(),
+            session_id: "session".into(),
+            role: Some("role-a".into()),
+            ..Default::default()
+        };
+        let inputs: Vec<_> = (0..20).map(|i| format!("input {i}")).collect();
+        let payload = json!({"type":"agent-turn-complete","thread-id":"thread","turn-id":"turn",
+            "input-messages":inputs});
+        let mut rows = capture::codex_notify(&ctx, &payload, 0);
+        fs::create_dir(archive.spool_dir()).unwrap();
+        let lock = File::open(archive.spool_dir()).unwrap();
+        lock.lock().unwrap();
+
+        // New IDs need no lock. Replay those same IDs to force contention
+        // and count the waits before receipt cleanup and draining begin.
+        assert_eq!(archive.spool(&mut rows).iter().flatten().count(), 20);
+        assert_eq!(SPOOL_WAITS.get(), 0);
+        let outcomes = archive.append_turn(rows, || assert_eq!(SPOOL_WAITS.get(), 1));
+        assert_eq!(outcomes, vec![Outcome::Written; 20]);
+    }
 }
