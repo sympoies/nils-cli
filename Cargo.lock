@@ -2295,6 +2295,7 @@ dependencies = [
  "nils-common",
  "nils-test-support",
  "pretty_assertions",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

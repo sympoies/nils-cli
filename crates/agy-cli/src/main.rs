@@ -1,10 +1,12 @@
 mod account;
 mod diag;
 mod prompt_segment;
+mod redact;
 mod remote;
 mod store;
 mod usage;
 
+use redact::redact;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -550,14 +552,13 @@ pub(crate) fn usage() -> ResultValue {
 
 /// Reads usage for the login under `home`, or the caller's HOME when `None`.
 pub(crate) fn usage_with(home: Option<&std::path::Path>, deadline: Duration) -> ResultValue {
-    let mut raw = parse_usage(&checked(&["usage", "--json"], deadline, home)?)?;
+    let raw = parse_usage(&checked(&["usage", "--json"], deadline, home)?)?;
     let (windows, unknown) = nils_common::rate_limits::agy::windows(&raw);
     let summary = usage::summary(&windows).ok_or((
         "invalid-output",
         "agy returned no recognizable usage windows",
         65,
     ))?;
-    redact(&mut raw);
     let identity = TargetIdentity {
         provider: "agy".into(),
         name: "current".into(),
@@ -567,63 +568,10 @@ pub(crate) fn usage_with(home: Option<&std::path::Path>, deadline: Duration) -> 
     result.raw_usage = Some(raw);
     let mut value = serde_json::to_value(result).unwrap();
     value["unknown_windows"] = json!(unknown);
+    // Labels and model names also appear outside raw_usage.
+    redact(&mut value);
     Ok(value)
 }
-fn redact(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for (key, value) in map {
-                let key: String = key
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric())
-                    .flat_map(char::to_lowercase)
-                    .collect();
-                if (key == "tokens" && (value.is_array() || value.is_string()))
-                    || [
-                        "token",
-                        "tokenvalue",
-                        "apikey",
-                        "secret",
-                        "secretkey",
-                        "password",
-                        "authorization",
-                        "cookie",
-                    ]
-                    .iter()
-                    .any(|suffix| key.ends_with(suffix))
-                    || matches!(
-                        key.as_str(),
-                        "privatekey"
-                            | "sessionid"
-                            | "secretaccesskey"
-                            | "credential"
-                            | "credentials"
-                            | "bearer"
-                            | "passwd"
-                            | "passphrase"
-                            | "jwt"
-                            | "sessionkey"
-                            | "cookies"
-                            | "authorizationcode"
-                            | "codeverifier"
-                            | "devicecode"
-                    )
-                {
-                    *value = Value::String("[REDACTED]".into());
-                } else {
-                    redact(value);
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                redact(item);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn print_text(name: &str, value: &Value) {
     match name {
         "auth.status" => {

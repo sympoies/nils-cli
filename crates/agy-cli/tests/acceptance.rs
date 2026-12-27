@@ -516,6 +516,87 @@ fn named_credentials_are_masked_without_hiding_token_counts() {
 }
 
 #[test]
+fn usage_redacts_embedded_credentials_and_preserves_ordinary_text() {
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    let cases = [
+        (
+            "Authorization: Bearer sample.abc-123==",
+            "Authorization: [REDACTED]",
+        ),
+        ("retry with bearer abc123", "retry with [REDACTED]"),
+        (
+            "https://example.invalid/?token=sample&n=1",
+            "https://example.invalid/?token=[REDACTED]&n=1",
+        ),
+        (
+            "?access_token=sample&key=other",
+            "?access_token=[REDACTED]&key=[REDACTED]",
+        ),
+        (
+            "db=demo;Password='sample value';port=80",
+            "db=demo;Password=[REDACTED];port=80",
+        ),
+        (
+            "open db://user:sample@host.invalid/path",
+            "open db://[REDACTED]@host.invalid/path",
+        ),
+        (
+            "https://user@host.invalid",
+            "https://[REDACTED]@host.invalid",
+        ),
+        (
+            "https://host.invalid/@name?monkey=yes&tokens=12",
+            "https://host.invalid/@name?monkey=yes&tokens=12",
+        ),
+        ("weekly token limit — 42", "weekly token limit — 42"),
+    ];
+    let input = json!({
+        "windows": [{"label": "usage?key=sample", "used_percent": 20, "remaining_percent": 80}],
+        "details": {"messages": cases.map(|(text, _)| text)}
+    });
+    let (code, value) = run(&setup(), &["usage"], &input.to_string(), false);
+    assert_eq!(code, 0);
+    let data = &value["data"];
+    assert_eq!(
+        data["raw_usage"]["details"]["messages"],
+        json!(cases.map(|(_, expected)| expected))
+    );
+    assert_eq!(data["windows"][0]["label"], "usage?key=[REDACTED]");
+    assert_eq!(data["summary"]["non_weekly_label"], "usage?key=[REDACTED]");
+}
+
+#[test]
+fn usage_redacts_credential_collections_and_keeps_numeric_counts() {
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    let mut input = json!({
+        "response": "Example\tWeekly Limit Remaining\t80%\t",
+        "tokens": {"first": "sample", "nested": {"second": "other"}, "total": 23},
+        "counts": {"tokens": 9, "input_tokens": 3, "output_tokens": 6},
+        "per_window": {"tokens": [3, 6], "input_tokens": [1, 2]},
+    });
+    let mut expected = input.clone();
+    expected["tokens"] =
+        json!({"first": "[REDACTED]", "nested": {"second": "[REDACTED]"}, "total": 23});
+    for field in [
+        "access_tokens",
+        "refresh_tokens",
+        "api_keys",
+        "secrets",
+        "passwords",
+    ] {
+        input[field] = json!(["sample", "other"]);
+        expected[field] = json!("[REDACTED]");
+    }
+    let (code, value) = run(&setup(), &["usage"], &input.to_string(), false);
+    assert_eq!(code, 0);
+    assert_eq!(value["data"]["raw_usage"], expected);
+}
+
+#[test]
 fn bare_auth_shows_group_help() {
     let output = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
         .arg("auth")
