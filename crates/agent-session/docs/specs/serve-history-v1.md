@@ -276,11 +276,25 @@ allocated id. When a live managed record already owns the conversation, resume
 launches nothing and returns `history-session-live` with that session's `id` in
 the error details, so one conversation never runs under two session ids.
 
+For Claude and Codex, archive records the binding in `archived.account` as
+`{"named":"<account name>"}` or `"default"` for the host login. It stores no
+credentials, tokens or account directories. A broker-selected default with a
+name is a named binding. Resume checks that name with the local broker before
+launch and uses the same account even if the broker default has changed.
+If the account is unavailable, the daemon returns HTTP 503
+`history-resume-account-unavailable` without starting a session.
+
+A successful resume returns `data.original_account_known` alongside
+`data.session`. It is `true` for a named binding or a recorded host login.
+When the archive has no account field or the conversation has no archive,
+resume uses the host login and returns `false` so the client can warn that
+the original account is unknown.
+
 The history-resume boundary uses this bounded status mapping: 404
 `history-session-not-found`; 409 `provider-session-already-running` or
 `history-session-live`; 422
 `history-resume-not-supported` or `history-resume-identity-mismatch`; 503
-`history-resume-profile-unavailable`; and 500
+`history-resume-profile-unavailable` or `history-resume-account-unavailable`; and 500
 `history-read-failed`. Errors raised after trusted launch admission retain the
 existing managed-session startup error contract.
 

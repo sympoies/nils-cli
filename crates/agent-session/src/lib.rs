@@ -1279,27 +1279,7 @@ pub struct SessionView {
 
 pub use start_resume::StartView;
 
-pub(crate) struct ProviderResumeImportArgs {
-    pub(crate) ordinary_start: Option<Box<cli::StartArgs>>,
-    pub(crate) launch_env: launch_env::LaunchEnv,
-    pub(crate) agent: AgentKind,
-    pub(crate) title_mode: display_metadata::TitleMode,
-    pub(crate) provider_resume_id: String,
-    pub(crate) title: Option<String>,
-    pub(crate) title_state: Option<SessionTitleState>,
-    pub(crate) id: Option<String>,
-    pub(crate) coordination_mode: cli::CoordinationMode,
-    pub(crate) tmux_bin: Option<PathBuf>,
-    pub(crate) agent_bin: Option<PathBuf>,
-    pub(crate) agent_profile: Option<String>,
-    pub(crate) provider_config_dir: Option<PathBuf>,
-    pub(crate) profile_auto_resume_supported: Option<bool>,
-    pub(crate) profile_graceful_shutdown: Option<String>,
-    pub(crate) codex_usage_account: Option<String>,
-    pub(crate) agent_args: Vec<String>,
-    pub(crate) initial_lineage: InitialLineage,
-    pub(crate) format: OutputFormat,
-}
+pub(crate) use start_resume::ProviderResumeImportArgs;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct SessionRegistryFence {
@@ -2037,7 +2017,10 @@ pub(crate) fn start_provider_resume_session_unjournaled(
     let source = resolve_provider_resume_source(
         args.agent,
         &args.provider_resume_id,
-        args.provider_config_dir.as_deref(),
+        args.history_account
+            .as_ref()
+            .and_then(history_archive::ResumeAccount::claude_dir)
+            .or(args.provider_config_dir.as_deref()),
         args.agent_profile.as_deref(),
     )
     .map_err(|error| {
@@ -2143,6 +2126,15 @@ fn start_resolved_provider_resume_session(
         args.profile_graceful_shutdown.as_deref(),
         args.codex_usage_account.as_deref(),
     )?;
+
+    if let Some(account) = args.history_account
+        && let Err(error) = account
+            .bind(&mut created.record)
+            .and_then(|()| write_session_record(context, &created.record))
+    {
+        cleanup_created_record(context, &created);
+        return Err(error);
+    }
 
     // DSH's durable provider identity becomes valid only after the owning
     // profile context is persisted.

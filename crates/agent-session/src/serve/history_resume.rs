@@ -1,12 +1,17 @@
 //! The managed identity a history resume restores: the archived session id,
-//! title, and the archived parent, opener and role.
+//! title, account, parent, opener and role.
 
+use super::{
+    AgentLaunchProfile, AgentLaunchProfiles, history_resume_not_supported,
+    history_resume_profile_unavailable,
+};
 use serde_json::json;
 
 use crate::{CliContext, CliError, provider_history};
 
 /// Managed identity a history resume restores.
 pub(super) struct RestoredHistoryIdentity {
+    pub(super) account: crate::history_archive::ArchivedAccount,
     pub(super) title_mode: crate::display_metadata::TitleMode,
     /// The archived session id, when the archive recorded one and it is free.
     pub(super) id: Option<String>,
@@ -44,17 +49,39 @@ pub(super) fn history_resume_identity(
         )
         .is_ok()
     });
-    let lineage = provider_history::read_archive(
+    let (account, hierarchy) = provider_history::read_archive_for_resume(
         &provider_history::archive_root(&context.state_dir),
         &history.id,
     )
-    .map(|archive| archive.hierarchy)
-    .unwrap_or_default()
-    .restore(machine)?;
+    .map_err(super::history_resume_catalog_error)?
+    .map(|archive| (archive.account, archive.hierarchy))
+    .unwrap_or_default();
     Ok(RestoredHistoryIdentity {
         id,
         title_state,
         title_mode: history.archived_title_mode,
-        lineage,
+        account,
+        lineage: hierarchy.restore(machine)?,
     })
+}
+
+pub(super) fn resolve_profile<'a>(
+    profiles: &'a AgentLaunchProfiles,
+    id: Option<&str>,
+) -> Result<Option<&'a AgentLaunchProfile>, CliError> {
+    id.map(|profile_id| {
+        let profile = profiles
+            .get(profile_id)
+            .ok_or_else(|| history_resume_profile_unavailable(profile_id))?;
+        if !profile.provider_resume_import_supported() {
+            return Err(history_resume_not_supported(
+                "the history launch profile does not support provider resume import",
+            ));
+        }
+        if !profile.is_ready() {
+            return Err(history_resume_profile_unavailable(profile_id));
+        }
+        Ok(profile)
+    })
+    .transpose()
 }

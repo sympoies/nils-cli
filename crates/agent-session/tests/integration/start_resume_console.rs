@@ -432,11 +432,11 @@ fn daemon_guard_leaves_no_in_flight_child_running_after_it_drops() {
     }
 }
 
-#[test]
-fn target_http_resume_creates_new_identity_and_preserves_account_context_and_prompt() {
-    let f = Fixture::new();
+fn resume_daemon(f: &Fixture, config_dir: &Path, codex: bool) -> (Daemon, std::net::SocketAddr) {
     super::super::cli::fake_tmux(f.tmp.path());
-    super::super::cli::fake_agent(f.tmp.path(), "provider");
+    if !codex {
+        super::super::cli::fake_agent(f.tmp.path(), "provider");
+    }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
@@ -450,6 +450,15 @@ fn target_http_resume_creates_new_identity_and_preserves_account_context_and_pro
         &f.state,
         &tmux.bin,
         |command| {
+            if codex {
+                command
+                    .env("CODEX_HOME", &f.root)
+                    .env("AGENT_SESSION_CODEX_BIN", root.join("provider"))
+                    .env(
+                        "AGENT_SESSION_CODEX_ACCOUNT_BROKER",
+                        json!([f.broker]).to_string(),
+                    );
+            }
             command
                 .args([
                     "--bind",
@@ -460,7 +469,7 @@ fn target_http_resume_creates_new_identity_and_preserves_account_context_and_pro
                     TOKEN,
                 ])
                 .env("HOME", root)
-                .env("CLAUDE_CONFIG_DIR", root.join("unrelated-default"))
+                .env("CLAUDE_CONFIG_DIR", config_dir)
                 .env(
                     "AGENT_SESSION_CLAUDE_ACCOUNT_BROKER",
                     json!([f.broker]).to_string(),
@@ -480,6 +489,153 @@ fn target_http_resume_creates_new_identity_and_preserves_account_context_and_pro
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(10));
     }
+    (daemon, address)
+}
+
+fn archive_source(f: &Fixture, address: std::net::SocketAddr) -> Value {
+    let archive: Value = reqwest::blocking::Client::new()
+        .post(format!("http://{address}/sessions/source/archive"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"expected_session_incarnation":"source-runtime"}))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(archive["ok"], true, "{archive}");
+    assert!(!f.record_path("source").exists());
+    archive["data"]["archived"].clone()
+}
+
+fn resume_history(address: std::net::SocketAddr, archive: &Value) -> reqwest::blocking::Response {
+    let history = archive["history_id"].as_str().unwrap();
+    reqwest::blocking::Client::new()
+        .post(format!(
+            "http://{address}/history/sessions/{history}/resume"
+        ))
+        .bearer_auth(TOKEN)
+        .send()
+        .unwrap()
+}
+
+#[test]
+fn history_resume_keeps_archived_claude_account() {
+    let f = Fixture::new();
+    let (_daemon, address) = resume_daemon(&f, &f.root, false);
+    let archive = archive_source(&f, address);
+    let result: Value = resume_history(address, &archive).json().unwrap();
+    assert_eq!(result["ok"], true, "{result}");
+    let session = &result["data"]["session"];
+    assert_eq!(session["claude_account"]["selected_account"], "original");
+    assert_eq!(result["data"]["original_account_known"], true);
+    assert_eq!(archive["account"], json!({"named":"original"}));
+    let record: Value =
+        serde_json::from_slice(&fs::read(f.record_path("source")).unwrap()).unwrap();
+    assert_eq!(
+        record["claude_account_binding"]["config_dir"],
+        json!(f.root)
+    );
+    let launch = fs::read_to_string(f.tmp.path().join("tmux.log")).unwrap();
+    assert!(launch.contains(&format!("CLAUDE_CONFIG_DIR={}", f.root.display())));
+}
+
+#[test]
+fn history_resume_restores_codex_binding_before_launch() {
+    // The daemon's private runtime directory must also fit a Unix socket.
+    let (runtime, _) = nils_test_support::short_socket_path("resume.sock");
+    let tmp = tempfile::tempdir_in(runtime.path()).unwrap();
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let f = codex::configure(Fixture::in_dir(tmp));
+    let (_daemon, address) = resume_daemon(&f, &f.root, true);
+    let archive = archive_source(&f, address);
+    let result: Value = resume_history(address, &archive).json().unwrap();
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(
+        result["data"]["session"]["codex_account"]["selected_account"],
+        "original"
+    );
+    let record: Value =
+        serde_json::from_slice(&fs::read(f.record_path("source")).unwrap()).unwrap();
+    assert_eq!(
+        record["codex_account_binding"]["selected_account"],
+        "original"
+    );
+    assert_eq!(record["codex_account_binding"]["state"], "pending");
+}
+
+#[test]
+fn history_resume_refuses_missing_account_before_launch() {
+    let f = Fixture::new();
+    f.write_source("source", "unavailable");
+    let (_daemon, address) = resume_daemon(&f, &f.root, false);
+    let archive = archive_source(&f, address);
+    let response = resume_history(address, &archive);
+    let status = response.status();
+    let result: Value = response.json().unwrap();
+    assert_eq!(
+        result["error"]["code"],
+        "history-resume-account-unavailable"
+    );
+    assert_eq!(status.as_u16(), 503);
+    assert!(!f.record_path("source").exists());
+    assert!(
+        !fs::read_to_string(f.tmp.path().join("tmux.log"))
+            .unwrap()
+            .contains("new-session")
+    );
+}
+
+#[test]
+fn history_resume_does_not_treat_a_corrupt_binding_as_missing_metadata() {
+    let f = Fixture::new();
+    let (_daemon, address) = resume_daemon(&f, &f.root, false);
+    let mut archive = archive_source(&f, address);
+    archive["account"] = json!({"named":false});
+    let history = archive["history_id"].as_str().unwrap();
+    fs::write(
+        f.state.join(format!("history/archives/{history}.json")),
+        archive.to_string(),
+    )
+    .unwrap();
+    let result: Value = resume_history(address, &archive).json().unwrap();
+    assert_eq!(result["error"]["code"], "history-read-failed");
+    assert!(!f.record_path("source").exists());
+}
+
+#[test]
+fn history_resume_distinguishes_default_from_unknown_account() {
+    for known in [true, false] {
+        let f = Fixture::new();
+        let source = f.record_path("source");
+        let mut record: Value = serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
+        record
+            .as_object_mut()
+            .unwrap()
+            .remove("claude_account_binding");
+        fs::write(&source, record.to_string()).unwrap();
+        let (_daemon, address) = resume_daemon(&f, &f.root, false);
+        let mut archive = archive_source(&f, address);
+        assert_eq!(archive["account"], "default");
+        if !known {
+            archive.as_object_mut().unwrap().remove("account");
+            let history = archive["history_id"].as_str().unwrap();
+            fs::write(
+                f.state.join(format!("history/archives/{history}.json")),
+                archive.to_string(),
+            )
+            .unwrap();
+        }
+        let result: Value = resume_history(address, &archive).json().unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(result["data"]["original_account_known"], known);
+        let resumed: Value = serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
+        assert!(resumed.get("claude_account_binding").is_none());
+    }
+}
+
+#[test]
+fn target_http_resume_creates_new_identity_and_preserves_account_context_and_prompt() {
+    let f = Fixture::new();
+    let (_daemon, address) = resume_daemon(&f, &f.tmp.path().join("unrelated-default"), false);
     let before = fs::read(f.record_path("source")).unwrap();
     let response=reqwest::blocking::Client::new().post(format!("http://{address}/sessions/resume/v1")).bearer_auth(TOKEN)
         .json(&json!({"agent":"claude","resume":CONVERSATION,"id":"http-child","role":"coordinator","workspace":"example",

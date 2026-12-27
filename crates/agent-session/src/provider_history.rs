@@ -9,7 +9,7 @@ use catalog_scan::scan_catalog;
 use exact_lookup::{enrich_latest_prompt_previews, enrich_latest_prompt_previews_with};
 mod archive_read;
 mod exact_lookup;
-pub(crate) use archive_read::read_archive;
+pub(crate) use archive_read::{read_archive, read_archive_for_resume};
 pub(crate) mod history_images;
 use exact_lookup::inspect_history_file;
 use exact_lookup::{HistoryReadCache, PromptBindingsCache};
@@ -82,31 +82,7 @@ pub(crate) struct DshHistorySource {
     pub(crate) compression: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct ArchivedSession {
-    #[serde(default)]
-    pub(crate) title_mode: crate::display_metadata::TitleMode,
-    pub(crate) schema_version: String,
-    pub(crate) history_id: String,
-    pub(crate) provider: String,
-    pub(crate) provider_session_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) agent_profile: Option<String>,
-    /// The managed session id the archive removed, so a later history resume
-    /// can restore it. Absent in archives written before it was recorded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) session_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) title_state: Option<crate::SessionTitleState>,
-    pub(crate) cwd: String,
-    pub(crate) created_at: String,
-    pub(crate) updated_at: String,
-    pub(crate) archived_at: String,
-    #[serde(default, flatten)]
-    pub(crate) hierarchy: crate::lineage::ArchivedLineage,
-}
+pub(crate) use crate::history_archive::ArchivedSession;
 
 /// A star is stored on its own, keyed by history id, rather than inside the
 /// archive record: a session can be starred before it is ever archived, and an
@@ -2698,6 +2674,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
         write_archive(
             &archives,
             &ArchivedSession {
+                account: Default::default(),
                 title_mode: crate::display_metadata::TitleMode::Pinned,
                 schema_version: "agent-session.history-archive.v1".to_string(),
                 history_id: history_id.clone(),
@@ -4893,6 +4870,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
         write_archive(
             &archives,
             &ArchivedSession {
+                account: Default::default(),
                 title_mode: Default::default(),
                 schema_version: "agent-session.history-archive.v1".into(),
                 history_id: profile_a_id.clone(),
@@ -4964,6 +4942,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
         write_archive(
             &archives,
             &ArchivedSession {
+                account: Default::default(),
                 title_mode: Default::default(),
                 schema_version: "agent-session.history-archive.v1".into(),
                 history_id: stable_history_id("codex", None, "missing"),
@@ -5005,6 +4984,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("archives");
         let mut archive = ArchivedSession {
+            account: Default::default(),
             title_mode: Default::default(),
             schema_version: "agent-session.history-archive.v1".to_string(),
             history_id: stable_history_id("codex", None, "abc"),

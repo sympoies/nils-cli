@@ -34,6 +34,7 @@ fn exact_claude_id_survives_catalog_limit() {
     write_archive(
         &tmp.path().join("archives"),
         &ArchivedSession {
+            account: Default::default(),
             title_mode: crate::display_metadata::TitleMode::Pinned,
             schema_version: "agent-session.history-archive.v1".to_string(),
             history_id: stable_history_id("claude", None, id),
