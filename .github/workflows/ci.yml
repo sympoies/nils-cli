@@ -222,6 +222,16 @@ jobs:
       contents: read
       checks: write
     steps:
+      # A cancelled run re-evaluates this job's always() condition as true, so a
+      # queued copy would otherwise start and hold the runner for the whole
+      # suite. A skipped required check reports as Success and could satisfy the
+      # merge gate, so the job must never become a skip: fail in seconds instead.
+      - name: Fail fast when the run is cancelled
+        if: always() && cancelled()
+        run: |
+          echo 'error: CI run cancelled; Linux validation is blocked' >&2
+          exit 1
+
       - name: Configure gate reports
         shell: bash
         run: |
@@ -568,7 +578,7 @@ jobs:
 
   full_validation:
     needs: changes
-    if: always() && ((github.event_name == 'merge_group' && needs.changes.result == 'success') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
+    if: ${{ !cancelled() && ((github.event_name == 'merge_group' && needs.changes.result == 'success') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) }}
     uses: ./.github/workflows/full-validation.yml
     permissions:
       actions: read
@@ -582,7 +592,7 @@ jobs:
       isolation_guard: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 
   nightly_report:
-    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
     needs: full_validation
     runs-on: ubuntu-latest
     timeout-minutes: 10

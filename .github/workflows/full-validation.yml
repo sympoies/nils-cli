@@ -817,7 +817,7 @@ jobs:
 
   macos_check:
     needs: [test_macos_partition_p1, macos_retry_plan_p1, test_macos_partition_retry_p1, macos_retry_plan2_p1, test_macos_partition_retry2_p1, macos_retry_plan3_p1, test_macos_partition_retry3_p1, test_macos_partition_p2, macos_retry_plan_p2, test_macos_partition_retry_p2, macos_retry_plan2_p2, test_macos_partition_retry2_p2, macos_retry_plan3_p2, test_macos_partition_retry3_p2]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -936,7 +936,7 @@ jobs:
 
   gate:
     needs: [test, macos_check, test_macos, coverage, test_containment, cargo_deny, isolation_guard]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
