@@ -274,23 +274,6 @@ fn validate_policy(bundle: &PolicyBundle, config: &Config) -> Result<(), HookErr
                 "session coordination rules must be enforce, fail closed, and locked",
             ));
         }
-        if matches!(
-            rule.capability,
-            Capability::DshPolicy {
-                group: crate::policy_parity::DshCapabilityGroup::OperationLifecycle
-            }
-        ) && (!matches!(rule.mode, RuleMode::Enforce)
-            || !matches!(rule.failure_posture, FailurePosture::Closed)
-            || !matches!(rule.override_class, OverrideClass::Locked))
-        {
-            return Err(HookError::data(
-                "coordination-rule-not-locked",
-                "DSH operation lifecycle rules must be enforce, fail closed, and locked",
-            ));
-        }
-        if let Capability::DshPolicy { group } = &rule.capability {
-            validate_dsh_tier(rule, group.tier())?;
-        }
         if rule.mode == RuleMode::Advise {
             validate_advise_renders(rule)?;
         }
@@ -358,52 +341,6 @@ fn validate_advise_renders(rule: &PolicyRule) -> Result<(), HookError> {
             "rule-override-advise-unsupported",
             "advise projects blocks to context, which one of the rule's product events cannot render",
         ));
-    }
-    Ok(())
-}
-
-/// Tier contract for `dsh.policy.v1` rules (dsh-runtime-kit#199).
-///
-/// Tier A must stay enforce, fail closed, and locked; Tier B must fail closed
-/// and may be locked or downgrade-only, never free; Tier C must be locked so
-/// a reminder cannot be reconfigured into anything else. A Tier C evaluator
-/// never returns a block, which `dsh_policy::evaluate` debug-asserts and the
-/// dsh_policy tests cover on the shell-classification paths.
-fn validate_dsh_tier(
-    rule: &PolicyRule,
-    tier: crate::policy_parity::DshTier,
-) -> Result<(), HookError> {
-    use crate::policy_parity::DshTier;
-    match tier {
-        DshTier::Integrity => {
-            if !matches!(rule.mode, RuleMode::Enforce)
-                || !matches!(rule.failure_posture, FailurePosture::Closed)
-                || !matches!(rule.override_class, OverrideClass::Locked)
-            {
-                return Err(HookError::data(
-                    "tier-a-rule-not-locked",
-                    "Tier A integrity rules must be enforce, fail closed, and locked",
-                ));
-            }
-        }
-        DshTier::GovernedSeam => {
-            if !matches!(rule.failure_posture, FailurePosture::Closed)
-                || matches!(rule.override_class, OverrideClass::Free)
-            {
-                return Err(HookError::data(
-                    "tier-b-rule-not-downgradable",
-                    "Tier B governed-seam rules must fail closed and be locked or downgrade-only",
-                ));
-            }
-        }
-        DshTier::Reminder => {
-            if !matches!(rule.override_class, OverrideClass::Locked) {
-                return Err(HookError::data(
-                    "tier-c-rule-not-locked",
-                    "Tier C reminder rules must be locked",
-                ));
-            }
-        }
     }
     Ok(())
 }
@@ -478,33 +415,6 @@ fn validate_capability_binding(
     event: &str,
     capability: &Capability,
 ) -> Result<(), HookError> {
-    if let Capability::DshPolicy { group } = capability {
-        return if product == Product::Dsh && dsh_policy_event_supported(*group, event) {
-            Ok(())
-        } else {
-            Err(HookError::data(
-                "policy-capability-event-unsupported",
-                "dsh.policy.v1 group is not implemented on the selected DSH lifecycle event",
-            ))
-        };
-    }
-    if product == Product::Dsh && matches!(capability, Capability::RuntimeKitHandler { .. }) {
-        return Err(HookError::data(
-            "policy-capability-event-unsupported",
-            "DSH policy cannot invoke retired runtime-kit file handlers",
-        ));
-    }
-    if product == Product::Dsh
-        && !matches!(
-            capability,
-            Capability::Allow { .. } | Capability::Block { .. }
-        )
-    {
-        return Err(HookError::data(
-            "policy-capability-event-unsupported",
-            "DSH policy v1 supports only native allow and block decisions",
-        ));
-    }
     if matches!(capability, Capability::SessionCoordination { .. }) && !product.enforceable() {
         return Err(HookError::data(
             "policy-capability-event-unsupported",
@@ -529,7 +439,6 @@ fn validate_capability_binding(
         Capability::OwnerLiveness { .. } | Capability::SemanticConflict { .. } => {
             supports_context(product, event) && supports_block(product, event)
         }
-        Capability::DshPolicy { .. } => false,
     };
     if compatible {
         Ok(())
@@ -563,7 +472,6 @@ fn supports_context(product: Product, event: &str) -> bool {
                 | "SubagentStop"
                 | "Stop"
         ),
-        Product::Dsh => matches!(event, "PreToolUse" | "UserPromptSubmit" | "Stop"),
         Product::Hermes => false,
     }
 }
@@ -596,7 +504,6 @@ fn supports_block(product: Product, event: &str) -> bool {
                 | "Elicitation"
                 | "ElicitationResult"
         ),
-        Product::Dsh => matches!(event, "PreToolUse" | "UserPromptSubmit" | "Stop"),
         Product::Hermes => false,
     }
 }
@@ -605,7 +512,6 @@ fn supports_transform(product: Product, event: &str) -> bool {
     match product {
         Product::Codex => event == "PreToolUse",
         Product::Claude => matches!(event, "PreToolUse" | "PermissionRequest" | "PostToolUse"),
-        Product::Dsh => false,
         Product::Hermes => false,
     }
 }
@@ -680,16 +586,6 @@ fn validate_capability(capability: &Capability) -> Result<(), HookError> {
             }
             Ok(())
         }
-        Capability::DshPolicy { group } => {
-            if group.task_3_2() || group.task_3_3() || group.task_3_4() {
-                Ok(())
-            } else {
-                Err(HookError::data(
-                    "policy-capability-event-unsupported",
-                    "dsh.policy.v1 group is not implemented",
-                ))
-            }
-        }
     }
 }
 
@@ -761,10 +657,6 @@ pub fn supported_event(product: Product, event: &str) -> bool {
                 | "Elicitation"
                 | "ElicitationResult"
         ),
-        Product::Dsh => matches!(
-            event,
-            "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "UserPromptSubmit" | "Stop"
-        ),
         Product::Hermes => matches!(
             event,
             "pre_llm_call" | "post_llm_call" | "pre_approval_request" | "post_approval_response"
@@ -772,49 +664,11 @@ pub fn supported_event(product: Product, event: &str) -> bool {
     }
 }
 
-fn dsh_policy_event_supported(
-    group: crate::policy_parity::DshCapabilityGroup,
-    event: &str,
-) -> bool {
-    use crate::policy_parity::DshCapabilityGroup as Group;
-    match group {
-        Group::OwnerUnclaimed
-        | Group::SemanticConflict
-        | Group::AgentScopeLockGuard
-        | Group::BlockDirectGitCommit
-        | Group::BlockDirectGitWorktree
-        | Group::BlockDirectPrCreate
-        | Group::BlockDirectPython
-        | Group::BlockProjectMemoryWrite
-        | Group::BlockUnsafeDefaultDelivery
-        | Group::CheckoutLeaseGuard
-        | Group::ForgeLabelReminder
-        | Group::McpSecretScan
-        | Group::MemoryWritePrincipleReminder
-        | Group::PortablePathsScan
-        | Group::PreEditIntentGate
-        | Group::SemanticCommitBodyGate => event == "PreToolUse",
-        Group::SessionStartHealthcheck | Group::SkillUsageReminder | Group::MailboxReminder => {
-            event == "UserPromptSubmit"
-        }
-        Group::StopPrePrReminder => event == "Stop",
-        Group::AgentActivity => matches!(
-            event,
-            "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "Stop"
-        ),
-        Group::OperationLifecycle => matches!(
-            event,
-            "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "Stop"
-        ),
-        Group::FinishLineRecord => false,
-    }
-}
-
 pub fn matcher_input_field(product: Product, event: &str) -> Option<&'static str> {
     match (product, event) {
         (Product::Codex | Product::Claude, "SessionStart") => Some("source"),
         (
-            Product::Codex | Product::Claude | Product::Dsh,
+            Product::Codex | Product::Claude,
             "PermissionRequest" | "PreToolUse" | "PostToolUse" | "PostToolUseFailure",
         ) => Some("tool_name"),
         (Product::Claude, "PermissionDenied") => Some("tool_name"),

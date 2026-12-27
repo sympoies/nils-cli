@@ -526,6 +526,43 @@ fn named_refresh_commits_only_a_successful_renewal() {
 }
 
 #[test]
+fn named_probe_requires_a_matching_empty_week_for_a_disabled_five_hour_limit() {
+    let env = Env::new();
+    saved_pair(&env);
+    script(
+        &env.dir.path().join("bin/agy"),
+        r#"#!/bin/sh
+printf '%s\n' "$FAKE_USAGE"
+"#,
+    );
+    let probe = |response: &str| {
+        let raw = json!({ "response": response }).to_string();
+        let (code, stdout, _) = env.run_env(
+            "authority",
+            &["diag", "rate-limits", "--name", "ready", "--format", "json"],
+            &[("FAKE_USAGE", &raw)],
+        );
+        (code, serde_json::from_str::<Value>(&stdout).unwrap())
+    };
+    let disabled = "A\tFive Hour Limit Remaining\tdisabled\t";
+    let weekly = "A\tWeekly Limit Remaining\t0%\t";
+    let (code, data) = probe(&format!("{weekly}\n{disabled}"));
+    assert_eq!(code, 0);
+    assert_eq!(data["result"]["exhausted"], true);
+
+    for response in [
+        format!("B\tWeekly Limit Remaining\t0%\t\n{disabled}"),
+        format!("A\tWeekly Limit Remaining\t20%\t\n{disabled}"),
+        format!("{weekly}\n{disabled}\nA\tUnexpected\t0%\t"),
+    ] {
+        let (code, data) = probe(&response);
+        assert_eq!(code, 1);
+        assert_eq!(data["error"]["code"], "named-usage-unavailable");
+        assert!(data.get("result").is_none());
+    }
+}
+
+#[test]
 fn named_probe_uses_only_the_requested_access_without_refresh() {
     let env = Env::new();
     saved_pair(&env);

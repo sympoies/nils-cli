@@ -1,4 +1,4 @@
-//! Bounded deterministic data classification for DSH's normalized policy seam.
+//! Bounded deterministic data classification for normalized candidates.
 
 use std::collections::BTreeSet;
 

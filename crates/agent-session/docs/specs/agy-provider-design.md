@@ -706,6 +706,15 @@ admits a prompt or wake. Dropping the connection releases the reservation.
 A closed bridge stays closed. ACP processing continues during execution.
 No shell input enters ACP, the pane, model accounting or provider approvals.
 
+## Conditional idle deletion
+
+A bridge that publishes `agy_retire_v1` for its launch also grants this
+reservation to `delete --if-idle`, without the workspace check: a cleanup may
+have removed the workspace. The deletion keeps the connection open through
+teardown and confirms just before it that the bridge is still reserved. Late
+provider work closes a reserved bridge, so it refuses the deletion. See
+[session lifecycle](../runbooks/session-lifecycle.md#retire-a-running-idle-session).
+
 ## Activity, completion and interrupt
 
 Project bridge observations into the existing [turn-state contract](../turn-state-contract.md)

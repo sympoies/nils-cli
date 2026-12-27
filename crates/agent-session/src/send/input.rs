@@ -8,18 +8,10 @@ pub(crate) fn send_input_unlocked(
     keys: &[SpecialKey],
     tmux_bin: &Path,
     manual_input: Option<&mut ManualInputSection>,
-    paste_mode: PasteMode,
+    paste: (PasteMode, Option<&super::input_origin::Origin>),
 ) -> Result<(), CliError> {
     crate::conversation::ensure_input_available(context, record)?;
-    send_conversation_input_unlocked(
-        context,
-        record,
-        text,
-        keys,
-        tmux_bin,
-        manual_input,
-        paste_mode,
-    )
+    send_conversation_input_unlocked(context, record, text, keys, tmux_bin, manual_input, paste)
 }
 
 /// The clear controller owns the conversation fence and the record lock.
@@ -30,7 +22,7 @@ pub(crate) fn send_conversation_input_unlocked(
     keys: &[SpecialKey],
     tmux_bin: &Path,
     manual_input: Option<&mut ManualInputSection>,
-    paste_mode: PasteMode,
+    paste: (PasteMode, Option<&super::input_origin::Origin>),
 ) -> Result<(), CliError> {
     let _permission_admission =
         crate::cli::permission::input_admission(context, record, tmux_bin, text, keys)?;
@@ -42,7 +34,7 @@ pub(crate) fn send_conversation_input_unlocked(
         keys,
         (tmux_bin, &format!("{}:0.0", record.tmux_session)),
         manual_input,
-        paste_mode,
+        paste,
     )
 }
 
@@ -64,7 +56,7 @@ pub(crate) fn send_restart_exit_unlocked(
         &[SpecialKey::Enter],
         (tmux_bin, pane.unwrap_or(&target)),
         None,
-        PasteMode::Raw,
+        (PasteMode::Raw, None),
     )
 }
 
@@ -75,7 +67,7 @@ fn deliver_input_unlocked(
     keys: &[SpecialKey],
     (tmux_bin, target): (&Path, &str),
     mut manual_input: Option<&mut ManualInputSection>,
-    paste_mode: PasteMode,
+    (paste_mode, origin): (PasteMode, Option<&super::input_origin::Origin>),
 ) -> Result<(), CliError> {
     let mut pasted_literal_text = false;
     if let Some(text) = text {
@@ -89,11 +81,12 @@ fn deliver_input_unlocked(
             let buffer_name = format!("{}-send-{nonce}", record.id);
             let temp = session_dir(context, &record.id).join(format!("send-input-{nonce}"));
             write_private_file(&temp, text.as_bytes())?;
-            if let Err(error) = crate::send::input_origin::record(
+            if let Err(error) = crate::send::input_origin::record_with_origin(
                 context,
                 record,
                 text,
                 crate::send::input_origin::Kind::Send,
+                origin,
             ) {
                 let _ = fs::remove_file(&temp);
                 return Err(error);

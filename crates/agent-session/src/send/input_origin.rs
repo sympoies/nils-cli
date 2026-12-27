@@ -1,8 +1,9 @@
 //! Bounded, one-shot evidence of agent-session prompt delivery.
+pub(crate) use agent_memory::capture::Origin;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, BufRead, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,10 @@ pub(crate) struct Entry {
     /// evidence until it expires.
     #[serde(skip_serializing_if = "Option::is_none")]
     classified_at: Option<u64>,
+    #[serde(flatten)]
+    origin: Option<Origin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_id: Option<String>,
 }
 /// Delivered input that no turn had answered when an account switch stopped the
 /// runtime. It never contains the text.
@@ -57,6 +62,12 @@ impl Entry {
             turn: None,
             idle: false,
             classified_at: None,
+            origin: match kind {
+                Kind::Send => None,
+                Kind::Revive | Kind::Notice => Some(Origin::Notice),
+                Kind::MailboxWake => Some(Origin::Mailbox),
+            },
+            archive_id: None,
         }
     }
 }
@@ -103,6 +114,11 @@ impl Store {
         let result = f(&mut entries);
         let excess = entries.len().saturating_sub(CAP);
         entries.drain(..excess);
+        // A typed prompt with no delivery store must reach the archive
+        // spool without waiting for an empty file to sync.
+        if entries.is_empty() && !path.exists() {
+            return Ok(result);
+        }
         let bytes = serde_json::to_vec(&entries).map_err(io::Error::other)?;
         nils_common::fs::write_atomic(&path, &bytes, nils_common::fs::SECRET_FILE_MODE)
             .map_err(io::Error::other)?;
@@ -141,6 +157,42 @@ impl Store {
         });
         entries
     }
+    /// A hook and notify may report the same prompt. Check and record its
+    /// first observation under the same lock that binds the delivery.
+    pub(crate) fn claim(
+        &self,
+        session: &str,
+        incarnation: &str,
+        text: &str,
+        id: &str,
+        now: u64,
+    ) -> io::Result<Option<Origin>> {
+        let hash = digest(text.as_bytes());
+        self.update(session, now, |entries| {
+            let eligible = |e: &Entry| e.incarnation == incarnation && e.hash == hash;
+            if let Some(previous) = entries
+                .iter()
+                .find(|e| eligible(e) && e.archive_id.as_deref() == Some(id))
+            {
+                return Ok(previous.origin.clone());
+            }
+            let observations = self
+                .root
+                .join(format!("{}.archive-ids", digest(session.as_bytes())));
+            if !first_observation(&observations, id)? {
+                return Ok(None);
+            }
+            let Some(entry) = entries
+                .iter_mut()
+                .find(|e| eligible(e) && e.archive_id.is_none())
+            else {
+                return Ok(None);
+            };
+            entry.archive_id = Some(id.into());
+            Ok(entry.origin.clone())
+        })?
+    }
+
     pub(crate) fn consume_hash(
         &self,
         session: &str,
@@ -207,17 +259,83 @@ fn error() -> crate::CliError {
         None,
     )
 }
+pub(crate) fn sender(label: String) -> Result<Origin, crate::CliError> {
+    if label.is_empty()
+        || label.len() > 64
+        || !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        || crate::metadata::credential_shaped(&label.to_ascii_lowercase())
+    {
+        return Err(crate::CliError::usage(
+            "invalid-sender",
+            "sender must be a non-sensitive label of 1 to 64 ASCII letters, digits, dots, underscores or hyphens",
+            None,
+        ));
+    }
+    Ok(Origin::Send { who: Some(label) })
+}
+
+/// Remember only archive row ids, separately from expiring deliveries.
+/// Even a prompt with no matching delivery can be replayed by notify.
+fn first_observation(path: &Path, id: &str) -> io::Result<bool> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    for line in io::BufReader::new(&file).lines() {
+        if line? == id {
+            return Ok(false);
+        }
+    }
+    writeln!(file, "{id}")?;
+    Ok(true)
+}
+
+pub(crate) fn for_archive(
+    context: &crate::CliContext,
+    session: &str,
+    runtime: &str,
+    row: &agent_memory::Row,
+) -> Option<Origin> {
+    Store::new(&context.state_dir.join("input-origin"))
+        .claim(
+            session,
+            runtime,
+            &row.text,
+            &row.id,
+            crate::coordination::now_epoch().max(0) as u64,
+        )
+        .ok()
+        .flatten()
+}
+
 pub(crate) fn record(
     context: &crate::CliContext,
     record: &crate::SessionRecord,
     text: &str,
     kind: Kind,
 ) -> Result<(), crate::CliError> {
+    record_with_origin(context, record, text, kind, None)
+}
+
+pub(crate) fn record_with_origin(
+    context: &crate::CliContext,
+    record: &crate::SessionRecord,
+    text: &str,
+    kind: Kind,
+    origin: Option<&Origin>,
+) -> Result<(), crate::CliError> {
     let Some(runtime) = record.runtime.as_ref() else {
         return Ok(());
     };
     let now = crate::coordination::now_epoch().max(0) as u64;
     let mut entry = Entry::new(&runtime.launch_id, text.as_bytes(), kind, now);
+    if let Some(origin) = origin {
+        entry.origin = Some(origin.clone());
+    }
     if let Some(state) = crate::activity::state_for_view(context, record) {
         entry.idle = state.current_turn.is_none();
         entry.turn = match state.current_turn {
