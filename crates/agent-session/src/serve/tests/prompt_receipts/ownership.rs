@@ -267,3 +267,75 @@ async fn an_identical_resend_cannot_compete_for_a_turn_already_in_its_baseline()
     assert_eq!(attempt.input_calls(), (2, 2));
     assert_history_binding(attempt);
 }
+
+async fn assert_late_enqueue_competes(attempt: &Attempt) {
+    attempt.append(&enqueue_ok());
+    let turn = attempt.row("queued", CONVERSATION, json!("ok"));
+    let (status, body) = submit_second_with_row(attempt, "ok", turn).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
+    assert_eq!(lookup_second(attempt).await["outcome"], "unknown");
+    assert_eq!(attempt.input_calls(), (2, 2));
+}
+
+#[tokio::test]
+async fn late_enqueue_competes_without_a_first_lookup() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    assert_late_enqueue_competes(&attempt).await;
+}
+
+#[tokio::test]
+async fn late_enqueue_competes_without_a_first_request_id() {
+    let attempt = Attempt::new();
+    attempt.append(&attempt.row("old", CONVERSATION, json!("old")));
+    let first = post_json(
+        URI,
+        Some(TOKEN),
+        json!({"text":"ok", "expected_session_incarnation":attempt.launch}),
+    );
+    let (status, body) = call(router(attempt.state.clone()), first).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"]["code"], "structured-prompt-outcome-unknown");
+    assert_late_enqueue_competes(&attempt).await;
+}
+
+async fn confirmed_enqueue() -> Attempt {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    attempt.append(&enqueue_ok());
+    let first = attempt.lookup(attempt.state.clone()).await;
+    assert_eq!(first["delivery_proof"], "queue_sighting");
+    attempt
+}
+
+async fn assert_direct_delivery(attempt: &Attempt) {
+    let turn = attempt.row("direct", CONVERSATION, json!("ok"));
+    let (status, body) = submit_second_with_row(attempt, "ok", turn).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
+    let receipt = lookup_second(attempt).await;
+    assert_eq!(receipt["outcome"], "submitted");
+    assert_eq!(receipt["delivery_proof"], "transcript_match");
+    assert_eq!(attempt.input_calls(), (2, 2));
+}
+
+#[tokio::test]
+async fn direct_after_a_queued_command_attachment() {
+    let attempt = confirmed_enqueue().await;
+    attempt.append(&json!({"type":"attachment", "sessionId":CONVERSATION,
+        "attachment":{"type":"queued_command", "timestamp":QUEUED_AT, "prompt":"ok"}}));
+    assert_direct_delivery(&attempt).await;
+}
+
+#[tokio::test]
+async fn direct_after_a_queued_turn_and_more_than_one_mib_of_output() {
+    let attempt = confirmed_enqueue().await;
+    attempt.append(&attempt.row("queued", CONVERSATION, json!("ok")));
+    let output = json!({"type":"assistant", "sessionId":CONVERSATION,
+        "message":{"role":"assistant", "content":"x".repeat(100 * 1024)}});
+    for _ in 0..12 {
+        attempt.append(&output);
+    }
+    assert_direct_delivery(&attempt).await;
+}

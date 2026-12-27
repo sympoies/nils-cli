@@ -4,19 +4,23 @@
 ### Result
 
 - Claude receipt lookup and settlement leave an ambiguous same-text turn
-  unbound. A separate queue sighting can still confirm the current paste.
+  unbound even when nobody queried the earlier request. A separate queue
+  sighting can still confirm the current paste.
 
 ### Why / context
 
 - A queued prompt can become a user turn after a later dispatch. A resend
   without a request ID also needs a durable transcript position because the
   next paste replaces the current input record.
+- A matching attachment can consume the queued message. Reading earlier
+  rows up to the next dispatch keeps a long assistant response from hiding
+  a turn that already consumed it.
 
 ### Evidence
 
 - Synthetic transcript rows reproduced both false confirmations before the fix.
-  All eleven ownership tests passed afterward, including single queued and direct
-  deliveries.
+  Four review regressions also failed before the repair. All fifteen ownership
+  tests passed afterward, including single queued and direct deliveries.
 
 ### Links
 

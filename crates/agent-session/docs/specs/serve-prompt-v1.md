@@ -329,11 +329,20 @@ the contract below describes implemented behavior.
   earlier request cannot claim that turn. A different subsequent paste or
   daemon restart does not erase the competing attempt.
 
-  An earlier request confirmed from the queue can still account for an
-  identical user turn after a later request's baseline. Until the earlier
-  turn is accounted for in that baseline, the later request needs its own
-  delivery evidence. For example, a fresh queue sighting can confirm the
-  later paste without binding the ambiguous turn. Otherwise the receipt
+  Raw terminal input leaves only the current stranded-input record. A
+  different paste replaces that record. After that, lookup can mistake a
+  raw resend's turn for delivery of an earlier lost request with the same text.
+
+  A matching enqueue between two structured sends can account for a user
+  turn after the second send, even if the first wait expired and nobody
+  queried the first request. This applies with or without a request ID on
+  the first send. A matching user turn before the second dispatch or a
+  matching `queued_command` attachment before the candidate turn accounts
+  for the earlier message. Later assistant output does not hide that evidence.
+
+  While the earlier message could still account for the turn, the later
+  request needs independent evidence. A fresh queue sighting can confirm
+  the later paste without binding the ambiguous turn. Otherwise the receipt
   stays `unknown`. A reservation held by another attempt also prevents
   the request from binding a turn to that queue record.
 

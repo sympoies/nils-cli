@@ -3,6 +3,7 @@ use super::*;
 use crate::prompt_delivery::image_composer::ImageCaption;
 use crate::send::claude_notice::sha256;
 use serde::Deserialize;
+use std::io::{BufRead, BufReader};
 
 const MAX_APPEND_BYTES: u64 = 1024 * 1024;
 
@@ -28,6 +29,17 @@ pub(crate) struct Observation {
     pub(crate) queue: Option<QueuedPrompt>,
     // A stale queue row cannot prove delivery or authorize a recovery key.
     pub(crate) saw_queue_match: bool,
+    // An attachment before the candidate turn can drain an older enqueue
+    // even when its provider timestamp is too old to confirm this paste.
+    attachments: std::collections::HashSet<String>,
+}
+
+impl Observation {
+    pub(crate) fn drained_by_attachment(&self, later: &Self) -> bool {
+        self.queue.as_ref().is_some_and(|queue| {
+            self.attachments.contains(&queue.key) || later.attachments.contains(&queue.key)
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -136,31 +148,31 @@ impl Baseline {
         };
         let length = end.checked_sub(self.stamp.eof)?;
         if (identity.device, identity.inode) != (self.stamp.device, self.stamp.inode)
-            || length > MAX_APPEND_BYTES
+            || (until.is_none() && length > MAX_APPEND_BYTES)
             || !self.continuous(&mut file)
         {
             return None;
         }
         file.seek(SeekFrom::Start(self.stamp.eof)).ok()?;
-        let mut appended = vec![0; length as usize];
-        file.read_exact(&mut appended).ok()?;
-        if (!appended.is_empty() && appended.last() != Some(&b'\n'))
-            || file.metadata().ok()?.len() != metadata.len()
-            || !self.continuous(&mut file)
-            || !opened_file_still_current(path, identity)
-        {
-            return None;
-        }
-
+        // A historical window may span a long assistant response. Stream
+        // bounded rows up to the next dispatch and stop at the first drain.
+        let mut reader = BufReader::new((&mut file).take(length));
+        let mut row = Vec::new();
         let mut observed = Observation::default();
         let mut seen = std::collections::HashSet::new();
-        let mut end = self.stamp.eof;
-        for row in appended.split_inclusive(|byte| *byte == b'\n') {
-            end += row.len() as u64;
-            if row.len() > MAX_PROVIDER_LINE_BYTES {
+        let mut offset = self.stamp.eof;
+        while offset < end {
+            row.clear();
+            reader
+                .by_ref()
+                .take(MAX_PROVIDER_LINE_BYTES as u64 + 1)
+                .read_until(b'\n', &mut row)
+                .ok()?;
+            if row.len() > MAX_PROVIDER_LINE_BYTES || row.last() != Some(&b'\n') {
                 return None;
             }
-            let value: Value = serde_json::from_slice(row).ok()?;
+            offset += row.len() as u64;
+            let value: Value = serde_json::from_slice(&row).ok()?;
             if !claude_session_matches(&value, &self.conversation) {
                 continue;
             }
@@ -170,8 +182,13 @@ impl Baseline {
             if let Some(text) = claude_enqueued_text(&value, &self.conversation)
                 && matches_queue(&text, self.image_caption.as_ref(), &matches)
             {
-                let queue = QueuedPrompt::new(&value, &self.conversation, text.into_owned(), end);
+                let queue =
+                    QueuedPrompt::new(&value, &self.conversation, text.into_owned(), offset);
                 observed.saw_queue_match = true;
+                let attachment = value["type"] == "attachment";
+                if attachment && observed.turn.is_none() {
+                    observed.attachments.insert(queue.key.clone());
+                }
                 if !queue.fresh_since(dispatched_at) {
                     continue;
                 }
@@ -183,6 +200,9 @@ impl Baseline {
                     return None;
                 }
                 observed.queue = Some(queue);
+                if until.is_some() && attachment {
+                    break;
+                }
             }
             // Shell and other user rows can prove activity without carrying
             // whole prompt text that can be bound to this receipt.
@@ -205,12 +225,18 @@ impl Baseline {
                     conversation: self.conversation.clone(),
                     id: turn_id?.to_owned(),
                     text,
-                    end,
+                    end: offset,
                 });
                 if until.is_some() {
                     break;
                 }
             }
+        }
+        if file.metadata().ok()?.len() != metadata.len()
+            || !self.continuous(&mut file)
+            || !opened_file_still_current(path, identity)
+        {
+            return None;
         }
         Some(observed)
     }

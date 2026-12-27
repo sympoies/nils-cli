@@ -187,6 +187,7 @@ impl Claude {
         record: &SessionRecord,
         receipt: &Receipt,
         turn: &receipt_transcript::Turn,
+        observed: &receipt_transcript::Observation,
     ) -> Option<bool> {
         let latest = crate::send::stranded::load(context, record);
         let original = self.transcript.as_ref()?;
@@ -211,12 +212,13 @@ impl Claude {
             let modified = std::fs::symlink_metadata(&path).ok()?.modified().ok()?;
             let modified = jiff::Timestamp::try_from(modified).ok()?;
             let earlier = modified < dispatch;
-            let baseline = if let Some(attempt) = unkeyed_attempt {
+            let (baseline, confirmed_queue) = if let Some(attempt) = unkeyed_attempt {
                 untracked = untracked.filter(|input| input.attempt_id() != attempt);
-                if earlier && !path.with_extension("claude-queue").try_exists().ok()? {
-                    continue;
-                }
-                store::read_json::<receipt_transcript::Baseline>(&path)?
+                let confirmed = earlier && path.with_extension("claude-queue").try_exists().ok()?;
+                (
+                    store::read_json::<receipt_transcript::Baseline>(&path)?,
+                    confirmed,
+                )
             } else {
                 let other: Self = store::read_json(&path)?;
                 if other.runtime != self.runtime {
@@ -228,15 +230,12 @@ impl Claude {
                 if !claim.matches(&turn.text, false) && !claim.matches(&turn.text, true) {
                     continue;
                 }
-                if earlier
-                    && !other.saw_queue(context, &other_receipt)
-                    && !store::lookup_finished(context, &other_receipt).is_some_and(|r| {
-                        r.receipt.delivery_proof == Some(DeliveryProof::QueueSighting)
-                    })
-                {
-                    continue;
-                }
-                other.transcript?
+                let confirmed = earlier
+                    && (other.saw_queue(context, &other_receipt)
+                        || store::lookup_finished(context, &other_receipt).is_some_and(|r| {
+                            r.receipt.delivery_proof == Some(DeliveryProof::QueueSighting)
+                        }));
+                (other.transcript?, confirmed)
             };
             if !earlier {
                 if !baseline.already_contains(original, turn) {
@@ -244,10 +243,16 @@ impl Claude {
                 }
                 continue;
             }
-            // A confirmed enqueue can become a user turn after our baseline.
-            // It stops competing once its matching turn was already present.
+            // The enqueue may have arrived after the wait, without a lookup
+            // to publish it. Check the window even without a saved sighting.
             let prior =
                 baseline.observe(record, modified, Some(original), |text| text == turn.text)?;
+            if !confirmed_queue && prior.queue.is_none() {
+                continue;
+            }
+            if prior.drained_by_attachment(observed) {
+                continue;
+            }
             if !drained.insert(prior.turn?.id) {
                 return Some(false);
             }
@@ -265,8 +270,9 @@ impl Claude {
     ) -> Result<Option<ResultRecord>, CliError> {
         let receipt = &current.receipt;
         let queue = observed.and_then(|obs| obs.queue.as_ref());
-        if let Some(turn) = observed.and_then(|obs| obs.turn.as_ref())
-            && self.owns_turn_window(context, record, receipt, turn) == Some(true)
+        if let Some(observed) = observed
+            && let Some(turn) = observed.turn.as_ref()
+            && self.owns_turn_window(context, record, receipt, turn, observed) == Some(true)
         {
             if let Some(queue) = queue
                 && !reserve_queue(context, &self.stranded_attempt, queue)?
