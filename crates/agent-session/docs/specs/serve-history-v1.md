@@ -183,6 +183,14 @@ precede the next provider row. Equal offsets retain ledger order. Forward and
 older cursors track both the transcript boundary and the shell position.
 Discard previously cached agy cursors on upgrade and reload the first page.
 
+Archiving a managed agy conversation keeps its history ID, title, profile and
+stars. The private archive records the verified launch home so History can
+read the same provider transcript without searching for other conversations.
+Archive removes the session directory, including the shell command and output
+ledger. Archived pages therefore contain no rows from that ledger. If the
+transcript is missing, a fresh scan omits the row and a messages request
+without a cursor returns `404 history-session-not-found`.
+
 Both history reads require the server bearer because conversation content is more sensitive than the live
 list projection.
 

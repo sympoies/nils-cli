@@ -19,6 +19,7 @@ pub(crate) fn prepare_session_archive(
     let archive = provider_history::ArchivedSession {
         title_mode: display_metadata::title_mode(record),
         schema_version: "agent-session.history-archive.v1".to_string(),
+        agy_acp_home: provider_history::agy::binding(record).map(|(_, home)| home.to_owned()),
         history_id: provider_history::stable_history_id(
             &provider_resume.provider,
             agent_profile.as_deref(),

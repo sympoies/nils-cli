@@ -342,6 +342,7 @@ async fn history_attachment_reads_check_live_and_archived_session_identity() {
     let mut archive = provider_history::ArchivedSession {
         title_mode: Default::default(),
         schema_version: "agent-session.history-archive.v1".into(),
+        agy_acp_home: None,
         history_id: history.clone(),
         provider: "claude".into(),
         provider_session_id: "own-provider".into(),

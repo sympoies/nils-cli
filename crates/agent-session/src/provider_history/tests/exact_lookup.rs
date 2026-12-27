@@ -36,6 +36,7 @@ fn exact_claude_id_survives_catalog_limit() {
         &ArchivedSession {
             title_mode: crate::display_metadata::TitleMode::Pinned,
             schema_version: "agent-session.history-archive.v1".to_string(),
+            agy_acp_home: None,
             history_id: stable_history_id("claude", None, id),
             provider: "claude".to_string(),
             provider_session_id: id.to_string(),
