@@ -98,6 +98,11 @@ pub(super) enum Request {
         binding: Binding,
         conversation_id: Option<String>,
     },
+    /// Hold the idle state while the caller deletes this session.
+    ReserveRetirement {
+        binding: Binding,
+        conversation_id: Option<String>,
+    },
     /// Give the next send a worker with the current login, before the send
     /// claims its key.
     ReadyWorker {
@@ -336,13 +341,17 @@ pub(super) fn publish(record: &mut SessionRecord, status: &BridgeStatus) -> Resu
     let runtime = record.runtime.as_mut().ok_or_else(invalid_binding)?;
     runtime.extra.insert(PROCESS_KEY.into(), value);
     // Advertise only the incarnation that installed each protocol: the shell
-    // reservation and the in-place clear (#4934).
+    // reservation, the in-place clear (#4934) and the retirement hold (#5276).
     runtime.extra.insert(
         super::shell::CAPABILITY.into(),
         serde_json::json!(status.binding.launch_id),
     );
     runtime.extra.insert(
         super::clear::CAPABILITY.into(),
+        serde_json::json!(status.binding.launch_id),
+    );
+    runtime.extra.insert(
+        super::retire::CAPABILITY.into(),
         serde_json::json!(status.binding.launch_id),
     );
     Ok(())
@@ -360,6 +369,13 @@ fn recorded_processes(
                 .map_err(|_| SessionTerminationFailure::ProcessIdentityUnavailable)
         })
         .transpose()
+}
+
+/// The agy front process that this launch published.
+pub(super) fn front(record: &SessionRecord) -> Option<libc::pid_t> {
+    let published = recorded_processes(record).ok()??;
+    let launch = &record.runtime.as_ref()?.launch_id;
+    (published.launch_id == *launch).then_some(published.processes.child.pid)
 }
 
 pub(crate) fn verify_stopped(record: &SessionRecord) -> Result<(), SessionTerminationFailure> {
@@ -594,6 +610,10 @@ async fn answer_inner(
         conversation_id,
         ..
     }
+    | Request::ReserveRetirement {
+        binding,
+        conversation_id,
+    }
     | Request::Send {
         binding,
         conversation_id,
@@ -633,9 +653,20 @@ async fn answer_inner(
             )
             .await;
         }
+        (true, Request::ReserveRetirement { .. }) => {
+            return super::shell::hold(
+                &control.view,
+                &current_status(status, &control.conversation),
+                stream,
+            )
+            .await;
+        }
         (
             false,
-            Request::Inspect { .. } | Request::Readiness { .. } | Request::ReserveShell { .. },
+            Request::Inspect { .. }
+            | Request::Readiness { .. }
+            | Request::ReserveShell { .. }
+            | Request::ReserveRetirement { .. },
         ) => Response::InvalidBinding,
         (false, Request::Interrupt { .. }) => Response::Refused {
             refusal: Refusal::TargetChanged,

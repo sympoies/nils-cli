@@ -2,6 +2,7 @@ use super::*;
 use crate::activity::{Confidence, SourceKind, TurnPhase};
 use crate::codex_app_server::{self, guarded};
 
+mod agy;
 pub(crate) mod claude;
 pub(crate) use claude::require_native_idle as require_claude_native_idle;
 
@@ -36,15 +37,17 @@ pub(super) fn delete_if_idle(
     require_running(context, &record, &tmux)?;
     let claude =
         record.agent == "claude" && record.runtime.as_ref().is_some_and(|r| r.kind == "tmux");
+    let agy = crate::agy::retire::supported(&record);
     if record.mode != "interactive"
-        || !(claude || codex_app_server::retirement::supported(context, &record))
+        || !(claude || agy || codex_app_server::retirement::supported(context, &record))
     {
         return Err(CliError::data(
             "session-idle-delete-unsupported",
-            if record.agent == "codex" {
-                "conditional idle deletion requires a live managed Codex proxy"
-            } else {
-                "conditional idle deletion requires a managed Claude terminal or live managed Codex proxy"
+            match record.agent.as_str() {
+                "claude" => "conditional idle deletion requires a managed Claude terminal".into(),
+                "codex" => "conditional idle deletion requires a live managed Codex proxy".into(),
+                "agy" => "conditional idle deletion requires an agy bridge that can hold its idle state; stop the session and resume it on the newer version first".into(),
+                agent => format!("conditional idle deletion does not support provider {agent}"),
             },
             Some(json!({"id": record.id})),
         ));
@@ -69,12 +72,21 @@ pub(super) fn delete_if_idle(
 
     // The proxy and hook writers can acquire their gates before lifecycle.
     // Probe those gates without waiting while holding lifecycle.
-    let (_provider, _requests, _activity, claude_guard) = if claude {
+    let (_provider, _requests, _activity, claude_guard, agy_guard) = if claude {
         (
             None,
             None,
             None,
             Some(claude::acquire(context, &record, &tmux)?),
+            None,
+        )
+    } else if agy {
+        (
+            None,
+            None,
+            None,
+            None,
+            Some(agy::acquire(context, &record)?),
         )
     } else {
         let provider = codex_app_server::acquire_account_mutation_gate(context, &record.id)
@@ -92,11 +104,14 @@ pub(super) fn delete_if_idle(
         if activity::pending::unsettled(context, &record).ok_or_else(|| unknown(&record))? {
             return Err(active(&record, "provider-event-pending"));
         }
-        require_waiting_activity(context, &record)?;
+        require_waiting(
+            &record,
+            activity::controller_state_for_record(context, &record),
+        )?;
         let deadline = Instant::now() + crate::send::guarded_hold_budget(&record, false);
         require_codex_idle(&record, deadline)?;
         check_composer(context, &record, &tmux, deadline)?;
-        (Some(provider), Some(requests), Some(activity), None)
+        (Some(provider), Some(requests), Some(activity), None, None)
     };
 
     let session_dir = resolve_session_record_path(context, &record.id)?.session_dir;
@@ -108,13 +123,19 @@ pub(super) fn delete_if_idle(
     if let Some(guard) = &claude_guard {
         guard.check_before_teardown(&tmux, &record)?;
     }
+    if let Some(guard) = &agy_guard {
+        guard.check_before_teardown(context, &record)?;
+    }
     let (_, mut deleted) = delete_session_locked_with_timeouts_and_prepare(
         context,
         record,
         session_dir,
         &tmux,
         options,
-        |_| Ok(()),
+        |record| match &agy_guard {
+            Some(guard) => guard.verify_workers_ended(record),
+            None => Ok(()),
+        },
     )?;
     deleted.children = Some(children);
     Ok(deleted)
@@ -198,9 +219,11 @@ fn require_codex_idle(record: &SessionRecord, deadline: Instant) -> Result<(), C
     Ok(())
 }
 
-fn require_waiting_activity(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
-    let state =
-        activity::controller_state_for_record(context, record).ok_or_else(|| unknown(record))?;
+fn require_waiting(
+    record: &SessionRecord,
+    state: Option<activity::TurnState>,
+) -> Result<(), CliError> {
+    let state = state.ok_or_else(|| unknown(record))?;
     match state.phase {
         TurnPhase::Waiting
             if state.current_turn.is_none()

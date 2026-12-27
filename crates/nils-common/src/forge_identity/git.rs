@@ -569,7 +569,6 @@ pub(super) fn prepare_replay_commit(
     command: &mut Command,
     cwd: &Path,
     branch: &str,
-) -> Result<Authorization> {
-    prepare_git_inner(command, Some(cwd), &["commit"], Some(branch))?
-        .ok_or(Error::new("identity_policy_not_configured"))
+) -> Result<Option<Authorization>> {
+    prepare_git_inner(command, Some(cwd), &["commit"], Some(branch))
 }

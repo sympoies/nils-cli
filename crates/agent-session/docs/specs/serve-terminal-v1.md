@@ -36,6 +36,9 @@ Clients must resolve an unknown outcome before deciding to interrupt again.
 
 ## Terminal input and attach
 
+- `POST /sessions/{id}/send` accepts the optional
+  [`telegram_message_id` archive label](serve-prompt-v1.md) when
+  `GET /sessions` advertises `data.capabilities.telegram_message_id: true`.
 - `POST /sessions/{id}/send` accepts at most 64 entries in `keys`; a longer list is
   rejected with `400 too-many-keys` and a `limit` detail before the daemon sizes any
   allocation from the request. Every accepted name resolves to one of the

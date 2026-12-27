@@ -146,6 +146,7 @@ impl Archive {
             && old.id == row.id
             && self.stores(&old)
             && self.config.enabled(&old)
+            && (!row.attributed() || old.attributed())
             && (row.cls != Cls::Final
                 || row.text.is_empty()
                 || (!old.text.is_empty() && old.ts >= row.ts))
@@ -411,6 +412,7 @@ struct Known(HashSet<(String, Seen)>);
 #[derive(PartialEq, Eq, Hash)]
 enum Seen {
     Row,
+    Attributed,
     /// A `final` row with text from a turn that ended.
     Answer,
     Text(String),
@@ -436,7 +438,10 @@ impl Known {
     /// supersede, and an incomplete one is of no use beside an answer.
     fn add(&mut self, row: &Row) -> bool {
         let incomplete = row.incomplete == Some(true);
-        if row.cls != Cls::Final {
+        if row.attributed() {
+            self.insert(&row.id, Seen::Row);
+            self.insert(&row.id, Seen::Attributed)
+        } else if row.cls != Cls::Final {
             self.insert(&row.id, Seen::Row)
         } else if incomplete && self.0.contains(&(row.id.clone(), Seen::Answer)) {
             false
@@ -460,6 +465,9 @@ fn existing(mut input: impl BufRead, rows: &[Row], known: &mut Known) -> io::Res
             && let Some(id) = value["id"].as_str()
         {
             known.insert(id, Seen::Row);
+            if crate::read::attributed(&value) {
+                known.insert(id, Seen::Attributed);
+            }
             if let Some(text) = value["text"].as_str() {
                 known.note(id, text, value["incomplete"] == true);
             }

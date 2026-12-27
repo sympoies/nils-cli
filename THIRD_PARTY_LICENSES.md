@@ -3,8 +3,8 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `950ebcd355c78f977ebecf98ab013bf98acfcf80e0c55d188ae91dc6bc90eb5a`
-- Third-party crates (`source != null`): 481
+- Cargo.lock SHA256: `2de07047ae4dbf4bb062838d8dcec7269ecc1aed132d0dc76a2352cd66056084`
+- Third-party crates (`source != null`): 460
 - Workspace crates (`source == null`, excluded below): 44
 
 ## Notes
@@ -17,9 +17,9 @@ This file documents third-party Rust crate licenses used by this workspace.
 
 | License Expression | Crate Count |
 | --- | ---: |
-| MIT OR Apache-2.0 | 224 |
-| MIT | 99 |
-| Apache-2.0 OR MIT | 41 |
+| MIT OR Apache-2.0 | 218 |
+| MIT | 98 |
+| Apache-2.0 OR MIT | 27 |
 | Zlib OR Apache-2.0 OR MIT | 21 |
 | Unicode-3.0 | 18 |
 | Unlicense OR MIT | 14 |
@@ -69,15 +69,6 @@ This file documents third-party Rust crate licenses used by this workspace.
 | anyhow | 1.0.105 | MIT OR Apache-2.0 | crates.io |
 | arrayref | 0.3.9 | BSD-2-Clause | crates.io |
 | arrayvec | 0.7.8 | MIT OR Apache-2.0 | crates.io |
-| async-broadcast | 0.7.2 | MIT OR Apache-2.0 | crates.io |
-| async-channel | 2.5.0 | Apache-2.0 OR MIT | crates.io |
-| async-executor | 1.14.1 | Apache-2.0 OR MIT | crates.io |
-| async-io | 2.6.0 | Apache-2.0 OR MIT | crates.io |
-| async-lock | 3.4.2 | Apache-2.0 OR MIT | crates.io |
-| async-process | 2.5.0 | Apache-2.0 OR MIT | crates.io |
-| async-recursion | 1.1.1 | MIT OR Apache-2.0 | crates.io |
-| async-signal | 0.2.14 | Apache-2.0 OR MIT | crates.io |
-| async-task | 4.7.1 | Apache-2.0 OR MIT | crates.io |
 | async-trait | 0.1.89 | MIT OR Apache-2.0 | crates.io |
 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT | crates.io |
 | autocfg | 1.5.1 | Apache-2.0 OR MIT | crates.io |
@@ -89,11 +80,10 @@ This file documents third-party Rust crate licenses used by this workspace.
 | base64 | 0.23.1 | MIT OR Apache-2.0 | crates.io |
 | bit-set | 0.8.0 | Apache-2.0 OR MIT | crates.io |
 | bit-vec | 0.8.0 | Apache-2.0 OR MIT | crates.io |
-| bitflags | 2.13.0 | MIT OR Apache-2.0 | crates.io |
+| bitflags | 2.13.2 | MIT OR Apache-2.0 | crates.io |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 | crates.io |
 | block-buffer | 0.12.1 | MIT OR Apache-2.0 | crates.io |
 | block2 | 0.6.2 | MIT | crates.io |
-| blocking | 1.6.2 | Apache-2.0 OR MIT | crates.io |
 | borrow-or-share | 0.2.4 | MIT-0 | crates.io |
 | bs58 | 0.5.1 | MIT/Apache-2.0 | crates.io |
 | bstr | 1.12.1 | MIT OR Apache-2.0 | crates.io |
@@ -117,7 +107,6 @@ This file documents third-party Rust crate licenses used by this workspace.
 | color_quant | 1.1.0 | MIT | crates.io |
 | colorchoice | 1.0.5 | MIT OR Apache-2.0 | crates.io |
 | combine | 4.6.7 | MIT | crates.io |
-| concurrent-queue | 2.5.0 | Apache-2.0 OR MIT | crates.io |
 | console | 0.16.4 | MIT | crates.io |
 | const-oid | 0.10.2 | Apache-2.0 OR MIT | crates.io |
 | core-foundation | 0.10.1 | MIT OR Apache-2.0 | crates.io |
@@ -125,7 +114,6 @@ This file documents third-party Rust crate licenses used by this workspace.
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 | crates.io |
 | cpufeatures | 0.3.0 | MIT OR Apache-2.0 | crates.io |
 | crc32fast | 1.5.0 | MIT OR Apache-2.0 | crates.io |
-| crossbeam-utils | 0.8.21 | MIT OR Apache-2.0 | crates.io |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 | crates.io |
 | crypto-common | 0.2.2 | MIT OR Apache-2.0 | crates.io |
 | ctrlc | 3.5.4 | MIT OR Apache-2.0 | crates.io |
@@ -145,13 +133,9 @@ This file documents third-party Rust crate licenses used by this workspace.
 | email_address | 0.2.9 | MIT | crates.io |
 | encode_unicode | 1.0.0 | Apache-2.0 OR MIT | crates.io |
 | endi | 1.1.1 | MIT | crates.io |
-| enumflags2 | 0.7.12 | MIT OR Apache-2.0 | crates.io |
-| enumflags2_derive | 0.7.12 | MIT OR Apache-2.0 | crates.io |
 | equivalent | 1.0.2 | Apache-2.0 OR MIT | crates.io |
 | errno | 0.3.14 | MIT OR Apache-2.0 | crates.io |
 | euclid | 0.22.14 | MIT OR Apache-2.0 | crates.io |
-| event-listener | 5.4.2 | Apache-2.0 OR MIT | crates.io |
-| event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT | crates.io |
 | fancy-regex | 0.19.0 | MIT | crates.io |
 | fastrand | 2.4.1 | Apache-2.0 OR MIT | crates.io |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 | crates.io |
@@ -169,7 +153,6 @@ This file documents third-party Rust crate licenses used by this workspace.
 | futures-channel | 0.3.32 | MIT OR Apache-2.0 | crates.io |
 | futures-core | 0.3.34 | MIT OR Apache-2.0 | crates.io |
 | futures-io | 0.3.34 | MIT OR Apache-2.0 | crates.io |
-| futures-lite | 2.6.1 | Apache-2.0 OR MIT | crates.io |
 | futures-macro | 0.3.34 | MIT OR Apache-2.0 | crates.io |
 | futures-sink | 0.3.34 | MIT OR Apache-2.0 | crates.io |
 | futures-task | 0.3.34 | MIT OR Apache-2.0 | crates.io |
@@ -186,7 +169,6 @@ This file documents third-party Rust crate licenses used by this workspace.
 | hashbrown | 0.12.3 | MIT OR Apache-2.0 | crates.io |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 | crates.io |
 | heck | 0.5.0 | MIT OR Apache-2.0 | crates.io |
-| hermit-abi | 0.5.2 | MIT OR Apache-2.0 | crates.io |
 | hex | 0.4.3 | MIT OR Apache-2.0 | crates.io |
 | hifijson | 0.5.0 | MIT | crates.io |
 | http | 1.4.2 | MIT OR Apache-2.0 | crates.io |
@@ -309,17 +291,14 @@ This file documents third-party Rust crate licenses used by this workspace.
 | openssl-probe | 0.2.1 | MIT OR Apache-2.0 | crates.io |
 | ordered-stream | 0.2.0 | MIT OR Apache-2.0 | crates.io |
 | outref | 0.5.2 | MIT | crates.io |
-| parking | 2.2.1 | Apache-2.0 OR MIT | crates.io |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 | crates.io |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | crates.io |
 | pem | 3.0.6 | MIT | crates.io |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | crates.io |
 | pico-args | 0.5.0 | MIT | crates.io |
 | pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | crates.io |
-| piper | 0.2.5 | MIT OR Apache-2.0 | crates.io |
 | pkg-config | 0.3.33 | MIT OR Apache-2.0 | crates.io |
 | png | 0.18.1 | MIT OR Apache-2.0 | crates.io |
-| polling | 3.11.0 | Apache-2.0 OR MIT | crates.io |
 | polycool | 0.4.0 | MIT OR Apache-2.0 | crates.io |
 | portable-atomic | 1.13.1 | Apache-2.0 OR MIT | crates.io |
 | portable-atomic-util | 0.2.7 | Apache-2.0 OR MIT | crates.io |
@@ -327,7 +306,6 @@ This file documents third-party Rust crate licenses used by this workspace.
 | powerfmt | 0.2.0 | MIT OR Apache-2.0 | crates.io |
 | ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 | crates.io |
 | pretty_assertions | 1.4.1 | MIT OR Apache-2.0 | crates.io |
-| proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 | crates.io |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | crates.io |
 | pxfm | 0.1.29 | BSD-3-Clause OR Apache-2.0 | crates.io |
 | quick-error | 2.0.1 | MIT/Apache-2.0 | crates.io |
@@ -494,9 +472,11 @@ This file documents third-party Rust crate licenses used by this workspace.
 | windows-core | 0.62.2 | MIT OR Apache-2.0 | crates.io |
 | windows-implement | 0.60.2 | MIT OR Apache-2.0 | crates.io |
 | windows-interface | 0.59.3 | MIT OR Apache-2.0 | crates.io |
+| windows-link | 0.101.0 | MIT OR Apache-2.0 | crates.io |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 | crates.io |
 | windows-result | 0.4.1 | MIT OR Apache-2.0 | crates.io |
 | windows-strings | 0.5.1 | MIT OR Apache-2.0 | crates.io |
+| windows-sys | 0.101.0 | MIT OR Apache-2.0 | crates.io |
 | windows-sys | 0.52.0 | MIT OR Apache-2.0 | crates.io |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 | crates.io |
 | windows-targets | 0.52.6 | MIT OR Apache-2.0 | crates.io |
@@ -518,10 +498,10 @@ This file documents third-party Rust crate licenses used by this workspace.
 | yansi | 1.0.1 | MIT OR Apache-2.0 | crates.io |
 | yoke | 0.8.3 | Unicode-3.0 | crates.io |
 | yoke-derive | 0.8.2 | Unicode-3.0 | crates.io |
-| zbus | 5.19.0 | MIT | crates.io |
-| zbus_macros | 5.19.0 | MIT | crates.io |
-| zbus_names | 4.3.4 | MIT | crates.io |
-| zcheapstr | 1.1.0 | MIT | crates.io |
+| zbus | 6.9.0 | MIT | crates.io |
+| zbus_macros | 6.9.0 | MIT | crates.io |
+| zbus_utils | 6.2.0 | MIT | crates.io |
+| zcheapstr | 1.4.0 | MIT | crates.io |
 | zerocopy | 0.8.52 | BSD-2-Clause OR Apache-2.0 OR MIT | crates.io |
 | zerocopy-derive | 0.8.52 | BSD-2-Clause OR Apache-2.0 OR MIT | crates.io |
 | zerofrom | 0.1.8 | Unicode-3.0 | crates.io |
@@ -532,11 +512,10 @@ This file documents third-party Rust crate licenses used by this workspace.
 | zerovec | 0.11.6 | Unicode-3.0 | crates.io |
 | zerovec-derive | 0.11.3 | Unicode-3.0 | crates.io |
 | zmij | 1.0.21 | MIT | crates.io |
+| zocket | 0.2.2 | MIT | crates.io |
+| zruntime | 0.2.5 | MIT | crates.io |
 | zune-core | 0.5.1 | MIT OR Apache-2.0 OR Zlib | crates.io |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | crates.io |
-| zvariant | 5.14.0 | MIT | crates.io |
-| zvariant_derive | 5.14.0 | MIT | crates.io |
-| zvariant_utils | 4.0.0 | MIT | crates.io |
 
 ## Locked Runtime Backend
 

@@ -917,6 +917,8 @@ esac
             let outcome = tokio::task::spawn_blocking(move || {
                 if operation == "compact" {
                     let args = crate::cli::SendArgs {
+                        sender: None,
+                        origin: None,
                         id: task_record.id.clone(),
                         text: Some("/compact".into()),
                         text_stdin: false,

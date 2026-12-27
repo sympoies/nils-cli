@@ -83,6 +83,10 @@ pub struct Row {
 const AGENT_KEYS: [&str; 4] = ["model", "effort", "account", "stop_reason"];
 
 impl Row {
+    pub(crate) fn attributed(&self) -> bool {
+        self.cls == Cls::Human && self.source.kind != "terminal"
+    }
+
     /// Hash raw text before redaction. Only the prepared row may reach disk.
     pub(crate) fn prepare(&mut self) {
         self.role = sanitize_role(&self.role);

@@ -31,10 +31,13 @@ mod write_approval;
 mod write_approval_tests;
 pub(crate) use launch_probe::advertised as launch_advertised;
 #[cfg(test)]
+mod delete_idle_tests;
+#[cfg(test)]
 mod launch_create_tests;
 pub(crate) mod resume;
 #[cfg(test)]
 mod resume_tests;
+pub(crate) mod retire;
 mod send;
 #[cfg(test)]
 pub(crate) mod send_tests;
@@ -160,7 +163,7 @@ pub(crate) fn mode_refusal(agent_bin: Option<&Path>) -> Option<ReasonCode> {
 fn provider_home() -> Result<PathBuf, CliError> {
     nils_common::fs::home_dir()
         .filter(|home| home.is_absolute())
-        .ok_or_else(config::unverified)
+        .ok_or_else(|| config::Reason::HomeUnavailable.error())
 }
 
 fn child_command(path: &Path, cwd: &Path, home: &Path) -> Command {
@@ -315,7 +318,8 @@ pub(super) fn resolve_workspace(
 ) -> Result<PathBuf, CliError> {
     let cwd = crate::resolve_cwd(requested)?;
     if agent == AgentKind::Agy {
-        cwd.canonicalize().map_err(|_| config::unverified())
+        cwd.canonicalize()
+            .map_err(|_| config::Reason::CwdNotCanonical.error())
     } else {
         Ok(cwd)
     }
@@ -344,7 +348,7 @@ fn configure_runtime(
         None => provider_home()?,
     }
     .canonicalize()
-    .map_err(|_| config::unverified())?;
+    .map_err(|_| config::Reason::HomeUnavailable.error())?;
     let workspace = config::verify(context, cwd, &home)?;
     let agent_bin = record
         .agent_bin
@@ -536,7 +540,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
     let home = crate::runtime_extra_string(&record, HOME_KEY)
         .map(Path::new)
         .filter(|path| path.is_absolute())
-        .ok_or_else(config::unverified)?;
+        .ok_or_else(|| config::Reason::HomeUnavailable.error())?;
     let cwd = Path::new(&record.cwd);
     let workspace = config::verify(context, cwd, home)?;
     launch::verify_binary(path, workspace)?;
@@ -707,7 +711,6 @@ fn startup_refusal(
     match code.as_slice() {
         b"agy-autonomous-executable-unavailable" => Some(launch::executable_unavailable()),
         b"agy-autonomous-executable-untrusted" => Some(launch::executable_untrusted()),
-        b"agy-autonomous-config-unverified" => Some(config::unverified()),
         b"agy-autonomous-mode-unverified" => Some(protocol::mode_unverified()),
         b"agy-model-unverified" => Some(protocol::model_unverified()),
         b"agy-runtime-binding-invalid" => Some(control::invalid_binding()),
@@ -725,7 +728,10 @@ fn startup_refusal(
         b"agy-resume-unsupported" => Some(resume_unsupported()),
         b"agy-resume-conversation-mismatch" => Some(resume::conversation_mismatch()),
         b"agy-resume-writer-live" => Some(resume::writer_live()),
-        _ => protocol::frame_refusal(&code),
+        _ => serde_json::from_slice::<config::Reason>(&code)
+            .ok()
+            .map(config::Reason::error)
+            .or_else(|| protocol::frame_refusal(&code)),
     }
 }
 
