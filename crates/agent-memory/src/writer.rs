@@ -503,15 +503,25 @@ mod tests {
             ..Default::default()
         };
         let inputs: Vec<_> = (0..20).map(|i| format!("input {i}")).collect();
-        let payload = json!({"type":"agent-turn-complete","thread-id":"thread","turn-id":"turn",
-            "input-messages":inputs});
-        let mut rows = capture::codex_notify(&ctx, &payload, 0);
+        let turn = |id: &str| {
+            let payload = json!({"type":"agent-turn-complete","thread-id":"thread","turn-id":id,
+                "input-messages":inputs});
+            capture::codex_notify(&ctx, &payload, 0)
+        };
         fs::create_dir(archive.spool_dir()).unwrap();
         let lock = File::open(archive.spool_dir()).unwrap();
         lock.lock().unwrap();
 
-        // New IDs need no lock. Replay those same IDs to force contention
-        // and count the waits before receipt cleanup and draining begin.
+        // Saving new IDs needs no lock. Afterwards cleanup waits once for all
+        // receipts, and one failed attempt uses up the drain budget.
+        let outcomes = archive.append_turn(turn("new"), || assert_eq!(SPOOL_WAITS.get(), 0));
+        assert_eq!(outcomes, vec![Outcome::Written; 20]);
+        let waits = SPOOL_WAITS.replace(0);
+        assert!(waits <= 2, "{waits} waits after the month write");
+
+        // Replay IDs that are already spooled to force contention, and count
+        // the waits before receipt cleanup and draining begin.
+        let mut rows = turn("replayed");
         assert_eq!(archive.spool(&mut rows).iter().flatten().count(), 20);
         assert_eq!(SPOOL_WAITS.get(), 0);
         let outcomes = archive.append_turn(rows, || assert_eq!(SPOOL_WAITS.get(), 1));
