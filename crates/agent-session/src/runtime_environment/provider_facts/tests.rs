@@ -238,6 +238,15 @@ fn runtime_facts_match_claude_environment_in_existing_tmux_server() {
         let _api = EnvGuard::set(&lock, CLAUDE_KEYS[2], api);
         let _auth = EnvGuard::set(&lock, CLAUDE_KEYS[3], auth);
         let mut record = record("claude", &[]);
+        let _config = EnvGuard::set(&lock, "XDG_CONFIG_HOME", tmp.path().to_str().unwrap());
+        crate::session_config_dir::local_claude::prepare(
+            &crate::CliContext {
+                state_dir: tmp.path().into(),
+                host: None,
+            },
+            &mut record,
+        )
+        .unwrap();
         capture(&mut record);
         fs::create_dir_all(tmp.path().join("sessions").join(&record.id)).unwrap();
         fs::write(
@@ -385,4 +394,30 @@ fn runtime_environment_hides_auth_values_from_tmux_arguments() {
             "auth token leaked into process arguments"
         );
     }
+}
+
+#[test]
+fn local_claude_classification_uses_the_effective_endpoint_only() {
+    let lock = GlobalStateLock::new();
+    let _key = EnvGuard::set(&lock, "ANTHROPIC_API_KEY", "fixture");
+    let _endpoint = EnvGuard::remove(&lock, "ANTHROPIC_BASE_URL");
+    let custom = r#"--settings={"env":{"ANTHROPIC_BASE_URL":"https://gateway.invalid"}}"#;
+    let official = r#"{"env":{"ANTHROPIC_BASE_URL":"https://api.anthropic.com/"}}"#;
+    for (args, expected) in [
+        (vec!["--model", "local"], false),
+        (vec!["--", custom], false),
+        (vec![custom], true),
+        (vec![custom, "--settings", official], false),
+    ] {
+        assert_eq!(
+            custom_claude_endpoint(&record("claude", &args).agent_args),
+            expected
+        );
+    }
+    let _endpoint = EnvGuard::set(&lock, "ANTHROPIC_BASE_URL", "https://gateway.invalid");
+    assert!(custom_claude_endpoint(&[]));
+    assert!(!custom_claude_endpoint(&[
+        "--settings".into(),
+        official.into()
+    ]));
 }

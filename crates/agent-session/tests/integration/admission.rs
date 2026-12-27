@@ -309,6 +309,45 @@ fn admission_simultaneous_cli_creates_are_atomic() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
+fn admission_counts_a_creator_before_its_first_record_write() {
+    let f = Fixture::new(Some(1));
+    let barrier = f.dir.path().join("barrier");
+    fs::create_dir(&barrier).unwrap();
+    let first = f
+        .start("first")
+        .env(
+            "NILS_AGENT_SESSION_TEST_STATE_ANCESTOR_BARRIER_STAGE",
+            "session-dir-created",
+        )
+        .env(
+            "NILS_AGENT_SESSION_TEST_STATE_ANCESTOR_BARRIER_DIR",
+            &barrier,
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !barrier.join("ready").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "creator did not reach its directory barrier"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let second = f.start("second").output();
+    fs::write(barrier.join("release"), []).unwrap();
+    let output = first.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let second = second.unwrap();
+    assert!(!second.status.success());
+    refused(&envelope(&second));
+    assert!(!f.dir.path().join("state/sessions/second").exists());
+    assert_eq!(f.starts(), 1);
+}
+
+#[test]
 fn admission_competing_create_survives_aggregate_slow_liveness_probes() {
     let f = Fixture::new(Some(4));
     for id in ["first", "second"] {

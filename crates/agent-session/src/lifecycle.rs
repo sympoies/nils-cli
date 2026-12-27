@@ -34,6 +34,18 @@ impl Drop for ServeGuard {
     }
 }
 
+/// Enter an HTTP operation that ends what the archive can read. The archive run
+/// comes first, before the operation takes a session lock.
+pub(crate) fn archived(
+    context: &CliContext,
+    id: &str,
+    tmux: &Path,
+    operation: &'static str,
+) -> ServeGuard {
+    crate::cli::archive::transition::before(context, id, tmux, "serve");
+    ServeGuard::enter(operation)
+}
+
 pub(crate) fn attempt<T>(
     context: &CliContext,
     id: &str,

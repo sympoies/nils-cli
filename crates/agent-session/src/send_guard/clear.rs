@@ -1,4 +1,5 @@
 //! Removal of text a guarded send pasted and then refused to submit.
+use std::cell::Cell;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,17 @@ const CLEAR_BUDGET: Duration = Duration::from_millis(2500);
 const WRAPPED_CLEANUP_ROUND_TRIPS: u32 = 48;
 const CLEAR_POLL: Duration = Duration::from_millis(100);
 const CLEAR_SETTLE: Duration = Duration::from_millis(300);
+
+/// What the attempts of one cleanup did so far.
+#[derive(Default)]
+struct Progress {
+    /// A tmux call of the current attempt used up its own timeout.
+    timed_out: Cell<bool>,
+    /// An attempt may have moved the cursor away from the end of the paste.
+    moved: Cell<bool>,
+    /// The delete key may have reached the pane.
+    deleting: Cell<bool>,
+}
 
 impl Admission<'_> {
     pub(super) fn report_cleared_input(
@@ -78,15 +90,19 @@ impl Admission<'_> {
         let budget = if self.record.agent == "codex" && self.args.notice_envelope {
             // The wrapped notice proof needs multiple cursor observations.
             crate::send::guarded_hold_budget(self.record, true)
-        } else if self.record.agent == "claude"
-            && self.args.require_empty_composer
-            && !self.args.notice_envelope
-        {
+        } else if self.owns_claude_paste() {
             self.wrapped_cleanup_budget()
         } else {
             CLEAR_BUDGET
         };
         self.clear_pasted_until(text, observed_paste, Instant::now() + budget, removed)
+    }
+
+    /// Only a send admitted against an empty Claude composer owns its paste.
+    fn owns_claude_paste(&self) -> bool {
+        self.record.agent == "claude"
+            && self.args.require_empty_composer
+            && !self.args.notice_envelope
     }
 
     /// A wrapped Claude paste is deleted only after the exact-text proof that
@@ -102,7 +118,8 @@ impl Admission<'_> {
     }
 
     /// One tmux round trip measured now, independent of the send budget the
-    /// refusal may already have spent; `None` when the pane cannot answer.
+    /// refusal may already have spent; `None` when the pane cannot answer. One
+    /// call that timed out says nothing about the next, so it is read twice.
     pub(super) fn cleanup_round_trip(&self) -> Option<Duration> {
         let probe = Admission {
             stopped_idle: &Default::default(),
@@ -113,10 +130,12 @@ impl Admission<'_> {
             tmux_bin: self.tmux_bin,
             verify_composer: self.verify_composer,
         };
-        let started = Instant::now();
-        // The cleanup identity check reads its three values in one tmux call.
-        probe.identity("cleanup").ok()?;
-        Some(started.elapsed())
+        (0..2).find_map(|_| {
+            let started = Instant::now();
+            // The cleanup identity check reads its three values in one tmux call.
+            probe.identity("cleanup").ok()?;
+            Some(started.elapsed())
+        })
     }
 
     /// Run one cleanup against an explicit hold deadline, so tests can pin the
@@ -139,16 +158,52 @@ impl Admission<'_> {
             tmux_bin: self.tmux_bin,
             verify_composer: self.verify_composer,
         };
-        cleanup
-            .clear(text, observed_paste, false, removed)
-            .map_or((None, false), |(input, restored)| (Some(input), restored))
+        let progress = Progress::default();
+        loop {
+            progress.timed_out.set(false);
+            if let Some((input, restored)) =
+                cleanup.clear(text, observed_paste, false, removed, &progress)
+            {
+                return (Some(input), restored);
+            }
+            // One slow tmux call can outlast its own timeout while the budget
+            // is almost untouched. Until the delete key is sent, an attempt
+            // only reads and moves the cursor, and the next one proves the
+            // text again from the start. A sent delete key is never repeated.
+            // A pane that was read in time but cannot be handled is final.
+            if !progress.timed_out.get()
+                || progress.deleting.get()
+                || !self.owns_claude_paste()
+                || deadline.saturating_duration_since(Instant::now()) <= CLEAR_POLL
+            {
+                return (None, false);
+            }
+            thread::sleep(CLEAR_POLL);
+        }
     }
 
     /// Preserve the shared cleanup keys but never remove a prefix or accept
     /// whitespace-normalized ownership for a saved owner draft.
     pub(super) fn clear_saved_draft(&self, text: &str) -> bool {
-        self.clear(text, false, true, &mut false)
+        self.clear(text, false, true, &mut false, &Progress::default())
             .is_some_and(|(remaining, cleared)| cleared && remaining.is_empty())
+    }
+
+    /// Run one tmux call within the remaining budget and note when it used up
+    /// its own timeout, as opposed to an answer that is not usable.
+    pub(super) fn bounded_call<T>(
+        &self,
+        stage: &str,
+        timed_out: &Cell<bool>,
+        call: impl FnOnce(Duration) -> Option<T>,
+    ) -> Option<T> {
+        let timeout = self.timeout(stage).ok()?;
+        let started = Instant::now();
+        let answer = call(timeout);
+        if answer.is_none() && started.elapsed() >= timeout {
+            timed_out.set(true);
+        }
+        answer
     }
 
     fn clear(
@@ -157,13 +212,22 @@ impl Admission<'_> {
         observed_paste: bool,
         exact_draft: bool,
         removed: &mut bool,
+        progress: &Progress,
     ) -> Option<(String, bool)> {
         let target = format!("{}:0.0", self.record.tmux_session);
+        let timed_out = &progress.timed_out;
+        let identity =
+            || self.bounded_call("cleanup", timed_out, |_| self.identity("cleanup").ok());
+        let capture = |stage: &str| {
+            self.bounded_call(stage, timed_out, |timeout| {
+                capture_styled(self.tmux_bin, &target, timeout)
+            })
+        };
         let observe = |stage: &str, navigate: bool| {
             if !exact_draft && self.record.agent == "codex" && self.args.notice_envelope {
                 return Some((self.codex_notice_input(text, stage)?, false));
             }
-            let pane = capture_styled(self.tmux_bin, &target, self.timeout(stage).ok()?)?;
+            let pane = capture(stage)?;
             if let Some(input) =
                 send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
             {
@@ -177,14 +241,17 @@ impl Admission<'_> {
                 return None;
             }
             if navigate {
-                let input = self.prove_terminal_wrap(&pane, text, stage)?;
+                send_submit::terminal_layout(&pane, text)?;
+                progress.moved.set(true);
+                let input = self.prove_terminal_wrap(&pane, text, stage, timed_out)?;
                 (input == text).then_some((input, true))
             } else {
                 let layout = send_submit::terminal_layout(&pane, text)?;
-                Some((self.terminal_sample(text, stage, layout.end)?.0, false))
+                let sample = self.terminal_sample(text, stage, layout.end, timed_out)?;
+                Some((sample.0, false))
             }
         };
-        self.identity("cleanup").ok()?;
+        identity()?;
         let (mut input, mut terminal_proven) = observe("cleanup", true)?;
         if input.is_empty() {
             // A paste can still be rendering: only a second empty read proves it gone.
@@ -219,16 +286,19 @@ impl Admission<'_> {
         // including pasted-only input. Verify both the start and the endpoint
         // reached by walking exactly the known prefix length before deleting.
         // This also verifies spaces omitted by the word-wrapped rendering.
+        // The text alone does not tell where an earlier attempt left the cursor.
+        let moved = progress.moved.get();
         let ready_to_delete = terminal_proven
-            || capture_styled(self.tmux_bin, &target, self.timeout("cleanup").ok()?)
-                .and_then(|pane| send_submit::exact_composer_input(&self.record.agent, &pane))
-                .is_some_and(|current| {
-                    if exact_draft {
-                        current == text
-                    } else {
-                        send_submit::composer_holds(&self.record.agent, &current, text)
-                    }
-                });
+            || !moved
+                && capture("cleanup")
+                    .and_then(|pane| send_submit::exact_composer_input(&self.record.agent, &pane))
+                    .is_some_and(|current| {
+                        if exact_draft {
+                            current == text
+                        } else {
+                            send_submit::composer_holds(&self.record.agent, &current, text)
+                        }
+                    });
         // An owner draft can have its caret anywhere. Use the same counted
         // cleanup navigation for saved drafts, including single-row Codex.
         if exact_draft && send_submit::cleanup_cursor_cells(&input).is_none() {
@@ -238,17 +308,21 @@ impl Admission<'_> {
             || !ready_to_delete
                 && self.record.agent == "claude"
                 && send_submit::cleanup_cursor_cells(&input).is_some();
+        if moved && !ready_to_delete && !forward {
+            return Some((input, false));
+        }
         if forward {
             let mut home = std::process::Command::new(self.tmux_bin);
             home.args(["send-keys", "-t", &target, "C-a"]);
-            run_status_with_timeout(home, "tmux send-keys", self.timeout("cleanup").ok()?).ok()?;
+            progress.moved.set(true);
+            self.bounded_call("cleanup", timed_out, |timeout| {
+                run_status_with_timeout(home, "tmux send-keys", timeout).ok()
+            })?;
             let mut endpoint: Option<(usize, usize)> = None;
             loop {
-                let (pane, coordinates) = super::observation::pane_and_cursor(
-                    self.tmux_bin,
-                    &target,
-                    self.timeout("cleanup").ok()?,
-                )?;
+                let (pane, coordinates) = self.bounded_call("cleanup", timed_out, |timeout| {
+                    super::observation::pane_and_cursor(self.tmux_bin, &target, timeout)
+                })?;
                 let Some(current) =
                     send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
                 else {
@@ -339,8 +413,9 @@ impl Admission<'_> {
                         &text.chars().count().to_string(),
                         "Right",
                     ]);
-                    run_status_with_timeout(right, "tmux send-keys", self.timeout("cleanup").ok()?)
-                        .ok()?;
+                    self.bounded_call("cleanup", timed_out, |timeout| {
+                        run_status_with_timeout(right, "tmux send-keys", timeout).ok()
+                    })?;
                     continue;
                 }
                 if self.deadline.saturating_duration_since(Instant::now()) <= CLEAR_POLL {
@@ -349,7 +424,7 @@ impl Admission<'_> {
                 thread::sleep(CLEAR_POLL);
             }
         }
-        self.identity("cleanup").ok()?;
+        identity()?;
         // One repeated-key command keeps long pastes inside the cleanup budget.
         let characters =
             if !exact_draft && self.record.agent == "codex" && self.args.notice_envelope {
@@ -370,6 +445,7 @@ impl Admission<'_> {
             "BSpace",
         ]);
         let timeout = self.timeout("cleanup").ok()?;
+        progress.deleting.set(true);
         let sent = super::response::watch(
             self.context,
             self.record,

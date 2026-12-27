@@ -50,6 +50,7 @@ mod integration {
     mod pr_review_loop;
     mod pr_reviews;
     mod pr_wait_checks;
+    mod private_terms;
     mod provider_mutations;
     mod provider_registry;
     mod rate_limit_gate;

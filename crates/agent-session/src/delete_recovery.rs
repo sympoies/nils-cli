@@ -314,6 +314,8 @@ fn inventory_warning(inventory: &ProcessInventory) -> String {
 }
 
 pub(super) fn run_delete(context: &CliContext, args: cli::DeleteArgs) -> i32 {
+    let tmux = resolve_tmux_bin(args.tmux_bin.as_deref());
+    cli::archive::transition::before(context, &args.id, &tmux, "cli");
     if args.if_stopped || args.if_idle {
         return match crate::lifecycle::attempt(context, &args.id, "delete", || {
             if args.if_idle {
@@ -662,6 +664,8 @@ fn commit_session_delete(
         .map_err(|error| contention::close_error(error, close_reason))?;
     codex_app_server::cleanup_runtime_files(context, &record)?;
     crate::agy::cleanup_runtime_socket(context, &record)?;
+    // Every form of a delete ends here, and the clear receipts are still readable.
+    cli::archive::deleted::note(context, &record);
     let cleanup_pending = commit_session_directory_delete(context, &record.id, &session_dir)?;
     board::record_close(context, closed);
     Ok(DeleteResult {

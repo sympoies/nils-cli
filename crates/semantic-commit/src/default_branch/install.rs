@@ -46,8 +46,9 @@ impl<'a> Installation<'a> {
         trailers: &[String],
     ) -> anyhow::Result<ExitStatus> {
         let cleanup_mode = message::cleanup_mode(git)?;
-        // Match native commit admission: a busy index refuses before hooks.
-        git.checked(["update-index", "--refresh"])?;
+        // A plain refresh can skip locking a fresh index. Make Git take and
+        // release the lock before pre-commit, which may itself stage changes.
+        git.checked(["update-index", "--refresh", "--force-write-index"])?;
         git.checked(["hook", "run", "--ignore-missing", "pre-commit"])?;
         let message = message::prepare(git, message, signoff, trailers, &cleanup_mode)?;
         let tree = git.text(["write-tree"])?;

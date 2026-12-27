@@ -23,7 +23,8 @@ use crate::ops::issue_view;
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::default_runner;
 use crate::validations::{
-    language_check, no_agent_attribution, no_escaped_control_markdown, no_local_path, title_length,
+    language_check, no_agent_attribution, no_escaped_control_markdown, no_local_path,
+    private_terms, title_length,
 };
 
 const SCHEMA: &str = "issue.create";
@@ -74,6 +75,13 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     no_local_path(&body, "body")?;
     no_agent_attribution(&body, "body")?;
     no_escaped_control_markdown(&body)?;
+    private_terms::check_write(
+        &ctx,
+        &[("title", &args.title), ("body", &body)],
+        &args.private_terms,
+        "issue create",
+        !global.dry_run,
+    )?;
     let language_mismatch_reason = language_check::check_write(
         ctx.repo.as_deref(),
         &[("title", &args.title), ("body", &body)],
@@ -417,6 +425,7 @@ mod tests {
                 labels: vec![],
                 assignees: vec![],
                 language: Default::default(),
+                private_terms: Default::default(),
             }
         }
 

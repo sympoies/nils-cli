@@ -58,7 +58,7 @@ Each record also includes `session_id`, `incident_id`, original
 `recorded_at`, and nullable `recovery_action`. Incident alerts have result
 `authentication`. Recovery results are `healthy`, `credentials_refreshed`,
 `refresh_failed`, `runtime_replaced`, `account_switched`, `blocked_no_credential`,
-or `recheck_exhausted`. For `healthy`, `credentials_refreshed`, `account_switched`
+`blocked_capability_missing`, `recovery_deadline` or `recheck_exhausted`. For `healthy`, `credentials_refreshed`, `account_switched`
 and `runtime_replaced`, the action is null.
 
 A `recheck_exhausted` result whose last scheduled attempt returned
@@ -67,16 +67,28 @@ A `recheck_exhausted` result whose last scheduled attempt returned
 with the same account and conversation (see the
 [unchanged-publication refusal](claude-auth-recovery-v1.md#unchanged-publication-without-independent-provider-proof)
 and [ordinary replacement limits](claude-auth-recovery-v1.md#ordinary-replacement-and-evidence-limits)).
+So does a `recovery_deadline` result whose newer publication already passed
+provider verification.
 Other alerts carry `same_account_credential_recheck` as operator guidance.
 Neither action authorizes an automatic restart or recheck in the consumer.
 A final-result alert remains separate from the original incident acknowledgement.
+
+### Withdrawn alerts
+
+A `healthy` or `runtime_replaced` result leaves nothing for a person to do. The
+incident's alerts that are still pending then become `state: settled`, as do
+their pending targets, and a consumer no longer delivers them. If no target ever
+received an alert of the incident, the result alert is recorded as `settled`
+too. Otherwise it stays pending, so the person who got the first alert also
+learns the outcome. An acknowledgement of a delivery that was already under way
+is still accepted and recorded.
 
 ## Persistence and retry
 
 Private per-session `auth-alerts.json` uses schema
 `agent-session.auth-alerts.v1`. The session-record lock serializes enqueue and
 acknowledgement, and writes are atomic with owner-only file mode. The bounded
-store retains at most 64 alerts and 128 KiB; only delivered records can be
+store retains at most 64 alerts and 128 KiB; only delivered or settled records can be
 reclaimed for a new alert. A full pending store fails explicitly and retries on
 the next daemon tick. Repeated ticks retain acknowledgements and enqueue once.
 

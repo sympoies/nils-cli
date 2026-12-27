@@ -38,7 +38,7 @@ use crate::ops::label::{LabelTarget, validate_label_inputs};
 use crate::ops::pr_create::{
     self, Environment, QualifiedHeadSubject, ResolvedHeadRef, VerifiedDeliverySubject,
     evidence_remote_url, evidence_repository_id, find_git_toplevel,
-    qualified_head_subject_for_workdir, resolve_head_ref, test_first_gate,
+    qualified_head_subject_for_workdir, read_body, resolve_head_ref, test_first_gate,
     validate_provider_subject_head, validate_qualified_provider_subject,
 };
 use crate::ops::pr_view::PrViewPayload;
@@ -52,7 +52,7 @@ use crate::rate_limit::{call_budget, default_runner};
 use crate::validations::{
     BodyHeadings, PreflightInputs, RuleVerdict, body_sections, branch_kind_matches, branch_name,
     branch_pushed, delivery_base_matches, git_branch_state, git_current_branch,
-    git_status_porcelain, run_local_preflight, worktree_clean,
+    git_status_porcelain, private_terms, run_local_preflight, worktree_clean,
 };
 
 pub const SCHEMA: &str = "pr.deliver";
@@ -136,7 +136,7 @@ pub fn run_with<R: BackendRunner, C: Clock>(
     runner: &R,
     clock: &C,
     global: &GlobalFlags,
-    args: PrDeliverArgs,
+    mut args: PrDeliverArgs,
     format: OutputFormat,
     workdir: &Path,
 ) -> Result<i32, ForgeError> {
@@ -146,6 +146,8 @@ pub fn run_with<R: BackendRunner, C: Clock>(
         global.repo.as_deref(),
         git_remote_url,
     )?;
+
+    check_private_terms(global, &ctx, &mut args)?;
 
     // Label arguments are a provider-aware input contract, not a create-step
     // side effect. Validate them before the dry-run/live split so previews,
@@ -190,6 +192,34 @@ pub fn run_with<R: BackendRunner, C: Clock>(
     }
 
     execute_sequence(runner, clock, global, &ctx, &args, format, workdir)
+}
+
+/// Check the authored title and body before the first provider call. The create
+/// step reads the body only after several of them, so read it here and hand the
+/// text on: stdin can be read once. An unreadable body keeps its create-step
+/// error, and a dry run leaves stdin alone.
+fn check_private_terms(
+    global: &GlobalFlags,
+    ctx: &ProviderContext,
+    args: &mut PrDeliverArgs,
+) -> Result<(), ForgeError> {
+    let preview = if global.dry_run {
+        resolve_preview_body(args)
+    } else if args.body_file.is_some()
+        && let Ok(body) = read_body(None, args.body_file.as_deref())
+    {
+        args.body_file = None;
+        args.body.insert(body).clone()
+    } else {
+        args.body.clone().unwrap_or_default()
+    };
+    private_terms::check_write(
+        ctx,
+        &[("title", &args.title), ("body", &preview)],
+        &args.private_terms,
+        "pr deliver",
+        !global.dry_run,
+    )
 }
 
 fn execute_sequence<R: BackendRunner, C: Clock>(
@@ -900,6 +930,7 @@ fn build_create_args(args: &PrDeliverArgs, default_branch: &str) -> PrCreateArgs
         test_first_evidence: args.test_first_evidence.clone(),
         supersedes: None,
         language: Default::default(),
+        private_terms: args.private_terms.clone(),
     }
 }
 
@@ -1370,6 +1401,7 @@ mod tests {
 
     fn args(no_merge: bool) -> PrDeliverArgs {
         PrDeliverArgs {
+            private_terms: Default::default(),
             kind: PrKindFlag::Feature,
             title: "demo".into(),
             body: Some("## Summary\nx\n\n## Test plan\ny".into()),

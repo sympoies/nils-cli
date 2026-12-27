@@ -63,6 +63,13 @@ pub fn run(
                 ));
             }
             write::guard_text(&body, "comment")?;
+            crate::validations::private_terms::check_write(
+                &ctx,
+                &[("body", &body)],
+                &args.private_terms,
+                op,
+                !global.dry_run,
+            )?;
             (args.id, args.kind, Some(body), args.expected_updated_at)
         }
         CommentCommand::Delete(args) => (args.id, args.kind, None, None),

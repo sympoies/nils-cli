@@ -17,6 +17,8 @@ mod archive_dropped_links;
 mod archive_reconcile;
 #[path = "integration/archive_roles.rs"]
 mod archive_roles;
+#[path = "integration/archive_transition.rs"]
+mod archive_transition;
 #[path = "integration/archive_unmarked_copies.rs"]
 mod archive_unmarked_copies;
 #[path = "integration/archive_without_role.rs"]

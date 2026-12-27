@@ -124,6 +124,9 @@ include:
 - `metadata-revision-conflict`, `metadata-label-conflict`, and
   `metadata-capacity-exceeded`.
 - `metadata-session-record-untrusted` and `metadata-state-invalid`.
+- `metadata-session-record-busy`: another writer replaced the session record in
+  each of five attempts to read it. Nothing was written. It is retryable, and the
+  record needs no repair.
 - The existing exact-session and safe-ancestor failure codes.
 
 Touched failures include typed `retryable`, `next_action`, and bounded

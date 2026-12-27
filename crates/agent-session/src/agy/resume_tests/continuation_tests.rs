@@ -122,6 +122,8 @@ while IFS= read -r line; do
         if [ "$news" -gt 1 ]; then
           # A later session/new is a clear's fresh conversation: it answers
           # with a new id, which the bridge then serves (#4934).
+          old_sid=$sid
+          old_worker=$worker
           sid=1d1add9f-bb28-4eca-8400-77337751c5f1
         fi
         start_idle_worker
@@ -136,6 +138,16 @@ while IFS= read -r line; do
         ( sleep 0.1; late_call; sleep 0.1; kill -9 "$worker" ) &
       fi ;;
     session/close)
+      if [ -n "$old_worker" ]; then
+        case "$line" in
+          *"\"sessionId\":\"$old_sid\""*)
+            kill "$old_worker"
+            wait "$old_worker" 2>/dev/null || :
+            old_worker=
+            response ''
+            continue ;;
+        esac
+      fi
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
       if [ -e hold-reload ]; then gate reload; fi
       if [ -e exit-on-close ]; then exit 15; fi
@@ -556,6 +568,47 @@ fn open_tool_expiry_takes_the_next_send_on_a_replaced_worker() {
         assert_one_prompt_on_a_replaced_worker(&h),
         "next guarded send"
     );
+}
+
+#[test]
+fn open_tool_expiry_after_clear_accepts_the_next_send() {
+    let h = harness_with(PEER);
+    login(
+        &h.home()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token"),
+        "2097-01-01T00:00:00Z",
+    );
+    h.touch("open-tool");
+    h.start_idle(ID);
+    let result = crate::conversation::run(
+        &h.context,
+        crate::cli::ConversationArgs {
+            id: ID.into(),
+            expect_idle: true,
+            timeout: 5,
+            tmux_bin: Some(h.tmux.0.clone()),
+            format: crate::OutputFormat::Json,
+        },
+        crate::conversation::Operation::Clear(Default::default()),
+    );
+    assert_eq!(result, 0);
+    let fresh = record(&h).provider_resume.unwrap().session_id;
+    assert_ne!(fresh, SID);
+    send_tests::send(&h, ID, "start work", &[]).unwrap();
+    wait_projected(&h, 2);
+    wait_for_admission(&h, Readiness::NeedsWorker);
+    assert_eq!(
+        h.turn_state(ID)["last_turn"]["provider_failure_kind"],
+        EXPIRED
+    );
+    renew_login(&h);
+    let sent = send_tests::send(&h, ID, "next guarded send", &[]);
+    assert_eq!(sent.err().map(|error| error.code().to_owned()), None);
+    assert_eq!(
+        assert_one_prompt_on_a_replaced_worker(&h),
+        "next guarded send"
+    );
+    assert_eq!(prompts(&h)[1]["params"]["sessionId"], fresh);
 }
 
 #[test]

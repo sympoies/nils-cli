@@ -322,25 +322,8 @@ pub fn doctor(loaded: &LoadedPolicy, product: Product) -> Result<DoctorResult, H
     })
 }
 
-pub fn policy_groups(loaded: &LoadedPolicy, product: Product) -> Vec<HookGroup> {
-    let mut seen = BTreeSet::new();
-    let mut groups = Vec::new();
-    for rule in &loaded.bundle.rules {
-        if !rule.products.contains(&product) {
-            continue;
-        }
-        for event in &rule.events {
-            let group = HookGroup {
-                event: event.clone(),
-                matcher: rule.matcher.clone(),
-            };
-            if seen.insert((group.event.clone(), group.matcher.clone())) {
-                groups.push(group);
-            }
-        }
-    }
-    groups
-}
+mod groups;
+pub use groups::{claude_session_settings, policy_groups};
 
 fn build_plan(
     loaded: &LoadedPolicy,

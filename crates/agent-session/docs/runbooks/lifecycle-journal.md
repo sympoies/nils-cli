@@ -40,7 +40,9 @@ Start/run, provider-history import, resume, delete/archive, account switch,
 broker adopt/reconcile and broker stop attempts are recorded. Authenticated
 serve create/import/resume/account/delete requests record the final HTTP outcome,
 including validation before engine entry. The HTTP error envelope preserves the
-engine's original error code and message. Failed runtime creation returns an
+engine's original error code and message. The archive run before a delete,
+archive, clear, account switch or move stop is a separate `archive-reconcile`
+row; its failure does not mean that the operation failed. Failed runtime creation returns an
 error envelope instead of a successful stopped-session response; retained
 session diagnostics remain available through the normal session read routes.
 

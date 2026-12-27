@@ -57,7 +57,8 @@ pub(crate) fn send_auto_resume_input(
 
 /// The recovery controller's one message to a runtime that its own incident
 /// quarantines. Only that controller calls this, after it verified a newer
-/// publication and proved that background work alone keeps the session busy.
+/// publication and proved that only background work or an abandoned tool call
+/// keeps the session from being idle.
 /// Every other input path stays quarantined.
 pub(crate) fn send_auth_continuation(
     context: &CliContext,
