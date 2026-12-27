@@ -54,9 +54,10 @@ class GateReports(unittest.TestCase):
     def test_non_bmp_report_root_generates_valid_utf8_toml(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory).resolve() / 'reports-\U0001f4ca'
-            with patch.dict(os.environ, {'NILS_CLI_REPORT_DIR': str(output)}), \
+            with patch.dict(os.environ, {'NILS_CLI_REPORT_DIR': str(output)}, clear=True), \
                  patch.object(reports_module.subprocess, 'call', return_value=0) as launch:
                 self.assertEqual(reports_module.run(['cargo', 'nextest', 'run']), 0)
+                launch.assert_called_once()
                 config = output / 'nextest-reports.toml'
                 with config.open('rb') as stream:
                     self.assertEqual(tomllib.load(stream)['store']['dir'], str(output / 'nextest'))
