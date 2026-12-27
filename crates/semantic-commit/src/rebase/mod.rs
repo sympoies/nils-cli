@@ -13,8 +13,12 @@ pub(crate) fn run(args: &[String]) -> i32 {
         Err(code) => return code,
     };
     match replay(&options) {
-        Ok(()) => {
-            println!("Replay completed with authenticated signing policy");
+        Ok(policy_applied) => {
+            if policy_applied {
+                println!("Replay completed with authenticated signing policy");
+            } else {
+                println!("Replay completed");
+            }
             0
         }
         Err(error) => {
@@ -48,7 +52,7 @@ fn recovery(error: &str) -> &'static str {
     }
 }
 
-fn replay(options: &options::Options) -> Result<(), String> {
+fn replay(options: &options::Options) -> Result<bool, String> {
     let state = state::preflight(options)?;
     let mut command = git::command(&state.root);
     if let Some(upstream) = &state.upstream {
@@ -69,7 +73,7 @@ fn replay(options: &options::Options) -> Result<(), String> {
     } else {
         command.args(["rebase", "--continue"]);
     }
-    let output = forge_identity::execute_replay_commit(
+    let (output, policy_applied) = forge_identity::execute_replay_commit(
         &mut command,
         &state.root,
         &state.branch,
@@ -79,5 +83,5 @@ fn replay(options: &options::Options) -> Result<(), String> {
     if !output.status.success() {
         return Err("rebase_stopped_state_retained".into());
     }
-    Ok(())
+    Ok(policy_applied)
 }
