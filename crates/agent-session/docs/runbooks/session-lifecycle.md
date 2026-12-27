@@ -1129,9 +1129,11 @@ relaunches the session with `--resume` in the new account directory. See the
 same switch as serve's `PUT /sessions/{id}/account`; both call one shared code
 path and need no serve token.
 
-- Claude queues the next account. When the session is idle it preflights that
-  account, stops the session and resumes the same conversation under it; while
-  busy the switch stays queued.
+- Claude preflights the next account, stops the session and resumes the same
+  conversation under that account. A busy session queues the switch unless
+  authentication quarantine blocks input. In that case a different-account
+  switch can proceed without waiting for the turn to become idle. The receipt
+  reports `admission_reason` as `auth_quarantine` when this exception applies.
 - Run from inside the session's own tmux session, a Claude switch only queues.
 - Codex binds the account for the next prompt: the CLI durably queues it and
   the serve daemon's control connection applies it at the idle boundary, so the
