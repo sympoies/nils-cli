@@ -321,9 +321,12 @@ Yes/No choices and an escape-to-cancel footer.
 For `ExitPlanMode` with current approval attention outside the reviewed range,
 `send` and authenticated `/send` admit **one Escape only**. The Claude Code
 2.1.354 plan controls must end the pane with the question, all three numbered
-choices, one selection, the feedback hint and the edit/cancel footer. Enter,
-bare newlines, navigation, text and batches cannot select a plan or change the
-permission mode. On this screen `permission list` and the HTTP inventory return
+choices, one selection, the feedback hint and the edit/cancel footer.
+The first choice can offer auto mode or a switch to bypass permissions.
+At 80 columns the bypass option wraps its last word onto a second row.
+Enter, bare newlines, navigation, text and batches remain refused.
+
+On this screen `permission list` and the HTTP inventory return
 `permission-provider-version-unsupported` with instructions to dismiss using
 `agent-session send <id> --key escape` or review and approve interactively using
 `agent-session attach <id>`. Listing grants no authorization for a later send.

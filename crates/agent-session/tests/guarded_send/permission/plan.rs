@@ -3,6 +3,10 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 const PLAN: &str = include_str!("../../fixtures/claude-plan-2.1.354.txt");
+// Entering /plan from bypassPermissions changes the first option. At 80
+// columns Claude wraps the option and elides part of the plan path.
+const BYPASS: &str = include_str!("../../fixtures/claude-plan-2.1.354-bypass-110.txt");
+const NARROW: &str = include_str!("../../fixtures/claude-plan-2.1.354-bypass-80.txt");
 const RECEIPT: &str = "state/sessions/guarded/permission-terminal-admission.json";
 
 fn pending() -> Fixture {
@@ -77,6 +81,8 @@ fn claude_plan_needs_live_frame() {
     for screen in [
         format!("{PLAN}────────────\n❯ draft\n────────────\n"),
         "Example output\nWould you like to proceed?\n".to_owned(),
+        NARROW.replace("      session", "      unexpected"),
+        BYPASS.replace("no further prompts", "other output"),
         PLAN.replace("esc to cancel", "cancel"),
         PLAN.replace("❯ 1.", "  1."),
         PLAN.replace("2. Yes, manually approve edits", "2. Other"),
@@ -145,4 +151,43 @@ fn claude_plan_inventory_skips_observation_during_ingress() {
     );
     assert!(!f.calls().iter().any(|c| c[0] == "capture-pane"));
     f.no_delivery();
+}
+
+fn check_bypass_plan(screen: &str) {
+    let f = pending();
+    fence::pane(&f, screen);
+    let out = send(&f, &["--key", "escape"]);
+    assert_eq!(out.code, 0, "{}", out.stdout_text());
+    let writes: Vec<_> = f
+        .calls()
+        .into_iter()
+        .filter(|c| c[0] == "send-keys")
+        .collect();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].last().unwrap(), "Escape");
+
+    let f = pending();
+    fence::pane(&f, screen);
+    for input in [["--key", "enter"], ["--text", "1"]] {
+        f.refused(&send(&f, &input), "permission-terminal-input-unsupported");
+    }
+    let list = permission(&f, &["list", "guarded", "--format", "json"]);
+    let body = f.refused(&list, "permission-provider-version-unsupported");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("agent-session attach guarded")
+    );
+    f.no_delivery();
+}
+
+#[test]
+fn claude_plan_bypass_dismisses_without_selecting_a_mode() {
+    check_bypass_plan(BYPASS);
+}
+
+#[test]
+fn claude_plan_bypass_wrapped_option_dismisses_without_selecting_a_mode() {
+    check_bypass_plan(NARROW);
 }

@@ -132,10 +132,7 @@ pub(super) fn observe(record: &SessionRecord, tmux: &Path) -> Option<Dialog> {
 // Require the entire control block at the bottom, including one selection.
 fn plan_dialog(rows: &[&str]) -> bool {
     let [
-        ..,
-        rule,
-        "Would you like to proceed?",
-        first,
+        lead @ ..,
         second,
         third,
         "shift+tab to approve with this feedback",
@@ -144,22 +141,42 @@ fn plan_dialog(rows: &[&str]) -> bool {
     else {
         return false;
     };
+    // Entering /plan from bypassPermissions offers a mode switch. At 80
+    // columns only its final word moves to a separate physical row.
+    let (lead, wrapped) = match lead.strip_suffix(&["session"]) {
+        Some(prefix) => (prefix, true),
+        None => (lead, false),
+    };
+    let [.., rule, "Would you like to proceed?", first] = lead else {
+        return false;
+    };
     let choices = [*first, *second, *third];
+    let [first, second, third] = choices.map(|row| row.strip_prefix("❯ ").unwrap_or(row));
     rule.chars().all(|c| c == '─')
         && choices.iter().filter(|row| row.starts_with('❯')).count() == 1
-        && choices.map(|row| row.strip_prefix("❯ ").unwrap_or(row))
-            == [
-                "1. Yes, and use auto mode",
-                "2. Yes, manually approve edits",
-                "3. Tell Claude what to change",
-            ]
+        && matches!(
+            (first, wrapped),
+            ("1. Yes, and use auto mode", false)
+                | (
+                    "1. Yes, and switch to BYPASS PERMISSIONS (no further prompts) for this session",
+                    false
+                )
+                | (
+                    "1. Yes, and switch to BYPASS PERMISSIONS (no further prompts) for this",
+                    true
+                )
+        )
+        && second == "2. Yes, manually approve edits"
+        && third == "3. Tell Claude what to change"
         && footer
             .strip_prefix("ctrl+g to edit in ")
             .and_then(|row| row.strip_suffix(".md · esc to cancel"))
             .and_then(|row| row.split_once(" · "))
             .is_some_and(|(editor, path)| {
                 !editor.is_empty()
-                    && (path.starts_with("~/.claude/plans/") || path.starts_with('…'))
+                    && (path.starts_with("~/.claude/plans/")
+                        || path.starts_with("~/.claud…/")
+                        || path.starts_with('…'))
             })
 }
 
