@@ -306,6 +306,11 @@ mode-0600 Console metadata for the captured provider session and then runs the e
 deletion path. A changed incarnation returns a conflict. If verified deletion fails, the new archive
 metadata is rolled back and the live record remains retryable.
 
+Only an absent Claude or Codex binding records the host login. If a stored
+binding is invalid, archive returns HTTP 422 `claude-account-binding-invalid`
+or `codex-account-binding-invalid` before writing archive metadata or removing
+the managed session record.
+
 Archive never deletes or rewrites the provider transcript. Existing `DELETE /sessions/{id}` remains the
 distinct permanent Console-record removal operation and likewise does not delete provider history.
 

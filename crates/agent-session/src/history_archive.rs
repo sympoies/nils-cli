@@ -51,14 +51,13 @@ impl ArchivedAccount {
         matches!(self, Self::Unknown)
     }
 
-    fn of(record: &SessionRecord) -> Self {
+    fn of(record: &SessionRecord) -> Result<Self, CliError> {
         let account = match record.agent.as_str() {
-            "claude" => crate::claude_account::view_for_record(record)
-                .and_then(|view| view.selected_account),
-            "codex" => crate::codex_account::selected_account(record),
-            _ => return Self::Unknown,
+            "claude" => crate::claude_account::account_for_archive(record)?,
+            "codex" => crate::codex_account::account_for_archive(record)?,
+            _ => return Ok(Self::Unknown),
         };
-        account.map_or(Self::Default, Self::Named)
+        Ok(account.map_or(Self::Default, Self::Named))
     }
 }
 
@@ -75,7 +74,7 @@ pub(crate) fn prepare_session_archive(
     })?;
     let agent_profile = crate::session_agent_profile(record).map(str::to_string);
     let archive = ArchivedSession {
-        account: ArchivedAccount::of(record),
+        account: ArchivedAccount::of(record)?,
         title_mode: display_metadata::title_mode(record),
         schema_version: "agent-session.history-archive.v1".to_string(),
         history_id: provider_history::stable_history_id(

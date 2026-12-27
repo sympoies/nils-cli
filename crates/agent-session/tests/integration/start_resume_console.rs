@@ -492,18 +492,52 @@ fn resume_daemon(f: &Fixture, config_dir: &Path, codex: bool) -> (Daemon, std::n
     (daemon, address)
 }
 
-fn archive_source(f: &Fixture, address: std::net::SocketAddr) -> Value {
-    let archive: Value = reqwest::blocking::Client::new()
+fn request_archive(address: std::net::SocketAddr) -> reqwest::blocking::Response {
+    reqwest::blocking::Client::new()
         .post(format!("http://{address}/sessions/source/archive"))
         .bearer_auth(TOKEN)
         .json(&json!({"expected_session_incarnation":"source-runtime"}))
         .send()
         .unwrap()
-        .json()
-        .unwrap();
+}
+
+fn archive_source(f: &Fixture, address: std::net::SocketAddr) -> Value {
+    let archive: Value = request_archive(address).json().unwrap();
     assert_eq!(archive["ok"], true, "{archive}");
     assert!(!f.record_path("source").exists());
     archive["data"]["archived"].clone()
+}
+
+fn assert_invalid_binding_refused(f: Fixture, provider: &str) {
+    let source = f.record_path("source");
+    let mut record: Value = serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
+    let binding = format!("{provider}_account_binding");
+    record[&binding]["schema_version"] = json!("invalid");
+    fs::write(&source, record.to_string()).unwrap();
+
+    let (_daemon, address) = resume_daemon(&f, &f.root, provider == "codex");
+    let response = request_archive(address);
+    let status = response.status();
+    let result: Value = response.json().unwrap();
+    assert_eq!(
+        result["error"]["code"],
+        format!("{provider}-account-binding-invalid")
+    );
+    assert_eq!(status.as_u16(), 422);
+    let retained: Value = serde_json::from_slice(&fs::read(source).unwrap()).unwrap();
+    assert_eq!(retained[&binding], record[&binding]);
+    let archives = f.state.join("history/archives");
+    assert!(!archives.exists() || fs::read_dir(archives).unwrap().next().is_none());
+}
+
+#[test]
+fn history_archive_rejects_invalid_claude_binding() {
+    assert_invalid_binding_refused(Fixture::new(), "claude");
+}
+
+#[test]
+fn history_archive_rejects_invalid_codex_binding() {
+    assert_invalid_binding_refused(codex::configure(Fixture::new()), "codex");
 }
 
 fn resume_history(address: std::net::SocketAddr, archive: &Value) -> reqwest::blocking::Response {
