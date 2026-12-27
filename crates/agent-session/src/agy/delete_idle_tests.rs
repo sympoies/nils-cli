@@ -16,7 +16,7 @@ const ID: &str = "agy-retire";
 /// The scripted provider with a worker process below it, as agy runs one per
 /// conversation. Its process ID is in `worker`. Writing to `late` makes the
 /// provider report a tool call outside any turn. Nothing here starts processes
-/// while idle: Linux teardown refuses a process list that changes under it.
+/// while idle, because Linux teardown refuses a changing process list.
 fn harness() -> Harness {
     harness_with_worker("sleep 600")
 }
@@ -256,6 +256,28 @@ fn a_send_during_the_deletion_reaches_no_provider() {
     assert_eq!(deleted["data"]["deleted"], true, "{deleted}");
     assert_eq!(sent, (true, true));
     assert_eq!(wake_tests::prompts(&h).len(), 1);
+}
+
+/// agy may start short-lived processes while idle. Linux teardown refuses a
+/// process list that changed under it, and the session must stay usable.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deletion_refused_for_changing_processes_succeeds_once_they_settle() {
+    let h = harness_with_worker(
+        "sh -c 'while kill -0 $PPID && [ ! -f settle ]; do sleep 0.2 & sleep 0.002; done
+         wait; : > settled; sleep 600'",
+    );
+    let incarnation = finished(&h);
+
+    assert_refused(&h, &incarnation, "session-termination-failed");
+    let record = crate::load_session_record(&h.context, ID).unwrap();
+    assert_eq!(send::readiness(&h.context, &record), send::Readiness::Idle);
+
+    h.touch("settle");
+    h.wait_file("settled");
+    let result = delete(&h, &incarnation);
+    assert_eq!(result["data"]["deleted"], true, "{result}");
+    assert!(crate::load_session_record(&h.context, ID).is_err());
 }
 
 /// The worker has its own process session and no session markers. On macOS
