@@ -122,15 +122,15 @@ fn binding(command: &Command, cwd: &Path, branch: &str) -> Result<bool> {
 }
 
 /// Execute only the finite replay command admitted by its CLI owner. Recheck the
-/// original branch binding after authentication, before starting Git. Preserve
-/// Git's original authors; the selected profile supplies committer and signer.
+/// original branch binding after policy selection, before starting Git. Return
+/// the output and whether a profile supplied the committer and signer.
 pub fn execute_replay_commit(
     command: &mut Command,
     cwd: &Path,
     original_branch: &str,
     deadline: Instant,
-) -> Result<Output> {
-    let result: Result<Output> = probe::with_deadline(Some(deadline), || {
+) -> Result<(Output, bool)> {
+    let result = probe::with_deadline(Some(deadline), || {
         // Only the CLI owner's noninteractive presentation environment is
         // admitted before identity preparation adds its protected configuration.
         for (key, value) in command.get_envs() {
@@ -150,6 +150,9 @@ pub fn execute_replay_commit(
             .env_remove("GIT_AUTHOR_NAME")
             .env_remove("GIT_AUTHOR_EMAIL");
         let result = binding(command, cwd, original_branch).and_then(|_| probe::run(command));
+        let Some(auth) = auth else {
+            return Ok((result?, false));
+        };
         let success = result.as_ref().is_ok_and(|output| output.status.success());
         let head = success
             .then(|| git::raw(Some(cwd), &["rev-parse", "HEAD"]))
@@ -158,7 +161,7 @@ pub fn execute_replay_commit(
         let mut output = result?;
         auth.redact_output(&mut output);
         head?;
-        Ok(output)
+        Ok((output, true))
     });
     if let Err(error) = &result {
         super::audit_refusal(error.code)?;
