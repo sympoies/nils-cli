@@ -68,6 +68,20 @@ user- or workflow-owned claim use `work-context set --if-absent`. The check and
 conditional creation are one registry-locked transaction; composing `status`
 and `set` is not an equivalent race-free substitute.
 
+### Nested groups
+
+For a nested project, use the full path, for example
+`--repository group/subgroup/project`, or let the checkout origin supply it.
+Two sessions on the same checkout still detect each other by fingerprint
+during an upgrade. Existing shortened names stay literal. They cannot grant
+access to a longer path by suffix.
+
+To correct an existing declaration, finish any active operation and rerun
+`work-context set` with the full repository path and the intended scopes and
+references. Omit `--if-absent`, which preserves the existing declaration.
+Correct stored program or issue references separately using `work set` with
+the current revision.
+
 ### Path scope syntax
 
 `--path` values are repository-relative. A trailing slash changes the scope:

@@ -392,8 +392,9 @@ with the result in `data.board_programs`:
 }
 ```
 
-- `ref` is the program in the `owner/repo#N` grammar, with a `gitlab:` prefix
-  for GitLab. `programs` lists the distinct programs named by this machine's
+- `ref` is `owner/repo#N` for GitHub or `gitlab:group[/subgroup...]/project#N`
+  for GitLab. The tracker lookup uses the full project path.
+  `programs` lists the distinct programs named by this machine's
   sessions, sorted by `ref`, at most 16.
 - A row is a lane when `reference` is set: its sessions are those whose
   `work.issues` contain that reference. A row without a reference is a gate.
