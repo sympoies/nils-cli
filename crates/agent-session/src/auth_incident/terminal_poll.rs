@@ -85,7 +85,7 @@ mod tests {
         let tmux = tmp.path().join("tmux");
         let calls = tmp.path().join("calls");
         fs::write(&tmux, format!(
-            "#!/bin/sh\n[ \"$1\" = capture-pane ] || exit 1\nprintf 'capture-pane\\n' >> {}\nprintf 'idle\\n'\n",
+            "#!/bin/sh\n[ \"$1\" = capture-pane ] || exit 1\nprintf 'capture-pane\\n' >> {0}\n[ \"$(wc -l < {0})\" -gt 1 ] || exec tail -f /dev/null\nprintf 'idle\\n'\n",
             shell_words::quote(&calls.to_string_lossy()),
         )).unwrap();
         fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
