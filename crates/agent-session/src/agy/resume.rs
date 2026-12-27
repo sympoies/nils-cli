@@ -86,7 +86,7 @@ pub(crate) fn guard_writers(
     })?;
     let id = conversation(record)?;
     let _probe = writer_lock(context, id)?;
-    crate::start_resume::guard_other_writers(context, AgentKind::Agy, id, Some(&record.id), tmux)
+    crate::start_resume::guard_other_writers(context, AgentKind::Agy, id, Some(record), tmux)
 }
 
 /// Wait for the resumed bridge, then publish its processes for this launch.

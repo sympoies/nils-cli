@@ -50,13 +50,17 @@ pub(crate) fn checked_response(
         return Err(unavailable());
     }
     let data = &body["data"];
-    let known_shape =
-        data.as_object()
-            .is_some_and(|fields| match (fields.len(), fields.get("history_scope")) {
-                (4, None) => true,
-                (5, Some(scope)) => matches!(scope.as_str(), Some("account" | "shared")),
-                _ => false,
-            });
+    let known_shape = data.as_object().is_some_and(|fields| {
+        fields.len()
+            == 4 + usize::from(fields.contains_key("history_scope"))
+                + usize::from(fields.contains_key("stop_gaps"))
+            && fields
+                .get("history_scope")
+                .is_none_or(|scope| matches!(scope.as_str(), Some("account" | "shared")))
+            && fields
+                .get("stop_gaps")
+                .is_none_or(crate::start_resume::valid_stop_gaps)
+    });
     if !success
         || body["ok"] != true
         || !known_shape
@@ -79,6 +83,9 @@ pub(crate) fn checked_response(
     if let Some(scope) = data.get("history_scope") {
         result["history_scope"] = scope.clone();
     }
+    if let Some(gaps) = data.get("stop_gaps") {
+        result["stop_gaps"] = gaps.clone();
+    }
     Ok(result)
 }
 
@@ -97,7 +104,15 @@ pub(crate) fn forward_refusal(error: &Value) -> Option<CliError> {
             ));
         }
         "resume-preflight-unavailable" => return Some(unavailable()),
-        "resume-history-missing" => "resume-history-missing",
+        "resume-history-missing" => {
+            for agent in [cli::AgentKind::Claude, cli::AgentKind::Codex] {
+                let missing = crate::start_resume::missing_history(agent);
+                if missing.0.hint.as_deref() == error["hint"].as_str() {
+                    return Some(missing);
+                }
+            }
+            "resume-history-missing"
+        }
         "resume-account-mismatch" => "resume-account-mismatch",
         "resume-source-live" => "resume-source-live",
         "resume-source-unknown" if error["details"]["reason"] == "codex-binding-unproven" => {

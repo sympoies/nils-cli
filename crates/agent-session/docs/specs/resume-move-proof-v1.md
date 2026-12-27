@@ -111,6 +111,9 @@ for the provider to exit and does not force termination. The local
 incarnation, generation, provider conversation and settled account binding.
 Export re-verifies the current source under its own locks, even if the source
 has an earlier receipt. Only the signed stop proof is transferable.
+The [same-host resume check](../runbooks/session-lifecycle.md) may report
+`stop_gaps` after independently verifying runtime exit. That observation
+cannot satisfy a move's stop verdict or replace its proof.
 
 | Code | Condition |
 | --- | --- |

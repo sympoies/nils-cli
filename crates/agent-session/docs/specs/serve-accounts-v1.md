@@ -380,9 +380,13 @@ and agree on account, root and cwd. A requested account cannot switch that
 binding. Unknown or unsettled account intent refuses before creation.
 
 The authenticated read-only target check emits
-`cli.agent-session.resume-preflight.v1` with exactly `agent`,
-`provider_session_id`, `machine` and nonempty `account` in `data`. It lists
-broker accounts and probes provider app-server capability without preparing
+`cli.agent-session.resume-preflight.v1` with `agent`, `provider_session_id`,
+`machine` and nonempty `account` in `data`. If a verified stopped source has
+incomplete stop metadata, the check and start also include the bounded
+[`stop_gaps` list](../runbooks/session-lifecycle.md). The relay accepts only
+recognized, distinct entries. A clean stop omits the field.
+
+The check lists broker accounts and probes app-server capability without preparing
 credentials, runtime directories, records, operations or prompts. The shared
 resume transport's account field carries the same resolved pin through Console.
 Start repeats admission under the conversation and source locks, including after

@@ -72,7 +72,7 @@ pub(crate) fn observed_scope(config_dir: &Path) -> Result<HistoryScope, CliError
     let account_root =
         fs::canonicalize(config_dir).map_err(|_| refusal("resume-account-mismatch"))?;
     let projects = fs::canonicalize(config_dir.join("projects"))
-        .map_err(|_| refusal("resume-history-missing"))?;
+        .map_err(|error| crate::start_resume::root_error(crate::AgentKind::Claude, error))?;
     Ok(if projects.starts_with(account_root) {
         HistoryScope::Account
     } else {
