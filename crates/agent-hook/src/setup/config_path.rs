@@ -14,7 +14,6 @@ pub(super) fn provider_path(product: Product) -> Result<PathBuf, HookError> {
             &home,
             std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
         ),
-        Product::Dsh => home.join(".dsh/cordis.patch.yml"),
         Product::Hermes => home.join(".hermes/config.yaml"),
     })
 }

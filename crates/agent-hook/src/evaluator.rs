@@ -227,9 +227,6 @@ pub fn prepare<'a>(
             matches!(
                 prepared.rule.capability,
                 Capability::SessionCoordination { .. }
-                    | Capability::DshPolicy {
-                        group: crate::policy_parity::DshCapabilityGroup::OperationLifecycle
-                    }
             )
         })
         .map(|prepared| prepared.rule);
@@ -251,7 +248,6 @@ pub fn prepare<'a>(
                 Capability::SessionActivity { .. }
                     | Capability::ExecutionReadOnly { .. }
                     | Capability::RuntimeKitHandler { .. }
-                    | Capability::DshPolicy { .. }
             ),
             RuleMode::Shadow => {
                 matches!(
@@ -288,11 +284,6 @@ pub fn prepare<'a>(
                 Capability::SemanticConflict { .. }
                     | Capability::OwnerLiveness { .. }
                     | Capability::SessionCoordination { .. }
-                    | Capability::DshPolicy {
-                        group: crate::policy_parity::DshCapabilityGroup::OwnerUnclaimed
-                            | crate::policy_parity::DshCapabilityGroup::SemanticConflict
-                            | crate::policy_parity::DshCapabilityGroup::OperationLifecycle
-                    }
             )
     });
 
@@ -304,13 +295,7 @@ pub fn prepare<'a>(
 }
 
 fn coordination_capability(capability: &Capability) -> bool {
-    matches!(
-        capability,
-        Capability::SessionCoordination { .. }
-            | Capability::DshPolicy {
-                group: crate::policy_parity::DshCapabilityGroup::OperationLifecycle
-            }
-    )
+    matches!(capability, Capability::SessionCoordination { .. })
 }
 
 pub fn evaluate(
@@ -347,39 +332,18 @@ fn evaluate_with_io(
     // Terminal correlation is evidence maintenance, not an admission gate.
     let _ = crate::degraded::complete_terminal(raw, request);
     let liveness = prepared.needs_coordination.then(|| {
-        if request.product == Product::Dsh {
-            liveness::DispatchProjection::new_dsh(
-                coordination.snapshot,
-                request
-                    .dsh_subject
-                    .as_ref()
-                    .map(|subject| subject.session_id.as_str()),
-                coordination.mode_override,
-                liveness_io,
-            )
-        } else {
-            liveness::DispatchProjection::new(
-                coordination.snapshot,
-                coordination.mode_override,
-                coordination.unmanaged,
-                liveness_io,
-            )
-        }
+        liveness::DispatchProjection::new(
+            coordination.snapshot,
+            coordination.mode_override,
+            coordination.unmanaged,
+            liveness_io,
+        )
     });
     request.semantic_conflict = coordination.snapshot.map(|_| {
         let projection = liveness
             .as_ref()
             .expect("coordination snapshot requires liveness projection");
-        if request.product == Product::Dsh {
-            request.dsh_subject.as_ref().map_or(
-                crate::model::SemanticConflict::Unknown,
-                |subject| {
-                    liveness::derive_dsh_semantic_conflict(request, projection, &subject.session_id)
-                },
-            )
-        } else {
-            liveness::derive_semantic_conflict(request, projection)
-        }
+        liveness::derive_semantic_conflict(request, projection)
     });
 
     let mut enforced = Vec::new();
@@ -392,14 +356,7 @@ fn evaluate_with_io(
     let operation_effect = if prepared.rules.iter().any(|prepared_rule| {
         prepared_rule.mode.executes()
             && (prepared_rule.rule.timeout_posture == TimeoutPosture::EffectGated
-                || activity_capability(&prepared_rule.rule.capability)
-                || matches!(
-                    prepared_rule.rule.capability,
-                    Capability::DshPolicy {
-                        group: crate::policy_parity::DshCapabilityGroup::PreEditIntentGate
-                            | crate::policy_parity::DshCapabilityGroup::CheckoutLeaseGuard
-                    }
-                ))
+                || activity_capability(&prepared_rule.rule.capability))
     }) {
         crate::effect::classify(raw, request)
     } else {
@@ -582,9 +539,6 @@ fn evaluate_with_io(
             advised.insert(rule.id.clone());
             downgraded_by.get_or_insert(source);
         }
-        if matches!(rule.capability, Capability::DshPolicy { .. }) {
-            dedupe_dsh_advisory(request, &rule.id, &mut outcome);
-        }
         enforced.push((rule.id.clone(), outcome));
         if let Some(code) = activity_lane_reason {
             enforced.push((rule.id.clone(), simple(DecisionAction::Warn, code)));
@@ -612,13 +566,7 @@ fn evaluate_with_io(
 }
 
 fn activity_capability(capability: &Capability) -> bool {
-    matches!(
-        capability,
-        Capability::SessionActivity { .. }
-            | Capability::DshPolicy {
-                group: crate::policy_parity::DshCapabilityGroup::AgentActivity
-            }
-    )
+    matches!(capability, Capability::SessionActivity { .. })
 }
 
 fn activity_runtime_fault(error: &HookError) -> bool {
@@ -722,8 +670,7 @@ fn evaluate_shadow(
         }
         Capability::SessionActivity { .. }
         | Capability::SessionCoordination { .. }
-        | Capability::RuntimeKitHandler { .. }
-        | Capability::DshPolicy { .. } => {
+        | Capability::RuntimeKitHandler { .. } => {
             simple(DecisionAction::Allow, "shadow-side-effect-skipped")
         }
     }
@@ -847,78 +794,6 @@ fn evaluate_capability(
             execution_budget,
             python_runner,
         )?,
-        Capability::DshPolicy { group } => match group {
-            crate::policy_parity::DshCapabilityGroup::AgentActivity => {
-                match run_session_activity(request, raw, execution_budget) {
-                    Ok(()) => simple(DecisionAction::Allow, group.as_str()),
-                    Err(error) => {
-                        match terminal_activity_failure_decision(capability, request.event.as_str())
-                        {
-                            Some((action, code)) => simple(action, code),
-                            None => return Err(error),
-                        }
-                    }
-                }
-            }
-            crate::policy_parity::DshCapabilityGroup::SemanticConflict => {
-                if request.dsh_subject.is_none() {
-                    return Ok(simple(DecisionAction::Block, group.as_str()));
-                }
-                if liveness.is_some_and(liveness::DispatchProjection::is_unmanaged) {
-                    simple(DecisionAction::Allow, "coordination-unmanaged")
-                } else {
-                    let action = liveness::semantic_conflict_action(
-                        request.semantic_conflict,
-                        liveness.and_then(liveness::DispatchProjection::mode),
-                    );
-                    simple(
-                        if action == DecisionAction::Allow {
-                            DecisionAction::Allow
-                        } else {
-                            DecisionAction::Block
-                        },
-                        group.as_str(),
-                    )
-                }
-            }
-            crate::policy_parity::DshCapabilityGroup::OwnerUnclaimed => {
-                if request.dsh_subject.is_none() {
-                    return Ok(simple(DecisionAction::Block, group.as_str()));
-                }
-                let projection = liveness.ok_or_else(|| {
-                    HookError::runtime(
-                        "coordination-unavailable",
-                        "owner liveness projection is unavailable",
-                    )
-                })?;
-                let outcome = liveness::classify(request, 300, projection);
-                simple(
-                    if outcome.action == DecisionAction::Allow {
-                        DecisionAction::Allow
-                    } else {
-                        DecisionAction::Block
-                    },
-                    group.as_str(),
-                )
-            }
-            _ => {
-                let outcome = crate::dsh_policy::evaluate(
-                    *group,
-                    request,
-                    raw,
-                    crate::effect::classify(raw, request),
-                    &mut |command| run_with_budget(command, &[], execution_budget),
-                )?;
-                RuleOutcome {
-                    action: outcome.action,
-                    code: outcome.code,
-                    context: outcome.context,
-                    replacement: None,
-                    provider_output: None,
-                    observation: false,
-                }
-            }
-        },
     })
 }
 
@@ -995,13 +870,7 @@ fn apply_session_coordination_with_runner(
             StopCoordinationOutcome::NotRun,
         ));
     };
-    let native_dsh_operation = matches!(
-        rule.capability,
-        Capability::DshPolicy {
-            group: crate::policy_parity::DshCapabilityGroup::OperationLifecycle
-        }
-    );
-    if execution.unmanaged && !native_dsh_operation {
+    if execution.unmanaged {
         return Ok(crate::degradation::apply_stop_reentry(
             request,
             raw,
@@ -1024,48 +893,9 @@ fn apply_session_coordination_with_runner(
     }
     let reason_code = match &rule.capability {
         Capability::SessionCoordination { reason_code } => reason_code.as_str(),
-        Capability::DshPolicy {
-            group: crate::policy_parity::DshCapabilityGroup::OperationLifecycle,
-        } => crate::policy_parity::DshCapabilityGroup::OperationLifecycle.as_str(),
         _ => unreachable!("prepared coordination rule has the typed capability"),
     };
-    let run_result = if native_dsh_operation {
-        crate::dsh_coordination::run(request, raw, execution.operation_effect, &mut |command| {
-            run_bounded(command, &[], handler_timeout(), MAX_HANDLER_OUTPUT, false)
-        })
-        .map(|native| {
-            let (action, status) = match native.status {
-                crate::dsh_coordination::Status::NotRun => {
-                    (DecisionAction::Allow, CoordinationHandlerStatus::NotRun)
-                }
-                #[cfg(target_os = "linux")]
-                crate::dsh_coordination::Status::Clean => {
-                    (DecisionAction::Allow, CoordinationHandlerStatus::Clean)
-                }
-                #[cfg(target_os = "linux")]
-                crate::dsh_coordination::Status::Pending => {
-                    (DecisionAction::Block, CoordinationHandlerStatus::Pending)
-                }
-                crate::dsh_coordination::Status::Unavailable => (
-                    DecisionAction::Block,
-                    CoordinationHandlerStatus::Unavailable,
-                ),
-            };
-            CoordinationHandlerOutcome {
-                outcome: RuleOutcome {
-                    action,
-                    code: reason_code.to_string(),
-                    context: native.message,
-                    replacement: None,
-                    provider_output: None,
-                    observation: false,
-                },
-                status,
-            }
-        })
-    } else {
-        run_session_coordination(request.product, raw, python_runner)
-    };
+    let run_result = run_session_coordination(request.product, raw, python_runner);
     let (outcome, coordination_outcome) = match run_result {
         Ok(mut handler) => {
             if handler.outcome.code == SESSION_COORDINATION_HANDLER {
@@ -1388,58 +1218,6 @@ fn portable_path(path: &Path) -> String {
             .unwrap_or(rendered),
         _ => rendered,
     }
-}
-
-/// Emit each DSH advisory once per session.
-///
-/// A `Context` outcome whose `(session, rule id, context digest)` was already
-/// emitted in this session becomes an allow with a `:advisory-repeated` code.
-/// This covers every DSH context outcome, including the shell-classification
-/// guidance and an `advise` projection, so a test that dispatches repeatedly
-/// must vary the session id. State lives under the subject's agent-docs state
-/// home; when that directory cannot be used privately the reminder simply
-/// keeps rendering (fail open, reminders only).
-fn dedupe_dsh_advisory(request: &NormalizedRequest, rule_id: &str, outcome: &mut RuleOutcome) {
-    use sha2::{Digest, Sha256};
-
-    if request.product != Product::Dsh || outcome.action != DecisionAction::Context {
-        return;
-    }
-    let (Some(subject), Some(context)) = (request.dsh_subject.as_ref(), outcome.context.as_deref())
-    else {
-        return;
-    };
-    let hex = |bytes: &[u8]| {
-        Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    };
-    let directory = subject
-        .agent_docs_state_home
-        .join("agent-hook/dsh-advisory-dedupe")
-        .join(hex(subject.session_id.as_bytes()));
-    if std::fs::create_dir_all(&directory).is_err() {
-        return;
-    }
-    let Ok(metadata) = std::fs::symlink_metadata(&directory) else {
-        return;
-    };
-    if metadata.file_type().is_symlink()
-        || !metadata.is_dir()
-        || std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).is_err()
-    {
-        return;
-    }
-    let marker = directory.join(hex(format!("{rule_id}\n{context}").as_bytes()));
-    if marker.exists() {
-        *outcome = simple(
-            DecisionAction::Allow,
-            &format!("{}:advisory-repeated", outcome.code),
-        );
-        return;
-    }
-    let _ = nils_common::fs::write_atomic(&marker, b"", 0o600);
 }
 
 fn aggregate(
@@ -2261,7 +2039,6 @@ mod tests {
             target_paths: vec![root.join("target.txt")],
             execution_path: Some(root.to_path_buf()),
             binding_roots: vec![root.to_path_buf()],
-            dsh_subject: None,
         }
     }
 

@@ -1,10 +1,9 @@
 # agent-hook
 
-`agent-hook` is the shared policy control plane for Codex and Claude native
-hooks and the out-of-tree DeepSeek Harness (DSH) runtime bundle. Provider
-configuration contains only one dispatcher command per required event/matcher
-group; versioned policy, deterministic aggregation, diagnostics, and governed
-recovery live behind that ingress.
+`agent-hook` evaluates policy for Codex, Claude, and Hermes. Codex and Claude
+use native hooks. Each required event and matcher group has one dispatcher
+command. The dispatcher loads versioned policy, aggregates decisions and
+handles recovery.
 
 ## Package and binary
 
@@ -43,6 +42,6 @@ agent-hook setup --product codex --dry-run --format json
 
 | Need | Document |
 | --- | --- |
-| Commands, setup, DSH integration and recovery | [Command guide](docs/runbooks/commands.md) |
+| Commands, setup and recovery | [Command guide](docs/runbooks/commands.md) |
 | Schemas, policy registry and contract map | [Agent-hook v1](docs/specs/agent-hook-v1.md) |
 | Every crate document by purpose | [Documentation index](docs/README.md) |

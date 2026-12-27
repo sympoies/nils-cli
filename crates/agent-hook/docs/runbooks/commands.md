@@ -15,7 +15,6 @@ agent-hook setup --product claude --remove --dry-run --format json
 agent-hook setup --product claude --remove \
   --expected-plan-digest sha256:<digest> --format json
 printf '%s' "$PROVIDER_HOOK_JSON" | agent-hook dispatch --product codex
-printf '%s' "$DSH_INGRESS_JSON" | agent-hook dispatch --product dsh --format json
 printf '%s' "$DATA_POLICY_JSON" | agent-hook data-policy evaluate --format json
 printf '%s' "$FINISH_LINE_OPEN_JSON" | agent-hook finish-line open
 printf '%s' "$FINISH_LINE_JSON" | agent-hook finish-line begin --format json
@@ -43,73 +42,12 @@ is present. Setup preserves unrelated hooks and provider metadata, migrates
 recognized pre-dispatch `agent-session`/runtime-kit handlers, and removes only exact
 owned dispatcher entries. `--remove --dry-run` returns the
 `remove-dry-run` action without writes; its digest binds the remove operation
-and each provider file's exact before/after content or absence. DSH policy
-dispatch is enforceable, but setup truthfully reports `unsupported` because the
-external `dsh-runtime-kit` bundle owns the Cordis registration. Hermes policy
-can be validated and inspected, but native setup also reports `unsupported`
-until Hermes exposes a compatible runner.
-
-DSH doctor output names `dsh-runtime-kit` as `registration_owner` and reports
-`dispatch_supported: true` even though file-based setup remains unsupported.
-
-## DSH ingress and mutation admission
-
-DSH sends strict `agent-hook.dsh-ingress.v2` ordinary pre-tool JSON, v5
-prerequisite-bound pre-tool JSON, v4 post-tool JSON, and v3 lifecycle JSON.
-V2 extends the retained v1 transport with the adapter-bound session, turn,
-step, and absolute agent-docs state/config roots. V3 adds strict
-`agent/pre-step` and `agent/turn-stopping` shapes, normalized to
-`UserPromptSubmit` and `Stop`; the prompt is bounded to 64 KiB and only the
-pre-step form may carry a known session-start source. The runtime bundle maps
-allow/block decisions to tool admission and delivers bounded context through
-native pre-step, post-tool, or steering messages. DSH rules cannot select
-retired `runtime-kit.handler.v1` file handlers.
-
-The typed `dsh.policy.v1`
-capability accepts the eleven Task 3.2 groups and nine Task 3.3 privacy,
-memory, portable-output, health, skill, and pre-PR groups on their exact native
-events. Task 3.4 adds metadata-only activity plus a deferred, locked operation
-lifecycle. V4 carries the same call/tool identity as v2 and exactly one result
-fact, `is_error`; candidate values, content, errors, and output never cross the
-policy boundary. Managed mutations persist hashed correlation and private
-retry material before invoking the same-release `agent-session work-context
-show/admit/complete` commands. Exact retries do not duplicate admission or
-execution; terminal post retries reauthenticate the idempotent completion.
-
-V5 adds one exact agent, workspace generation, visible tool definition, and
-side-effect-free agent-docs prerequisite receipt to the v2 identity. The
-pre-edit gate re-resolves the receipt against the current catalog and exact
-call/turn/step before allowing it; it does not activate the session. The
-runtime commits the receipt only after DSH waterfall, approval, guards, and
-cancellation have admitted the execution.
-Any partial managed selector set and uncertain operation fails closed. Stop
-uses capability-authenticated `agent-session broker status` and permits exit
-only when authoritative active and uncertain counts are both zero; local
-records are retry caches, never Stop authority. An entirely unmanaged DSH
-session is unchanged. Post-only lookups create no state; certain denials remove
-their whole provisional directory.
-
-Terminal retries compact to 64 by a durable
-monotonic completion sequence behind a private session lock, and a
-128-directory ceiling blocks new admission rather than evicting active or
-uncertain work. The default-delivery evaluator pins the remote-advertised
-default branch in owner-private state before admitting Bash or native file
-mutation. The primary checkout's current branch is independent: it may be an
-integration branch, detached, or absent without redefining the remote default.
-
-Disagreeing remotes, missing evidence, or later metadata drift fail closed,
-and native write/edit tools cannot target Git metadata. Raw commit-producing
-rewrites are denied on the default branch while exact recovery and owned
-`git-cli`, `forge-cli`, and `semantic-commit` routes remain usable. The
-structured `runtime_kit_governed_commit` path additionally requires the
-authenticated execution root to be that exact linked worktree; it accepts no
-repository retarget. Path-backed semantic commit messages and ambiguous
-repeated scalar options fail closed.
+and each provider file's exact before/after content or absence. Hermes supports
+policy validation and inspection. Native setup reports `unsupported`.
 
 ## Workspace binding and takeover
 
-The separate `workspace-lease` service is the native WorkspaceLease v1 policy
-provider for dsh-runtime-kit. `bind` resolves an optional DSH cwd to one
+`workspace-lease bind` resolves an optional working directory to one
 physical Git worktree using canonical root, filesystem identity, per-worktree
 Git directory, and shared Git directory facts. Equivalent path spellings
 therefore converge while linked worktrees remain distinct. A non-Git cwd is
@@ -136,11 +74,7 @@ including an unborn branch.
 An explicit `takeover_conflict` bind atomically transfers an idle owner only
 while that identifier still matches; active operations remain protected and
 the prior generation is fenced. This is a coordination contract: the caller
-obtains user consent. Older v2 callers retain their exact denial shape and
-the earlier DSH checkout guard remains active until the current runtime opts
-into its exact-target v2 integration. The runtime sets
-`DSH_RUNTIME_KIT_WORKSPACE_LEASE_V2=1` only for dispatches while its native v2
-provider is registered; this is a rollout selector, not an access credential.
+obtains user consent.
 
 Every command reads one strict, duplicate-free WorkspaceLease v1 JSON request
 from standard input and defaults to a versioned service JSON response. Exact
@@ -168,7 +102,7 @@ bounded recursive `SubmoduleIgnore::None` walk without launching a child Git
 process.
 
 Result data is capped at 192 KiB and carries typed omitted counts when
-dirty/worktree arrays are shortened for the 256 KiB DSH transport. The
+dirty/worktree arrays are shortened for the 256 KiB transport. The
 operations do not launch Git,
 execute repository filters, create lease state, return file contents, or
 create, clean, stash, commit, switch, adopt, or transfer a worktree. A fresh
@@ -368,28 +302,6 @@ unit identifier needed for cleanup. Contained runner configuration and the
 nonce-bound control result are delivered through anonymous memfds rather than
 path-backed files. See the v1 contract for the wire shapes, exit codes,
 crash-safety rules, and bounds.
-
-## Policy group coverage
-
-The public `DshCapabilityGroup` schema and its checked-in
-`agent-hook.dsh-policy-capability-groups.v1` fixture freeze the 23 deterministic
-policy groups selected for the DSH migration. `dsh.policy.v1` now implements
-the eleven Task 3.2 Git, delivery, scope, ownership, lease, and edit-admission
-groups, nine Task 3.3 privacy/context groups, and the two Task 3.4 activity and
-operation-lifecycle groups without executing retired handler files. Policy
-child processes clear ambient credentials; the DSH adapter restores only the
-managed session ID, runtime ID, helper path, capability-file path, and state
-path needed by these two capabilities, never an ambient bearer. The scope-lock
-companion also uses a fixed trusted Git
-with repository helpers, hooks, pagers, external diff, and text conversion
-disabled.
-
-Command-dependent gates fail closed after shell state changes that
-can retarget cwd, exported variables, tracing hooks, command lookup, or aliases,
-and on Git options/subcommands that consume nested commands. Protected default
-delivery also classifies fetch destinations and denies stdin/server Git
-ref-update plumbing. Planning-only groups stay invalid until their typed
-evaluators and lifecycle contracts are delivered.
 
 ## Provider health and setup transactions
 

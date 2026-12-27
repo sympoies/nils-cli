@@ -159,19 +159,8 @@ pub fn run(
     action: SetupAction,
     expected_plan_digest: Option<&str>,
 ) -> Result<SetupResult, HookError> {
-    if matches!(product, Product::Dsh | Product::Hermes) {
+    if product == Product::Hermes {
         let groups = policy_groups(loaded, product);
-        let (compatibility_owner, trust) = if product == Product::Dsh {
-            (
-                "dsh-runtime-kit",
-                "external dsh-runtime-kit bundle owns Cordis registration; no files changed",
-            )
-        } else {
-            (
-                "agent-hook",
-                "provider has no compatible native hook runner; no files changed",
-            )
-        };
         return Ok(SetupResult {
             schema_version: "agent-hook.setup-result.v1".to_string(),
             product: product.as_str().to_string(),
@@ -190,8 +179,8 @@ pub fn run(
             owned_groups: groups,
             legacy_residue_count: 0,
             unrelated_count: 0,
-            compatibility_owner: compatibility_owner.to_string(),
-            trust: trust.to_string(),
+            compatibility_owner: "agent-hook".to_string(),
+            trust: "provider has no compatible native hook runner; no files changed".to_string(),
         });
     }
     let plan = build_plan(loaded, product, action)?;
@@ -270,8 +259,7 @@ pub fn run(
 }
 
 pub fn doctor(loaded: &LoadedPolicy, product: Product) -> Result<DoctorResult, HookError> {
-    if matches!(product, Product::Dsh | Product::Hermes) {
-        let dsh = product == Product::Dsh;
+    if product == Product::Hermes {
         return Ok(DoctorResult {
             schema_version: "agent-hook.doctor.v1".to_string(),
             product: product.as_str().to_string(),
@@ -283,14 +271,9 @@ pub fn doctor(loaded: &LoadedPolicy, product: Product) -> Result<DoctorResult, H
             unrelated_count: 0,
             config_digest: loaded.config_digest.clone(),
             policy_digest: loaded.policy_digest.clone(),
-            recovery: if dsh {
-                "dispatch-supported-registration-owned-by-dsh-runtime-kit"
-            } else {
-                "available-for-shared-policy-only"
-            }
-            .to_string(),
-            registration_owner: dsh.then(|| "dsh-runtime-kit".to_string()),
-            dispatch_supported: dsh.then_some(true),
+            recovery: "available-for-shared-policy-only".to_string(),
+            registration_owner: None,
+            dispatch_supported: None,
         });
     }
     let plan = build_plan(loaded, product, SetupAction::DryRun)?;
@@ -336,7 +319,7 @@ fn build_plan(
     match product {
         Product::Codex => build_codex_plan(loaded, product, action, path, original, groups),
         Product::Claude => build_json_plan(product, action, path, original, groups, loaded),
-        Product::Dsh | Product::Hermes => unreachable!("unsupported returned before plan"),
+        Product::Hermes => unreachable!("unsupported returned before plan"),
     }
     .map(trusted_config::preserve_empty_targets)
 }
@@ -1786,7 +1769,7 @@ fn exact_runtime_handler_command(command: &str, product: Product, filename: &str
                 || command
                     == format!("AGENT_RUNTIME_PRODUCT=claude \"$HOME/.claude/hooks/{filename}\"")
         }
-        Product::Dsh | Product::Hermes => false,
+        Product::Hermes => false,
     }
 }
 

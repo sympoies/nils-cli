@@ -2,10 +2,6 @@
 crates/agent-hook/src/git_inspection.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-hook/src/workspace_recovery.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/api_contract.rs	git	let git_dir_output = Command::new("git")	1	Existing fixture to migrate under #4172.
-crates/agent-hook/tests/dsh_policy.rs	git	let head_output = Command::new("git")	1	Existing fixture to migrate under #4172.
-crates/agent-hook/tests/dsh_policy.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
-crates/agent-hook/tests/dsh_policy.rs	git	let worktree = Command::new("git")	3	Existing fixture to migrate under #4172.
-crates/agent-hook/tests/dsh_policy.rs	tmpdir	let hidden = std::env::temp_dir().join(format!("nils-hidden-cwd-{}", std::process::id()));	1	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/finish_line.rs	git	let bare_probe = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/finish_line.rs	git	let status = Command::new("git")	3	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/finish_line.rs	git	let status = std::process::Command::new("git")	1	Existing fixture to migrate under #4172.

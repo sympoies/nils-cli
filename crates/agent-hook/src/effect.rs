@@ -561,7 +561,6 @@ mod tests {
             target_paths: Vec::new(),
             execution_path: Some(path.to_path_buf()),
             binding_roots: Vec::new(),
-            dsh_subject: None,
         }
     }
 
