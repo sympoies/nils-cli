@@ -34,7 +34,7 @@ enum Command {
     Fixup(RawArgs),
     #[command(about = "Create a squash! commit for staged changes")]
     Squash(RawArgs),
-    #[command(about = "Replay a non-default managed branch with authenticated signing")]
+    #[command(about = "Replay and sign commits on a non-default managed branch")]
     Rebase(RawArgs),
     #[command(about = "Export shell completion script")]
     Completion(RawArgs),

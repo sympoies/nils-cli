@@ -195,7 +195,7 @@ esac
         let fd = OwnedFd::from(file);
         PortalCapture {
             node_id,
-            pipewire_remote: Some(zbus::zvariant::OwnedFd::from(fd)),
+            pipewire_remote: Some(zbus::OwnedFd::from(fd)),
         }
     }
 
