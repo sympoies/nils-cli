@@ -1279,27 +1279,7 @@ pub struct SessionView {
 
 pub use start_resume::StartView;
 
-pub(crate) struct ProviderResumeImportArgs {
-    pub(crate) ordinary_start: Option<Box<cli::StartArgs>>,
-    pub(crate) launch_env: launch_env::LaunchEnv,
-    pub(crate) agent: AgentKind,
-    pub(crate) title_mode: display_metadata::TitleMode,
-    pub(crate) provider_resume_id: String,
-    pub(crate) title: Option<String>,
-    pub(crate) title_state: Option<SessionTitleState>,
-    pub(crate) id: Option<String>,
-    pub(crate) coordination_mode: cli::CoordinationMode,
-    pub(crate) tmux_bin: Option<PathBuf>,
-    pub(crate) agent_bin: Option<PathBuf>,
-    pub(crate) agent_profile: Option<String>,
-    pub(crate) provider_config_dir: Option<PathBuf>,
-    pub(crate) profile_auto_resume_supported: Option<bool>,
-    pub(crate) profile_graceful_shutdown: Option<String>,
-    pub(crate) codex_usage_account: Option<String>,
-    pub(crate) agent_args: Vec<String>,
-    pub(crate) initial_lineage: InitialLineage,
-    pub(crate) format: OutputFormat,
-}
+pub(crate) use start_resume::ProviderResumeImportArgs;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct SessionRegistryFence {
@@ -1577,6 +1557,7 @@ fn start_session_inner_unjournaled(
         },
         initial_lineage,
         provider_plan.move_lineage,
+        args.replaces.as_deref(),
         Some(&tmux_bin),
     )?;
     created
@@ -1896,6 +1877,7 @@ fn start_run_session_unjournaled(
         },
         Some(initial_lineage),
         None,
+        None,
         Some(&tmux_bin),
     )?;
 
@@ -2126,6 +2108,7 @@ fn start_resolved_provider_resume_session(
         },
         Some(initial_lineage),
         None,
+        args.replaces.as_deref(),
         Some(&tmux_bin),
     )?;
 
@@ -2492,7 +2475,7 @@ struct RecordRequest<'a> {
 
 #[cfg(test)]
 fn create_record(request: RecordRequest<'_>) -> Result<CreatedRecord, CliError> {
-    create_record_with_lineage(request, None, None, None)
+    create_record_with_lineage(request, None, None, None, None)
 }
 
 /// The lineage and work a new record is created with

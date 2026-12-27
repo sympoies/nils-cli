@@ -2322,6 +2322,7 @@ mod tests {
             },
             None,
             None,
+            None,
             Some(&tmux),
         )
         .unwrap();
