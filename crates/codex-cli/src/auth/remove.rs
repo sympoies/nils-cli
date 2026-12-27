@@ -114,28 +114,29 @@ pub fn run_with_json(target: &str, yes: bool, force: bool, output_json: bool) ->
             1,
         );
     };
-    let _backup_lock = if force {
-        None
-    } else {
-        match auth::remove_guard::protect_copy(
+    let protect_copy = || {
+        auth::remove_guard::protect_copy(
             &target_file,
             &secret_dir,
             paths::resolve_auth_file().as_deref(),
-        ) {
-            Ok(lock) => lock,
-            Err(_) => {
-                return reporter.fail(
-                    "sole-refresh-token-refused",
-                    format!(
-                        "codex-remove: {} may hold the only current refresh token for this identity; use --force to remove it",
-                        target_file.display()
-                    ),
-                    details(),
-                    1,
-                );
-            }
-        }
+        )
     };
+    let refuse = || {
+        reporter.fail(
+            "sole-refresh-token-refused",
+            format!(
+                "codex-remove: {} may hold the only current refresh token for this identity; use --force to remove it",
+                target_file.display()
+            ),
+            details(),
+            1,
+        )
+    };
+    // Refuse unsafe requests before prompting. Drop this preliminary backup
+    // lock so the final check can lock the same file again.
+    if !yes && !force && protect_copy().is_err() {
+        return refuse();
+    }
 
     let action = ConfirmAction::Remove;
     match accounts::confirm(yes, output_json, "codex-remove: remove target file?")? {
@@ -160,6 +161,15 @@ pub fn run_with_json(target: &str, yes: bool, force: bool, output_json: bool) ->
         }
     }
 
+    // The active login or target may have changed while awaiting confirmation.
+    let _backup_lock = if force {
+        None
+    } else {
+        match protect_copy() {
+            Ok(lock) => lock,
+            Err(_) => return refuse(),
+        }
+    };
     if let Err(err) = std::fs::remove_file(&target_file) {
         if output_json {
             output::emit_error(

@@ -151,6 +151,7 @@ Agent flag notes:
   If the file has a real refresh token, another stored login or the active auth file must have a real refresh token for the same identity
   and account. A copy with a provably older `last_refresh` does not count. Missing or invalid timestamps do not establish an order.
   Removal stops before confirmation if the target identity is unknown or a login file cannot be parsed.
+  After an interactive confirmation, removal checks the target and its copies again before deleting the file.
   Use `--force` only if you accept losing the last refresh token. It still prompts for confirmation.
   Non-interactive and JSON callers must pass `--yes` to confirm. This alone never overrides the guard.
 - `refresh [secret.json]`: Refresh OAuth tokens. With `CODEX_AUTH_REMOTE_SSH` set, the default active-auth refresh delegates to the

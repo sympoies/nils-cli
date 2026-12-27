@@ -4,8 +4,9 @@
 ### Result
 
 - codex-cli auth remove now refuses before confirmation when it cannot verify a
-  second current refresh token for the same identity. Only --force overrides
-  the guard.
+  second current refresh token for the same identity. It repeats the check
+  after interactive confirmation because the active login or stored file
+  can change while the prompt is open. Only --force overrides the guard.
 
 ### Why / context
 
@@ -15,8 +16,9 @@
 
 ### Evidence
 
-- The isolated removal suite passed all 21 tests. Before the fix, three refusal
-  cases deleted the protected file.
+- All 24 removal tests passed. Before the fix, three refusal cases deleted the
+  protected file. Two terminal tests reproduced deletion after a login switch
+  or target replacement during confirmation and now verify file preservation.
 
 ### Links
 

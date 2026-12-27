@@ -337,3 +337,104 @@ fn auth_remove_refuses_malformed_sibling_even_with_a_good_copy() {
         fs::write(secrets.join("bad.json"), "{").expect("malformed");
     });
 }
+
+enum DuringPrompt {
+    SwitchActive,
+    ReplaceTarget,
+    KeepStoredCopy,
+}
+
+fn confirm_removal(change: DuringPrompt) {
+    use nils_test_support::{hermetic, pty};
+    use std::io::{Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Command;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    fs::create_dir(&secrets).expect("secrets");
+    let active = dir.path().join("auth.json");
+    let target = secrets.join("target.json");
+    let other = secrets.join("other.json");
+    fs::write(&target, login(CURRENT).to_string()).expect("target");
+    let mut backup = login(CURRENT);
+    if matches!(change, DuringPrompt::SwitchActive) {
+        fs::write(&active, backup.to_string()).expect("active copy");
+        backup["tokens"]["account_id"] = "other".into();
+    }
+    fs::write(&other, backup.to_string()).expect("other");
+
+    let home = hermetic::HermeticHome::new();
+    let cli = || {
+        let mut command = Command::new(codex_cli_bin());
+        hermetic::apply(&mut command, &home, &[]);
+        command
+            .env("CODEX_SECRET_DIR", &secrets)
+            .env("CODEX_AUTH_FILE", &active)
+            .env("CODEX_SECRET_CACHE_DIR", dir.path().join("cache"));
+        command
+    };
+    let (mut input, terminal) = pty::open_pty();
+    let (mut errors, writer) = UnixStream::pair().expect("stderr");
+    errors
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    let mut child = cli()
+        .args(["auth", "remove", "target"])
+        .stdin(terminal.try_clone().unwrap())
+        .stdout(terminal)
+        .stderr(OwnedFd::from(writer))
+        .spawn()
+        .expect("remove");
+    // Wait for the flushed prompt so the initial check has definitely passed.
+    const PROMPT: &[u8] = b"codex-remove: remove target file? [y/N]: ";
+    let mut prompt = [0; PROMPT.len()];
+    errors.read_exact(&mut prompt).expect("confirmation prompt");
+    assert_eq!(prompt, PROMPT);
+    match change {
+        DuringPrompt::SwitchActive => {
+            let switched = cli().args(["auth", "use", "other"]).output().unwrap();
+            assert!(switched.status.success());
+            assert_eq!(fs::read(&active).unwrap(), fs::read(&other).unwrap());
+        }
+        DuringPrompt::ReplaceTarget => {
+            let mut newer = login("2026-01-03T00:00:00Z");
+            newer["tokens"]["refresh_token"] = "synthetic-rotated".into();
+            let replacement = dir.path().join("replacement");
+            fs::write(&replacement, newer.to_string()).unwrap();
+            fs::rename(replacement, &target).unwrap();
+        }
+        DuringPrompt::KeepStoredCopy => {}
+    }
+    let before = fs::read(&target).unwrap();
+    input.write_all(b"y\n").expect("confirm removal");
+    let mut message = String::new();
+    errors.read_to_string(&mut message).unwrap();
+    let status = child.wait().unwrap();
+    if matches!(change, DuringPrompt::KeepStoredCopy) {
+        assert!(status.success());
+        assert!(!target.exists());
+    } else {
+        assert!(target.exists());
+        assert_eq!(fs::read(target).unwrap(), before);
+        assert_eq!(status.code(), Some(1));
+        assert!(message.contains("only current refresh token"));
+    }
+}
+
+#[test]
+fn auth_remove_prompt_rechecks_active_copy_after_switch() {
+    confirm_removal(DuringPrompt::SwitchActive);
+}
+
+#[test]
+fn auth_remove_prompt_rechecks_replaced_target() {
+    confirm_removal(DuringPrompt::ReplaceTarget);
+}
+
+#[test]
+fn auth_remove_prompt_allows_unchanged_stored_copy() {
+    confirm_removal(DuringPrompt::KeepStoredCopy);
+}
