@@ -280,22 +280,24 @@ mismatched nickname is `claude-account-broker-invalid-response`.
 - Switch: `PUT /sessions/{id}/account` with `{ "account", "expected_session_incarnation" }` on a Claude
   session durably queues `agent-session.claude-account-next.v1`; requesting the bound account cancels a
   queued intent. A nickname the broker does not list is refused with `claude-account-unknown`. Claude
-  Code has no live credential swap, so the switch is applied only by a relaunch: when the session is
-  running and its turn is `waiting`, the daemon first materializes and validates the new account
-  directory. A valid `agent-session.account-broker.v2` inventory without the optional
+  Code applies the switch by relaunching. For a running session, the daemon can proceed when the turn
+  is `waiting` or authentication quarantine blocks input. First it materializes and validates the new
+  account directory. A valid `agent-session.account-broker.v2` inventory without the optional
   `credential_state_v1` capability permits the switch without recording a generation baseline,
   matching ordinary launches. If the broker advertises the capability, complete verified
   publication evidence is required; missing, partial, or invalid evidence refuses before stopping.
   Invalid inventories and broker failures also refuse. The turn state is checked again after
-  preflight; a newly busy turn keeps the intent queued.
+  preflight. A newly busy turn keeps the intent queued unless the input guard still reports
+  `auth-quarantined`. When quarantine admits a switch without a waiting turn, the CLI and HTTP
+  switch receipts include `admission_reason: "auth_quarantine"`. This exception applies only to
+  a different-account intent. Same-account rechecks retain their idle and credential checks.
 
   A refusal returns `claude-account-switch-refused` (HTTP 422, with the broker's `cause` code) before
   anything is stopped or written, so the running session, its binding, and any previously queued intent
   stay unchanged. Otherwise it stops the runtime through the verified stop path and resumes the same
   conversation (`--resume <session-id>`) in the new account directory, then returns the new
-  `session_incarnation`. While a turn is busy, the intent stays queued. The daemon rechecks queued Claude
-  intents every two seconds and applies them after a provider hook establishes `waiting` (including the
-  Stop completion quiet window).
+  `session_incarnation`. The daemon rechecks queued Claude intents every two seconds and applies the
+  same admission rules, including the Stop completion quiet window for `waiting` turns.
 
   This explicit switch is independent of auto-resume enablement and recovered auth incidents. An external
   switch reissued while idle applies synchronously. A stopped session retains the intent for its next
