@@ -220,6 +220,12 @@ impl Tracker {
         }
     }
 
+    fn take_request_id(&mut self) -> u64 {
+        let request = self.next_request;
+        self.next_request += 1;
+        request
+    }
+
     /// Open the turn for a prompt about to be written. The returned request id
     /// is the correlation key of its terminal response.
     pub(super) fn begin(&mut self) -> Option<(u64, Observation)> {
@@ -245,8 +251,7 @@ impl Tracker {
             *view = View::Active;
         }
         self.recovering = false;
-        let request = self.next_request;
-        self.next_request += 1;
+        let request = self.take_request_id();
         self.active = Some(Active {
             request,
             continuation,
@@ -688,6 +693,12 @@ impl<'a> Turns<'a> {
             Some(home) => super::config::reverify_settings(home),
             None => Ok(()),
         }
+    }
+
+    /// A post-clear close can outlive any number of prompts. Allocate it
+    /// from the same monotonically increasing sequence to avoid reuse.
+    pub(super) fn close_request_id(&mut self) -> u64 {
+        self.tracker.take_request_id()
     }
 
     pub(super) async fn next_command(&mut self) -> Option<Command> {

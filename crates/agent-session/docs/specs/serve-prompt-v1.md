@@ -592,6 +592,50 @@ dispatch fence leaves an uncertain claim consumed.
 
 Refusals default to HTTP 409 unless marked otherwise.
 
+## Managed Codex shell execution
+
+A managed Codex session uses the same route, request fields, bearer, text
+rules, receipt key and outcomes as agy. Check the session's `capabilities` in
+`GET /sessions` for `codex_shell_v1`. If it is absent, keep the draft and refuse
+locally. The daemon never falls back to a prompt, a paste or a local shell.
+
+The daemon sends one `thread/shellCommand` request to the attached thread on its
+control connection. Codex runs the script, as it does for `!cmd` typed in its
+terminal. The daemon requires Codex 0.177.3 or later. It reads the version that
+the running app-server reports, not the version of the installed CLI. A
+prerelease or unreadable version has no support.
+
+|                       | Codex                                                                                                                              | agy                                                       |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Access                | **Unsandboxed, with the full access of the Codex process.** The thread sandbox and approval policy do not apply.                   | Local session owner's filesystem permissions, no sandbox. |
+| Shell and environment | The thread's shell as a login shell (for example `/bin/zsh -lc`), the thread's directory and the environment of the Codex process. | `/bin/sh -c`, session workspace, cleared environment.     |
+| Session is busy       | Runs at once, inside the active turn.                                                                                              | Waits up to five minutes for the turn to end.             |
+| Time limit            | Codex default, one hour. Interrupting the session stops a command that runs while the session is idle.                             | 30 seconds.                                               |
+| HTTP 200 means        | Codex accepted the command. It can still be running, and its exit code and output are only in history.                             | The command ended.                                        |
+
+Anyone with the machine bearer can therefore run any command as the Codex
+process user, also in a session with a read-only sandbox. No session capability
+token, mailbox message or unauthenticated route reaches this request.
+
+An idle command makes no model request. Codex reports it as a turn that holds
+only the command. A busy command starts no turn either. Codex adds its output to
+the running turn, so that turn can make one more model request to read it.
+Codex writes the command and its output to the transcript, which gives one
+[`shell_command` row pair](history-row-classes-v1.md#codex-shell-escape-rows).
+
+There is no `pending` outcome. An `unknown` receipt means that Codex may have run
+the command. No history or settlement evidence resolves it, and the daemon never
+sends it again. `invalid-shell-command`, `prompt-attempts-saturated`,
+`session-incarnation-conflict` and `session-not-running` have the meaning above.
+The other refusals prove that no command ran:
+
+| Refusal code | Reason |
+| --- | --- |
+| `codex-shell-unsupported` | Not a managed app-server session, or its running version is not supported. |
+| `codex-shell-unavailable` | Session state, the control connection, the attached thread or a lock is not available. |
+| `codex-shell-input-blocked` | A conversation clear, restart, account or authentication guard owns session input. |
+| `codex-shell-rejected` | Codex refused the request before it started a shell. |
+
 ## Settle an unknown receipt
 
 Call `POST /sessions/{id}/prompt/v2/{request_id}/settle?expected_session_incarnation=launch-id`

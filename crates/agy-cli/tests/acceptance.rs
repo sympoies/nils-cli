@@ -130,40 +130,51 @@ fn token_file_is_never_opened() {
     fs::create_dir_all(&token_dir).unwrap();
     // An agy file-backed credential path is a FIFO: a read blocks until a
     // writer connects, and the deadline turns an attempted read into failure.
-    let fifo = token_dir.join("antigravity-oauth-token");
-    assert!(
-        Command::new("/usr/bin/mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
-    for args in [&["auth", "status"][..], &["models"][..], &["usage"][..]] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
-            .env_clear()
-            .env("HOME", dir.path())
-            .env("AGY_CLI_BIN", dir.path().join("agy"))
-            .env(
-                "FAKE_USAGE",
-                r#"{"response":"Example\tWeekly Limit Remaining\t80%\t"}"#,
+    for file in ["antigravity-oauth-token", "antigravity-oauth-token-unified"] {
+        let fifo = token_dir.join(file);
+        assert!(
+            Command::new("/usr/bin/mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    for unified in [false, true] {
+        if unified {
+            fs::write(
+                token_dir.join("antigravity-oauth-token-unified-session"),
+                [],
             )
-            .env("FAKE_MODELS", "example\tExample")
-            .args(args)
-            .stdout(std::process::Stdio::null())
-            .spawn()
             .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                assert!(status.success());
-                break;
+        }
+        for args in [&["auth", "status"][..], &["models"][..], &["usage"][..]] {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_agy-cli"))
+                .env_clear()
+                .env("HOME", dir.path())
+                .env("AGY_CLI_BIN", dir.path().join("agy"))
+                .env(
+                    "FAKE_USAGE",
+                    r#"{"response":"Example\tWeekly Limit Remaining\t80%\t"}"#,
+                )
+                .env("FAKE_MODELS", "example\tExample")
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success());
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    child.kill().unwrap();
+                    let _ = child.wait();
+                    panic!("command blocked opening synthetic credential canary");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            if std::time::Instant::now() >= deadline {
-                child.kill().unwrap();
-                let _ = child.wait();
-                panic!("command blocked opening synthetic credential canary");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 }

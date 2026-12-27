@@ -1,33 +1,50 @@
 //! Snapshot signing uses an isolated agent key, never the ambient missing key.
 use super::{RemovalFixture, git, parse_json};
-use nils_test_support::cmd::{CmdOptions, CmdOutput, run_with};
+use nils_test_support::{
+    cmd::{CmdOptions, CmdOutput, run_with},
+    short_socket_path,
+    tempdir::ScopedTempDir,
+};
 use pretty_assertions::assert_eq;
 use serde_json::json;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
 
 const CANARY: &str = "synthetic-identity-credential";
 
-struct SigningFixture {
-    // Kill only this fixture's agent before its temporary keyring is dropped.
-    keyring: tempfile::TempDir,
-    removal: RemovalFixture,
-    fingerprint: String,
+/// The agent binds its sockets inside the keyring, so the directory must stay
+/// short whatever the length of the temp root.
+struct Keyring(ScopedTempDir);
+
+impl Keyring {
+    fn new() -> Self {
+        Self(short_socket_path("S.gpg-agent").0)
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
 }
 
-impl Drop for SigningFixture {
+impl Drop for Keyring {
+    // Kill only this fixture's agent before its temporary keyring is dropped.
     fn drop(&mut self) {
         let _ = Command::new("gpgconf")
-            .env("GNUPGHOME", self.keyring.path())
+            .env("GNUPGHOME", self.path())
             .args(["--kill", "gpg-agent"])
             .output();
     }
 }
 
+struct SigningFixture {
+    keyring: Keyring,
+    removal: RemovalFixture,
+    fingerprint: String,
+}
+
 impl SigningFixture {
     fn new() -> Self {
         let removal = RemovalFixture::new();
-        let keyring = tempfile::tempdir().unwrap();
-        fs::set_permissions(keyring.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let keyring = Keyring::new();
         let generated = Command::new("gpg")
             .env("GNUPGHOME", keyring.path())
             .args([

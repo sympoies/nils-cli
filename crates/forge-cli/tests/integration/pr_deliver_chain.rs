@@ -7,8 +7,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, process::Command};
 
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
@@ -1851,6 +1850,7 @@ struct LocalAdoptRunner {
 
 fn local_deliver_args(evidence: &Path) -> PrDeliverArgs {
     PrDeliverArgs {
+        private_terms: Default::default(),
         kind: PrKindFlag::Feature,
         title: "feat: subject-bound local delivery".into(),
         body: Some("## Summary\n\nBound.\n\n## Test plan\n\nVerified.\n".into()),

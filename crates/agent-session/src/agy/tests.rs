@@ -343,6 +343,13 @@ exec cat
     assert_eq!(view["session_mode"], "structured");
     assert_eq!(view["session_controls"]["clear"], true);
     assert_eq!(view["terminal_input"], "read_only");
+    assert_eq!(
+        view["attach_command"].as_str().expect("attach command"),
+        format!(
+            "env -u TMUX tmux attach -r -t {}",
+            view["tmux_session"].as_str().expect("tmux session")
+        )
+    );
     assert_eq!(view["resumable"], false);
     assert_eq!(
         view["provider_resume"]["session_id"],

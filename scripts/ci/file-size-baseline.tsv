@@ -7,7 +7,7 @@ crates/agent-hook/src/workspace_lease.rs	impl	2380
 crates/agent-hook/tests/dsh_policy.rs	test	4490
 crates/agent-out/src/lib.rs	impl	2211
 crates/agent-session/src/activity.rs	impl	4928
-crates/agent-session/src/codex_app_server.rs	impl	4526
+crates/agent-session/src/codex_app_server.rs	impl	4512
 crates/agent-session/src/codex_app_server/tests/mod.rs	test	7911
 crates/agent-session/src/lib.rs	impl	11125
 crates/agent-session/src/lib.rs	test	6115
@@ -25,7 +25,7 @@ crates/agent-workflow-primitives/src/review_specialists.rs	impl	2736
 crates/agent-workflow-primitives/tests/integration/cli.rs	test	3656
 crates/codex-cli/src/agent/capsule.rs	impl	2626
 crates/codex-cli/tests/integration/execution_capsule.rs	test	3083
-crates/forge-cli/src/cli.rs	impl	2121
+crates/forge-cli/src/cli.rs	impl	2056
 crates/forge-cli/src/ops/inbox.rs	impl	2371
 crates/forge-cli/src/ops/pr_review.rs	impl	3345
 crates/forge-cli/src/ops/repo_bootstrap.rs	impl	2361

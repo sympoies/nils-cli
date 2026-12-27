@@ -1,12 +1,37 @@
 //! Typed native control commands.
 use super::*;
 
+/// What startup proved about the running app-server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Readiness {
+    Starting,
+    Ready { shell: bool },
+}
+
+pub(crate) fn starting_control_channel() -> (
+    ControlHandle,
+    mpsc::Receiver<ControlCommand>,
+    watch::Sender<Readiness>,
+) {
+    let (sender, receive) = mpsc::channel(4);
+    let (ready, readiness) = watch::channel(Readiness::Starting);
+    (
+        ControlHandle {
+            sender,
+            ready: readiness,
+        },
+        receive,
+        ready,
+    )
+}
+
 pub(crate) enum ControlCommand {
     Usage(oneshot::Sender<Result<UsageSnapshot, String>>),
     Interrupt {
         thread_id: String,
         response: interrupt::Reply,
     },
+    Shell(shell::Request),
     Prompt {
         message: String,
         image_input: Option<Vec<Value>>,
@@ -147,7 +172,7 @@ impl ControlHandle {
         let mut ready = self.ready.clone();
         tokio::time::timeout(timeout, async {
             loop {
-                if *ready.borrow_and_update() {
+                if *ready.borrow_and_update() != Readiness::Starting {
                     return Ok(());
                 }
                 ready
