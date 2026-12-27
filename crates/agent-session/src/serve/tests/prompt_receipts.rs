@@ -109,11 +109,9 @@ async fn keyed_submission_replays_without_dispatch_and_survives_restart() {
         commands
     });
     let uri = "/sessions/keyed/prompt/v2";
-    let (status, first) = call(
-        router(st.clone()),
-        post_json(uri, Some(TOKEN), keyed_body(&launch)),
-    )
-    .await;
+    let mut submitted = keyed_body(&launch);
+    submitted["telegram_message_id"] = "12345".into();
+    let (status, first) = call(router(st.clone()), post_json(uri, Some(TOKEN), submitted)).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(first["data"]["receipt"]["outcome"], "submitted");
     assert_eq!(first["data"]["receipt"]["delivery_proof"], "native_ack");
@@ -125,6 +123,15 @@ async fn keyed_submission_replays_without_dispatch_and_survives_restart() {
     assert_eq!(status, StatusCode::OK, "{repeat}");
     assert_eq!(repeat, first);
     assert!(commands.try_recv().is_err());
+    let path = tmp.path().join("input-origin").join(format!(
+        "{}.json",
+        crate::send::input_origin::digest(b"keyed")
+    ));
+    let origins: Vec<Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(origins.len(), 1);
+    assert_eq!(origins[0]["source"], "telegram");
+    assert_eq!(origins[0]["msg_id"], "12345");
+    assert!(!first.to_string().contains("12345"));
     let mut replaced = load_session_record(
         &state(tmp.path(), Some(TOKEN), empty_composer_tmux(tmp.path())).context,
         "keyed",
