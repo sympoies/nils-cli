@@ -14,8 +14,9 @@ use super::{retire, send, send_tests, wake_tests};
 const ID: &str = "agy-retire";
 
 /// The scripted provider with a worker process below it, as agy runs one per
-/// conversation. Its process ID is in `worker`. `late` makes the provider
-/// report a tool call outside any turn.
+/// conversation. Its process ID is in `worker`. Writing to `late` makes the
+/// provider report a tool call outside any turn. Nothing here starts processes
+/// while idle: Linux teardown refuses a process list that changes under it.
 fn harness() -> Harness {
     harness_with_worker("sleep 600")
 }
@@ -24,9 +25,9 @@ fn harness_with_worker(worker: &str) -> Harness {
     let start = format!(
         r#"{worker} </dev/null >/dev/null 2>&1 &
 echo $! > worker
-front=$$
+mkfifo late
 (
-  while [ ! -f late ]; do kill -0 $front 2>/dev/null || exit; sleep 0.05; done
+  read -r _ < late
   printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"'$SID'","update":{{"sessionUpdate":"tool_call","toolCallId":"late","status":"in_progress"}}}}}}'
 ) &
 while IFS= read -r line; do
@@ -211,6 +212,8 @@ fn late_provider_work_ends_the_hold_and_keeps_the_session() {
     let record = crate::load_session_record(&h.context, ID).unwrap();
     let hold = retire::reserve(&h.context, &record).unwrap().unwrap();
     assert!(hold.held(&h.context, &record));
+    let direct = send::dispatch(&h.context, &record, "direct", Duration::from_secs(1));
+    assert_eq!(direct.unwrap_err(), send::SendRefusal::Busy);
     h.touch("late");
     let deadline = Instant::now() + Duration::from_secs(10);
     while send::readiness(&h.context, &record) != send::Readiness::Unobservable {
@@ -226,7 +229,6 @@ fn late_provider_work_ends_the_hold_and_keeps_the_session() {
 fn a_send_during_the_deletion_reaches_no_provider() {
     let h = harness();
     let incarnation = finished(&h);
-    let record = crate::load_session_record(&h.context, ID).unwrap();
     // Stop at the first destructive tmux command, with every check passed.
     let tmux = fs::read_to_string(&h.tmux.0).unwrap();
     let (entered, release) = (h.home().join("entered"), h.home().join("release"));
@@ -237,31 +239,30 @@ fn a_send_during_the_deletion_reaches_no_provider() {
     );
     fs::write(&h.tmux.0, tmux.replace("#!/bin/sh\n", &barrier)).unwrap();
 
-    let (deleted, direct, sent) = std::thread::scope(|scope| {
+    let (deleted, sent) = std::thread::scope(|scope| {
         let deletion = scope.spawn(|| delete(&h, &incarnation));
         let deadline = Instant::now() + Duration::from_secs(8);
         while !entered.exists() && !deletion.is_finished() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let direct = send::dispatch(&h.context, &record, "direct", Duration::from_secs(1));
         let sending = scope.spawn(|| send_tests::send(&h, ID, "guarded", &[]));
         std::thread::sleep(Duration::from_millis(200));
         let waited = !sending.is_finished();
         fs::write(&release, "").unwrap();
         let deleted = deletion.join().unwrap();
-        (deleted, direct, (waited, sending.join().unwrap().is_err()))
+        (deleted, (waited, sending.join().unwrap().is_err()))
     });
 
     assert_eq!(deleted["data"]["deleted"], true, "{deleted}");
-    assert_eq!(direct.unwrap_err(), send::SendRefusal::Busy);
     assert_eq!(sent, (true, true));
     assert_eq!(wake_tests::prompts(&h).len(), 1);
 }
 
-/// The worker has its own process session and no session markers, so only its
-/// recorded descent ties it to the runtime.
+/// The worker has its own process session and no session markers. On macOS
+/// only its recorded descent ties it to the runtime. On Linux the control
+/// group can end it with the rest, and then the deletion may succeed.
 #[test]
-fn a_worker_that_outlives_the_teardown_keeps_the_session_record() {
+fn a_deletion_succeeds_only_if_a_detached_worker_ended() {
     let h = harness_with_worker(
         "env -i /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); $SIG{HUP}=\"IGNORE\"; sleep 600'",
     );
@@ -271,14 +272,15 @@ fn a_worker_that_outlives_the_teardown_keeps_the_session_record() {
     let survived = runs(worker);
     // SAFETY: kill takes no pointers; this test started the process.
     unsafe { libc::kill(worker, libc::SIGKILL) };
-    assert!(survived, "the fixture worker did not outlive the teardown");
-    assert_eq!(
-        result["error"]["code"], "session-termination-failed",
-        "{result}"
-    );
-    assert_eq!(
-        result["error"]["details"]["reason"],
-        "process-still-running"
-    );
-    assert!(crate::load_session_record(&h.context, ID).is_ok());
+    if cfg!(target_os = "macos") {
+        assert!(survived, "the fixture worker did not outlive the teardown");
+    }
+    if result["data"]["deleted"] == true {
+        assert!(!survived, "{result}");
+    } else {
+        let error = &result["error"];
+        assert_eq!(error["code"], "session-termination-failed", "{result}");
+        assert_eq!(error["details"]["reason"], "process-still-running");
+        assert!(crate::load_session_record(&h.context, ID).is_ok());
+    }
 }
