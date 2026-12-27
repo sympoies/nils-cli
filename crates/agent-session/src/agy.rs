@@ -31,10 +31,13 @@ mod write_approval;
 mod write_approval_tests;
 pub(crate) use launch_probe::advertised as launch_advertised;
 #[cfg(test)]
+mod delete_idle_tests;
+#[cfg(test)]
 mod launch_create_tests;
 pub(crate) mod resume;
 #[cfg(test)]
 mod resume_tests;
+pub(crate) mod retire;
 mod send;
 #[cfg(test)]
 pub(crate) mod send_tests;

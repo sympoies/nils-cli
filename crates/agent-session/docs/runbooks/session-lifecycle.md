@@ -863,7 +863,7 @@ ordinary delete and stopped-only behavior.
 
 ### Retire a running idle session
 
-Use `--if-idle` for a running managed Claude or Codex session. Supply the exact
+Use `--if-idle` for a running managed Claude, Codex or agy session. Supply the exact
 runtime incarnation. Add `--if-unread-empty` when unread mail should preserve the session.
 
 ```bash
@@ -871,8 +871,8 @@ agent-session delete <id> --if-idle --expected-incarnation <incarnation> --if-un
 ```
 
 The owner rechecks the incarnation, running state, and runtime-bound provider
-activity. It requires an observably empty composer and no pending provider
-ingress. The lifecycle lock serializes resume, managed input, and mailbox
+activity. It requires no pending provider ingress and, for Claude and Codex,
+an observably empty composer. The lifecycle lock serializes resume, managed input, and mailbox
 delivery. The locks stay held through ownership-checked teardown and removal.
 
 - Claude requires settled hook activity for the bound conversation with no
@@ -889,6 +889,15 @@ delivery. The locks stay held through ownership-checked teardown and removal.
 - Codex verifies the live primary thread. The proxy fences native provider
   requests such as turn starts, reviews, shell commands, and compaction.
   Read-only inspection requests can pass through.
+- agy requires recorded activity of the bound conversation in `waiting`. The
+  bridge then holds its idle state until teardown, so no prompt, mail wake or
+  clear can start. The hold is checked again immediately before teardown.
+  The pane is read-only and has no composer. The session record is removed
+  only after the bridge, the agy process and every process below it have
+  ended; otherwise deletion fails with `session-termination-failed` after the
+  runtime was stopped. The workspace may already be gone. A session that has
+  not completed a turn or a clear is still `starting` and is refused as
+  `session-status-unknown`.
 
 Success returns the ordinary delete receipt with `deleted: true` and
 `killed: true`.
@@ -905,10 +914,11 @@ session record.
 | `send-composer-unobservable` | An empty composer could not be verified. |
 | `session-mailbox-not-empty` | The optional unread predicate found unread mail. |
 | `session-mailbox-unknown` | The optional unread predicate could not verify the mailbox. |
-| `session-idle-delete-unsupported` | The runtime is not a managed Claude terminal or a live Codex proxy with retirement support. |
+| `session-idle-delete-unsupported` | The runtime is not a managed Claude terminal, a live Codex proxy with retirement support or an agy bridge with `agy_retire_v1`. The message names the requirement for the session's provider. |
 
-Unmanaged runtimes and older Codex proxies return `session-idle-delete-unsupported`
-when running. The child, process-ownership and interrupted-termination checks
+Unmanaged runtimes, older Codex proxies and older agy bridges return
+`session-idle-delete-unsupported` when running. Stop and resume such an agy
+session once to get a bridge that supports it. The child, process-ownership and interrupted-termination checks
 also apply. `--if-idle` and `--if-stopped` are mutually exclusive.
 
 ### Leave processes running explicitly
