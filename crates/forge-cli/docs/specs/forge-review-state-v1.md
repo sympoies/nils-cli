@@ -603,6 +603,32 @@ Upgrade every host that reads the identity policy before adding `comment_write`.
 Older versions reject the entire policy. Configure publisher pairs separately
 so other readers can verify records regardless of the App's association.
 
+For read-only GitHub App inspection, install the App on the target repository
+and select an `api_read` profile. Grant **Pull requests: read** for the PR,
+[reviews](https://docs.github.com/en/rest/pulls/reviews#list-reviews-for-a-pull-request)
+and [issue comments](https://docs.github.com/en/rest/issues/comments#list-issue-comments),
+**Issues: read** for linked issue data and **Contents: read** for
+[file comparisons](https://docs.github.com/en/rest/repos/contents#get-repository-content)
+during review validation. Inspection never writes or switches to a
+`read_fallback` principal.
+
+A publisher can see its own comments even when its association is `NONE` or
+`CONTRIBUTOR`. To verify these records from a different identity, configure
+[`review_handoff_publishers`](../../../nils-common/docs/specs/forge-identity-policy-v1.md#github-review-handoff-publishers)
+in the reader's installed policy for the exact host and repository. Pin the
+repository node ID and allow each publishing actor ID and App ID pair.
+The reader's App ID alone cannot identify a publisher.
+
+Check `ok` before reading `data.status`. A complete read with no handoff
+returns `unassigned`. Both of these errors exit 69 with `ok: false` and no
+assignment data. Neither adds a successful status.
+
+- `review_ledger_unavailable` means the comment read failed or was incomplete,
+  including a mismatch between readable comments and GraphQL `totalCount`.
+- `review_publisher_unavailable` means inspection could not verify a handoff
+  candidate for this PR or a required publisher. Check the publisher policy
+  and access to the matching unedited REST comments.
+
 For a retained GitHub handoff, `pr review-handoff inspect --format json`
 returns `data.publisher_provenance` with
 `schema_version: forge-cli.review-handoff-publisher.v1`. It includes the
@@ -642,10 +668,11 @@ responses.
 
 Existing digest, head, scope, generation, and designated review
 proof checks still apply. Inspection omits the evidence block when the ledger
-has no retained handoff. With default policy an unavailable publisher
-preserves the inspection result. If the repository's trusted identity policy
-requires verified publishers, the shared reader returns `review_publisher_unavailable` (exit 69) for an
-unverifiable retained record.
+has no retained handoff. With default policy an unavailable provenance row
+for an independently trusted record preserves the inspection result. If the
+repository's trusted identity policy requires verified publishers, the shared
+reader returns `review_publisher_unavailable` (exit 69) for an unverifiable
+retained record.
 [Forge identity policy](../../../nils-common/docs/specs/forge-identity-policy-v1.md#github-review-handoff-publishers)
 
 ### `pr review-loop inspect` / `observe` / `extend` / `validate`

@@ -1818,8 +1818,9 @@ Two mechanisms harden this:
   `forge-identity-policy-v1.md`) is retried exactly once as that fallback
   principal, GraphQL and REST reads alike, instead of the same-credential retry.
   If the fallback is skipped, fails or is limited too, the caller gets the original
-  error unchanged. Writes never use the fallback. Without `read_fallback`, read
-  behaviour is unchanged.
+  error unchanged. Writes and `pr review-handoff inspect` never use the fallback.
+  Inspection keeps the same viewer across the entire read. Without
+  `read_fallback`, read behaviour is unchanged.
 - Under an enforced identity policy, a write that fails with `backend_rate_limited`
   is never retried in place. It becomes a durable job under
   `<state>/forge-cli/write-queue/` (directories `0700`, files `0600`; symlinks,
