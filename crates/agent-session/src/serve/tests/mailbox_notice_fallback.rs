@@ -694,17 +694,23 @@ async fn assert_single_restart_wake(fixture: &WakeFixture) {
     assert!(wake.ends_with(" message inbox --session beta --format json"));
 }
 
+fn bind_unavailable_notice(fixture: &WakeFixture) -> nils_test_support::tempdir::ScopedTempDir {
+    bind_idle(fixture);
+    let (socket_root, dir, _, _, _) = bind_native_receiver(fixture);
+    crate::write_private_file(
+        &dir.join("ready.json"),
+        br#"{"schema_version":"agent-session.claude-notice-ready.v1","state":"unavailable"}"#,
+    )
+    .unwrap();
+    socket_root
+}
+
 #[tokio::test]
 async fn unavailable_native_notice_reports_draft_in_guarded_wake_audit() {
     let lock = GlobalStateLock::new();
     let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
     let fixture = WakeFixture::new(AgentKind::Claude).await;
-    bind_idle(&fixture);
-    let (_socket_root, dir, _, _, _) = bind_native_receiver(&fixture);
-    crate::write_private_file(
-        &dir.join("ready.json"),
-        br#"{"schema_version":"agent-session.claude-notice-ready.v1","state":"unavailable"}"#,
-    ).unwrap();
+    let _socket_root = bind_unavailable_notice(&fixture);
     let draft = "synthetic draft canary";
     fs::write(fixture.temp.path().join("composer"), draft).unwrap();
     drain_coordination_notifications(fixture.state.clone()).await;
@@ -718,15 +724,44 @@ async fn unavailable_native_notice_reports_draft_in_guarded_wake_audit() {
     let audit = crate::coordination::audit::snapshot(
         &fixture.state.context,
         "test-machine",
-        crate::coordination::audit::Query { include_healthy: true, ..Default::default() },
-    ).unwrap();
+        crate::coordination::audit::Query {
+            include_healthy: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(!audit.to_string().contains(draft));
     let notice = &audit["records"][0]["notification"];
     assert_eq!(notice["state"], "queued");
     assert_eq!(notice["reason_code"], "recipient-composer-not-empty");
     assert_eq!(notice["reason_detail"], "notice-runtime-unavailable");
     assert_eq!(notice["delay"]["reason"], "recipient-composer-not-empty");
-    assert_eq!(notice["delay"]["next_step"], "Send or clear the draft in the recipient's composer.");
+    assert_eq!(
+        notice["delay"]["next_step"],
+        "Send or clear the draft in the recipient's composer."
+    );
+
+    fs::write(fixture.temp.path().join("composer"), "").unwrap();
+    allow_notification_retry(&fixture);
+    drain_coordination_notifications(fixture.state.clone()).await;
+    assert_single_restart_wake(&fixture).await;
+}
+
+#[tokio::test]
+async fn unavailable_native_notice_keeps_provider_reason_for_unreadable_composer() {
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
+    let fixture = WakeFixture::new(AgentKind::Claude).await;
+    let _socket_root = bind_unavailable_notice(&fixture);
+    fs::write(fixture.temp.path().join("capture-unavailable"), "").unwrap();
+
+    drain_coordination_notifications(fixture.state.clone()).await;
+    fixture.assert_no_input("");
+    let receipt = notification_fixture(fixture.temp.path());
+    assert_eq!(receipt["state"], "queued");
+    assert_eq!(receipt["attempted_generation"], 0);
+    assert_eq!(receipt["last_reason"], "provider-not-ready");
+    assert_eq!(receipt["last_reason_detail"], "notice-runtime-unavailable");
 }
 
 #[tokio::test]
