@@ -98,8 +98,12 @@ same activity revision. A pending `Stop` without confirmation stays busy.
 
 Stop holds the activity and ingress locks through exit submission. A new prompt
 that has announced ingress blocks stop even while the stored phase still reads
-`waiting`. Working, starting, needs-input and current turns return
-`resume-move-source-busy`. Unknown activity returns `resume-source-unknown`.
+`waiting`. Claude also stays busy while delivered input awaits acknowledgement
+or the last turn still records background tasks, even with a clear footer.
+These cases and working, starting, needs-input and current turns return
+`resume-move-source-busy`. Unknown activity returns `resume-source-unknown`,
+including when a fresh unavailable Claude observation makes the completed
+turn's activity unknown at the same revision.
 
 The command waits up to 30 seconds
 for the provider to exit and does not force termination. The local

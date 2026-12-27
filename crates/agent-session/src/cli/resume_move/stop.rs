@@ -14,6 +14,9 @@ use crate::{CliContext, CliError, SessionRecord, start_resume};
 
 use super::{Provider, Refusal, canonical_uuid, source, source_fence};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(PartialEq, Eq, Serialize)]
 pub(super) struct SourceIdentity {
     pub(super) session_id: String,
@@ -319,7 +322,7 @@ fn admit_and_exit(
 }
 
 fn require_waiting(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
-    let state = activity::state_view::bound_provider_state(context, record)
+    let mut state = activity::state_view::bound_provider_state(context, record)
         .ok_or_else(|| unknown("provider-activity"))?;
     if matches!(
         state.phase,
@@ -327,6 +330,23 @@ fn require_waiting(context: &CliContext, record: &SessionRecord) -> Result<(), C
     ) || state.current_turn.is_some()
     {
         return Err(busy("provider-activity"));
+    }
+    if record.agent == "claude" && state.phase == TurnPhase::Waiting {
+        // Enter can precede hook ingress, and a task can leave the footer
+        // before Claude handles its result under the completed turn.
+        let last = state.last_turn.as_ref();
+        if crate::send::input_origin::unacknowledged(
+            context,
+            record,
+            last.and_then(|turn| turn.provider_turn_id.as_deref()),
+            jiff::Timestamp::now(),
+        ) {
+            return Err(busy("input-unacknowledged"));
+        }
+        if last.is_some_and(|turn| turn.has_background_tasks()) {
+            return Err(busy("claude-background-work"));
+        }
+        activity::shadow::project_claude_observation(context, record, &mut state);
     }
     let completed_claude_turn = record.agent == "claude"
         && state.source.provider.as_deref() == Some("claude")

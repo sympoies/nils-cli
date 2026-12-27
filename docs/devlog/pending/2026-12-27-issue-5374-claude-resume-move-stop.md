@@ -5,6 +5,8 @@
 
 - A completed Claude turn can now stop and export after idle_prompt or a
   qualifying Stop confirmed by native idle.
+- Stop still refuses unacknowledged input, background tasks recorded by the
+  last Stop and activity that a fresh Claude observation marks unknown.
 
 ### Why / context
 
@@ -16,6 +18,8 @@
 
 - Both Claude cases failed before the change. All six focused stop and export
   tests passed afterward, including pending ingress and a completed Codex turn.
+- Three stop admission tests reproduced the unsafe cases before the review
+  fixes and passed afterward.
 
 ### Links
 
