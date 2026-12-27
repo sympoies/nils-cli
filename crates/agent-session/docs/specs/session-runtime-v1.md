@@ -309,14 +309,29 @@ The version is read on each attempt; a fleet with mixed provider versions can
 therefore use different answer paths. For **2.1.317**, any pending permission
 attention refuses terminal input with `claude-permission-hook-required`.
 For a positively identified version **below or above 2.1.317**, explicit `send`
-or authenticated `/send` may deliver a single `enter`, `escape`, `up` or `down`,
-or a bare newline alone. Text, including `--allow-blocked`, and batches are
-refused with `permission-terminal-input-unsupported`.
+or authenticated `/send` on an ordinary permission dialog may deliver a single
+`enter`, `escape`, `up` or `down`, or a bare newline alone. Text, including
+`--allow-blocked`, and batches are refused with `permission-terminal-input-unsupported`.
 
-Immediately before that key, under the record lock and provider-ingress fence,
-a fresh pane capture must show a permission question, a selected numbered
-choice, Yes/No choices and an escape-to-cancel footer, with no composer below
-the dialog. Missing, failed or unrecognized screen evidence refuses with
+Immediately before the write, under the record lock and provider-ingress fence,
+a fresh pane capture must show the live dialog with no composer below it.
+An ordinary dialog requires a permission question, a selected numbered choice,
+Yes/No choices and an escape-to-cancel footer.
+
+For `ExitPlanMode` with current approval attention outside the reviewed range,
+`send` and authenticated `/send` admit **one Escape only**. The Claude Code
+2.1.354 plan controls must end the pane with the question, all three numbered
+choices, one selection, the feedback hint and the edit/cancel footer. Enter,
+bare newlines, navigation, text and batches cannot select a plan or change the
+permission mode. On this screen `permission list` and the HTTP inventory return
+`permission-provider-version-unsupported` with instructions to dismiss using
+`agent-session send <id> --key escape` or review and approve interactively using
+`agent-session attach <id>`. Listing grants no authorization for a later send.
+
+`AskUserQuestion` uses clarification tracking. Answer it in the attached terminal.
+Neither interactive tool accepts a permission hook decision.
+
+Missing, failed or unrecognized screen evidence refuses with
 `permission-dialog-unobservable`. Existing runtime/provider identity guards
 still apply. This external-provider path cannot correlate the answer to a tool
 call; a screen observation is not an atomic provider acknowledgement.
@@ -355,9 +370,8 @@ An answer is checked again by the live hook under record/activity locks and an
 exclusive provider-ingress fence,
 immediately before it emits `hookSpecificOutput.decision.behavior`. It cannot
 update tool input, save permission rules or widen permission modes.
-`AskUserQuestion` and `ExitPlanMode` require their own interactive input contract
-and are not handled by this permission relay. A successful receipt reports
-`outcome: delivered_to_hook`, never tool execution or a provider acknowledgement.
+A successful receipt reports `outcome: delivered_to_hook`, never tool execution
+or a provider acknowledgement.
 Missing acknowledgement is `permission-delivery-unknown`; do not replay it to a
 new request. Attention is settled only by the existing correlated result or turn
 lifecycle, including after an explicitly delivered denial.

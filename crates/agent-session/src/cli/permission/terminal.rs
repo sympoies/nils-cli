@@ -21,17 +21,24 @@ pub(crate) fn input_admission(
     // outside Claude Code 2.1.317. A batch could outlive the dialog after its
     // first Enter; arbitrary text could edit tool input or save a rule.
     let key = input_key(text, keys)?;
-    let target = format!("{}:0.0", record.tmux_session);
-    // Share the existing strict timeout, byte-cap and UTF-8 capture owner.
-    let pane = crate::send_guard::capture_styled(tmux, &target, crate::PANE_OBSERVATION_COMMAND_TIMEOUT)
-    .filter(|pane| visible_dialog(pane))
-    .ok_or_else(|| CliError::runtime(
-        "permission-dialog-unobservable",
-        "Claude permission dialog is not visible; inspect the attached terminal before retrying",
-        None,
-    ))?;
-    // Keep the observation only in memory: it can contain tool arguments.
-    drop(pane);
+    match observe(record, tmux) {
+        Some(Dialog::Permission) => {}
+        Some(Dialog::Plan) if key == SpecialKey::Escape => {}
+        Some(Dialog::Plan) => {
+            return Err(CliError::runtime(
+                "permission-terminal-input-unsupported",
+                "Claude plan approval accepts only Escape for dismissal. Attach to review the plan.",
+                None,
+            ));
+        }
+        None => {
+            return Err(CliError::runtime(
+                "permission-dialog-unobservable",
+                "Claude permission dialog is not visible; inspect the attached terminal before retrying",
+                None,
+            ));
+        }
+    }
     crate::write_private_file(
         &crate::session_dir(context, &record.id).join("permission-terminal-admission.json"),
         &serde_json::to_vec(&json!({
@@ -88,27 +95,75 @@ fn question_row(row: &str) -> bool {
         })
 }
 
-fn visible_dialog(pane: &str) -> bool {
+pub(super) enum Dialog {
+    Permission,
+    Plan,
+}
+
+/// Keep the bounded observation in memory only. It can contain tool arguments.
+pub(super) fn observe(record: &SessionRecord, tmux: &Path) -> Option<Dialog> {
+    let target = format!("{}:0.0", record.tmux_session);
+    let pane =
+        crate::send_guard::capture_styled(tmux, &target, crate::PANE_OBSERVATION_COMMAND_TIMEOUT)?;
     let plain =
-        nils_common::shell::strip_ansi(pane, nils_common::shell::AnsiStripMode::CsiAnyTerminator);
+        nils_common::shell::strip_ansi(&pane, nils_common::shell::AnsiStripMode::CsiAnyTerminator);
     let rows: Vec<_> = plain
         .lines()
         .map(str::trim)
         .filter(|r| !r.is_empty())
         .collect();
-    let Some(start) = rows.iter().rposition(|r| question_row(r)) else {
-        return false;
-    };
-    let dialog = &rows[start + 1..];
     // Claude Code 2.1.325 can draw the terminal title rule below the dialog.
-    let dialog = if dialog
+    let rows = if rows
         .last()
         .is_some_and(|r| r.starts_with('─') && r.chars().any(|c| c != '─' && !c.is_whitespace()))
     {
-        &dialog[..dialog.len() - 1]
+        &rows[..rows.len() - 1]
     } else {
-        dialog
+        rows.as_slice()
     };
+    if plan_dialog(rows) {
+        return Some(Dialog::Plan);
+    }
+    let start = rows.iter().rposition(|r| question_row(r))?;
+    permission_dialog(&rows[start + 1..]).then_some(Dialog::Permission)
+}
+
+// Claude Code 2.1.354. A long plan can scroll its heading out of view.
+// Require the entire control block at the bottom, including one selection.
+fn plan_dialog(rows: &[&str]) -> bool {
+    let [
+        ..,
+        rule,
+        "Would you like to proceed?",
+        first,
+        second,
+        third,
+        "shift+tab to approve with this feedback",
+        footer,
+    ] = rows
+    else {
+        return false;
+    };
+    let choices = [*first, *second, *third];
+    rule.chars().all(|c| c == '─')
+        && choices.iter().filter(|row| row.starts_with('❯')).count() == 1
+        && choices.map(|row| row.strip_prefix("❯ ").unwrap_or(row))
+            == [
+                "1. Yes, and use auto mode",
+                "2. Yes, manually approve edits",
+                "3. Tell Claude what to change",
+            ]
+        && footer
+            .strip_prefix("ctrl+g to edit in ")
+            .and_then(|row| row.strip_suffix(".md · esc to cancel"))
+            .and_then(|row| row.split_once(" · "))
+            .is_some_and(|(editor, path)| {
+                !editor.is_empty()
+                    && (path.starts_with("~/.claude/plans/") || path.starts_with('…'))
+            })
+}
+
+fn permission_dialog(dialog: &[&str]) -> bool {
     // A historical permission frame above a composer is not a live dialog.
     let choices: Vec<_> = dialog
         .iter()

@@ -388,6 +388,11 @@ one guarded dialog key; text and batches remain refused, including with
 binary, or answer at the attached terminal. Refresh managed hook setup before
 the upgrade. See the [permission answer contract](../specs/session-runtime-v1.md#claude-permission-answers-3687).
 
+For a live Claude Code 2.1.354 plan prompt, dismiss with
+`agent-session send <id> --key escape`. To review and approve the plan or
+answer a clarification, use `agent-session attach <id>`. A successful send
+records the key attempt. Check the terminal to confirm dismissal.
+
 For other dialogs, while a session is `needs_input`, its pane belongs to a provider approval or
 question dialog, not to a prompt box. The routes that write to the pane refuse
 input carrying literal text with `agent-blocked` before anything reaches the
