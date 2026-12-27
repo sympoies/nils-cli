@@ -247,14 +247,6 @@ fn private(metadata: &Metadata) -> bool {
 fn activity(capability: &Capability) -> Option<&str> {
     match capability {
         Capability::SessionActivity { reason_code } => Some(reason_code),
-        Capability::DshPolicy { group }
-            if matches!(
-                group,
-                crate::policy_parity::DshCapabilityGroup::AgentActivity
-            ) =>
-        {
-            Some(group.as_str())
-        }
         _ => None,
     }
 }
@@ -265,11 +257,6 @@ fn coordination(capability: &Capability) -> bool {
         Capability::SemanticConflict { .. }
             | Capability::SessionCoordination { .. }
             | Capability::OwnerLiveness { .. }
-            | Capability::DshPolicy {
-                group: crate::policy_parity::DshCapabilityGroup::SemanticConflict
-                    | crate::policy_parity::DshCapabilityGroup::OwnerUnclaimed
-                    | crate::policy_parity::DshCapabilityGroup::OperationLifecycle
-            }
     )
 }
 
@@ -302,16 +289,6 @@ fn succeeded(check: &Check, loaded: &LoadedPolicy, decision: &NormalizedDecision
                 reason.code.as_str(),
                 "owner-unclaimed" | "owner-active-self"
             ),
-            Capability::DshPolicy { group }
-                if matches!(
-                    group,
-                    crate::policy_parity::DshCapabilityGroup::SemanticConflict
-                        | crate::policy_parity::DshCapabilityGroup::OwnerUnclaimed
-                        | crate::policy_parity::DshCapabilityGroup::OperationLifecycle
-                ) =>
-            {
-                reason.code == group.as_str()
-            }
             _ => false,
         }
     })

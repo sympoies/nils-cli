@@ -208,3 +208,7 @@ mod queue_identity {
 mod concurrent_queue {
     include!("claude_prompt_ack/concurrent_queue.rs");
 }
+
+mod busy_queue {
+    include!("claude_prompt_ack/busy_queue.rs");
+}
