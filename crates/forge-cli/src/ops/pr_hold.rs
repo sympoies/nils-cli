@@ -100,15 +100,16 @@ pub(crate) fn ensure_clear<R: BackendRunner>(
     if ctx.provider != Provider::GitHub {
         return Ok(Vec::new());
     }
-    if config
-        .warnings
-        .iter()
-        .any(|w| w == "invalid-config-value:checks.required")
-    {
+    if config.warnings.iter().any(|warning| {
+        matches!(
+            warning.as_str(),
+            "invalid-config-value:checks:not_a_table" | "invalid-config-value:checks.required"
+        )
+    }) {
         return Err(ForgeError::validation(
             SCHEMA,
             "invalid_required_checks_config",
-            "checks.required must be a non-empty array of non-blank check names",
+            "checks must be a table and checks.required must be a non-empty array of non-blank check names",
             None,
         ));
     }

@@ -517,9 +517,13 @@ of a superseded GitHub `merge_group` run. The full group commit and run ID
 must match. The command derives the base branch from the run's
 `gh-readonly-queue/<base>/pr-…` branch and reads its merge queue immediately
 before the request. Any live entry with that head commit blocks cancellation
-(`merge_group_live`). There is no live-entry override. A missing queue,
-unreadable head, partial response or additional page beyond the first 100
-entries also blocks the write. PR options cannot be combined with this form.
+(`merge_group_live`). There is no live-entry override.
+
+An entry with an explicit `headCommit: null` has no group commit to match. The command skips
+it and checks the remaining entries. A missing queue, missing `headCommit`
+field, malformed commit, partial response or additional page beyond the
+first 100 entries blocks the write. PR options cannot be combined with this form.
+
 The receipt identifies the run and `run_head_sha` and omits `pr` and
 `current_head`. A `pending` outcome means the request was accepted and the
 run may still be running. Only a confirmed cancellation yields `cancelled`.
@@ -833,10 +837,17 @@ backend implementations cannot diverge.
    TTL-zero re-check that addresses the
    `github-pr-required-check-gating` operation record.
 
-   On GitHub the merge gate and waiting polls use the newest check run
-   across suites for each exact name and app on the head. Start time
-   determines order. The higher run ID breaks ties and orders queued runs
-   without a start time. Commit statuses remain separate from check runs.
+   On GitHub the merge gate and waiting polls use the newest Actions run
+   across suites on the head only when the exact check name, app ID,
+   workflow ID and triggering event all match. REST matches Actions runs
+   to checks by suite ID. GraphQL reads the workflow and event from each
+   suite. A passing job in another workflow or on another event cannot
+   replace a failure. Start time determines order. The higher check run ID
+   breaks ties and orders queued runs without a start time.
+
+   Checks from other apps and checks with unknown identity stay separate,
+   including when the Actions lookup fails or omits a suite. Commit
+   statuses remain separate from check runs.
 
    **Absence is not success.** "All required checks passed" is vacuously
    true over an empty set, so a snapshot reporting no required checks
@@ -867,8 +878,9 @@ backend implementations cannot diverge.
    head. All matching apps and same-name statuses count, alongside every
    provider requirement. A failure returns `checks_failed`. Pending or
    missing names return `checks_pending`, even with `--allow-no-checks`.
-   Unlisted optional failures do not block merge. The value must be a
-   non-empty array of non-blank strings (`invalid_required_checks_config`).
+   Unlisted optional failures do not block merge. If present, `checks`
+   must be a table and `checks.required` must be a non-empty array of
+   non-blank strings. Either violation returns `invalid_required_checks_config`.
    A change to the list during merge requires a fresh attempt.
 
    The rule is provider-neutral, and on GitLab that is a behaviour change

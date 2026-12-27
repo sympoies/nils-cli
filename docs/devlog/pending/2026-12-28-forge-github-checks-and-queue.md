@@ -3,19 +3,22 @@
 
 ### Result
 
-- Merge and wait select the newest run per check name and app. GitHub merge can
-  require names from the target branch. Superseded merge groups can receive a
-  single cancellation request.
+- Merge and wait select the newest Actions run per check name, app, workflow
+  and event. GitHub merge rejects malformed base check settings. Superseded
+  merge groups can receive a single cancellation request even when another
+  queue entry has no group commit yet.
 
 ### Why / context
 
-- Reopened pull requests can retain old suites. Base policy prevents a head
-  from exempting itself. A complete queue read protects live group commits.
+- Reopened pull requests can retain old suites, but different workflows can
+  share a job name. Unidentified runs stay separate. Base policy prevents a
+  head from exempting itself. A complete queue read protects live group commits.
 
 ### Evidence
 
 - Focused gate, merge and cancellation tests passed with opposite suite orders,
-  provider base configuration and synthetic queue responses.
+  distinct workflows and triggers, invalid base sections and synthetic queues
+  with null, missing and malformed commits.
 
 ### Links
 

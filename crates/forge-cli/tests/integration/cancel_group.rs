@@ -65,6 +65,46 @@ fn superseded_group_requests_one_cancel() {
 }
 
 #[test]
+fn unbuilt_entry_has_no_commit_to_match() {
+    let mut reply = queue(&"c".repeat(40));
+    reply["data"]["repository"]["mergeQueue"]["entries"]["nodes"][0] =
+        json!({"state":"UNMERGEABLE","headCommit":null});
+    let stub = group(reply.clone());
+    let out = cancel(&stub);
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    assert_eq!(posts(&stub).lines().count(), 1);
+
+    reply["data"]["repository"]["mergeQueue"]["entries"]["nodes"][1]["headCommit"]["oid"] =
+        json!(RUN_HEAD);
+    let stub = group(reply);
+    let out = cancel(&stub);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "merge_group_live"
+    );
+    assert!(posts(&stub).is_empty());
+}
+
+#[test]
+fn missing_or_malformed_head_commit_blocks_cancellation() {
+    for node in [
+        json!({}),
+        json!({"headCommit":{}}),
+        json!({"headCommit":false}),
+    ] {
+        let mut reply = queue(&"c".repeat(40));
+        reply["data"]["repository"]["mergeQueue"]["entries"]["nodes"][0] = node;
+        let stub = group(reply);
+        let out = cancel(&stub);
+        assert_eq!(
+            parse_envelope(&out.stdout)["error"]["code"],
+            "merge_queue_unavailable"
+        );
+        assert!(posts(&stub).is_empty());
+    }
+}
+
+#[test]
 fn refuse_live_or_unproven_group_without_a_write() {
     let valid = queue(&"c".repeat(40));
     let mut more = valid.clone();

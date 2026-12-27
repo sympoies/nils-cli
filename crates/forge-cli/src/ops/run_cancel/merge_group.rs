@@ -54,7 +54,12 @@ pub(super) fn fence(
         return Err(unavailable());
     }
     for node in nodes {
-        let sha = node["headCommit"]["oid"]
+        let head = node.get("headCommit").ok_or_else(unavailable)?;
+        // An entry with no group built yet cannot match the run's commit.
+        if head.is_null() {
+            continue;
+        }
+        let sha = head["oid"]
             .as_str()
             .filter(|s| s.len() == run.head_sha.len() && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(unavailable)?;

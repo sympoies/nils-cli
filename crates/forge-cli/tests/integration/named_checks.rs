@@ -1,6 +1,13 @@
+use super::super::support::run_forge_cli;
 use super::*;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
+
+const WORKFLOWS: &str = r#"{"workflow_runs":[
+    {"check_suite_id":101,"workflow_id":1,"event":"pull_request","status":"completed"},
+    {"check_suite_id":102,"workflow_id":2,"event":"pull_request","status":"completed"},
+    {"check_suite_id":103,"workflow_id":1,"event":"pull_request","status":"completed"}
+]}"#;
 
 fn merge(config: &str, runs: Value, required: Value, expected: Option<&str>) {
     // The working tree omits the base's requirements.
@@ -21,7 +28,7 @@ fn merge(config: &str, runs: Value, required: Value, expected: Option<&str>) {
   "api repos/acme/widgets/commits/head123/check-runs?"*) echo '{{"check_runs":{runs}}}' ;;
   "api repos/acme/widgets/commits/head123/status?"*) echo '{{"statuses":[]}}' ;;
   "api repos/acme/widgets/rules/branches/"*) echo '[]' ;;
-  "api repos/acme/widgets/actions/runs?"*) echo '{{"workflow_runs":[]}}' ;;
+  "api repos/acme/widgets/actions/runs?"*) echo '{WORKFLOWS}' ;;
   "api graphql")"#
     );
     let body = github_merge_stub_full(&stub, "", "", true, None, "[]", NO_MERGE_POLICY, &graphql)
@@ -63,8 +70,8 @@ fn merge_requires_configured_names() {
 #[test]
 fn named_checks_use_latest_runs_and_keep_provider_requirements() {
     let runs = json!([
-        {"id":3,"name":"build","app":{"id":1},"status":"completed","conclusion":"success"},
-        {"id":1,"name":"build","app":{"id":1},"status":"completed","conclusion":"failure"},
+        {"id":3,"name":"build","app":{"id":1},"check_suite":{"id":103},"status":"completed","conclusion":"success"},
+        {"id":1,"name":"build","app":{"id":1},"check_suite":{"id":101},"status":"completed","conclusion":"failure"},
         {"name":"lint","status":"completed","conclusion":"success"},
         {"name":"extra","status":"completed","conclusion":"failure"}
     ]);
@@ -74,6 +81,78 @@ fn named_checks_use_latest_runs_and_keep_provider_requirements() {
         runs,
         json!([{"context":"extra"}]),
         Some("checks_failed"),
+    );
+}
+
+#[test]
+fn non_table_checks_cannot_disable_the_gate() {
+    for config in ["checks = [\"build\"]", "[[checks]]\nrequired = [\"build\"]"] {
+        merge(
+            config,
+            json!([{"name":"build","status":"completed","conclusion":"failure"}]),
+            json!([]),
+            Some("invalid_required_checks_config"),
+        );
+    }
+}
+
+fn different_workflows() -> Value {
+    json!([
+        {"id":1,"name":"build","app":{"id":15368},"check_suite":{"id":101},
+         "started_at":"2026-12-22T14:10:00Z","status":"completed","conclusion":"failure"},
+        {"id":2,"name":"build","app":{"id":15368},"check_suite":{"id":102},
+         "started_at":"2026-12-22T14:11:00Z","status":"completed","conclusion":"success"}
+    ])
+}
+
+#[test]
+fn named_build_requires_both_workflows() {
+    merge(
+        "[checks]\nrequired = [\"build\"]",
+        different_workflows(),
+        json!([]),
+        Some("checks_failed"),
+    );
+}
+
+#[test]
+fn visible_build_failure_survives_another_workflows_success() {
+    let runs = different_workflows();
+    let stub = StubEnv::new().gh_stub(&format!(
+        r#"#!/bin/sh
+case "$*" in
+  "pr view"*) echo '{{"headRefOid":"head123","baseRefName":"main","url":"https://github.com/acme/widgets/pull/7"}}' ;;
+  *ForgeCheckRequirements*) echo '{{"data":{{"repository":{{"ref":{{"branchProtectionRule":null}}}}}}}}' ;;
+  *"/check-runs?"*) echo '{{"check_runs":{runs}}}' ;;
+  *"/status?"*) echo '{{"statuses":[]}}' ;;
+  *"/rules/branches/"*) echo '[]' ;;
+  *"/actions/runs?"*) echo '{WORKFLOWS}' ;;
+  *) exit 99 ;;
+esac
+"#
+    ));
+    let out = run_forge_cli(
+        &stub,
+        &[
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "--format",
+            "json",
+            "pr",
+            "wait-checks",
+            "7",
+            "--interval",
+            "10ms",
+            "--timeout",
+            "2s",
+        ],
+    );
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "checks_failed"
     );
 }
 

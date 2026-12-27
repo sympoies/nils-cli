@@ -20,6 +20,7 @@ impl BackendRunner for Suites {
         } else if line.contains("ForgeCheckPoll") {
             let suites: Vec<_> = self.runs.iter().rev().map(|r| json!({
                 "databaseId": r["check_suite"]["id"], "app":{"databaseId":r["app"]["id"]},
+                "workflowRun":r["workflowRun"],
                 "checkRuns":{"nodes":[{"databaseId":r["id"],"name":NAME,"startedAt":r["started_at"],
                     "status":r["status"],"conclusion":r["conclusion"]}]}
             })).collect();
@@ -33,11 +34,24 @@ impl BackendRunner for Suites {
         } else if line.contains("/rules/branches/") {
             json!([])
         } else if line.contains("/check-runs?") {
-            json!({"check_runs":self.runs})
+            let mut runs = self.runs.clone();
+            for row in &mut runs {
+                row.as_object_mut().unwrap().remove("workflowRun");
+            }
+            json!({"check_runs":runs})
         } else if line.contains("/status?") {
             json!({"statuses":self.statuses})
         } else if line.contains("/actions/runs?") {
-            json!({"workflow_runs":[]})
+            let workflows: Vec<_> = self
+                .runs
+                .iter()
+                .filter_map(|r| {
+                    let run = r.get("workflowRun")?;
+                    Some(json!({"check_suite_id":r["check_suite"]["id"],
+                    "workflow_id":run["workflow"]["databaseId"],"event":run["event"]}))
+                })
+                .collect();
+            json!({"workflow_runs":workflows})
         } else {
             panic!("unexpected call {line}")
         };
@@ -50,6 +64,7 @@ impl BackendRunner for Suites {
 
 fn run(id: u64, app: i64, time: &str, result: &str) -> Value {
     json!({"name":NAME,"id":id,"app":{"id":app},"check_suite":{"id":100+id},
+        "workflowRun":{"workflow":{"databaseId":17,"name":"CI"},"event":"pull_request"},
         "started_at":(!time.is_empty()).then(||format!("2026-12-22T{time}:00Z")),
         "status":if result.is_empty() {"queued"} else {"completed"},
         "conclusion":(!result.is_empty()).then_some(result)})
@@ -104,6 +119,43 @@ fn latest_suite_decides_both_reads() {
             1,
         );
     }
+}
+
+#[test]
+fn independent_and_unidentified_runs_keep_failures_in_both_reads() {
+    let failed = run(1, 1, "14:10", "failure");
+    let passed = run(2, 1, "15:28", "success");
+    for workflow in [
+        json!({"workflow":{"databaseId":18,"name":"CI"},"event":"pull_request"}),
+        json!({"workflow":{"databaseId":17,"name":"CI"},"event":"push"}),
+        json!({"workflow":{"databaseId":17,"name":"CI"}}),
+        json!({"workflow":{"name":"CI"},"event":"pull_request"}),
+        Value::Null,
+    ] {
+        let mut other = passed.clone();
+        other["workflowRun"] = workflow;
+        assert_reads(
+            Suites {
+                runs: vec![failed.clone(), other],
+                statuses: vec![],
+            },
+            "failure",
+            2,
+        );
+    }
+
+    let mut runs = vec![failed, passed];
+    for row in &mut runs {
+        row.as_object_mut().unwrap().remove("workflowRun");
+    }
+    assert_reads(
+        Suites {
+            runs,
+            statuses: vec![],
+        },
+        "failure",
+        2,
+    );
 }
 
 #[test]

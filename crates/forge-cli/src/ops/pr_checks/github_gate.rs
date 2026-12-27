@@ -416,7 +416,7 @@ fn collect_rows<R: BackendRunner>(
     let target = memo.filter(|_| polling).and_then(RequirementsMemo::target);
     let HeadRows {
         head,
-        runs: runs_rows,
+        runs: mut runs_rows,
         statuses: status_rows,
         truncated,
     } = match target {
@@ -426,10 +426,6 @@ fn collect_rows<R: BackendRunner>(
     };
     if let Some(memo) = memo {
         memo.remember_target(&head);
-    }
-    let mut rows = latest::runs(&runs_rows)?;
-    for row in &status_rows {
-        rows.push((parse_github_rest_status(row, false)?, None, true));
     }
     let recalled = memo.filter(|_| polling).and_then(|memo| memo.recall(&head));
     let from_memo = recalled.is_some();
@@ -457,6 +453,20 @@ fn collect_rows<R: BackendRunner>(
             }
         }
     }
+    let mut warnings = Vec::new();
+    let mut queued = Vec::new();
+    // The single-query poll already includes workflow identity. A complete
+    // read joins the Actions runs used for queued jobs to the REST suites.
+    if !polling || (runs_rows.is_empty() && status_rows.is_empty()) {
+        match workflow_runs(runner, ctx, &head, &mut runs_rows) {
+            Ok(rows) => queued = rows,
+            Err(_) => warnings.push("github_workflow_runs_unavailable".to_string()),
+        }
+    }
+    let mut rows = latest::runs(&runs_rows)?;
+    for row in &status_rows {
+        rows.push((parse_github_rest_status(row, false)?, None, true));
+    }
     let pristine = from_memo.then(|| rows.clone());
     let mut missing_checks = apply_requirements(&mut rows, &required);
     if let Some(pristine) = pristine
@@ -472,23 +482,9 @@ fn collect_rows<R: BackendRunner>(
         rows = pristine;
         missing_checks = apply_requirements(&mut rows, &fresh);
     }
-    let suites: HashSet<i64> = runs_rows
-        .iter()
-        .filter_map(|row| row.pointer("/check_suite/id").and_then(|v| v.as_i64()))
-        .collect();
     let mut checks: Vec<_> = rows.into_iter().map(|(check, _, _)| check).collect();
     checks.extend(missing_checks);
-    let mut warnings = Vec::new();
-    // While checks are running, queued workflow runs only add more pending
-    // rows to an already pending snapshot, so a polling read skips the lookup
-    // until nothing at all has registered.
-    let nothing_registered = runs_rows.is_empty() && status_rows.is_empty();
-    if !polling || nothing_registered {
-        match queued_runs_without_jobs(runner, ctx, &head, &suites) {
-            Ok(rows) => checks.extend(rows),
-            Err(_) => warnings.push("github_workflow_runs_unavailable".to_string()),
-        }
-    }
+    checks.extend(queued);
     if truncated {
         checks.push(pending("github-checks-pagination-truncated"));
     }
@@ -512,19 +508,17 @@ pub(super) fn queued_runs_for_empty_snapshot<R: BackendRunner>(
     id: &str,
 ) -> Option<Vec<CheckItem>> {
     let head = read_head(runner, ctx, id).ok()?;
-    let rows = queued_runs_without_jobs(runner, ctx, &head, &HashSet::new()).ok()?;
+    let rows = workflow_runs(runner, ctx, &head, &mut []).ok()?;
     (!rows.is_empty()).then_some(rows)
 }
 
-/// Pending rows for workflow runs of the head that have been accepted but have
-/// not produced a job yet. Such a run registers no check run, so without these
-/// rows a head whose CI is stuck in the queue looks like it has nothing to wait
-/// for. `suites` holds the check suites that already have check runs.
-fn queued_runs_without_jobs<R: BackendRunner>(
+/// Attach Actions metadata to REST check suites and return pending rows for
+/// workflows that have not produced a job yet.
+fn workflow_runs<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     head: &Head,
-    suites: &HashSet<i64>,
+    checks: &mut [serde_json::Value],
 ) -> Result<Vec<CheckItem>, ForgeError> {
     let runs = api(
         runner,
@@ -538,10 +532,26 @@ fn queued_runs_without_jobs<R: BackendRunner>(
         .get("workflow_runs")
         .and_then(|v| v.as_array())
         .ok_or_else(|| invalid("head workflow runs"))?;
+    let by_suite: std::collections::HashMap<_, _> = rows
+        .iter()
+        .filter_map(|run| Some((run["check_suite_id"].as_i64()?, run)))
+        .collect();
+    let mut suites = HashSet::new();
+    for check in checks {
+        if let Some(suite) = check["check_suite"]["id"].as_i64() {
+            suites.insert(suite);
+            if let Some(run) = by_suite.get(&suite) {
+                check["check_suite"]["workflow_run"] = serde_json::json!({
+                    "workflow_id": run["workflow_id"],
+                    "event": run["event"],
+                });
+            }
+        }
+    }
     let now = jiff::Timestamp::now();
     let mut out: Vec<_> = rows
         .iter()
-        .filter_map(|run| queued_run_row(run, suites, now))
+        .filter_map(|run| queued_run_row(run, &suites, now))
         .collect();
     if json_total_count_exceeds_len(&runs, rows.len()) {
         out.push(pending("github-workflow-runs-pagination-truncated"));
