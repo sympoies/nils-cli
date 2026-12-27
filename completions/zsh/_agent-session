@@ -171,6 +171,7 @@ _arguments "${_arguments_options[@]}" : \
 '--agent=[Agent to run; not used when reconciling a Console operation]:AGENT:(codex claude agy)' \
 '--cwd=[Working directory for the agent session. Defaults to the current directory]:PATH:_files -/' \
 '--title=[Human-readable session title]:TITLE:_default' \
+'(--reconcile --check-resume --move-id)--replaces=[Full local session ID to replace at capacity. The caller closes it after cutover]:ID:_default' \
 '--id=[Short explicit session id. Usually auto-generated]:ID:_default' \
 '--prompt=[Prompt text. Prefer --prompt-file or --prompt-stdin for long prompts]:TEXT:_default' \
 '--prompt-file=[Prompt file path, or '\''-'\'' to read stdin]:PATH:_files' \
