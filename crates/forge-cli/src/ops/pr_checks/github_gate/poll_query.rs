@@ -4,7 +4,7 @@
 //! same response keeps the exact-head property of the REST reads.
 use super::*;
 
-const QUERY: &str = "query ForgeCheckPoll($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid baseRefName url commits(last:1){nodes{commit{oid checkSuites(first:100){totalCount nodes{databaseId app{databaseId name} workflowRun{workflow{name}} checkRuns(first:100,filterBy:{checkType:LATEST}){totalCount nodes{name status conclusion detailsUrl startedAt completedAt}}}} status{contexts{context state targetUrl createdAt}}}}}}}}";
+const QUERY: &str = "query ForgeCheckPoll($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid baseRefName url commits(last:1){nodes{commit{oid checkSuites(first:100){totalCount nodes{databaseId app{databaseId name} workflowRun{workflow{name}} checkRuns(first:100,filterBy:{checkType:LATEST}){totalCount nodes{databaseId name status conclusion detailsUrl startedAt completedAt}}}} status{contexts{context state targetUrl createdAt}}}}}}}}";
 
 /// Read the head rows of pull request `number` in `repo` with one call.
 pub(super) fn read<R: BackendRunner>(
@@ -95,6 +95,7 @@ fn run_row(suite: &serde_json::Value, run: &serde_json::Value) -> serde_json::Va
             .map_or(serde_json::Value::Null, serde_json::Value::from)
     };
     serde_json::json!({
+        "id": run.get("databaseId"),
         "name": run.get("name"),
         "status": lower("status"),
         "conclusion": lower("conclusion"),

@@ -1,6 +1,7 @@
 //! GitHub gate snapshots use exact-head REST rows and the configured required
 //! set, rather than inferring completeness from already registered rollups.
 use super::*;
+mod latest;
 mod poll_query;
 
 #[derive(PartialEq, Eq)]
@@ -408,12 +409,7 @@ fn collect_rows<R: BackendRunner>(
     if let Some(memo) = memo {
         memo.remember_target(&head);
     }
-    let mut rows = Vec::new();
-    for row in &runs_rows {
-        let check = parse_github_rest_check_run(row, false)?;
-        let app = row.pointer("/app/id").and_then(|v| v.as_i64());
-        rows.push((check, app, false));
-    }
+    let mut rows = latest::runs(&runs_rows)?;
     for row in &status_rows {
         rows.push((parse_github_rest_status(row, false)?, None, true));
     }
@@ -570,3 +566,6 @@ fn pending(name: &str) -> CheckItem {
         completed_at: None,
     }
 }
+
+#[cfg(test)]
+mod tests;

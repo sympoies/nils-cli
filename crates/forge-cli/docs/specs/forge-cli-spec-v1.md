@@ -823,6 +823,11 @@ backend implementations cannot diverge.
    TTL-zero re-check that addresses the
    `github-pr-required-check-gating` operation record.
 
+   On GitHub the merge gate and waiting polls use the newest check run
+   across suites for each exact name and app on the head. Start time
+   determines order. The higher run ID breaks ties and orders queued runs
+   without a start time. Commit statuses remain separate from check runs.
+
    **Absence is not success.** "All required checks passed" is vacuously
    true over an empty set, so a snapshot reporting no required checks
    *and* no visible check rows means nothing ran — not that everything
