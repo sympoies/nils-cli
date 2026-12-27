@@ -512,10 +512,20 @@ freeing a runner pool:
 - Without `--current-head` the superseded-only behaviour and receipt are
   unchanged.
 
-The guard is not atomic with the write: the pull request is read after the
-run and immediately before the single `POST .../actions/runs/<run-id>/cancel`
-request, but a push landing between that read and the write cannot be
-excluded. The command requests `/cancel` only, never `/force-cancel`, and
+`run cancel <run-id> --merge-group --expected-head <sha>` requests cancellation
+of a superseded GitHub `merge_group` run. The full group commit and run ID
+must match. The command derives the base branch from the run's
+`gh-readonly-queue/<base>/pr-…` branch and reads its merge queue immediately
+before the request. Any live entry with that head commit blocks cancellation
+(`merge_group_live`). There is no live-entry override. A missing queue,
+unreadable head, partial response or additional page beyond the first 100
+entries also blocks the write. PR options cannot be combined with this form.
+The receipt identifies the run and `run_head_sha` and omits `pr` and
+`current_head`. A `pending` outcome means the request was accepted and the
+run may still be running. Only a confirmed cancellation yields `cancelled`.
+
+A push or queue change can occur between the last read and the single
+`POST .../actions/runs/<run-id>/cancel` request. The command requests `/cancel` only, never `/force-cancel`, and
 never replays the write; a failed receipt read within
 `--receipt-timeout-secs` (default 10) is reported in the receipt and never
 fails the command. GitLab and local targets are unsupported.

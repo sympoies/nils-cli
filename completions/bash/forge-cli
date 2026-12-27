@@ -13302,7 +13302,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__run__cancel)
-            opts="-h --pr --expected-head --current-head --reason --force-running --receipt-timeout-secs --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            opts="-h --pr --merge-group --expected-head --current-head --reason --force-running --receipt-timeout-secs --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
