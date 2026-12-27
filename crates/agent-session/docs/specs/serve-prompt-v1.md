@@ -182,8 +182,10 @@ the contract below describes implemented behavior.
   A change in identity blocks the key even when the
   composer is unreadable.
 
-  If both captures fail or return only whitespace, the guard withholds Enter
-  with `send-composer-unobservable`. The receipt records
+  If both captures fail or return only whitespace before the first Enter, the
+  guard reads both again and repeats every check until one shows a pane. If the
+  send deadline comes near first, it withholds Enter with
+  `send-composer-unobservable`. The receipt records
   `observation: "capture-failed"`. If cleanup cannot verify removal, the
   outcome stays `unknown` and the paste may remain in the composer. Check
   `composer_cleanup` and reconcile the same request ID. Repeating that

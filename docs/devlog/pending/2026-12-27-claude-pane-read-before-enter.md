@@ -3,8 +3,9 @@
 
 ### Result
 
-- Both structured text routes withhold Enter when neither capture shows a pane.
-  A dialog-free unfamiliar layout still permits the first Enter after empty
+- Both structured text routes withhold Enter while neither capture shows a pane.
+  They read again until one does or the existing send deadline is near. A
+  dialog-free unfamiliar layout still permits the first Enter after empty
   admission.
 
 ### Why / context
