@@ -1819,3 +1819,6 @@ mod registry_contention;
 
 #[path = "board_relay/service_board.rs"]
 mod service_board;
+
+#[path = "board_relay/request_log.rs"]
+mod request_log;

@@ -10,13 +10,13 @@
 //! Every response carries the daemon's `machine` identity so the edge can
 //! aggregate multiple machines. Literal keystroke text is never echoed.
 
-#[path = "serve/error_response.rs"]
 pub(crate) mod error_response;
 use error_response::deny_unauthorized;
 pub(crate) use error_response::envelope_err;
 
 #[path = "serve/history_images.rs"]
 mod history_images;
+mod request_log;
 #[path = "serve/session_info.rs"]
 mod session_info;
 pub(crate) mod strict_json;
@@ -27,7 +27,6 @@ use structured_prompt::submit_claude_structured_prompt;
 use structured_prompt::{StructuredPromptGuards, submit_structured_prompt_locked};
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-#[path = "serve/codex_quiet.rs"]
 mod codex_quiet;
 use std::convert::Infallible;
 use std::ffi::CString;
@@ -1246,7 +1245,7 @@ pub fn run_serve(
 }
 
 fn router(state: Arc<ServeState>) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route(crate::coordination::audit::ROUTE, get(mail_audit_handler))
         .merge(companion::routes())
         .merge(console_service::routes())
@@ -1436,7 +1435,8 @@ fn router(state: Arc<ServeState>) -> Router {
             state.machine.clone(),
         ))
         .with_state(state)
-        .merge(crate::cli::operator_rules::routes())
+        .merge(crate::cli::operator_rules::routes());
+    request_log::install(routes)
 }
 #[derive(Debug)]
 enum ServeTokenError {

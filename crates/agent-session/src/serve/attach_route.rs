@@ -4,6 +4,7 @@ pub(super) async fn attach_handler(
     State(state): State<Arc<ServeState>>,
     headers: HeaderMap,
     AxPath(id): AxPath<String>,
+    axum::Extension(completion): axum::Extension<Arc<request_log::Completion>>,
     ws: WebSocketUpgrade,
 ) -> Response {
     if let Some(resp) = deny_unauthorized(&state, &headers) {
@@ -33,7 +34,10 @@ pub(super) async fn attach_handler(
     if status != "running" {
         return envelope_err(attach_unavailable_error(&record, &status));
     }
-    ws.on_upgrade(move |socket| attach_socket(socket, state, record))
+    ws.on_upgrade(move |socket| async move {
+        let _completion = completion;
+        attach_socket(socket, state, record).await
+    })
 }
 
 pub(super) fn attach_unavailable_error(record: &crate::SessionRecord, status: &str) -> CliError {
