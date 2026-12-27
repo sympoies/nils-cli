@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::error::CliError;
 use crate::test_mode;
+use futures_util::StreamExt;
 use nils_common::env as shared_env;
 
 const ENV_FORCE_AVAILABLE: &str = "AGENTS_SCREEN_RECORD_PORTAL_FORCE_AVAILABLE";
@@ -14,18 +15,18 @@ const PORTAL_OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
 const PORTAL_SCREENCAST_IFACE: &str = "org.freedesktop.portal.ScreenCast";
 const PORTAL_REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
 
-type PortalDict = HashMap<String, zbus::zvariant::OwnedValue>;
+type PortalDict = HashMap<String, zbus::OwnedVariant>;
 type PortalStream = (u32, PortalDict);
 type PortalStreams = Vec<PortalStream>;
 
 #[derive(Debug)]
 pub struct PortalCapture {
     pub node_id: u32,
-    pub pipewire_remote: Option<zbus::zvariant::OwnedFd>,
+    pub pipewire_remote: Option<zbus::OwnedFd>,
 }
 
-fn ov_str(value: &str) -> zbus::zvariant::OwnedValue {
-    zbus::zvariant::OwnedValue::from(zbus::zvariant::Str::from(value))
+fn ov_str(value: &str) -> zbus::OwnedVariant {
+    zbus::OwnedVariant::from(zbus::Str::from(value))
 }
 
 pub fn ensure_portal_available() -> Result<(), CliError> {
@@ -36,27 +37,32 @@ pub fn ensure_portal_available() -> Result<(), CliError> {
         return Err(portal_missing_error());
     }
 
-    let Ok(connection) = zbus::blocking::Connection::session() else {
+    zbus::block_on(check_portal())
+}
+
+async fn check_portal() -> Result<(), CliError> {
+    let Ok(connection) = zbus::Connection::session().await else {
         return Err(CliError::runtime(
             "Wayland-only session detected but no DBus session bus is available (DBUS_SESSION_BUS_ADDRESS is unset).",
         ));
     };
 
-    let proxy = zbus::blocking::Proxy::new(
+    let proxy = zbus::Proxy::new(
         &connection,
         PORTAL_BUS_NAME,
         PORTAL_OBJECT_PATH,
         PORTAL_SCREENCAST_IFACE,
     )
+    .await
     .map_err(|err| CliError::runtime(format!("failed to create portal proxy: {err}")))?;
 
-    let version_result: Result<u32, _> = proxy.get_property("version");
-    if let Err(err) = version_result {
-        let text = err.to_string();
-        if text.contains("ServiceUnknown")
-            || text.contains("NameHasNoOwner")
-            || text.contains("org.freedesktop.portal.Desktop")
-        {
+    if let Err(err) = proxy.get_property::<u32>("version").await {
+        let missing = matches!(
+            &err,
+            zbus::Error::FDO(error)
+                if matches!(error.as_ref(), zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_))
+        );
+        if missing || err.to_string().contains(PORTAL_BUS_NAME) {
             return Err(portal_missing_error());
         }
         return Err(CliError::runtime(format!(
@@ -77,32 +83,38 @@ pub fn acquire_capture() -> Result<PortalCapture, CliError> {
 
     ensure_portal_available()?;
 
-    let connection = zbus::blocking::Connection::session().map_err(|err| {
+    zbus::block_on(acquire_portal_capture())
+}
+
+async fn acquire_portal_capture() -> Result<PortalCapture, CliError> {
+    let connection = zbus::Connection::session().await.map_err(|err| {
         CliError::runtime(format!(
             "failed to connect to DBus session bus for portal capture: {err}"
         ))
     })?;
 
-    let proxy = zbus::blocking::Proxy::new(
+    let proxy = zbus::Proxy::new(
         &connection,
         PORTAL_BUS_NAME,
         PORTAL_OBJECT_PATH,
         PORTAL_SCREENCAST_IFACE,
     )
+    .await
     .map_err(|err| CliError::runtime(format!("failed to create portal proxy: {err}")))?;
 
-    let session_handle = create_session(&connection, &proxy)?;
-    select_sources(&connection, &proxy, &session_handle)?;
-    let node_id = start_session(&connection, &proxy, &session_handle)?;
+    let session_handle = create_session(&connection, &proxy).await?;
+    select_sources(&connection, &proxy, &session_handle).await?;
+    let node_id = start_session(&connection, &proxy, &session_handle).await?;
 
     let pipewire_remote = proxy
-        .call::<_, _, zbus::zvariant::OwnedFd>(
+        .call::<_, _, zbus::OwnedFd>(
             "OpenPipeWireRemote",
             &(
                 session_handle.clone(),
                 portal_options([("handle_token", ov_str(&token("pipewire")))]),
             ),
         )
+        .await
         .map_err(|err| {
             CliError::runtime(format!("failed to open PipeWire remote via portal: {err}"))
         })?;
@@ -117,16 +129,17 @@ pub fn acquire_pipewire_node_id() -> Result<u32, CliError> {
     Ok(acquire_capture()?.node_id)
 }
 
-fn create_session(
-    connection: &zbus::blocking::Connection,
-    proxy: &zbus::blocking::Proxy,
-) -> Result<zbus::zvariant::OwnedObjectPath, CliError> {
+async fn create_session(
+    connection: &zbus::Connection,
+    proxy: &zbus::Proxy<'_>,
+) -> Result<zbus::OwnedObjectPath, CliError> {
     let options = portal_options([("session_handle_token", ov_str(&token("session")))]);
     let request = proxy
-        .call::<_, _, zbus::zvariant::OwnedObjectPath>("CreateSession", &(options,))
+        .call::<_, _, zbus::OwnedObjectPath>("CreateSession", &(options,))
+        .await
         .map_err(|err| CliError::runtime(format!("portal CreateSession failed: {err}")))?;
 
-    let results = wait_request_response(connection, request)?;
+    let results = wait_request_response(connection, request).await?;
     parse_session_handle_from_results(&results).map_err(|err| {
         CliError::runtime(format!(
             "portal CreateSession response missing session_handle: {err}"
@@ -134,40 +147,39 @@ fn create_session(
     })
 }
 
-fn select_sources(
-    connection: &zbus::blocking::Connection,
-    proxy: &zbus::blocking::Proxy,
-    session: &zbus::zvariant::OwnedObjectPath,
+async fn select_sources(
+    connection: &zbus::Connection,
+    proxy: &zbus::Proxy<'_>,
+    session: &zbus::OwnedObjectPath,
 ) -> Result<(), CliError> {
     let options = portal_options([
-        ("types", zbus::zvariant::OwnedValue::from(1u32 | 2u32)),
-        ("multiple", zbus::zvariant::OwnedValue::from(false)),
-        ("cursor_mode", zbus::zvariant::OwnedValue::from(2u32)),
+        ("types", zbus::OwnedVariant::from(1u32 | 2u32)),
+        ("multiple", zbus::OwnedVariant::from(false)),
+        ("cursor_mode", zbus::OwnedVariant::from(2u32)),
         ("handle_token", ov_str(&token("select"))),
     ]);
 
     let request = proxy
-        .call::<_, _, zbus::zvariant::OwnedObjectPath>("SelectSources", &(session.clone(), options))
+        .call::<_, _, zbus::OwnedObjectPath>("SelectSources", &(session.clone(), options))
+        .await
         .map_err(|err| CliError::runtime(format!("portal SelectSources failed: {err}")))?;
 
-    let _ = wait_request_response(connection, request)?;
+    let _ = wait_request_response(connection, request).await?;
     Ok(())
 }
 
-fn start_session(
-    connection: &zbus::blocking::Connection,
-    proxy: &zbus::blocking::Proxy,
-    session: &zbus::zvariant::OwnedObjectPath,
+async fn start_session(
+    connection: &zbus::Connection,
+    proxy: &zbus::Proxy<'_>,
+    session: &zbus::OwnedObjectPath,
 ) -> Result<u32, CliError> {
     let options = portal_options([("handle_token", ov_str(&token("start")))]);
     let request = proxy
-        .call::<_, _, zbus::zvariant::OwnedObjectPath>(
-            "Start",
-            &(session.clone(), String::new(), options),
-        )
+        .call::<_, _, zbus::OwnedObjectPath>("Start", &(session.clone(), String::new(), options))
+        .await
         .map_err(|err| CliError::runtime(format!("portal Start failed: {err}")))?;
 
-    let results = wait_request_response(connection, request)?;
+    let results = wait_request_response(connection, request).await?;
     let streams = parse_streams_from_results(&results).map_err(|err| {
         CliError::runtime(format!("portal Start response missing streams: {err}"))
     })?;
@@ -178,24 +190,27 @@ fn start_session(
     Ok(node_id)
 }
 
-fn wait_request_response(
-    connection: &zbus::blocking::Connection,
-    request_path: zbus::zvariant::OwnedObjectPath,
+async fn wait_request_response(
+    connection: &zbus::Connection,
+    request_path: zbus::OwnedObjectPath,
 ) -> Result<PortalDict, CliError> {
-    let request = zbus::blocking::Proxy::new(
+    let request = zbus::Proxy::new(
         connection,
         PORTAL_BUS_NAME,
         request_path,
         PORTAL_REQUEST_IFACE,
     )
+    .await
     .map_err(|err| CliError::runtime(format!("failed to create portal request proxy: {err}")))?;
 
     let mut stream = request
         .receive_signal("Response")
+        .await
         .map_err(|err| CliError::runtime(format!("failed to wait for portal response: {err}")))?;
 
     let msg = stream
         .next()
+        .await
         .ok_or_else(|| CliError::runtime("portal response stream ended unexpectedly"))?;
 
     let (code, results): (u32, PortalDict) = msg
@@ -209,7 +224,7 @@ fn wait_request_response(
 #[doc(hidden)]
 pub fn parse_session_handle_from_results(
     dict: &PortalDict,
-) -> Result<zbus::zvariant::OwnedObjectPath, String> {
+) -> Result<zbus::OwnedObjectPath, String> {
     dict_get_objpath(dict, "session_handle")
 }
 
@@ -228,16 +243,12 @@ pub fn ensure_response_code_ok(code: u32, results: PortalDict) -> Result<PortalD
     Ok(results)
 }
 
-fn dict_get_objpath(
-    dict: &PortalDict,
-    key: &str,
-) -> Result<zbus::zvariant::OwnedObjectPath, String> {
+fn dict_get_objpath(dict: &PortalDict, key: &str) -> Result<zbus::OwnedObjectPath, String> {
     let value = dict.get(key).ok_or_else(|| format!("missing key {key}"))?;
     let owned = value
         .try_clone()
         .map_err(|_| format!("failed to clone key {key}"))?;
-    zbus::zvariant::OwnedObjectPath::try_from(owned)
-        .map_err(|_| format!("key {key} has unexpected type"))
+    zbus::OwnedObjectPath::try_from(owned).map_err(|_| format!("key {key} has unexpected type"))
 }
 
 fn dict_get_streams(dict: &PortalDict, key: &str) -> Result<PortalStreams, String> {
@@ -253,8 +264,8 @@ fn token(kind: &str) -> String {
 }
 
 fn portal_options<const N: usize>(
-    pairs: [(&'static str, zbus::zvariant::OwnedValue); N],
-) -> HashMap<&'static str, zbus::zvariant::OwnedValue> {
+    pairs: [(&'static str, zbus::OwnedVariant); N],
+) -> HashMap<&'static str, zbus::OwnedVariant> {
     let mut out = HashMap::new();
     for (k, v) in pairs {
         out.insert(k, v);
