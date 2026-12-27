@@ -183,21 +183,56 @@ fn resolve_codex_resume_source_in_with_budget(
     budget: &mut CodexResumeScanBudget,
 ) -> Result<ResolvedResume, ResumeResolveError> {
     let mut matches = BTreeSet::new();
-    if let Some(day) = codex_uuid_v7_session_day(root, session_id) {
-        collect_codex_canonical_day_matches(&day, session_id, &mut matches, budget);
-        if budget.truncated {
-            return Err(ResumeResolveError::Truncated);
-        }
-        if !matches.is_empty() {
-            return resolved_from_matches(matches, ResumeProvider::Codex.capture_method());
-        }
-    }
-
-    collect_codex_provider_resume_matches(root, 0, session_id, &mut matches, budget);
+    collect_codex_resume_matches(root, session_id, &mut matches, budget);
     if budget.truncated {
         return Err(ResumeResolveError::Truncated);
     }
     resolved_from_matches(matches, ResumeProvider::Codex.capture_method())
+}
+
+/// Resolve a managed start without treating an inconclusive negative scan as
+/// confirmed absence. Existing import callers use best-effort discovery.
+pub fn resolve_managed_resume_source_in(
+    provider: ResumeProvider,
+    root: &Path,
+    session_id: &str,
+) -> Result<ResolvedResume, ResumeResolveError> {
+    let mut matches = BTreeSet::new();
+    let (complete, truncated) = match provider {
+        ResumeProvider::Claude => {
+            let mut budget = ClaudeResumeScanBudget::from_env();
+            (
+                collect_claude_named_resume_matches(root, session_id, &mut matches, &mut budget),
+                budget.truncated,
+            )
+        }
+        ResumeProvider::Codex => {
+            let mut budget = CodexResumeScanBudget::from_env();
+            (
+                collect_codex_resume_matches(root, session_id, &mut matches, &mut budget),
+                budget.truncated,
+            )
+        }
+    };
+    if truncated || (!complete && matches.is_empty()) {
+        return Err(ResumeResolveError::Truncated);
+    }
+    resolved_from_matches(matches, provider.capture_method())
+}
+
+fn collect_codex_resume_matches(
+    root: &Path,
+    session_id: &str,
+    matches: &mut BTreeSet<ProviderHistoryMatch>,
+    budget: &mut CodexResumeScanBudget,
+) -> bool {
+    if let Some(day) = codex_uuid_v7_session_day(root, session_id) {
+        collect_codex_canonical_day_matches(&day, session_id, matches, budget);
+        if budget.truncated || !matches.is_empty() {
+            return !budget.truncated;
+        }
+    }
+    collect_codex_provider_resume_matches(root, 0, session_id, matches, budget)
 }
 
 fn codex_uuid_v7_session_day(root: &Path, session_id: &str) -> Option<PathBuf> {
@@ -370,13 +405,14 @@ impl CodexResumeScanBudget {
 
 /// Recursively collect Codex session-history files whose `session_meta` id
 /// matches `session_id`, honoring the bounded scan budget.
+/// Returns whether the scan could exclude missing matches.
 pub fn collect_codex_provider_resume_matches(
     dir: &Path,
     depth: usize,
     session_id: &str,
     matches: &mut BTreeSet<ProviderHistoryMatch>,
     budget: &mut CodexResumeScanBudget,
-) {
+) -> bool {
     codex_history::visit_metadata(dir, depth, budget, &mut |path, meta| {
         if meta.session_id == session_id {
             matches.insert(ProviderHistoryMatch {
@@ -384,7 +420,7 @@ pub fn collect_codex_provider_resume_matches(
                 cwd: meta.cwd,
             });
         }
-    });
+    })
 }
 
 /// Bounded-scan budget for Claude Code project-transcript walks.
@@ -441,44 +477,60 @@ impl ClaudeResumeScanBudget {
 /// directory, so this probes that one filename per project instead of
 /// enumerating every transcript. The candidate must still carry `session_id`
 /// and a non-empty `cwd` in its leading records. Only project directories
-/// count against the bounded scan budget.
+/// count against the bounded scan budget. Returns false if a candidate or
+/// directory could not be verified.
 pub fn collect_claude_named_resume_matches(
     projects_root: &Path,
     session_id: &str,
     matches: &mut BTreeSet<ProviderHistoryMatch>,
     budget: &mut ClaudeResumeScanBudget,
-) {
+) -> bool {
     if session_id.is_empty()
         || session_id.contains(['/', '\\', '\0'])
         || session_id.starts_with('.')
     {
-        return;
+        return false;
     }
     let filename = format!("{session_id}.jsonl");
-    let Ok(projects) = fs::read_dir(projects_root) else {
-        return;
+    let projects = match fs::read_dir(projects_root) {
+        Ok(entries) => entries,
+        Err(error) => return error.kind() == io::ErrorKind::NotFound,
     };
-    for project in projects.flatten() {
+    let mut complete = true;
+    for project in projects {
         if !budget.visit_entry() {
-            return;
+            return false;
         }
+        let Ok(project) = project else {
+            complete = false;
+            continue;
+        };
         let Ok(project_type) = project.file_type() else {
+            complete = false;
             continue;
         };
         if !project_type.is_dir() {
             continue;
         }
         let path = project.path().join(&filename);
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
-            continue;
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                complete &= error.kind() == io::ErrorKind::NotFound;
+                continue;
+            }
         };
         if !metadata.file_type().is_file() {
+            complete = false;
             continue;
         }
         if let Some(cwd) = read_claude_session_cwd(&path, session_id) {
             matches.insert(ProviderHistoryMatch { path, cwd });
+        } else {
+            complete = false;
         }
     }
+    complete
 }
 
 /// The `session_meta` fields a Codex rollout file exposes for resume matching.

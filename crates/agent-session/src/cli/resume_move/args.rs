@@ -465,11 +465,11 @@ pub(crate) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         {
             return Err(unknown());
         }
-        return Ok(StartView {
-            format: args.format,
-            result: crate::session_view(context, &record, None, None),
-            prompt_delivery_observation: None,
-        });
+        return Ok(StartView::new(
+            args.format,
+            crate::session_view(context, &record, None, None),
+            None,
+        ));
     };
     args.cwd = Some(launch_cwd);
     args.account = Some(account.clone());

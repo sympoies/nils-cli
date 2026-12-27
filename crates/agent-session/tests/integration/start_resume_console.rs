@@ -167,6 +167,30 @@ fn cli_console_check_does_not_read_prompt_or_create_operation_and_rejects_old_or
 {
     for (answer, expected, reason) in [
         (preflight(), None, None),
+        {
+            let mut answer = preflight();
+            answer["data"]["history_scope"] = json!("shared");
+            answer["data"]["stop_gaps"] = json!(["broker-active", "pending"]);
+            (answer, None, None)
+        },
+        {
+            let mut answer = preflight();
+            answer["data"]["stop_gaps"] = json!(["pending", "untrusted-content"]);
+            (
+                answer,
+                Some("resume-unsupported"),
+                Some("preflight-binding-mismatch"),
+            )
+        },
+        {
+            let mut answer = preflight();
+            answer["data"]["stop_gaps"] = json!(["pending", "pending"]);
+            (
+                answer,
+                Some("resume-unsupported"),
+                Some("preflight-binding-mismatch"),
+            )
+        },
         (
             json!({"schema_version":"agent-session.serve.v1","ok":true}),
             Some("resume-unsupported"),
@@ -275,6 +299,26 @@ fn old_daemon_without_a_preflight_route_is_distinguishable_from_transport_failur
         out.stdout_json()["error"]["details"]["safe_to_retry"],
         false
     );
+}
+
+#[test]
+fn console_only_forwards_recognized_search_locations() {
+    let trusted =
+        "Searched projects/*/<id>.jsonl under the selected provider configuration directory";
+    for hint in [trusted, "untrusted-content"] {
+        let f = Fixture::new();
+        let body = json!({"schema_version":"cli.agent-session.resume-preflight.v1","ok":false,
+            "error":{"code":"resume-history-missing","hint":hint,
+            "details":{"session_created":false,"safe_to_retry":false}}});
+        let (url, worker) = stub(vec![(422, body)]);
+        let caller = seed_caller(&f, &url);
+        let out = run_console(&f, &caller, &["--check-resume"]);
+        worker.join().unwrap();
+        let error = &out.stdout_json()["error"];
+        assert_eq!(error["code"], "resume-history-missing");
+        assert_eq!(error["hint"].as_str(), (hint == trusted).then_some(trusted));
+        assert!(!out.stdout_text().contains("untrusted-content"));
+    }
 }
 
 #[test]
@@ -554,7 +598,17 @@ fn resume_history(address: std::net::SocketAddr, archive: &Value) -> reqwest::bl
 #[test]
 fn history_resume_keeps_archived_claude_account() {
     let f = Fixture::new();
-    let (_daemon, address) = resume_daemon(&f, &f.root, false);
+    // The host catalog can see the same ID, but only the archived account has the right cwd.
+    let host = f.tmp.path().join("host");
+    let project = host.join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    let history = json!({"sessionId": CONVERSATION, "cwd": host, "type": "user"});
+    fs::write(
+        project.join(format!("{CONVERSATION}.jsonl")),
+        format!("{history}\n"),
+    )
+    .unwrap();
+    let (_daemon, address) = resume_daemon(&f, &host, false);
     let archive = archive_source(&f, address);
     let result: Value = resume_history(address, &archive).json().unwrap();
     assert_eq!(result["ok"], true, "{result}");
@@ -564,6 +618,7 @@ fn history_resume_keeps_archived_claude_account() {
     assert_eq!(archive["account"], json!({"named":"original"}));
     let record: Value =
         serde_json::from_slice(&fs::read(f.record_path("source")).unwrap()).unwrap();
+    assert_eq!(record["cwd"], json!(f.tmp.path()));
     assert_eq!(
         record["claude_account_binding"]["config_dir"],
         json!(f.root)

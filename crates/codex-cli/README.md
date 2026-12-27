@@ -147,8 +147,13 @@ Agent flag notes:
 - `use <name|name.json|email>`: Switch to a secret by name/name.json or email.
 - `save [--yes] <secret|secret.json>`: Save active `CODEX_AUTH_FILE` into `CODEX_SECRET_DIR`. Secret files are normalized to `.json`; if
   target exists, interactive mode prompts for overwrite, while non-interactive and JSON mode require `--yes` to overwrite.
-- `remove [--yes] <secret|secret.json>`: Remove a secret file from `CODEX_SECRET_DIR`. Secret names are normalized to `.json`; interactive
-  mode prompts for confirmation, while non-interactive and JSON mode require `--yes`.
+- `remove [--yes] [--force] <secret|secret.json>`: Remove a stored login from `CODEX_SECRET_DIR`. The name defaults to a `.json` suffix.
+  If the file has a real refresh token, another stored login or the active auth file must have a real refresh token for the same identity
+  and account. A copy with a provably older `last_refresh` does not count. Missing or invalid timestamps do not establish an order.
+  Removal stops before confirmation if the target identity is unknown or a login file cannot be parsed.
+  After an interactive confirmation, removal checks the target and its copies again before deleting the file.
+  Use `--force` only if you accept losing the last refresh token. It still prompts for confirmation.
+  Non-interactive and JSON callers must pass `--yes` to confirm. This alone never overrides the guard.
 - `refresh [secret.json]`: Refresh OAuth tokens. With `CODEX_AUTH_REMOTE_SSH` set, the default active-auth refresh delegates to the
   remote token authority and imports access-only auth. When the active auth matches a stored secret, that matched secret name is preferred
   over `CODEX_AUTH_REMOTE_NAME`; explicit `secret.json` targets still use local `refresh_token`.
@@ -175,7 +180,7 @@ Auth examples:
 - `codex-cli auth save team-alpha`: Save to `team-alpha.json` and prompt before overwrite when applicable.
 - `codex-cli auth save --yes team-alpha.json`: Force overwrite without prompt. It still refuses to replace a stored login that has
   a refresh token with an active file that has none.
-- `codex-cli auth remove --yes team-alpha`: Remove `team-alpha.json`.
+- `codex-cli auth remove --yes team-alpha`: Remove `team-alpha.json` if the refresh-token check passes.
 - `codex-cli auth status --format json`: Check active auth readiness for automation.
 - Import auth-host's current access-only `team` auth into the active local auth file:
   `codex-cli auth remote pull --ssh auth-host --name team --access-only --write-active`

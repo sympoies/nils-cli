@@ -122,7 +122,7 @@ pub(crate) fn annotate_for_view(
 }
 
 /// Activity status and list/stream views expose the same structured uncertainty.
-pub(super) fn project_claude_observation(
+pub(crate) fn project_claude_observation(
     context: &CliContext,
     record: &SessionRecord,
     state: &mut TurnState,
