@@ -30,6 +30,9 @@ ignore = []
 multiple-versions = "deny"
 wildcards = "allow"
 skip = [
+    # Remove these when zruntime and zocket move to the Windows bindings used by zbus.
+    { crate = "windows-sys@0.101.0", reason = "zbus 6.9 requires 0.101 while zruntime and zocket require 0.61" },
+    { crate = "windows-link@0.101.0", reason = "windows-sys 0.101 requires windows-link 0.101 while windows-sys 0.61 uses 0.2" },
     # RustCrypto 0.10 -> 0.11 generation split: the workspace is on the 0.11
     # line (via sha2 0.11) while some transitive deps still pull the 0.10 gen.
     { crate = "block-buffer@0.10.4", reason = "RustCrypto 0.10 generation; upstream transition" },
