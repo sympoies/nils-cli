@@ -286,11 +286,13 @@ mismatched nickname is `claude-account-broker-invalid-response`.
   `credential_state_v1` capability permits the switch without recording a generation baseline,
   matching ordinary launches. If the broker advertises the capability, complete verified
   publication evidence is required; missing, partial, or invalid evidence refuses before stopping.
-  Invalid inventories and broker failures also refuse. The turn state is checked again after
-  preflight. A newly busy turn keeps the intent queued unless the input guard still reports
-  `auth-quarantined`. When quarantine admits a switch without a waiting turn, the CLI and HTTP
-  switch receipts include `admission_reason: "auth_quarantine"`. This exception applies only to
-  a different-account intent. Same-account rechecks retain their idle and credential checks.
+  Invalid inventories and broker failures also refuse.
+
+  The turn state is checked again after preflight. A newly busy turn keeps the intent queued unless
+  the input guard still reports `auth-quarantined`. When quarantine admits a switch without a
+  waiting turn, the CLI and HTTP switch receipts include `admission_reason: "auth_quarantine"`.
+  This exception applies only to a different-account intent. Same-account rechecks retain their
+  idle and credential checks.
 
   A refusal returns `claude-account-switch-refused` (HTTP 422, with the broker's `cause` code) before
   anything is stopped or written, so the running session, its binding, and any previously queued intent
