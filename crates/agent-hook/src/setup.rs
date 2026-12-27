@@ -123,10 +123,6 @@ pub struct DoctorResult {
     pub config_digest: String,
     pub policy_digest: String,
     pub recovery: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registration_owner: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch_supported: Option<bool>,
 }
 
 struct Plan {
@@ -272,8 +268,6 @@ pub fn doctor(loaded: &LoadedPolicy, product: Product) -> Result<DoctorResult, H
             config_digest: loaded.config_digest.clone(),
             policy_digest: loaded.policy_digest.clone(),
             recovery: "available-for-shared-policy-only".to_string(),
-            registration_owner: None,
-            dispatch_supported: None,
         });
     }
     let plan = build_plan(loaded, product, SetupAction::DryRun)?;
@@ -300,8 +294,6 @@ pub fn doctor(loaded: &LoadedPolicy, product: Product) -> Result<DoctorResult, H
         config_digest: loaded.config_digest.clone(),
         policy_digest: loaded.policy_digest.clone(),
         recovery: "challenge-authorize-consume".to_string(),
-        registration_owner: None,
-        dispatch_supported: None,
     })
 }
 

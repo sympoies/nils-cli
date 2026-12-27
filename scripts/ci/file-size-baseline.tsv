@@ -1,7 +1,7 @@
 path	kind	lines
 crates/agent-hook/src/finish_line.rs	impl	5179
 crates/agent-hook/src/finish_line/acceptance.rs	impl	2106
-crates/agent-hook/src/setup.rs	impl	2012
+crates/agent-hook/src/setup.rs	impl	2004
 crates/agent-hook/src/workspace_lease.rs	impl	2380
 crates/agent-out/src/lib.rs	impl	2211
 crates/agent-session/src/activity.rs	impl	4928

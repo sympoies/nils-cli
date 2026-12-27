@@ -8,7 +8,6 @@ crates/agent-hook/tests/finish_line.rs	git	let status = std::process::Command::n
 crates/agent-hook/tests/finish_line_acceptance.rs	git	let status = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/performance_contract.rs	git	let status = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/security_review.rs	git	let status = Command::new("git")	1	Existing fixture to migrate under #4172.
-crates/agent-hook/tests/support/mod.rs	git	let mut command = Command::new("git");	1	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/support/mod.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/workspace_lease.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/workspace_lease_v2.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
