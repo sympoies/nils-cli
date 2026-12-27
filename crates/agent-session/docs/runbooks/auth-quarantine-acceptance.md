@@ -286,10 +286,12 @@ the guest.
   Git, Python 3.14, OpenSSL 3.5, Bubblewrap 0.11 and util-linux 2.41.
   Use tmux **3.6** with systemd scope support. Check the actual pane paths
   even when the package version matches.
-- Plan for 4 vCPUs, 32 GiB memory, zero swap and 20 GiB free disk.
-  The repository gate checks for 20 GiB available by default. Apply the
-  6 GiB probe cap separately from guest sizing. Verify the guest user can
-  bind private loopback port 443 in the isolated network namespace.
+- Plan for 4 vCPUs, 16 GiB memory, zero swap and 20 GiB free disk. Run one
+  probe at a time with prebuilt tools. Compile and run workspace CI outside
+  the guest. For this smaller dedicated guest set
+  `NILS_CLI_GATE_MIN_AVAILABLE_GIB=8` and `NILS_CLI_GATE_MEMORY_MAX_GIB=6`.
+  Verify the gate receipt reports a 6 GiB cap and zero swap. Check that the
+  guest can bind loopback port 443 in the isolated network namespace.
 - Install Claude Code **2.1.354** and the matching `agent-session` and
   `agent-hook` binaries from the same release. The probe used **1.47.17**.
   Record the new release's actual versions and checksums before testing.
