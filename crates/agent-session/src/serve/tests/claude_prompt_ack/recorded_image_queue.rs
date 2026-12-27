@@ -9,21 +9,7 @@ async fn recorded_receipt(composer: &str, rows: &str, stale: bool) -> (StatusCod
     let tmp = tempfile::TempDir::new().unwrap();
     let id = "recorded-image";
     let launch = seed_claude_prompt_session(tmp.path(), id);
-    let root = tmp.path().join("provider");
-    let project = root.join("projects/project");
-    fs::create_dir_all(&project).unwrap();
-    let transcript = project.join("provider-fixture.jsonl");
-    let mut baseline = "{\"type\":\"user\",\"sessionId\":\"provider-fixture\",\"cwd\":\"/repo\"}\n".to_string();
-    if stale {
-        baseline.push_str(rows);
-        baseline.push('\n');
-    }
-    fs::write(&transcript, baseline).unwrap();
-    let record_path = tmp.path().join(format!("sessions/{id}/session.json"));
-    let mut persisted: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
-    persisted["runtime"]["agent_profile_provider_config_dir"] = json!(root);
-    persisted["provider_resume"] = json!({"provider":"claude", "session_id":"provider-fixture", "capture_method":"test", "captured_at":"2000-01-01T00:00:00Z", "resume_args":[]});
-    fs::write(record_path, serde_json::to_vec(&persisted).unwrap()).unwrap();
+    let transcript = transcript(tmp.path(), id, if stale { rows } else { "" });
     let image = tmp.path().join("synthetic.png");
     fs::write(&image, b"synthetic image").unwrap();
     let text = format!("\"{}\"", image.display());
@@ -98,4 +84,23 @@ async fn recorded_image_queue_from_another_session_stays_unknown() {
     let foreign = RECORDED.replace("provider-fixture", "foreign-provider");
     let (status, body) = recorded_receipt("[Image #2]", &foreign, false).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+}
+
+pub(super) fn transcript(dir: &Path, id: &str, rows: &str) -> PathBuf {
+    let root = dir.join("provider");
+    let project = root.join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    let transcript = project.join("provider-fixture.jsonl");
+    let mut baseline = "{\"type\":\"user\",\"sessionId\":\"provider-fixture\",\"cwd\":\"/repo\"}\n".to_string();
+    if !rows.is_empty() {
+        baseline.push_str(rows);
+        baseline.push('\n');
+    }
+    fs::write(&transcript, baseline).unwrap();
+    let record_path = dir.join(format!("sessions/{id}/session.json"));
+    let mut persisted: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    persisted["runtime"]["agent_profile_provider_config_dir"] = json!(root);
+    persisted["provider_resume"] = json!({"provider":"claude", "session_id":"provider-fixture", "capture_method":"test", "captured_at":"2000-01-01T00:00:00Z", "resume_args":[]});
+    fs::write(record_path, serde_json::to_vec(&persisted).unwrap()).unwrap();
+    transcript
 }

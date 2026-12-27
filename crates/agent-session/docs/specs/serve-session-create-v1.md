@@ -44,10 +44,13 @@ before sending notice metadata; the preceding release ignores those fields.
 
   A fresh `{"agent":"agy","account":"sample"}` selects the exact access-only nickname under
   `AGENT_SESSION_AGY_ACCOUNT_ROOT` on the destination. Omit `account` to use the default home.
-  The destination checks `agy usage --json` in the selected home before ACP, for at most 20 seconds. Any zero remaining
-  window returns `agy-account-exhausted`. Missing or incomplete usage returns
-  `agy-account-usage-unverified`. A malformed nickname returns `agy-account-invalid`, a missing or
-  unusable login returns `agy-account-unavailable`, and missing or relative roots return
+  The destination checks `agy usage --json` in the selected home before ACP, for at most 20 seconds.
+  A five-hour row marked `disabled` is recognized only if the same model group reports
+  exactly zero weekly quota. Missing usage, an unmatched `disabled` row or any other
+  unknown row returns `agy-account-usage-unverified`. With complete usage, any zero
+  remaining window returns `agy-account-exhausted`.
+  A malformed nickname returns `agy-account-invalid`, a missing or unusable login
+  returns `agy-account-unavailable`, and missing or relative roots return
   `agy-account-root-unset` or `agy-account-root-invalid` (all HTTP 422). Credits stay disabled.
   Combining `account` with a provider-specific account returns `invalid-account`. Combining an agy
   account with `provider_resume_id` returns `agy-account-provider-resume-conflict` (both HTTP 400).

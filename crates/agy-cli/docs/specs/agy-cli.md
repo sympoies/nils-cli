@@ -32,6 +32,11 @@ The summary uses the first reported group with valid windows. Other groups
 remain in `windows`. The raw usage object retains unrecognized fields and
 redacts credential-named fields.
 
+A five-hour row with `disabled` counts as recognized only when the same model
+group reports exactly zero weekly quota before rounding. Row order does not
+matter. Only the numeric weekly window appears in `windows` for this pair.
+Without that match the disabled row counts toward `unknown_windows`.
+
 Partially recognized usage includes a warning and an `unknown_windows` count.
 If no window can be parsed, usage returns `invalid-output` (exit 65).
 
@@ -175,9 +180,11 @@ are unavailable. None of these commands switch the active account.
   `--write-active`.
 - `diag rate-limits --name NAME --format json` runs usage on an access-only
   temporary copy without renewing. The `agy-cli.diag.named-rate-limits.v1`
-  envelope reports `result.name` and `result.exhausted`. Any recognized window
-  at zero remaining percent means exhausted. Missing, expired or incomplete
-  data fails the check. Dispatch only on success with the requested name and
+  envelope reports `result.name` and `result.exhausted`. Missing, expired or
+  incomplete data fails the check, even if a different group is exhausted.
+  With complete data, any zero window sets `result.exhausted` to `true`.
+  This includes a zero weekly limit paired with a `disabled` five-hour row
+  in the same group. Dispatch only on success with the requested name and
   an explicit false result.
 
 ## Remote login

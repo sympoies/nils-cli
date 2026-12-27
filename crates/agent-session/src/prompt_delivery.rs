@@ -1,6 +1,9 @@
 //! Shared staged paste delivery and request-bound Claude composer evidence.
 use super::*;
 
+/// The receipt key and archive label have independent meanings.
+type PromptMetadata<'a> = (Option<&'a str>, &'a agent_memory::capture::Origin);
+
 /// Deliver one staged prompt file into the session pane and submit it. The
 /// caller owns the file so that both session startup and the post-start
 /// structured prompt route share exactly one hardened delivery, and it owns the
@@ -39,7 +42,7 @@ fn paste_prompt_file_observing(
     prompt_file: &Path,
     pane_ready_deadline: Duration,
     before_enter: Option<&mut ComposerRendering<'_>>,
-    response_context: Option<(&CliContext, &str, Option<&str>)>,
+    response_context: Option<(&CliContext, &str, Option<PromptMetadata<'_>>)>,
     delivery_out: Option<DeliveryOut<'_>>,
 ) -> Result<PromptDeliveryObservation, CliError> {
     let buffer_name = format!("{}-prompt", record.id);
@@ -60,9 +63,16 @@ fn paste_prompt_file_observing(
         .filter(|_| record.agent == "claude")
         .map(|(context, text, _)| send::stranded::begin(context, record, text))
         .transpose()?;
-    if let Some((context, text, request_id)) = response_context {
-        send::input_origin::record(context, record, text, send::input_origin::Kind::Send)?;
-        if let (Some(key), Some(stranded)) = (request_id, &evidence) {
+    if let Some((context, text, metadata)) = response_context {
+        let (request_id, origin) = metadata.unzip();
+        send::input_origin::record_with_origin(
+            context,
+            record,
+            text,
+            send::input_origin::Kind::Send,
+            origin,
+        )?;
+        if let (Some(key), Some(stranded)) = (request_id.flatten(), &evidence) {
             crate::serve::prompt_receipts::evidence::capture_claude(
                 context, record, key, text, false, stranded,
             )?;
@@ -199,7 +209,7 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
     text: &str,
     tmux_bin: &Path,
     before_paste: &dyn Fn() -> Result<(), CliError>,
-    request_id: Option<&str>,
+    metadata: Option<PromptMetadata<'_>>,
 ) -> Result<ClaudePromptDelivery, CliError> {
     let pasting = std::cell::Cell::new(false);
     deliver_claude_structured_prompt_inner(
@@ -209,7 +219,7 @@ pub(crate) fn deliver_claude_structured_prompt_locked(
         text,
         tmux_bin,
         (before_paste, &pasting),
-        request_id,
+        metadata,
     )
     .map_err(|error| mark_not_sent_before_paste(error, pasting.get()))
 }
@@ -234,7 +244,7 @@ fn deliver_claude_structured_prompt_inner(
     text: &str,
     tmux_bin: &Path,
     (before_paste, pasting): (&dyn Fn() -> Result<(), CliError>, &std::cell::Cell<bool>),
-    request_id: Option<&str>,
+    metadata: Option<PromptMetadata<'_>>,
 ) -> Result<ClaudePromptDelivery, CliError> {
     let _record_lock = acquire_session_record_lock(context, id)?;
     let mut record = load_session_record(context, id)?;
@@ -319,7 +329,7 @@ fn deliver_claude_structured_prompt_inner(
         image_prompt
             .is_some()
             .then_some(&mut observe as &mut ComposerRendering<'_>),
-        Some((context, text, request_id)),
+        Some((context, text, metadata)),
         Some((pasting, &mut stranded_evidence)),
     );
     let _ = fs::remove_file(&staged);
@@ -330,6 +340,9 @@ fn deliver_claude_structured_prompt_inner(
     Ok(ClaudePromptDelivery {
         session_incarnation: expected_launch_id.to_string(),
         acknowledgement_text,
+        image_caption: image_prompt
+            .as_ref()
+            .and_then(image_composer::ImageCaption::new),
         turn_baseline,
         prompt_tail,
         queue_before,
@@ -341,6 +354,7 @@ fn deliver_claude_structured_prompt_inner(
 pub(crate) struct ClaudePromptDelivery {
     pub(crate) session_incarnation: String,
     pub(crate) acknowledgement_text: String,
+    pub(crate) image_caption: Option<image_composer::ImageCaption>,
     pub(crate) turn_baseline: activity::PromptTurnBaseline,
     pub(crate) prompt_tail: Option<crate::provider_prompt::ProviderPromptTail>,
     pub(crate) queue_before: Option<String>,
@@ -400,7 +414,7 @@ fn image_prompt(text: &str, cwd: &str) -> Option<(usize, String)> {
         count += 1;
         rest = after.trim_start();
     }
-    (count > 0).then(|| (count, rest.trim().to_owned()))
+    (count > 0).then(|| (count, rest.to_owned()))
 }
 
 /// The observed composer, when it is exactly `count` consecutive image labels

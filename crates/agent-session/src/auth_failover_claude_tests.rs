@@ -141,6 +141,86 @@ fn auth_failover_during_replacement_preserves_the_live_runtime() {
 }
 
 #[test]
+fn different_account_after_exhaustion_retires_the_incident_and_accepts_input() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = failover_broker(tmp.path(), &lock, Value::Null);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = launched_runtime(&context, tmp.path(), &tmux, true);
+    let launch = launch_id(&record).unwrap();
+    claude_hook(
+        &context,
+        &launch,
+        json!({"hook_event_name":"StopFailure","error":"authentication_failed",
+            "session_id":CONVERSATION}),
+    );
+    exhausted(&context, &record, &tmux);
+    for now in [220, 340] {
+        crate::auth_incident::failover::tick(&context, &record, &tmux, now).unwrap();
+    }
+    let path = crate::session_dir(&context, ID).join("auth-incidents.json");
+    let incident = || {
+        let store: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        store["incidents"][0].clone()
+    };
+    fs::write(
+        tmp.path().join("alpha-state.json"),
+        crate::claude_account::generation::tests::envelope(2).to_string(),
+    )
+    .unwrap();
+    let start = jiff::Timestamp::now().as_second();
+    for age in [30, 120, 600] {
+        crate::auth_incident::auto_settle::tick(&context, &record, start + age).unwrap();
+    }
+    let failed = incident();
+    assert_eq!(failed["recovery_result"], "recheck_exhausted");
+    assert_eq!(
+        failed["auto_settle"]["attempts"][2]["result"],
+        "runtime_adoption_required"
+    );
+    assert_eq!(
+        crate::auth_incident::recovery::ensure_input_allowed(&context, &record)
+            .unwrap_err()
+            .code(),
+        "auth-quarantined"
+    );
+
+    fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
+    crate::session_account::switch(&context, ID, "beta", Some(&launch), &tmux).unwrap();
+    let current = load_session_record(&context, ID).unwrap();
+    let replacement = launch_id(&current).unwrap();
+    assert_ne!(replacement, launch);
+    session_ready(&context, &replacement);
+    let shown = serde_json::to_value(crate::session_account::show(&context, ID).unwrap()).unwrap();
+    let binding = &shown["claude_account"];
+    assert_eq!(binding["state"], "bound");
+    assert_eq!(binding["selected_account"], "beta");
+    assert_eq!(binding["applied_runtime_id"], replacement);
+    assert!(binding["next"].is_null());
+    assert!(
+        binding["revision"].as_u64().unwrap()
+            > failed["failover"]["source_binding_revision"]
+                .as_u64()
+                .unwrap()
+    );
+    let current = load_session_record(&context, ID).unwrap();
+    guarded_send::assert_submitted(&context, tmp.path(), &tmux, &current);
+    crate::auth_incident::tick(
+        &context,
+        &current,
+        &tmux,
+        "fixture",
+        &mut crate::auth_incident::TerminalObservation::Absent,
+    )
+    .unwrap();
+    let settled = incident();
+    assert_eq!(settled["incident_id"], failed["incident_id"]);
+    assert_eq!(settled["status"], "runtime_replaced");
+    assert_eq!(settled["recovery_result"], "runtime_replaced");
+}
+
+#[test]
 fn auth_failover_claude_preserves_conversation_retires_claims_and_never_replays() {
     let lock = GlobalStateLock::new();
     let tmp = tempfile::tempdir().unwrap();

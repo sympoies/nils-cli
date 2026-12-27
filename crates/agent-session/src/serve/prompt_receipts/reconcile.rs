@@ -278,25 +278,12 @@ fn confirm_by_transcript(
         let record = load_session_record(context, &receipt.session_id).ok()?;
         let claim = store::claim_payload(context, receipt)?;
         evidence.matches(&record, receipt, &claim).then_some(())?;
-        if evidence.saw_queue(context, receipt) {
-            return store::publish(context, &current, None, None, DeliveryProof::QueueSighting)
-                .ok();
-        }
-
-        let turn = evidence.transcript?.confirm(&record, |text| {
+        let observed = evidence.observe(context, receipt, &record, |text| {
             claim.matches(text, false) || claim.matches(text, true)
-        })?;
-        evidence::bind_turn(context, receipt, &turn)
+        });
+        evidence
+            .confirm_observation(context, &record, &current, observed.as_ref())
             .ok()?
-            .then_some(())?;
-        store::publish(
-            context,
-            &current,
-            Some(turn.id),
-            Some(turn.conversation),
-            DeliveryProof::TranscriptMatch,
-        )
-        .ok()
     };
     confirmed().unwrap_or(original)
 }

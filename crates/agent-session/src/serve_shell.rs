@@ -395,6 +395,7 @@ pub(super) async fn attach(
     headers: HeaderMap,
     AxPath(owner): AxPath<String>,
     query: Result<Query<Fence>, QueryRejection>,
+    axum::Extension(completion): axum::Extension<Arc<request_log::Completion>>,
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
     if let Some(response) = deny_unauthorized(&state, &headers) {
@@ -446,7 +447,10 @@ pub(super) async fn attach(
             record
                 .extra
                 .insert("shell_state_dir".into(), json!(context(&state).state_dir));
-            ws.on_upgrade(move |socket| attach_socket_inner(socket, state, record, Some(shell)))
+            ws.on_upgrade(move |socket| async move {
+                let _completion = completion;
+                attach_socket_inner(socket, state, record, Some(shell)).await
+            })
         }
         Ok(Err(e)) => envelope_err(e),
         Err(_) => join_err(),

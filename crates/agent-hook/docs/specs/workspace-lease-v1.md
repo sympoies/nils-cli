@@ -1,8 +1,8 @@
-# DSH workspace leases and recovery
+# Workspace leases and recovery
 
 Part of the [agent-hook v1 contract](agent-hook-v1.md).
 
-## Native DSH workspace lease
+## Native workspace lease
 
 `agent-hook workspace-lease <command> --format json` reads one strict JSON
 object from standard input, capped at 256 KiB. Duplicate keys, unknown fields,
@@ -13,7 +13,7 @@ The public surface is exactly `resolve`, `bind`, `begin`, `complete`,
 envelope. `resolve` exists only in protocol v2.
 
 `bind` accepts the runtime-owned WorkspaceLease v1 facts: request, session,
-optional parent, optional cwd, and DSH session-start source. The provider
+optional parent, optional cwd, and session-start source. The provider
 canonicalizes cwd without inherited Git repository-selection state. A managed
 identity binds the physical Git top-level and its device/inode identity, the
 per-worktree Git directory, and the shared Git directory. Thus nested and
@@ -46,7 +46,7 @@ unterminated operation remains unavailable for cross-session handoff. The
 session's starting cwd does not select or authorize this v2 target.
 
 `begin` binds the exact call/root/tool/arguments/nesting facts to one operation
-ID and unpredictable fence before tool dispatch. Known read-only DSH tools
+ID and unpredictable fence before tool dispatch. Known read-only tools
 return `not-required`; unknown tools are conservatively fenced. `complete`
 requires the exact live binding, generation, operation ID, fence, and
 call/root/tool projection, and records one of `succeeded`, `failed`, or
@@ -92,17 +92,10 @@ mutates. That is the axis, not whether the tool is a shell:
   anchor is therefore the whole proof, and without an anchor there is no
   admissible target rather than an unscoped commit.
 
-Read-only forms, unknown tools, and arbitrary shell programs resolve to
-`not-required` and run as unscoped native host operations, because their
-repository effects cannot be proven by inspecting a startup directory. For a
-shell that is deliberate rather than incidental: a `workdir` fence is defeated
-by `cd` inside the command string, so honouring one would claim coverage this
-boundary cannot enforce. This removes the v1 fence -- cross-session
-exclusivity, the dirty gate, and the uncertain-outcome gate -- from shell
-mutations, which is an accepted trade-off recorded in
-`sympoies/dsh-runtime-kit#172`; whole-runtime isolation, not a path argument,
-is the boundary that can bound a shell. A non-repository target is omitted, so
-a write outside any checkout needs no repository lease.
+Read-only tools, unknown tools and arbitrary shell programs return
+`not-required` and run as native operations outside lease enforcement.
+A shell can change directories after startup, so its initial directory cannot
+bound its repository effects. Writes outside a repository need no lease.
 
 Each classified path is resolved against the trusted anchor when relative,
 canonicalized through the same mutation-target binding used by the policy
@@ -134,17 +127,14 @@ foreign-active denials include an optional `conflict` digest. A later bind with
 that digest in `takeover_conflict` rechecks the current binding, branch and
 HEAD under the workspace lock, rejects an active operation, and replaces the
 former generation. The conflict is a compare-and-swap value, not an approval
-receipt; the DSH caller obtains one tool approval before sending the transfer.
+receipt; the caller obtains one tool approval before sending the transfer.
 Older v2 callers omit the capability and receive the unchanged strict denial
 shape. An unborn branch uses its symbolic HEAD name and an explicit unborn
 marker; creating the first commit invalidates that conflict.
 
 The opted-in retry returns `WORKSPACE_TAKEOVER_STALE` if the conflict changes,
 and `WORKSPACE_OPERATION_UNCERTAIN` while the former owner has an active
-operation. The current DSH runtime passes
-`DSH_RUNTIME_KIT_WORKSPACE_LEASE_V2=1` only while its native provider is
-registered, which makes the older cwd-scoped checkout policy defer to that
-exact-target lease; older runtimes continue to use the earlier policy.
+operation.
 
 Every v2 `bound` result names the exact repository target it owns, including
 its `workspace_key`. Convergence between an eager anchor binding and a later
@@ -213,7 +203,7 @@ output, or persisted digests. Canonical paths exist only in the private state
 needed to revalidate physical identity and run a trusted, hooks-disabled Git
 dirty-state probe.
 
-## Native DSH workspace recovery
+## Native workspace recovery
 
 `agent-hook workspace-recovery inspect --format json` and
 `agent-hook workspace-recovery verify-handoff --format json` each read exactly
@@ -226,7 +216,7 @@ identity, bounded dirty path names with typed status states, managed/bare/
 detached/prunable flags, and an optional verified handoff. It never includes
 file contents, environment values, Git command output, lease authority, or
 provider payloads. Result data is capped at 192 KiB so the complete service
-envelope stays within the DSH client's 256 KiB transport cap. Oversized dirty
+envelope stays within the client's 256 KiB transport cap. Oversized dirty
 and worktree arrays are deterministically shortened and report
 `dirty_entries_omitted` / `worktrees_omitted`; omission never changes the
 dirty decision.
@@ -245,5 +235,5 @@ A handoff is eligible only when it is a different, clean, live, non-bare,
 non-detached, non-prunable worktree below the exact managed root convention
 owned by `git-cli worktree`. Verification does not create, clean, stash,
 commit, switch, adopt, or transfer the candidate. Its output is advisory to
-the host: a fresh DSH session at that exact path must independently acquire a
+the host: a fresh session at that exact path must independently acquire a
 normal workspace lease, so post-verification drift remains fail-closed.

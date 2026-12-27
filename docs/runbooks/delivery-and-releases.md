@@ -346,7 +346,10 @@ Version preparation makes a reviewed version-bump PR. The authorized release
 broker owns stable `vMAJOR.MINOR.PATCH` tags and release publication; maintainers
 must not tag or publish from an ordinary delivery session.
 [`release.yml`](../../.github/workflows/release.yml) also supports authorized recovery dispatch
-on an existing stable tag. Invocation and rerun identity checks still apply.
+on an existing stable tag. A trusted broker identity must start every rerun,
+including **Re-run failed jobs**. GitHub Release, crates.io publication, the
+release devlog fold and tap dispatch each check the current attempt even
+when GitHub reuses the original authorization job.
 
 After validation, **Build (aarch64-apple-darwin)** has **three attempts total**
 on hosted `macos-15`. All attempts and planning share **50 minutes** to acquire

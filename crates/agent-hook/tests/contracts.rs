@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 
 use pretty_assertions::assert_eq;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use support::{Fixture, now_epoch};
 
@@ -34,6 +34,74 @@ failure_posture = "closed"
 override_class = "locked"
 capability = { id = "agent-session.semantic-conflict.v1", reason_code = "semantic-conflict" }
 "#;
+
+const UNKNOWN_PRODUCT: &str = "retired-provider";
+
+#[test]
+fn product_options_reject_unknown_values() {
+    let fixture = Fixture::new(POLICY);
+    for command in ["dispatch", "setup", "doctor"] {
+        let mut args = vec![command, "--product", UNKNOWN_PRODUCT, "--format", "json"];
+        if command == "setup" {
+            args.push("--dry-run");
+        }
+        let result = fixture.run(&args, None);
+        assert_eq!(result.code, 64, "{command}");
+        let error = &result.stdout_json()["error"];
+        assert_eq!(error["code"], "parse-error");
+        assert!(
+            error["message"]
+                .as_str()
+                .expect("parse message")
+                .contains(UNKNOWN_PRODUCT),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn doctor_all_lists_only_supported_products() {
+    let fixture = Fixture::new(POLICY);
+    let result = fixture.run(&["doctor", "--all", "--format", "json"], None);
+    assert_eq!(result.code, 0, "{}", result.stderr_text());
+    let report = result.stdout_json();
+    let rows = report["data"].as_array().expect("doctor results");
+    let products = rows
+        .iter()
+        .map(|row| row["product"].as_str().expect("product"))
+        .collect::<Vec<_>>();
+    assert_eq!(products, ["codex", "claude", "hermes"]);
+    for row in rows {
+        assert!(row.get("dispatch_supported").is_none(), "{row}");
+        assert!(row.get("registration_owner").is_none(), "{row}");
+    }
+}
+
+#[test]
+fn validation_names_unknown_policy_products_and_capabilities() {
+    let capability = format!("{UNKNOWN_PRODUCT}.policy.v1");
+    let policy = codex_policy("enforce", "PreToolUse", BLOCK_CAPABILITY);
+    let policies = [
+        policy.replace(r#""codex""#, &format!(r#""{UNKNOWN_PRODUCT}""#)),
+        policy.replace(
+            BLOCK_CAPABILITY,
+            &format!(r#"{{ id = "{capability}", group = "block-direct-git-commit" }}"#),
+        ),
+    ];
+    for (policy, name) in policies.iter().zip([UNKNOWN_PRODUCT, &capability]) {
+        let result = Fixture::new(policy).run(&["validate", "--format", "json"], None);
+        assert_eq!(result.code, 65, "{}", result.stdout_text());
+        let error = &result.stdout_json()["error"];
+        assert_eq!(error["code"], "policy-invalid");
+        assert!(
+            error["message"]
+                .as_str()
+                .expect("diagnostic")
+                .contains(name),
+            "{error}"
+        );
+    }
+}
 
 #[test]
 fn strict_policy_accepts_grouped_matcher_and_inventory_hides_parameters() {
@@ -885,5 +953,135 @@ fn finish_line_public_docs_freeze_the_same_acceptance_rpc_surface() {
             contract.contains(hidden),
             "missing hidden RPC boundary {hidden}"
         );
+    }
+}
+
+const BLOCK_CAPABILITY: &str = r#"{ id = "decision.block.v1", reason_code = "codex-permission-denied", message = "denied by policy" }"#;
+const RULE_ID: &str = "codex.tool";
+
+fn add_override(fixture: &Fixture, rule_id: &str, mode: &str) {
+    let mut config = fs::read_to_string(&fixture.config).expect("config");
+    config.push_str(&format!("\n[overrides.\"{rule_id}\"]\nmode = \"{mode}\"\n"));
+    fs::write(&fixture.config, config).expect("config with override");
+    Fixture::set_private(&fixture.config);
+}
+
+fn codex_policy(mode: &str, event: &str, capability: &str) -> String {
+    format!(
+        r#"schema_version = "agent-hook.policy.v1"
+bundle_id = "codex-advise"
+version = "2026.09.06.1"
+
+[[rules]]
+id = "{RULE_ID}"
+products = ["codex"]
+events = ["{event}"]
+priority = 10
+mode = "{mode}"
+failure_posture = "closed"
+override_class = "downgrade-only"
+capability = {capability}
+"#
+    )
+}
+
+#[test]
+fn advise_is_rejected_where_the_bound_event_cannot_render_context() {
+    // Codex PermissionRequest supports block but not context, so an advise
+    // projection there would be a silent allow.
+    let declared = Fixture::new(&codex_policy(
+        "advise",
+        "PermissionRequest",
+        BLOCK_CAPABILITY,
+    ));
+    let output = declared.run(&["validate", "--format", "json"], None);
+    assert_eq!(output.code, 65, "stdout={}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["error"]["code"],
+        "rule-override-advise-unsupported"
+    );
+
+    let overridden = Fixture::new(&codex_policy(
+        "enforce",
+        "PermissionRequest",
+        BLOCK_CAPABILITY,
+    ));
+    add_override(&overridden, RULE_ID, "advise");
+    let output = overridden.run(&["validate", "--format", "json"], None);
+    assert_eq!(output.code, 65, "stdout={}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["error"]["code"],
+        "rule-override-advise-unsupported"
+    );
+
+    let inventory = Fixture::new(&codex_policy(
+        "enforce",
+        "PermissionRequest",
+        BLOCK_CAPABILITY,
+    ));
+    let output = inventory.run(&["inventory", "--format", "json"], None);
+    assert_eq!(output.code, 0);
+    let rule = output.stdout_json()["data"]["rules"][0].clone();
+    assert_eq!(rule.get("tier"), Some(&Value::Null));
+    assert_eq!(rule.get("enforcement_default"), Some(&Value::Null));
+}
+
+#[test]
+fn advise_only_marks_projected_blocks_as_downgrades() {
+    for (capability, action, code, enforcement) in [
+        (
+            BLOCK_CAPABILITY,
+            "context",
+            "codex-permission-denied",
+            Some("advise"),
+        ),
+        (
+            r#"{ id = "decision.allow.v1", reason_code = "allowed" }"#,
+            "allow",
+            "allowed",
+            None,
+        ),
+        (
+            r#"{ id = "decision.context.v1", reason_code = "hint", text = "check files" }"#,
+            "context",
+            "hint",
+            Some("context"),
+        ),
+    ] {
+        let fixture = Fixture::new(&codex_policy("enforce", "PreToolUse", capability));
+        add_override(&fixture, RULE_ID, "advise");
+        let input = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "git status"}
+        });
+        let output = fixture.run(
+            &["dispatch", "--product", "codex", "--format", "json"],
+            Some(&input.to_string()),
+        );
+        assert_eq!(output.code, 0, "{}", output.stdout_text());
+        let data = &output.stdout_json()["data"];
+        assert_eq!(data["action"], action);
+        assert_eq!(data["reasons"][0]["code"], code);
+        assert_eq!(data.get("enforcement").and_then(Value::as_str), enforcement);
+        if enforcement == Some("advise") {
+            let source = format!("{} [overrides.{RULE_ID}]", fixture.config.display());
+            assert_eq!(data["reasons"][0]["disposition"], "context");
+            assert_eq!(data["downgraded_by"], source);
+            assert!(
+                data["context"]
+                    .as_str()
+                    .expect("remediation")
+                    .ends_with(&format!("downgraded to advise by {source}"))
+            );
+        } else {
+            assert!(data.get("downgraded_by").is_none());
+            assert!(
+                !data["context"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("downgraded to advise")
+            );
+        }
     }
 }

@@ -10,13 +10,13 @@
 //! Every response carries the daemon's `machine` identity so the edge can
 //! aggregate multiple machines. Literal keystroke text is never echoed.
 
-#[path = "serve/error_response.rs"]
 pub(crate) mod error_response;
 use error_response::deny_unauthorized;
 pub(crate) use error_response::envelope_err;
 
 #[path = "serve/history_images.rs"]
 mod history_images;
+mod request_log;
 #[path = "serve/session_info.rs"]
 mod session_info;
 pub(crate) mod strict_json;
@@ -27,7 +27,6 @@ use structured_prompt::submit_claude_structured_prompt;
 use structured_prompt::{StructuredPromptGuards, submit_structured_prompt_locked};
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-#[path = "serve/codex_quiet.rs"]
 mod codex_quiet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
@@ -1244,7 +1243,7 @@ pub fn run_serve(
 }
 
 fn router(state: Arc<ServeState>) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route(crate::coordination::audit::ROUTE, get(mail_audit_handler))
         .merge(companion::routes())
         .merge(console_service::routes())
@@ -1434,7 +1433,8 @@ fn router(state: Arc<ServeState>) -> Router {
             state.machine.clone(),
         ))
         .with_state(state)
-        .merge(crate::cli::operator_rules::routes())
+        .merge(crate::cli::operator_rules::routes());
+    request_log::install(routes)
 }
 #[derive(Debug)]
 enum ServeTokenError {
@@ -3283,22 +3283,6 @@ where
         Some(value) => CreateTitleInput::Value(value),
         None => CreateTitleInput::Null,
     })
-}
-
-#[derive(Debug, Deserialize)]
-struct SendBody {
-    text: Option<String>,
-    #[serde(default)]
-    keys: Vec<String>,
-    /// Opt in to dialog text; Claude approvals use per-session admission.
-    #[serde(default)]
-    allow_blocked: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct StructuredPromptBody {
-    text: String,
-    expected_session_incarnation: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -6365,24 +6349,6 @@ async fn session_account_handler_inner(
             )
         }
     }
-}
-
-async fn structured_prompt_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    Json(body): Json<StructuredPromptBody>,
-) -> Response {
-    if let Some(resp) = deny_unauthorized(&state, &headers) {
-        return resp;
-    }
-    structured_prompt::submit_structured_prompt_handler(
-        state,
-        id,
-        body.text,
-        body.expected_session_incarnation,
-    )
-    .await
 }
 
 pub(crate) mod prompt_receipts;

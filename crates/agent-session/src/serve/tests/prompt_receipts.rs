@@ -40,6 +40,17 @@ mod codex_shell;
 #[path = "native_reconciliation.rs"]
 mod native_reconciliation;
 
+fn assert_telegram_origin(root: &Path, id: &str, msg_id: &str) {
+    let path = root.join("input-origin").join(format!(
+        "{}.json",
+        crate::send::input_origin::digest(id.as_bytes())
+    ));
+    let origins: Vec<Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(origins.len(), 1);
+    assert_eq!(origins[0]["source"], "telegram");
+    assert_eq!(origins[0]["msg_id"], msg_id);
+}
+
 fn keyed_body(incarnation: &str) -> Value {
     json!({"text":"inspect the workspace", "expected_session_incarnation":incarnation,
         "request_id":"attempt-1"})
@@ -111,11 +122,9 @@ async fn keyed_submission_replays_without_dispatch_and_survives_restart() {
         commands
     });
     let uri = "/sessions/keyed/prompt/v2";
-    let (status, first) = call(
-        router(st.clone()),
-        post_json(uri, Some(TOKEN), keyed_body(&launch)),
-    )
-    .await;
+    let mut submitted = keyed_body(&launch);
+    submitted["telegram_message_id"] = "12345".into();
+    let (status, first) = call(router(st.clone()), post_json(uri, Some(TOKEN), submitted)).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(first["data"]["receipt"]["outcome"], "submitted");
     assert_eq!(first["data"]["receipt"]["delivery_proof"], "native_ack");
@@ -127,6 +136,8 @@ async fn keyed_submission_replays_without_dispatch_and_survives_restart() {
     assert_eq!(status, StatusCode::OK, "{repeat}");
     assert_eq!(repeat, first);
     assert!(commands.try_recv().is_err());
+    assert_telegram_origin(tmp.path(), "keyed", "12345");
+    assert!(!first.to_string().contains("12345"));
     let mut replaced = load_session_record(
         &state(tmp.path(), Some(TOKEN), empty_composer_tmux(tmp.path())).context,
         "keyed",
@@ -654,11 +665,13 @@ async fn idle_guard_preserves_draft_and_can_submit_with_a_fresh_attempt() {
     .await;
     assert_eq!(still_refused, refusal);
     body["request_id"] = json!("attempt-2");
+    body["telegram_message_id"] = json!("456");
     let hook = acknowledge_guarded_claude(&st, tmp.path(), "idle-keyed", &launch);
     let (status, submitted) = call(router(st), post_json(uri, Some(TOKEN), body)).await;
     assert_eq!(status, StatusCode::OK, "{submitted}");
     hook.await.unwrap();
     assert_eq!(submitted["data"]["receipt"]["outcome"], "submitted");
+    assert_telegram_origin(tmp.path(), "idle-keyed", "456");
     assert_eq!(
         fs::read_to_string(tmp.path().join("submitted")).unwrap(),
         "inspect the workspace"
