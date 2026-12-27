@@ -1184,6 +1184,8 @@ struct DurableResumeRecord {
 
 #[derive(Debug, Serialize)]
 pub struct SessionView {
+    #[serde(skip)]
+    bundle: Option<runtime_environment::bundle::Launch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_notice: Option<send::claude_notice::attach::Diagnostic>,
     /// Present on fresh start results; contains no private receipt metadata.
@@ -5890,11 +5892,8 @@ fn session_view_from_parts(
         display_revision: display_metadata::revision(record),
         retitle_attempt: retitle::latest_attempt_observation(record),
         retitle_v3_memory_revision: retitle_v3::memory_revision(record),
-        session_incarnation: record
-            .runtime
-            .as_ref()
-            .map(|runtime| runtime.launch_id.clone())
-            .filter(|launch_id| !launch_id.is_empty()),
+        session_incarnation: record.launch_id().map(str::to_owned),
+        bundle: runtime_environment::bundle::Launch::for_record(record),
         cwd: record.cwd.clone(),
         tmux_session: record.tmux_session.clone(),
         conversation_view: conversation::unfollowed::view(context, record, &status, tmux_bin),
@@ -7886,6 +7885,7 @@ fn persist_launched_tmux_identity(
     record: &mut SessionRecord,
     identity: &TmuxRuntimeIdentity,
 ) -> Result<(), CliError> {
+    runtime_environment::bundle::capture(record);
     runtime_environment::boot_recovery::persist_launch(context, record, identity)
 }
 

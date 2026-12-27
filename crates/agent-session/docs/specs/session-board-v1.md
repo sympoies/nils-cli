@@ -66,6 +66,30 @@ serve's order without its flag. The disabled-board guarantee above covers the
 board projection and the coordination allowlist; it does not remove this
 label.
 
+### Local list bundle
+
+In `cli.agent-session.list.v1`, each row of `agent-session list --format json`
+has a `nils_cli_bundle` field alongside the existing `id` and `status`.
+For a running session with a verified bundle, the field is an object with
+two strings. `version` is the nils-cli release reported by the selected
+`agent-hook --version`, and `agent_hook` is its absolute, resolved file path.
+
+```json
+{"version":"1.2.3","agent_hook":"/opt/example/releases/1.2.3/bin/agent-hook"}
+```
+
+The launcher records the hook beside the pinned session executable for
+each new runtime, including restarts and resumes. The list reader checks
+the launch ID and resolves the pin again to verify the same hook file.
+It neither executes a recorded path nor reads a provider's environment.
+
+A `null` value means unknown. This includes stopped sessions, launches
+without a record, failed probes and links that now select a different
+hook. The row remains in the list. A policy preflight must treat a running
+session with `null` as unverified. The reader's own version says nothing
+about that session. The field is local to CLI list output and does not
+appear in board records or HTTP session views.
+
 ## Enablement
 
 The daemon enables board routes with `agent-session serve --board` or
