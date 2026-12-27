@@ -380,6 +380,7 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '--text=[Literal text to type into the session. Applied before any --key. Prefer --text-stdin for secrets (--text is visible in this process'\''s arguments)]:TEXT:_default' \
 '*--key=[Named key or one printable character to press (repeatable). Printable keys require verified idle activity; applied in order after any text]:KEY:(enter escape backspace c-c up down left shift-left right tab)' \
+'--sender=[Sender label for the conversation archive (1-64 ASCII letters, digits, dots, underscores or hyphens)]:LABEL:_default' \
 '--expect-label=[Require a matching destination label before delivering input]:KEY=VALUE:_default' \
 '--expect-runtime=[Require the active runtime launch id to match before delivery]:INCARNATION:_default' \
 '--expect-provider-session=[Require the persisted provider session id to match before delivery]:SESSION:_default' \

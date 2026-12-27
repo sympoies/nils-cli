@@ -3835,7 +3835,7 @@ fn send_input_serialized_with_title_guard(
         keys,
         tmux_bin,
         Some(&mut manual_input),
-        PasteMode::Raw,
+        (PasteMode::Raw, None),
     )
 }
 

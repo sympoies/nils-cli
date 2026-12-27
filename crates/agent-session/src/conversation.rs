@@ -965,7 +965,7 @@ fn admit_clear(
     // The enhanced clear's input fence remains held while that lock is released.
     crate::send::input::send_conversation_input_unlocked(
         context, current, Some(if codex { "/new" } else { "/clear" }),
-        &[SpecialKey::Enter], tmux, None, crate::PasteMode::Raw,
+        &[SpecialKey::Enter], tmux, None, (crate::PasteMode::Raw, None),
     )
     .map_err(|err| {
         if enhanced {

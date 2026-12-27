@@ -28,6 +28,8 @@ pub(crate) fn history_bindings(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SubmitBody {
+    #[serde(default)]
+    telegram_message_id: structured_prompt::ConsoleOrigin,
     text: String,
     expected_session_incarnation: String,
     request_id: Option<String>,
@@ -277,9 +279,12 @@ pub(super) async fn submit(
         return status_json(
             StatusCode::BAD_REQUEST,
             "invalid-json-body",
-            "request body must contain text, expected_session_incarnation and optional request_id, require_idle and expected_idle_ready_boundary",
+            "request body must contain text, expected_session_incarnation and optional request_id, require_idle, expected_idle_ready_boundary and telegram_message_id",
         );
     };
+    if let Err(error) = body.telegram_message_id.get() {
+        return envelope_err(error);
+    }
     if !valid_incarnation(&body.expected_session_incarnation) {
         return status_json(
             StatusCode::BAD_REQUEST,
@@ -545,12 +550,18 @@ async fn dispatch_observing(
             );
         }
     }
+    let origin = match body.telegram_message_id.get() {
+        Ok(origin) => origin,
+        Err(error) => return envelope_err(error),
+    };
     if !body.require_idle {
-        return structured_prompt::submit_structured_prompt_handler_for_receipt(
+        return structured_prompt::submit_structured_prompt_handler(
             state,
             id,
             body.text,
             Some(body.expected_session_incarnation),
+            origin,
+            true,
             body.request_id,
         )
         .await;
@@ -628,6 +639,7 @@ async fn dispatch_observing(
         false,
         state.tmux_bin.clone(),
     );
+    args.origin = Some(origin);
     args.guards = crate::send_guard::GuardArgs {
         expect_runtime: Some(body.expected_session_incarnation.clone()),
         expect_provider_session: owner_command.as_ref().and_then(|_| {

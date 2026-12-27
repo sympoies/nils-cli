@@ -176,6 +176,8 @@ pub(crate) fn run(context: &CliContext, mut args: NoticeArgs) -> i32 {
             match crate::send::send_to_session(
                 context,
                 cli::SendArgs {
+                    sender: None,
+                    origin: None,
                     id: args.session.clone(),
                     text: Some(text.clone()),
                     text_stdin: false,

@@ -1,5 +1,5 @@
 //! Delivery and provider ingress run in separate processes against private state.
-use super::archive_commands::{Host, hex, human_id};
+use super::archive_commands::{AGY, Host, hex, human_id};
 use super::archive_reconcile::serve;
 use nils_test_support::cmd::run_resolved;
 use pretty_assertions::assert_eq;
@@ -71,7 +71,7 @@ fn sender_survives_codex_notify_replay_without_taking_the_next_send() {
     }
     let rows = host.rows();
     assert_eq!(rows.len(), 4);
-    for (pair, sender) in rows.chunks_exact(2).zip(["first", "second"]) {
+    for (pair, sender) in rows.as_chunks::<2>().0.iter().zip(["first", "second"]) {
         let row = &pair[0].1;
         assert_eq!(row["who"], sender);
         assert_eq!(row["source"], json!({"kind":"send","msg_id":null}));
@@ -242,4 +242,33 @@ fn advertised_telegram_input_is_validated_on_every_prompt_route() {
             .to_vec()
     );
     assert_eq!(list["data"]["capabilities"]["telegram_message_id"], true);
+}
+
+#[test]
+fn agy_reconciliation_never_claims_a_recent_matching_input() {
+    let host = Host::new();
+    host.record("target", "agy", Some("builder"), AGY);
+    host.agy(AGY);
+    let dir = host.path("state/input-origin");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{}.json", hex("target")));
+    let entries = json!([{
+        "kind":"send","injection_id":"sample","incarnation":"target-launch",
+        "timestamp":jiff::Timestamp::now().as_second(),"hash":hex("agy question"),
+        "source":"send","who":"helper"
+    }])
+    .to_string();
+    fs::write(&path, &entries).unwrap();
+    host.reconcile(&["--session", "target"]);
+    let prompts: Vec<_> = host
+        .rows()
+        .into_iter()
+        .filter(|(_, row)| row["cls"] == "human")
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    for (_, row) in prompts {
+        assert_eq!(row["source"], json!({"kind":"terminal","msg_id":null}));
+        assert_eq!(row["who"], Value::Null);
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), entries);
 }

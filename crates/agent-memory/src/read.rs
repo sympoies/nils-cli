@@ -56,7 +56,11 @@ fn earliest_key(row: &Value) -> (&str, &str) {
     (field(row, "ts"), field(row, "host"))
 }
 
-/// One record per `id`: the first row for `human`, `peer` and `notice`; for
+pub(crate) fn attributed(row: &Value) -> bool {
+    field(row, "cls") == "human" && !matches!(field(&row["source"], "kind"), "" | "terminal")
+}
+
+/// Prefer an attributed human row, then the first row for non-finals. For
 /// `final`, the non-empty row with the latest `ts`, where a complete row comes
 /// before an incomplete one (or the earliest row when every one is empty). Records keep the order their ids first appeared in.
 pub fn select_records(rows: Vec<Value>) -> Vec<Value> {
@@ -98,7 +102,7 @@ pub fn select_records(rows: Vec<Value>) -> Vec<Value> {
             group
                 .iter()
                 .enumerate()
-                .min_by(|(ai, a), (bi, b)| earliest_key(a).cmp(&earliest_key(b)).then(ai.cmp(bi)))
+                .min_by_key(|(i, row)| (!attributed(row), earliest_key(row), *i))
                 .map(|(index, _)| index)
                 .expect("non-empty group")
         });

@@ -98,3 +98,66 @@ fn close_arrivals_with_different_bytes_remain_independent() {
     assert!(store.consume("s", "i", b"injected", 100).unwrap().is_some());
     assert_eq!(store.consume("s", "i", b"injected", 100).unwrap(), None);
 }
+
+#[test]
+fn classification_and_archive_claim_once_independently_at_the_window_edge() {
+    use super::input_origin::Origin;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path());
+    let claim = |session, now| {
+        store
+            .claim(session, "runtime", "sample", "row", now)
+            .unwrap()
+    };
+    let classify = |session| {
+        store
+            .consume(session, "runtime", b"sample", 400)
+            .unwrap()
+            .map(|e| e.kind)
+    };
+    for session in ["classify-first", "archive-first", "expired"] {
+        store
+            .record(session, "runtime", b"sample", Kind::MailboxWake, 100)
+            .unwrap();
+    }
+    assert_eq!(claim("expired", 401), None);
+    assert_eq!(claim("foreign", 400), None);
+    assert_eq!(classify("classify-first"), Some(Kind::MailboxWake));
+    assert_eq!(claim("classify-first", 400), Some(Origin::Mailbox));
+    assert_eq!(classify("classify-first"), None);
+    assert_eq!(claim("archive-first", 400), Some(Origin::Mailbox));
+    assert_eq!(classify("archive-first"), Some(Kind::MailboxWake));
+    assert_eq!(claim("archive-first", 400), Some(Origin::Mailbox));
+    assert_eq!(
+        store
+            .claim("archive-first", "runtime", "sample", "next", 400)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn two_concurrent_prompts_cannot_claim_one_delivery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path());
+    store
+        .record("session", "runtime", b"sample", Kind::Notice, 10)
+        .unwrap();
+    let ready = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let claims = ["one", "two"].map(|id| {
+            let (store, ready) = (&store, &ready);
+            scope.spawn(move || {
+                ready.wait();
+                store.claim("session", "runtime", "sample", id, 11).unwrap()
+            })
+        });
+        assert_eq!(
+            claims
+                .into_iter()
+                .filter_map(|claim| claim.join().unwrap())
+                .count(),
+            1
+        );
+    });
+}

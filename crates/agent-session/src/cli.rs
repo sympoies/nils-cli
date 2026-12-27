@@ -1454,6 +1454,13 @@ pub struct SendArgs {
     #[arg(long = "allow-blocked")]
     pub allow_blocked: bool,
 
+    /// Sender label for the conversation archive (1-64 ASCII letters, digits, dots, underscores or hyphens).
+    #[arg(long, value_name = "LABEL")]
+    pub sender: Option<String>,
+
+    #[arg(skip)]
+    pub(crate) origin: Option<agent_memory::capture::Origin>,
+
     /// Require a matching destination label before delivering input.
     #[arg(long, value_name = "KEY=VALUE")]
     pub expect_label: Option<String>,

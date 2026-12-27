@@ -23,6 +23,15 @@ the contract below describes implemented behavior.
   absent from older daemons so they fail before provider dispatch. A replacement returns HTTP 409
   `session-incarnation-conflict` without submitting.
 
+  Check `GET /sessions` for `data.capabilities.telegram_message_id: true`
+  before adding `"telegram_message_id": "12345"` to `/send`, `/prompt` or
+  `/prompt/v2`. This optional archive label must be a string of 1–19 ASCII
+  decimal digits starting with 1–9. Invalid values return HTTP 400
+  `invalid-telegram-message-id` before dispatch. The id is local to one chat.
+  It grants no authority and is independent of the request id and native
+  client message id. A keyed replay keeps the original delivery label.
+  Without the field, `console` records only that the input used the API.
+
   Success returns `submitted: true` plus the locked `session_incarnation`, while the provider turn id
   remains private. These mutations never send multiline text through terminal keys; unsupported or
   not-yet-ready sessions fail closed.

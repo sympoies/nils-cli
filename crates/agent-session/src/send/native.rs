@@ -113,7 +113,7 @@ pub(super) fn deliver(
         lock,
         reply_delivery::AdmittedInput::Native(&mut client),
     )?;
-    super::input_origin::record(
+    super::input_origin::record_with_origin(
         context,
         &record,
         &text,
@@ -126,6 +126,7 @@ pub(super) fn deliver(
         } else {
             super::input_origin::Kind::Send
         },
+        args.origin.as_ref(),
     )?;
     if let Some(key) = &args.guards.receipt_request_id {
         crate::serve::prompt_receipts::evidence::capture_native(

@@ -297,7 +297,7 @@ impl Attempt {
                 &[SpecialKey::Enter],
                 tmux,
                 Some(&mut manual),
-                crate::PasteMode::Bracketed,
+                (crate::PasteMode::Bracketed, None),
             )
             .map_err(|_| unconfirmed())
         };

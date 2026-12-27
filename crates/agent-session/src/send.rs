@@ -139,6 +139,9 @@ fn send_observing(
     acknowledged: &mut dyn FnMut(&SessionRecord, &str),
     notification: Option<&crate::coordination::NotificationCandidate>,
 ) -> Result<SendResult, CliError> {
+    if let Some(sender) = args.sender.take() {
+        args.origin = Some(input_origin::sender(sender)?);
+    }
     // Picker shortcuts type into the terminal rather than paste. Never send
     // them into a working/unknown session, even with --allow-blocked.
     let has_printable_key = args
@@ -355,7 +358,7 @@ fn send_observing(
         keys_after_paste,
         &tmux_bin,
         Some(&mut manual_input),
-        PasteMode::Bracketed,
+        (PasteMode::Bracketed, args.origin.as_ref()),
     )?;
     let submission = if submits_prompt {
         thread::sleep(POST_PASTE_KEY_SETTLE_DELAY);
@@ -599,6 +602,8 @@ pub(crate) fn unguarded_args(
     tmux_bin: std::path::PathBuf,
 ) -> cli::SendArgs {
     cli::SendArgs {
+        sender: None,
+        origin: None,
         id,
         text,
         text_stdin: false,
@@ -805,7 +810,7 @@ fn guarded(
                         stranded_evidence: None,
                     });
                 }
-                input_origin::record(
+                input_origin::record_with_origin(
                     context,
                     &record,
                     text,
@@ -818,6 +823,7 @@ fn guarded(
                     } else {
                         input_origin::Kind::Send
                     },
+                    args.origin.as_ref(),
                 )?;
                 if args.guards.claude_structured_prompt
                     && let (Some(key), Some(claimed_text), Some(stranded)) = (
@@ -1080,7 +1086,8 @@ fn prepare_guarded_input(
     Ok(())
 }
 
-pub(crate) fn run(context: &CliContext, args: cli::SendArgs) -> i32 {
+pub(crate) fn run(context: &CliContext, mut args: cli::SendArgs) -> i32 {
+    args.origin = Some(input_origin::Origin::Send { who: None });
     let format = args.format;
     match send_to_session(context, args) {
         Ok(result) => crate::render_single_success(
