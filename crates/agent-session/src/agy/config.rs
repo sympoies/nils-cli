@@ -16,12 +16,77 @@ const GLOBAL_CUSTOMIZATIONS: &[&str] = &[
 ];
 const GLOBAL_EXTENSION_DIRS: &[&str] = &["plugins", "agents"];
 
-pub(super) fn unverified() -> CliError {
-    CliError::data(
-        "agy-autonomous-config-unverified",
-        "agy inherited configuration could not be admitted for autonomous launch",
-        None,
-    )
+pub(super) const CODE: &str = "agy-autonomous-config-unverified";
+
+/// Only these fixed diagnostics cross the held bridge. Neither paths from the
+/// filesystem nor parser errors (which can contain settings) are forwarded.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "reason", rename_all = "kebab-case")]
+pub(super) enum Reason {
+    CwdNotCanonical,
+    OutsideGitCheckout,
+    CheckoutUnverified,
+    WorkspaceCustomization,
+    WorkspaceScan,
+    RepositoryConfig,
+    HomeUnavailable,
+    HomeInWorkspace,
+    PersonalCustomization,
+    DirectoryPermissions,
+    PathUnreadable,
+    SettingsFile,
+    SettingsSchema,
+    SettingsValue,
+}
+
+impl Reason {
+    pub(super) fn error(self) -> CliError {
+        let message = match self {
+            Self::CwdNotCanonical => {
+                "agy requires a canonical working directory. Use an existing, fully resolved path."
+            }
+            Self::OutsideGitCheckout => {
+                "The working directory is outside a Git checkout. Start agy inside a Git checkout."
+            }
+            Self::CheckoutUnverified => {
+                "agy could not verify the checkout root. Check the .git entry and run git rev-parse --show-toplevel."
+            }
+            Self::WorkspaceCustomization => {
+                "agy found a workspace customization. To launch, remove hooks, MCP servers, plugins and agents from .agents, .agent, _agents and _agent."
+            }
+            Self::WorkspaceScan => {
+                "agy could not verify workspace customizations. Check directory access, nesting, entry counts and symlink targets."
+            }
+            Self::RepositoryConfig => {
+                "agy refuses the repository's .gemini/config.json redirect. Use a checkout without that file."
+            }
+            Self::HomeUnavailable => {
+                "agy could not resolve the provider home. Use an existing home with an absolute path."
+            }
+            Self::HomeInWorkspace => {
+                "The agy provider home is inside the checkout. Use a checkout that does not contain the provider home."
+            }
+            Self::PersonalCustomization => {
+                "agy refused personal customizations. Check ~/.gemini/config for hooks, plugins, agents or a nonempty or unsafe mcp_config.json."
+            }
+            Self::DirectoryPermissions => {
+                "agy requires provider directories owned by the current user. Check ownership and remove group and other write access."
+            }
+            Self::PathUnreadable => {
+                "agy could not inspect a configuration path. Check access to the checkout and provider home."
+            }
+            Self::SettingsFile => {
+                "agy could not read settings.json. Use an owner-private regular file of at most 64 KiB without links."
+            }
+            Self::SettingsSchema => {
+                "agy could not parse settings.json. Use a JSON object with supported field types and remove unknown or duplicate keys."
+            }
+            Self::SettingsValue => {
+                "agy refused a settings.json value. Check agentMode and toolPermission, clear permissions.allow and statusLine.command, and disable useG1Credits."
+            }
+        };
+        CliError::data(CODE, message, Some(serde_json::json!(self)))
+    }
 }
 
 /// Admit the launch configuration and return the repository root the launch
@@ -33,15 +98,19 @@ pub(super) fn verify<'a>(
 ) -> Result<&'a Path, CliError> {
     let workspace = verify_workspace(context, cwd)?;
     if home.starts_with(workspace) {
-        return Err(unverified());
+        return Err(Reason::HomeInWorkspace.error());
     }
     verify_home(home)?;
     Ok(workspace)
 }
 
 fn verify_workspace<'a>(context: &CliContext, cwd: &'a Path) -> Result<&'a Path, CliError> {
-    if cwd.canonicalize().map_err(|_| unverified())? != cwd {
-        return Err(unverified());
+    if cwd
+        .canonicalize()
+        .map_err(|_| Reason::CwdNotCanonical.error())?
+        != cwd
+    {
+        return Err(Reason::CwdNotCanonical.error());
     }
     for directory in cwd.ancestors() {
         for name in WORKSPACE_CUSTOMIZATIONS {
@@ -49,20 +118,23 @@ fn verify_workspace<'a>(context: &CliContext, cwd: &'a Path) -> Result<&'a Path,
         }
         if let Some(marker) = optional_metadata(&directory.join(".git"))? {
             if !(marker.is_dir() || marker.is_file()) {
-                return Err(unverified());
+                return Err(Reason::CheckoutUnverified.error());
             }
             let state = crate::runtime_environment::worktree_lifecycle_state_home(context)
-                .map_err(|_| unverified())?;
-            let root =
-                crate::resolve_worktree_lifecycle_root(&state, cwd).map_err(|_| unverified())?;
+                .map_err(|_| Reason::CheckoutUnverified.error())?;
+            let root = crate::resolve_worktree_lifecycle_root(&state, cwd)
+                .map_err(|_| Reason::CheckoutUnverified.error())?;
             if root.as_deref() != Some(directory) {
-                return Err(unverified());
+                return Err(Reason::CheckoutUnverified.error());
             }
-            require_absent(&directory.join(".gemini/config.json"))?;
+            require_absent(
+                &directory.join(".gemini/config.json"),
+                Reason::RepositoryConfig,
+            )?;
             return Ok(directory);
         }
     }
-    Err(unverified())
+    Err(Reason::OutsideGitCheckout.error())
 }
 
 /// Nesting and entry caps for the customization scan; a larger tree is not
@@ -80,12 +152,14 @@ fn verify_customization_dir(path: &Path, boundary: &Path) -> Result<(), CliError
         return Ok(());
     };
     if !metadata.is_dir() {
-        return Err(unverified());
+        return Err(Reason::WorkspaceScan.error());
     }
     for name in GLOBAL_EXTENSION_DIRS {
-        require_empty_or_absent_dir(&path.join(name))?;
+        require_empty_or_absent_dir(&path.join(name), Reason::WorkspaceCustomization)?;
     }
-    let boundary = boundary.canonicalize().map_err(|_| unverified())?;
+    let boundary = boundary
+        .canonicalize()
+        .map_err(|_| Reason::WorkspaceScan.error())?;
     let mut seen = 0;
     scan_customization(path, &boundary, 0, &mut seen)
 }
@@ -97,32 +171,36 @@ fn scan_customization(
     seen: &mut usize,
 ) -> Result<(), CliError> {
     if depth > MAX_DEPTH {
-        return Err(unverified());
+        return Err(Reason::WorkspaceScan.error());
     }
-    for entry in fs::read_dir(dir).map_err(|_| unverified())? {
-        let entry = entry.map_err(|_| unverified())?;
+    for entry in fs::read_dir(dir).map_err(|_| Reason::WorkspaceScan.error())? {
+        let entry = entry.map_err(|_| Reason::WorkspaceScan.error())?;
         *seen += 1;
         if *seen > MAX_ENTRIES {
-            return Err(unverified());
+            return Err(Reason::WorkspaceScan.error());
         }
         let name = entry.file_name();
         if GLOBAL_CUSTOMIZATIONS.iter().any(|exec| name == **exec) {
-            return Err(unverified());
+            return Err(Reason::WorkspaceCustomization.error());
         }
         let path = entry.path();
-        let metadata = path.symlink_metadata().map_err(|_| unverified())?;
+        let metadata = path
+            .symlink_metadata()
+            .map_err(|_| Reason::WorkspaceScan.error())?;
         if metadata.is_dir() {
             scan_customization(&path, boundary, depth + 1, seen)?;
         } else if metadata.file_type().is_symlink() {
-            let target = path.canonicalize().map_err(|_| unverified())?;
+            let target = path
+                .canonicalize()
+                .map_err(|_| Reason::WorkspaceScan.error())?;
             if !target.starts_with(boundary)
                 || !target.is_file()
                 || names_refused_entry(&target, boundary)
             {
-                return Err(unverified());
+                return Err(Reason::WorkspaceScan.error());
             }
         } else if !metadata.is_file() {
-            return Err(unverified());
+            return Err(Reason::WorkspaceScan.error());
         }
     }
     Ok(())
@@ -142,19 +220,19 @@ fn names_refused_entry(path: &Path, boundary: &Path) -> bool {
         })
 }
 
-fn require_empty_or_absent_dir(path: &Path) -> Result<(), CliError> {
+fn require_empty_or_absent_dir(path: &Path, reason: Reason) -> Result<(), CliError> {
     let Some(metadata) = optional_metadata(path)? else {
         return Ok(());
     };
     if metadata.is_dir()
         && fs::read_dir(path)
-            .map_err(|_| unverified())?
+            .map_err(|_| Reason::PathUnreadable.error())?
             .next()
             .is_none()
     {
         Ok(())
     } else {
-        Err(unverified())
+        Err(reason.error())
     }
 }
 
@@ -170,13 +248,13 @@ fn verify_home(home: &Path) -> Result<(), CliError> {
             if name == "mcp_config.json" {
                 require_empty_default(&global.join(name))?;
             } else {
-                require_absent(&global.join(name))?;
+                require_absent(&global.join(name), Reason::PersonalCustomization)?;
             }
         }
         for name in GLOBAL_EXTENSION_DIRS {
             let path = global.join(name);
             if optional_owned_directory(&path)? {
-                require_empty_or_absent_dir(&path)?;
+                require_empty_or_absent_dir(&path, Reason::PersonalCustomization)?;
             }
         }
     }
@@ -199,15 +277,15 @@ fn optional_metadata(path: &Path) -> Result<Option<Metadata>, CliError> {
     match path.symlink_metadata() {
         Ok(metadata) => Ok(Some(metadata)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(unverified()),
+        Err(_) => Err(Reason::PathUnreadable.error()),
     }
 }
 
-fn require_absent(path: &Path) -> Result<(), CliError> {
+fn require_absent(path: &Path, reason: Reason) -> Result<(), CliError> {
     if optional_metadata(path)?.is_none() {
         Ok(())
     } else {
-        Err(unverified())
+        Err(reason.error())
     }
 }
 
@@ -226,7 +304,7 @@ fn require_empty_default(path: &Path) -> Result<(), CliError> {
     {
         Ok(())
     } else {
-        Err(unverified())
+        Err(Reason::PersonalCustomization.error())
     }
 }
 
@@ -241,7 +319,7 @@ fn optional_owned_directory(path: &Path) -> Result<bool, CliError> {
     {
         Ok(true)
     } else {
-        Err(unverified())
+        Err(Reason::DirectoryPermissions.error())
     }
 }
 
@@ -249,6 +327,6 @@ fn require_owned_directory(path: &Path) -> Result<(), CliError> {
     if optional_owned_directory(path)? {
         Ok(())
     } else {
-        Err(unverified())
+        Err(Reason::HomeUnavailable.error())
     }
 }

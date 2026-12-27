@@ -24,6 +24,26 @@ pub(super) fn executable(path: &Path, script: &str) {
 const RESUME_ID: &str = "f9bff36a-8b35-4a34-8be3-706623580c78";
 
 #[test]
+fn admission_reason_for_noncanonical_recorded_cwd() {
+    let fixture = nils_test_support::fixture::Fixture::new();
+    let root = fixture.temp_dir();
+    let context = CliContext {
+        state_dir: root.join("state"),
+        host: None,
+    };
+    // The launcher resolves aliases before admission. A stored cwd must already be canonical.
+    let alias = root.join("alias");
+    std::os::unix::fs::symlink(root, &alias).unwrap();
+    let error = config::verify(&context, &alias, &root.join("home")).unwrap_err();
+    assert_eq!(error.code(), "agy-autonomous-config-unverified");
+    assert_eq!(
+        error.details().and_then(|d| d["reason"].as_str()),
+        Some("cwd-not-canonical")
+    );
+    assert!(error.message().contains("canonical"));
+}
+
+#[test]
 fn admit_start_refuses_resume() {
     let cli::Command::Start(args) = cli::Cli::try_parse_from([
         "agent-session",
@@ -477,6 +497,12 @@ exec cat
         Err(error) => error,
     };
     assert_eq!(error.code(), "agy-autonomous-config-unverified");
+    let direct = config::verify(&context, &workspace, &root).unwrap_err();
+    assert_eq!(
+        error.details().unwrap()["reason"],
+        "workspace-customization"
+    );
+    assert_eq!(error.message(), direct.message());
     assert_eq!(
         fs::read_to_string(workspace.join("provider-pids")).unwrap(),
         launches
