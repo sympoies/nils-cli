@@ -183,6 +183,7 @@ _arguments "${_arguments_options[@]}" : \
 '--test-first-evidence=[Head-bound evidence when \`\[test_first\].require\` is true and \`require_kinds\` selects this kind (default\: feature/bug). Tier A requires a meaningful red from the expected assertion, or a waiver. Tier B authors write acceptance criteria first and run stable-interface tests before merge. The gate checks the contract delta and passing focused validation. A red record is optional. Tier C uses repository checks only by default. Test-kind repairs and mixed changes require evidence when bug or test is selected]:DIR:_default' \
 '--supersedes=[Number of an earlier PR / MR this one supersedes. With \`--test-first-evidence\` pointing at that PR'\''s record, the gate verifies the record against the old head and admits this head when it differs from the old head only by default-branch merges; the link is added to the body]:PR:_default' \
 '--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -244,6 +245,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--remove-label=[Remove a label (repeatable)]:LABEL:_default' \
 '*--add-reviewer=[Add a reviewer (repeatable)]:USER:_default' \
 '--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -263,6 +265,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--body-file)--body=[Comment body. Mutually exclusive with \`--body-file\`]:BODY:_default' \
 '--body-file=[Read comment body from a file. Use \`-\` for stdin]:PATH:_default' \
 '--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -281,6 +284,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 _arguments "${_arguments_options[@]}" : \
 '--parent=[Parent issue or MR IID (required for GitLab; not used on GitHub)]:PARENT:_default' \
 '--body-file=[Replacement body file; use - for stdin]:PATH:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -309,6 +313,7 @@ request-changes\:"Record a request-changes outcome in the posted review comment"
 '--native-review-url=[Authoritative native review URL. Required with --metadata-only]:URL:_default' \
 '--native-review-author=[Expected GitHub login that authored the authoritative native review. Required with --metadata-only and verified by provider read-back before the personal-identity metadata breadcrumb is posted]:LOGIN:_default' \
 '--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -361,6 +366,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 _arguments "${_arguments_options[@]}" : \
 '--review=[Numeric review id]:REVIEW:_default' \
 '--body-file=[File containing the replacement body (or - for stdin)]:PATH:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -483,6 +489,7 @@ _arguments "${_arguments_options[@]}" : \
 '--thread=[Thread node id to resolve (GitHub \`PRRT_...\`)]:THREAD_ID:_default' \
 '(--note-file)--note=[Optional reply body posted before resolving. Mutually exclusive with \`--note-file\`]:NOTE:_default' \
 '--note-file=[Read the optional reply body from a file. Use \`-\` for stdin]:PATH:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -502,6 +509,7 @@ _arguments "${_arguments_options[@]}" : \
 '--thread=[Thread node id to reply to (GitHub \`PRRT_...\`)]:THREAD_ID:_default' \
 '(--body-file)--body=[Reply body. Mutually exclusive with \`--body-file\`]:BODY:_default' \
 '--body-file=[Read the reply body from a file. Use \`-\` for stdin]:PATH:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -1232,6 +1240,7 @@ _arguments "${_arguments_options[@]}" : \
 '--review-convergence=[Override \`\[review_convergence\].require\` for the merge phase. Passing the flag without a value enables it; \`--review-convergence=false\` disables a configured opt-in for this invocation]::REVIEW_CONVERGENCE:(true false)' \
 '--allow-unchecked-tasks-reason=[Required when \`--allow-unchecked-tasks\` is set. Non-empty free-form text describing why the unchecked items are safe to merge past; the reason is recorded in the merge-step payload]:TEXT:_default' \
 '--allow-no-checks-reason=[Required when \`--allow-no-checks\` is set. Non-empty free-form text describing why delivering an unchecked head is safe; the reason is recorded in the merge-step payload]:TEXT:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -1535,6 +1544,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--label=[Add a label. Repeat to apply multiple labels]:NAME:_default' \
 '*--assignee=[Assign a user. Repeat to assign multiple]:LOGIN:_default' \
 '--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -1610,6 +1620,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--remove-label=[Remove a label. Repeat to remove multiple]:NAME:_default' \
 '*--add-assignee=[Add an assignee. Repeat to assign multiple]:LOGIN:_default' \
 '--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -1629,6 +1640,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--body-file)--body=[Comment body. Mutually exclusive with \`--body-file\`]:BODY:_default' \
 '--body-file=[Read body from a file. Use \`-\` for stdin]:BODY_FILE:_default' \
 '--allow-language-mismatch=[Let this one write through a language mismatch. The reason is shown in the output and recorded privately, never sent to the provider]:REASON:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -1647,6 +1659,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 _arguments "${_arguments_options[@]}" : \
 '--parent=[Parent issue or MR IID (required for GitLab; not used on GitHub)]:PARENT:_default' \
 '--body-file=[Replacement body file; use - for stdin]:PATH:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -2349,6 +2362,7 @@ review\:"Pull request review (diff) comments"))' \
 '(--body-file)--body=[]:BODY:_default' \
 '--body-file=[Markdown body file; use - to read stdin]:BODY_FILE:_default' \
 '--expected-updated-at=[Refuse if updated_at differs. This is read-then-write, not atomic CAS; a concurrent edit after the preflight read can still be overwritten]:EXPECTED_UPDATED_AT:_default' \
+'--allow-private-terms=[Let this one write name private terms in a public repository. The reason is recorded privately, never sent to the provider]:REASON:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \

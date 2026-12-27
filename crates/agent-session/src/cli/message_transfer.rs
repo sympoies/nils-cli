@@ -18,7 +18,7 @@ pub struct MessageTransferArgs {
     /// Exact runtime incarnation of the successor.
     #[arg(long, value_name = "INCARNATION")]
     pub to_incarnation: String,
-    /// Successor machine. Only the local machine is supported.
+    /// Successor machine, when it is not this one. The local daemon delivers.
     #[arg(long)]
     pub to_machine: Option<String>,
     /// Override the tmux executable used to prove the source stopped.

@@ -512,6 +512,10 @@ fn operation(
         Operation::Clear(_) => clear_provider(&expected)?,
         Operation::Rebind => provider(&expected)?,
     };
+    if matches!(request, Operation::Clear(_)) {
+        let tmux = crate::resolve_tmux_bin(args.tmux_bin.as_deref());
+        crate::cli::archive::transition::before(context, &expected.id, &tmux, "cli");
+    }
     let _operation_guard = operation_guard(context, &expected)?;
     match request {
         Operation::Clear(options) => {

@@ -3,8 +3,9 @@ use super::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-pub(super) mod agy_shell;
+mod agy_shell;
 mod client_message;
+pub(super) mod codex_shell;
 pub(crate) mod evidence;
 pub(in crate::serve) mod idle_boundary;
 #[cfg(test)]
@@ -14,6 +15,7 @@ pub(crate) mod owner_commands;
 mod reconcile;
 pub(crate) mod reply_delivery;
 pub(in crate::serve) mod settle;
+pub(super) mod shell;
 mod store;
 mod terminal;
 pub(super) use terminal::direct_failure;
@@ -385,7 +387,7 @@ async fn submit_keyed(
                 .await
                 .unwrap_or_else(|_| join_err())
         }
-        Operation::Shell(text) => agy_shell::start(state, claim, text, slot).await,
+        Operation::Shell(text) => shell::start(state, claim, text, slot).await,
     }
 }
 

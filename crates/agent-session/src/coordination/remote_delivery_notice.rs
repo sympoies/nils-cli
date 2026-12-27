@@ -137,6 +137,9 @@ impl State {
             let candidates = retained[self.scanned_len..].iter()
                 .filter(|item| matches!(item.state.as_str(), "rejected" | "delivery-unknown")
                     && expires_at(item).is_some_and(|expiry| expiry > now)
+                    // A stopped source cannot read a notice, and one would
+                    // block its guarded delete.
+                    && !super::transfer::is_transfer(item)
                     && matches!(&item.sender, Origin::Session(sender) if sender.machine == config.machine))
                 .cloned().collect::<Vec<_>>();
             (

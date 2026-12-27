@@ -516,6 +516,16 @@ pub(super) fn create_record_with_lineage(
     })
 }
 
+/// Native observation for a single reservation. An uncapped host can
+/// satisfy the requested slot without a liveness scan.
+pub(crate) fn writer_slots(context: &CliContext) -> Result<(u64, Option<u64>), CliError> {
+    let Some(max) = settings(context)?.max_active_sessions else {
+        return Ok((1, None));
+    };
+    let (active, _) = occupancy(context, None, None, None)?;
+    Ok((max.saturating_sub(active as u64), Some(max)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

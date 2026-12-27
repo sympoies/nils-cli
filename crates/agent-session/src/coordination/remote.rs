@@ -355,6 +355,12 @@ struct Retained {
 #[path = "remote_reply_obligation.rs"]
 mod reply_obligation;
 
+#[path = "remote_outbox_admission.rs"]
+mod outbox_admission;
+
+#[path = "remote_transfer.rs"]
+pub(in crate::coordination) mod transfer;
+
 #[path = "remote_journal_version.rs"]
 pub(super) mod journal_version;
 
@@ -1161,42 +1167,9 @@ where
     reply_obligation::recover(&mut registry_guard, &locked.registry)?;
     // Expired entries retain an explicit unknown result; bounded capacity rejects, never evicts live IDs.
     locked.registry.compact(now);
-    let destination = envelope.to.machine.clone();
-    let journal = &locked.registry;
-    let pending = journal.remote_outbox.len();
-    let pending_to_destination = journal
-        .remote_outbox
-        .iter()
-        .filter(|item| item.envelope.to.machine == destination)
-        .count();
-    let identities = pending + journal.retained.len();
-    let refusal = if pending_to_destination >= MAX_PENDING_PER_DESTINATION {
-        Some((
-            "local federation outbox has too many undelivered messages for this destination",
-            "federation-pending-destination",
-            pending_to_destination,
-            MAX_PENDING_PER_DESTINATION,
-        ))
-    } else if pending >= MAX_PENDING {
-        Some((
-            "local federation outbox has too many undelivered messages",
-            "federation-pending",
-            pending,
-            MAX_PENDING,
-        ))
-    } else if identities >= MAX_RETAINED_IDS {
-        Some((
-            "local federation outbox retained-ID limit reached",
-            "federation-retained-ids",
-            identities,
-            MAX_RETAINED_IDS,
-        ))
-    } else {
-        None
-    };
-    if let Some(refusal) = refusal {
-        return Err(journal.quota(refusal, &config.machine, &destination));
-    }
+    locked
+        .registry
+        .check_room(&config.machine, &envelope.to.machine)?;
     let reply_to = envelope.reply_to.clone();
     let item = Outbox {
         clears_reply_obligation,
@@ -1215,22 +1188,7 @@ where
     let outcome = projection(&item.identity());
     let id = item.envelope.message_id.clone();
     let body = item.envelope.body.clone();
-    locked.registry.remote_outbox.push(item);
-    let bytes = locked.encode()?;
-    let budget = MAX_JOURNAL_BYTES - JOURNAL_HEADROOM_BYTES;
-    if bytes.len() as u64 > budget {
-        locked.registry.remote_outbox.pop();
-        return Err(locked.registry.quota(
-            (
-                "local federation journal byte budget reached",
-                "federation-journal-bytes",
-                bytes.len(),
-                budget as usize,
-            ),
-            &config.machine,
-            &destination,
-        ));
-    }
+    let bytes = locked.push_bounded(item, &config.machine)?;
     authorize()?;
     locked.write(&bytes)?;
     if super::mailbox::record_reply(&mut registry_guard.registry, reply_to.as_deref(), now) {
@@ -1283,12 +1241,14 @@ pub(crate) fn auth_incident_receipt(
 
 #[cfg(test)]
 pub(crate) fn drain(context: &CliContext, config: &Config) -> Result<Option<i64>, CliError> {
-    drain_with_notice_state(context, config, &mut NoticeState::default())
+    let tmux = Path::new("tmux");
+    drain_with_notice_state(context, config, tmux, &mut NoticeState::default())
 }
 
 pub(crate) fn drain_with_notice_state(
     context: &CliContext,
     config: &Config,
+    tmux_bin: &Path,
     notices: &mut NoticeState,
 ) -> Result<Option<i64>, CliError> {
     let items = {
@@ -1319,12 +1279,19 @@ pub(crate) fn drain_with_notice_state(
     for mut item in items {
         let now = now_epoch();
         let relay_attempted = item.envelope.expires_at_epoch > now;
+        let refused = relay_attempted
+            .then(|| transfer::send_refusal(context, tmux_bin, &item.envelope))
+            .flatten();
+        // Refused here means no POST: not an attempt, nothing to have persisted.
+        let held_back = refused.is_some();
         let mut result = if !relay_attempted {
             Err(CliError::data(
                 "delivery-unknown",
                 "remote delivery expired without a confirmed receipt",
                 None,
             ))
+        } else if let Some(refused) = refused {
+            Err(refused)
         } else {
             outbox_delivery::relay_post(config, &item.envelope)
         };
@@ -1353,18 +1320,21 @@ pub(crate) fn drain_with_notice_state(
             continue;
         };
         let previous_state = current.state.clone();
-        if relay_attempted {
+        if relay_attempted && !held_back {
             current.last_attempt_at_epoch = Some(now);
         }
-        current.attempts = current.attempts.saturating_add(1);
+        let attempted_before = current.attempts > 0;
+        current.attempts = current.attempts.saturating_add(u64::from(!held_back));
         current.next_attempt_epoch = now_epoch().saturating_add(RETRY_SECS);
-        let unreachable = matches!(
-            &result,
-            Err(error) if matches!(
-                error.code(),
-                "remote-messaging-unavailable" | "coordination-unavailable"
-            )
-        );
+        // A local hold says nothing about the destination.
+        let unreachable = !held_back
+            && matches!(
+                &result,
+                Err(error) if matches!(
+                    error.code(),
+                    "remote-messaging-unavailable" | "coordination-unavailable"
+                )
+            );
         match result {
             Ok(receipt)
                 if receipt["schema_version"] == DELIVERY_VERSION
@@ -1395,13 +1365,12 @@ pub(crate) fn drain_with_notice_state(
                     // Later admission failure cannot establish nondelivery.
                     // A label mismatch is checked after durable replay, so an earlier
                     // attempt cannot have persisted; it is a definitive refusal.
-                    current.state =
-                        if current.attempts > 1 && error.code() != "send-label-mismatch" {
-                            "delivery-unknown"
-                        } else {
-                            "rejected"
-                        }
-                        .into();
+                    current.state = if attempted_before && error.code() != "send-label-mismatch" {
+                        "delivery-unknown"
+                    } else {
+                        "rejected"
+                    }
+                    .into();
                 }
             }
         }
@@ -1593,12 +1562,7 @@ fn receive_admitted(
     admission_millis: &dyn Fn() -> i64,
 ) -> Result<Value, CliError> {
     let now = now_epoch();
-    if envelope.schema_version
-        != envelope_version(
-            &envelope.from,
-            envelope.category.is_some() || envelope.forwarding.is_some(),
-            envelope.expect_label.is_some(),
-        )
+    if envelope.schema_version != transfer::expected_schema(&envelope)
         || envelope.expect_label.as_ref().is_some_and(|label| {
             !label.sendable(
                 matches!(envelope.from, Origin::Session(_)),
@@ -3648,6 +3612,65 @@ mod tests {
             outbox[3].next_attempt_epoch, due,
             "another session on the same machine stays due"
         );
+    }
+    #[test]
+    fn a_held_back_transfer_does_not_delay_other_mail_to_its_successor() {
+        let _clock = super::super::test_clock::freeze();
+        let (_temp, context) = fixture();
+        // An unreadable record leaves the source unproven, which is retried.
+        let source = context.state_dir.join("sessions/stopped-source");
+        fs::create_dir_all(&source).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(source.join("session.json"), "unreadable").unwrap();
+        let mut ordinary = own_outbox("ordinary", "queued");
+        ordinary.attempts = 1;
+        let mut held = own_outbox("transfer held", "queued");
+        let from = Address {
+            machine: "destination".into(),
+            session_id: "stopped-source".into(),
+            session_incarnation: "stopped-incarnation".into(),
+        };
+        let envelope = &mut held.envelope;
+        envelope.schema_version = transfer::ENVELOPE.into();
+        envelope.from = Origin::Session(from.clone());
+        envelope.forwarding = Some(super::super::forwarding::Provenance {
+            attestation: "forwarder".into(),
+            original_message_id: uuid::Uuid::new_v4().to_string(),
+            original_sender: Origin::Session(from.clone()),
+            original_recipient: from.clone(),
+            original_created_at_epoch: envelope.created_at_epoch,
+            original_expires_at_epoch: envelope.expires_at_epoch,
+            body_sha256: envelope.body_sha256.clone(),
+            hops: vec![super::super::forwarding::Hop {
+                source_message_id: uuid::Uuid::new_v4().to_string(),
+                source_revision: 1,
+                forwarder: from,
+                recipient: envelope.to.clone(),
+                forwarded_at_epoch: envelope.created_at_epoch,
+                recipient_transfers: Vec::new(),
+            }],
+        });
+        let mut locked = lock_journal(&context).unwrap();
+        locked.registry.remote_outbox = vec![ordinary, held];
+        locked.save().unwrap();
+        drop(locked);
+        for _ in 0..3 {
+            // Port 1 refuses the ordinary message's POST.
+            drain(&context, &config()).unwrap();
+            drain(&context, &config()).unwrap();
+            let mut locked = lock_journal(&context).unwrap();
+            for item in &mut locked.registry.remote_outbox {
+                item.next_attempt_epoch -= RETRY_SECS;
+            }
+            locked.save().unwrap();
+        }
+        let locked = lock_journal(&context).unwrap();
+        let [ordinary, held] = &locked.registry.remote_outbox[..] else {
+            panic!("both envelopes stay queued");
+        };
+        assert_eq!(held.reason.as_deref(), Some("coordination-unavailable"));
+        assert_eq!(held.attempts, 0);
+        assert_eq!(ordinary.attempts, 4, "one more attempt per retry interval");
     }
     #[test]
     fn remote_recipient_accepts_new_mail_after_acknowledging_full_mailbox() {
