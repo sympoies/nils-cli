@@ -318,17 +318,27 @@ the contract below describes implemented behavior.
   If a later attempt sent identical text and the turn was absent from its
   baseline, the earlier receipt stays unknown. The later attempt may bind
   the unclaimed turn. A different subsequent paste does not change this
-  rule. A queue reservation held by another attempt blocks the binding.
+  rule. Lookup and settle check reservations only for fresh matching queue
+  records appended after this request's transcript baseline. If another
+  attempt reserved such a record, the request cannot bind the turn.
 
-  A queued message can confirm only one attempt, including during the first
-  wait. Lookup and settle can use a saved sighting for that request or a
+  Only one attempt can reserve a given queue record, including during the
+  first wait. Lookup and settle can use a saved sighting for that request or a
   fresh matching record while the original paste is still current. A later
   paste ends that window. An enqueue and its delayed attachment with the
   same provider time and text count as one message. The first wait and
   receipt lookup reject queue evidence whose provider time predates the
   paste, even if the attachment was appended later. Lookup and settle
   discard stale entries before comparing the remaining queue records.
-  Ambiguous ownership leaves the receipt unknown.
+  Ambiguous ownership of a visible record leaves the receipt unknown.
+
+  An earlier request with the same text may already have been confirmed
+  from the queue before this request's baseline. If that queued message
+  later appears as an unwrapped user turn, lookup can incorrectly confirm
+  this request with `transcript_match` even if it was lost. The earlier
+  queue record is outside the lookup window.
+  [#5357](https://github.com/sympoies/nils-cli/issues/5357) tracks this
+  limitation and a related case involving a resend without a request ID.
 
   Unknown receipts can include a value-free `confirmation_diagnostic`:
   `native_input_unconfirmed` means a native turn acknowledgment was retained but
