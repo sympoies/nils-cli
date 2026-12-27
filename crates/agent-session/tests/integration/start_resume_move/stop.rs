@@ -10,7 +10,7 @@ use std::{
 use agent_session::cli::resume_move::{STOP_PROOF_SCHEMA, SignedRecord, TICKET_SCHEMA, sha256};
 use nils_test_support::cmd::{CmdOptions, run_resolved};
 use pretty_assertions::assert_eq;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::support::{Signers, write_private};
 
@@ -19,17 +19,132 @@ const INCARNATION: &str = "00000000-0000-4000-8000-000000000032";
 
 #[test]
 fn managed_codex_stop_retains_the_source_for_signed_export() {
-    managed_stop_retains_the_source_for_signed_export("codex", false);
+    managed_stop_retains_the_source_for_signed_export("codex", false, None);
 }
 
 #[test]
 fn managed_claude_stop_retains_the_source_for_signed_export() {
-    managed_stop_retains_the_source_for_signed_export("claude", false);
+    managed_stop_retains_the_source_for_signed_export("claude", false, None);
 }
 
 #[test]
 fn old_stop_receipt_cannot_authorize_export_after_replacement() {
-    managed_stop_retains_the_source_for_signed_export("codex", true);
+    managed_stop_retains_the_source_for_signed_export("codex", true, None);
+}
+
+enum Completion {
+    IdlePrompt,
+    NativeIdle,
+    CodexNotify,
+}
+
+#[test]
+fn completed_claude_stop_then_idle_prompt_allows_stop_and_export() {
+    managed_stop_retains_the_source_for_signed_export(
+        "claude",
+        false,
+        Some(Completion::IdlePrompt),
+    );
+}
+
+#[test]
+fn completed_claude_stop_without_notification_allows_stop_and_export() {
+    managed_stop_retains_the_source_for_signed_export(
+        "claude",
+        false,
+        Some(Completion::NativeIdle),
+    );
+}
+
+#[test]
+fn completed_codex_turn_followed_by_stop_allows_stop_and_export() {
+    managed_stop_retains_the_source_for_signed_export(
+        "codex",
+        false,
+        Some(Completion::CodexNotify),
+    );
+}
+
+fn complete_turn(
+    agent: &str,
+    state: &Path,
+    options: &CmdOptions,
+    completion: Completion,
+    assert_busy: impl Fn(&str),
+) {
+    let options = options
+        .clone()
+        .with_env("AGENT_SESSION_STATE_DIR", state.to_str().unwrap())
+        .with_env("AGENT_SESSION_ID", "source")
+        .with_env("AGENT_SESSION_RUNTIME_ID", INCARNATION);
+    let hook = |mut event: Value| {
+        event["session_id"] = json!(THREAD);
+        event[if agent == "claude" {
+            "prompt_id"
+        } else {
+            "turn_id"
+        }] = json!("turn-a");
+        let result = run_resolved(
+            "agent-session",
+            &["activity", "hook", "--agent", agent],
+            &options.clone().with_stdin_str(&event.to_string()),
+        );
+        assert_eq!(result.code, 0, "{}", result.stderr_text());
+    };
+    hook(json!({"hook_event_name":"UserPromptSubmit", "prompt":"synthetic"}));
+    if matches!(completion, Completion::CodexNotify) {
+        let notification =
+            json!({"type":"agent-turn-complete", "thread-id":THREAD, "turn-id":"turn-a"});
+        let result = run_resolved(
+            "agent-session",
+            &[
+                "activity",
+                "notify",
+                "--agent",
+                agent,
+                &notification.to_string(),
+            ],
+            &options,
+        );
+        assert_eq!(result.code, 0, "{}", result.stderr_text());
+    }
+    hook(json!({"hook_event_name":"Stop", "stop_hook_active":false, "background_tasks":[]}));
+    match completion {
+        Completion::IdlePrompt => {
+            hook(json!({"hook_event_name":"Notification","notification_type":"idle_prompt"}))
+        }
+        Completion::NativeIdle => {
+            // Stop is only a candidate until the native observer confirms idle.
+            assert_busy("provider-ingress");
+            let session = state.join("sessions/source");
+            let doc: Value =
+                serde_json::from_slice(&fs::read(session.join("activity.json")).unwrap()).unwrap();
+            write_private(&session.join("activity.shadow.json"), json!({
+                "schema_version":"agent-session.activity-shadow.v1",
+                "runtime_id":INCARNATION, "runtime_generation":1,
+                "activity_revision":doc["state"]["revision"],
+                "observation":{"observer_version":"claude-agents.v1","rule_id":"claude_agents_idle",
+                    "observed_at":jiff::Timestamp::now().to_string(),"projection":"waiting","disagrees":false}
+            }).to_string().as_bytes());
+        }
+        Completion::CodexNotify => {}
+    }
+    let status = run_resolved(
+        "agent-session",
+        &["activity", "status", "source", "--format", "json"],
+        &options,
+    );
+    let turn = &status.stdout_json()["data"]["turn_state"];
+    assert_eq!(turn["phase"], "waiting", "{turn}");
+    assert_eq!(turn["last_turn"]["outcome"], "completed");
+    assert_eq!(
+        turn["source"]["confidence"],
+        if agent == "claude" {
+            "observed"
+        } else {
+            "authoritative"
+        }
+    );
 }
 
 fn private_dir(path: &Path) {
@@ -54,7 +169,11 @@ impl Drop for Runtime {
     }
 }
 
-fn managed_stop_retains_the_source_for_signed_export(agent: &str, replace_before_export: bool) {
+fn managed_stop_retains_the_source_for_signed_export(
+    agent: &str,
+    replace_before_export: bool,
+    completion: Option<Completion>,
+) {
     let ssh_keygen = Path::new("/usr/bin/ssh-keygen");
     if !ssh_keygen.is_file() {
         eprintln!("skipping stop-and-retain fixture: ssh-keygen unavailable");
@@ -352,8 +471,53 @@ fn managed_stop_retains_the_source_for_signed_export(agent: &str, replace_before
         fs::write(root.join("background"), b"").unwrap();
         assert_eq!(code(&stop_args), "resume-move-source-busy");
         fs::remove_file(root.join("background")).unwrap();
+        if completion.is_none() {
+            let mut waiting = activity_for("waiting");
+            waiting["state"]["source"] = json!({
+                "kind":"provider_hook", "provider":"claude", "confidence":"observed"
+            });
+            write_private(&activity, waiting.to_string().as_bytes());
+            assert_eq!(code(&stop_args), "resume-source-unknown");
+            waiting["state"]["last_turn"] = json!({
+                "outcome":"completed", "completed_at":"2026-01-01T00:00:01Z"
+            });
+            for phase in ["working", "starting", "needs_input", "unknown", "waiting"] {
+                let mut document = waiting.clone();
+                document["state"]["phase"] = json!(phase);
+                if phase == "waiting" {
+                    document["state"]["current_turn"] =
+                        json!({"started_at":"2026-01-01T00:00:02Z"});
+                }
+                write_private(&activity, document.to_string().as_bytes());
+                let expected = if phase == "unknown" {
+                    "resume-source-unknown"
+                } else {
+                    "resume-move-source-busy"
+                };
+                assert_eq!(code(&stop_args), expected, "{phase}");
+            }
+            write_private(&activity, activity_for("waiting").to_string().as_bytes());
+        }
     }
     assert!(!root.join("input").exists());
+    let record_bytes = if let Some(completion) = completion {
+        let assert_busy = |cause: &str| {
+            let refusal = run(&stop_args).stdout_json();
+            assert_eq!(refusal["error"]["code"], "resume-move-source-busy");
+            assert_eq!(refusal["error"]["details"]["cause"], cause);
+            assert!(!root.join("input").exists());
+        };
+        complete_turn(agent, &state, &options, completion, assert_busy);
+        // A new prompt advertises ingress before it can replace Waiting.
+        let ingress = fs::File::open(session.join(".activity-ingress.lock")).unwrap();
+        ingress.lock_shared().unwrap();
+        assert_busy("provider-ingress");
+        drop(ingress);
+        // Codex can promote its resume binding on UserPromptSubmit.
+        fs::read(&record_path).unwrap()
+    } else {
+        record_bytes
+    };
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_agent-session"));
     command
@@ -374,6 +538,16 @@ fn managed_stop_retains_the_source_for_signed_export(agent: &str, replace_before
     let mut first_stop = Runtime::spawn(&mut command);
     let deadline = Instant::now() + Duration::from_secs(5);
     while !root.join("exit-request").exists() {
+        if first_stop.0.as_mut().unwrap().try_wait().unwrap().is_some() {
+            let output = first_stop.0.take().unwrap().wait_with_output().unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "stop failed: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            panic!("stop exited before sending input");
+        }
         assert!(
             Instant::now() < deadline,
             "stop did not send a graceful exit"

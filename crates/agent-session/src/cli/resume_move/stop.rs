@@ -14,6 +14,9 @@ use crate::{CliContext, CliError, SessionRecord, start_resume};
 
 use super::{Provider, Refusal, canonical_uuid, source, source_fence};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(PartialEq, Eq, Serialize)]
 pub(super) struct SourceIdentity {
     pub(super) session_id: String,
@@ -232,7 +235,14 @@ fn admit_and_exit(
     let _ingress = activity::pending::probe_lock(context, &record.id)
         .map_err(|_| unknown("provider-ingress"))?
         .ok_or_else(|| busy("provider-ingress"))?;
-    if activity::pending::unsettled(context, record).ok_or_else(|| unknown("provider-ingress"))? {
+    // A native idle observation can settle Claude's Stop in the activity
+    // view before the next hook materializes that completion on disk.
+    let unsettled = if expected.provider == Provider::Claude {
+        activity::pending::claude_unsettled(context, record).map(|pending| pending.is_some())
+    } else {
+        activity::pending::unsettled(context, record)
+    };
+    if unsettled.ok_or_else(|| unknown("provider-ingress"))? {
         return Err(busy("provider-ingress"));
     }
     require_waiting(context, record)?;
@@ -312,7 +322,7 @@ fn admit_and_exit(
 }
 
 fn require_waiting(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
-    let state = activity::state_view::bound_provider_state(context, record)
+    let mut state = activity::state_view::bound_provider_state(context, record)
         .ok_or_else(|| unknown("provider-activity"))?;
     if matches!(
         state.phase,
@@ -321,9 +331,33 @@ fn require_waiting(context: &CliContext, record: &SessionRecord) -> Result<(), C
     {
         return Err(busy("provider-activity"));
     }
+    if record.agent == "claude" && state.phase == TurnPhase::Waiting {
+        // Enter can precede hook ingress, and a task can leave the footer
+        // before Claude handles its result under the completed turn.
+        let last = state.last_turn.as_ref();
+        if crate::send::input_origin::unacknowledged(
+            context,
+            record,
+            last.and_then(|turn| turn.provider_turn_id.as_deref()),
+            jiff::Timestamp::now(),
+        ) {
+            return Err(busy("input-unacknowledged"));
+        }
+        if last.is_some_and(|turn| turn.has_background_tasks()) {
+            return Err(busy("claude-background-work"));
+        }
+        activity::shadow::project_claude_observation(context, record, &mut state);
+    }
+    let completed_claude_turn = record.agent == "claude"
+        && state.source.provider.as_deref() == Some("claude")
+        && state.source.confidence == Confidence::Observed
+        && state
+            .last_turn
+            .as_ref()
+            .is_some_and(|turn| turn.outcome == "completed");
     if state.phase == TurnPhase::Waiting
         && state.source.kind == SourceKind::ProviderHook
-        && state.source.confidence == Confidence::Authoritative
+        && (state.source.confidence == Confidence::Authoritative || completed_claude_turn)
     {
         return Ok(());
     }
