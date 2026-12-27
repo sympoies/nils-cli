@@ -454,6 +454,8 @@ agy starts a fresh conversation on the live ACP bridge connection (a second
   the same managed session through the upgraded installation first.
 - Claude requires a runtime-bound clear or resume hook receipt and an idle
   snapshot, and the matching `agent-hook` binary on the launch and resume PATH.
+- After a managed clear that timed out, `rebind` also keeps the
+  [continuity chain](../specs/coordination-federation-v1.md#owned-provider-lifecycle-continuity).
 - A conversation that another live managed session is bound to is refused with
   `conversation-live-elsewhere`. Stop that session first, or resume the previous
   conversation in the provider.
@@ -844,7 +846,9 @@ A missing registry represents an empty store.
 
 When a successor continues the work, first move the unread mail with
 [`message transfer`](../specs/coordination-mailbox-v1.md#transfer-from-a-stopped-session),
-then run the guarded delete. Transferred messages do not block it.
+then run the guarded delete. Transferred messages do not block it. A successor on
+another machine needs `--to-machine`: the first run only queues, so repeat it
+until `complete` is true.
 
 An unread message returns
 `session-mailbox-not-empty` with `details.predicate: "unread-empty"` and
@@ -1267,6 +1271,17 @@ and starts again to pick it up.
 - Values passed with `--agent-arg` are persisted in the private session record
   so durable resume can recreate the same provider invocation. Do not put
   secrets in provider arguments.
+- For managed Codex sessions, `start` and `run` accept only options and their
+  values in `--agent-arg`. Supply each token separately, for example
+  `--agent-arg=-m --agent-arg=example --agent-arg=-c --agent-arg=web_search=disabled`.
+  You can repeat `-c`. The launcher preserves spelling and order. Only known
+  value-taking options accept separate values. Supply an unknown option as a
+  flag or use `--name=value`. A standalone `-` or `--` is refused.
+  Use `agent-session start --resume <PROVIDER_SESSION_ID>` to resume a conversation.
+  Start and resume preflight return `reserved-agent-arg` (exit 64) for invalid
+  arguments. A stopped session with invalid stored arguments reports
+  `resumable=false`. Resuming it returns `session-not-resumable` (exit 65)
+  and leaves the stored arguments unchanged.
 - For Claude sessions, provider identity/resume flags such as `--session-id`,
   `--resume`/`-r`, `--continue`/`-c`, `--fork-session`, and `--from-pr` are
   reserved for agent-session so the stored resume identity stays exact.

@@ -1,6 +1,6 @@
 //! Refuse before pasting when a slow tmux cannot prove the paste in budget.
 use super::{Admission, observation::IdentityRead};
-use crate::{CliError, run_output_with_timeout_and_strict_cap};
+use crate::{CliError, PANE_OBSERVATION_COMMAND_TIMEOUT, run_output_with_timeout_and_strict_cap};
 use std::{process::Command, time::Instant};
 use unicode_width::UnicodeWidthStr;
 
@@ -20,11 +20,13 @@ const PROMPT_ROW_RESERVED_CELLS: usize = 6;
 /// latency that is unstable by definition. Cleanup of an unproven paste does
 /// not draw on this budget; it measures its own (`clear.rs`).
 const PROOF_ROUND_TRIPS: u32 = 90;
+/// One tmux client per identity value.
+const SAMPLE_ROUND_TRIPS: u32 = 3;
 
 impl Admission<'_> {
     /// A wrapped Claude paste is proven with dozens of tmux round trips. On a
     /// saturated host that outlasts the budget, and the send then has to
-    /// remove its own paste. Measure one real round trip first and refuse
+    /// remove its own paste. Estimate the cost before pasting and refuse
     /// while nothing is pasted, so the caller can retry.
     pub(crate) fn require_affordable_proof(&self, text: &str) -> Result<(), CliError> {
         if self.record.agent != "claude"
@@ -42,21 +44,30 @@ impl Admission<'_> {
         {
             return Ok(());
         }
-        let started = Instant::now();
-        // This read spawns one tmux process per value. A batch would be one
-        // round trip, and the division below would price it at a third.
-        self.identity_with("admission", IdentityRead::Single)?;
-        let round_trip = started.elapsed() / 3;
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
-        if round_trip.saturating_mul(PROOF_ROUND_TRIPS) > remaining {
-            return Err(self.refusal(
-                "send-guard-observation-timeout",
-                "tmux is too slow to prove a wrapped paste within the budget; nothing was pasted, retry later",
-                "observation",
-                "admission",
-            ));
+        if self.proof_fits()? {
+            return Ok(());
         }
-        Ok(())
+        // One slow client can skew the whole estimate. Confirm it once, only
+        // when all three command timeouts fit inside the original deadline.
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining > PANE_OBSERVATION_COMMAND_TIMEOUT * SAMPLE_ROUND_TRIPS && self.proof_fits()? {
+            return Ok(());
+        }
+        Err(self.refusal(
+            "send-guard-observation-timeout",
+            "tmux is too slow to prove a wrapped paste within the budget; nothing was pasted, retry later",
+            "observation",
+            "admission",
+        ))
+    }
+
+    fn proof_fits(&self) -> Result<bool, CliError> {
+        let started = Instant::now();
+        // A batched identity read would count one round trip as three.
+        self.identity_with("admission", IdentityRead::Single)?;
+        let round_trip = started.elapsed() / SAMPLE_ROUND_TRIPS;
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        Ok(round_trip.saturating_mul(PROOF_ROUND_TRIPS) <= remaining)
     }
 
     /// The target pane's width in cells; `None` when tmux does not report it.

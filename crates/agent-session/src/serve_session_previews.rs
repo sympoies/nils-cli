@@ -51,6 +51,7 @@ pub(super) async fn enrich_for_list(
         &mut readiness,
     )
     .await;
+    super::prompt_receipts::codex_shell::advertise(state, &mut sessions);
     state.reply_observer.schedule(
         state.context.clone(),
         state.tmux_bin.clone(),

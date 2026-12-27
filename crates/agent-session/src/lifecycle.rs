@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 
 pub(crate) mod failed_close;
 pub(crate) mod recovery;
+// Activated only by the coordinated writer cutover.
+#[allow(dead_code)]
+pub(crate) mod writer;
 
 const SEGMENT_BYTES: u64 = 256 * 1024;
 const RECORD_BYTES: usize = 8192;
@@ -32,6 +35,18 @@ impl Drop for ServeGuard {
     fn drop(&mut self) {
         SERVE.with(|value| value.set(self.0));
     }
+}
+
+/// Enter an HTTP operation that ends what the archive can read. The archive run
+/// comes first, before the operation takes a session lock.
+pub(crate) fn archived(
+    context: &CliContext,
+    id: &str,
+    tmux: &Path,
+    operation: &'static str,
+) -> ServeGuard {
+    crate::cli::archive::transition::before(context, id, tmux, "serve");
+    ServeGuard::enter(operation)
 }
 
 pub(crate) fn attempt<T>(

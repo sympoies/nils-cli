@@ -41,6 +41,10 @@ the contract below describes implemented behavior.
   Acknowledgement snapshots are captured under the same session-record lock as their own paste, so concurrent
   requests cannot reuse an earlier lock holder's evidence. A pre-existing
   sibling or identical entry alone cannot acknowledge the new attempt; a shared prefix never suffices.
+
+  A queued paste can carry one outer `pasted_content` wrapper. The opening
+  and closing IDs must agree, the enclosed text must match exactly, and
+  nested wrappers do not count. The same rule applies on receipt lookup.
   Missing or ambiguous baseline pane evidence cannot prove a queue transition, but a new matching provider
   queue record can still confirm it. A tool-call turn can absorb the queue at its next tool call, so any proven
   sighting within the wait suffices. The queued case adds `queued: true` and the client MUST NOT resend it.
@@ -179,8 +183,15 @@ the contract below describes implemented behavior.
   rows so Claude can recognize the path separately. Claude owns recognition
   and attachment. Missing paths and paths embedded in prose receive ordinary
   text delivery. Text-only multiline prompts retain tmux's CR separators.
+
   A prompt consisting solely of an existing image path can use Claude's
-  observed image label for acknowledgement.
+  observed image label for acknowledgement. With a caption, a new queue record
+  can prove delivery even when the composer wraps or collapses the text.
+  It must start with the expected number of consecutively numbered image labels
+  followed by the exact caption, optionally inside one matching
+  `pasted_content` wrapper. Only the spacing between labels and before
+  the caption or wrapper may vary. Receipt lookup applies the same check to records
+  appended after the original baseline, without sending more input.
 
   An explicit owner clear followed by another submission remains available.
   Stale-draft admission saves the exact observation durably before using the
@@ -296,9 +307,38 @@ the contract below describes implemented behavior.
   after that position in the same runtime and provider conversation. The
   composed whole turn must match the claimed text exactly. Incomplete,
   ambiguous, or discontinuous transcript evidence leaves the receipt unknown.
-  A confirmed turn produces `delivery_proof: "transcript_match"` and binds its
-  history message to the request. The baseline survives daemon restart even
-  if the original result was never published. Lookup and replay send no input.
+  A confirmed turn takes precedence over a queue sighting, produces
+  `delivery_proof: "transcript_match"` and binds its history message to the
+  request. A later paste with different text does not invalidate that turn.
+  The baseline survives daemon restart even if the original result was never
+  published. Lookup and replay send no input.
+
+  Only one request may bind a turn. Lookup and settle check later keyed
+  attempts in the same runtime, including those already confirmed by a hook.
+  If a later attempt sent identical text and the turn was absent from its
+  baseline, the earlier receipt stays unknown. The later attempt may bind
+  the unclaimed turn. A different subsequent paste does not change this
+  rule. Lookup and settle check reservations only for fresh matching queue
+  records appended after this request's transcript baseline. If another
+  attempt reserved such a record, the request cannot bind the turn.
+
+  Only one attempt can reserve a given queue record, including during the
+  first wait. Lookup and settle can use a saved sighting for that request or a
+  fresh matching record while the original paste is still current. A later
+  paste ends that window. An enqueue and its delayed attachment with the
+  same provider time and text count as one message. The first wait and
+  receipt lookup reject queue evidence whose provider time predates the
+  paste, even if the attachment was appended later. Lookup and settle
+  discard stale entries before comparing the remaining queue records.
+  Ambiguous ownership of a visible record leaves the receipt unknown.
+
+  An earlier request with the same text may already have been confirmed
+  from the queue before this request's baseline. If that queued message
+  later appears as an unwrapped user turn, lookup can incorrectly confirm
+  this request with `transcript_match` even if it was lost. The earlier
+  queue record is outside the lookup window.
+  [#5357](https://github.com/sympoies/nils-cli/issues/5357) tracks this
+  limitation and a related case involving a resend without a request ID.
 
   Unknown receipts can include a value-free `confirmation_diagnostic`:
   `native_input_unconfirmed` means a native turn acknowledgment was retained but
@@ -591,6 +631,50 @@ dispatch fence leaves an uncertain claim consumed.
 | `agy-shell-spawn-failed` | The local shell could not start. |
 
 Refusals default to HTTP 409 unless marked otherwise.
+
+## Managed Codex shell execution
+
+A managed Codex session uses the same route, request fields, bearer, text
+rules, receipt key and outcomes as agy. Check the session's `capabilities` in
+`GET /sessions` for `codex_shell_v1`. If it is absent, keep the draft and refuse
+locally. The daemon never falls back to a prompt, a paste or a local shell.
+
+The daemon sends one `thread/shellCommand` request to the attached thread on its
+control connection. Codex runs the script, as it does for `!cmd` typed in its
+terminal. The daemon requires Codex 0.177.3 or later. It reads the version that
+the running app-server reports, not the version of the installed CLI. A
+prerelease or unreadable version has no support.
+
+|                       | Codex                                                                                                                              | agy                                                       |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Access                | **Unsandboxed, with the full access of the Codex process.** The thread sandbox and approval policy do not apply.                   | Local session owner's filesystem permissions, no sandbox. |
+| Shell and environment | The thread's shell as a login shell (for example `/bin/zsh -lc`), the thread's directory and the environment of the Codex process. | `/bin/sh -c`, session workspace, cleared environment.     |
+| Session is busy       | Runs at once, inside the active turn.                                                                                              | Waits up to five minutes for the turn to end.             |
+| Time limit            | Codex default, one hour. Interrupting the session stops a command that runs while the session is idle.                             | 30 seconds.                                               |
+| HTTP 200 means        | Codex accepted the command. It can still be running, and its exit code and output are only in history.                             | The command ended.                                        |
+
+Anyone with the machine bearer can therefore run any command as the Codex
+process user, also in a session with a read-only sandbox. No session capability
+token, mailbox message or unauthenticated route reaches this request.
+
+An idle command makes no model request. Codex reports it as a turn that holds
+only the command. A busy command starts no turn either. Codex adds its output to
+the running turn, so that turn can make one more model request to read it.
+Codex writes the command and its output to the transcript, which gives one
+[`shell_command` row pair](history-row-classes-v1.md#codex-shell-escape-rows).
+
+There is no `pending` outcome. An `unknown` receipt means that Codex may have run
+the command. No history or settlement evidence resolves it, and the daemon never
+sends it again. `invalid-shell-command`, `prompt-attempts-saturated`,
+`session-incarnation-conflict` and `session-not-running` have the meaning above.
+The other refusals prove that no command ran:
+
+| Refusal code | Reason |
+| --- | --- |
+| `codex-shell-unsupported` | Not a managed app-server session, or its running version is not supported. |
+| `codex-shell-unavailable` | Session state, the control connection, the attached thread or a lock is not available. |
+| `codex-shell-input-blocked` | A conversation clear, restart, account or authentication guard owns session input. |
+| `codex-shell-rejected` | Codex refused the request before it started a shell. |
 
 ## Settle an unknown receipt
 

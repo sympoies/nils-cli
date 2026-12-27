@@ -27,7 +27,15 @@ pub struct Root {
 
 /// Which session record owns each provider conversation.
 #[derive(Clone, Debug, Default)]
-pub struct Owners(HashMap<(Harness, String), Option<Owner>>);
+pub struct Owners(HashMap<(Harness, String), Claims>);
+
+#[derive(Clone, Debug, Default)]
+struct Claims {
+    /// `None` if the claims do not name one owner.
+    owner: Option<Owner>,
+    /// Every session that ran the conversation.
+    sessions: HashSet<String>,
+}
 
 pub(super) enum Ownership<'a> {
     Owned(&'a Owner),
@@ -42,26 +50,44 @@ impl Owners {
     /// resumed, but its last turn is treated as the most careful claim asks.
     /// Records with different roles leave it without an owner.
     pub fn claim(&mut self, harness: Harness, conversation: &str, owner: &Owner) {
-        self.0
-            .entry((harness, conversation.to_string()))
-            .and_modify(|current| match current {
-                Some(first) if first.role == owner.role => {
-                    first.last_turn = first.last_turn.min(owner.last_turn);
-                }
-                _ => *current = None,
-            })
-            .or_insert_with(|| Some(owner.clone()));
+        let claims = self.0.entry((harness, conversation.to_string()));
+        let claims = claims.or_insert_with(|| Claims {
+            owner: Some(owner.clone()),
+            sessions: HashSet::new(),
+        });
+        match &mut claims.owner {
+            Some(first) if first.role == owner.role => {
+                first.last_turn = first.last_turn.min(owner.last_turn);
+            }
+            _ => claims.owner = None,
+        }
+        claims.sessions.insert(owner.session_id.clone());
     }
 
     /// Leave `conversation` without an owner, whatever claims it.
     pub fn dispute(&mut self, harness: Harness, conversation: &str) {
-        self.0.insert((harness, conversation.to_string()), None);
+        let claims = self.0.entry((harness, conversation.to_string()));
+        claims.or_default().owner = None;
+    }
+
+    /// Whether `session` ran any conversation.
+    pub fn names(&self, session: &str) -> bool {
+        let mut claims = self.0.values();
+        claims.any(|claims| claims.sessions.contains(session))
+    }
+
+    /// Whether `session` ran `conversation`, also if another session owns it.
+    pub(super) fn claimed_by(&self, harness: Harness, conversation: &str, session: &str) -> bool {
+        let claims = self.0.get(&(harness, conversation.to_string()));
+        claims.is_some_and(|claims| claims.sessions.contains(session))
     }
 
     pub(super) fn of(&self, harness: Harness, conversation: &str) -> Ownership<'_> {
         match self.0.get(&(harness, conversation.to_string())) {
-            Some(Some(owner)) => Ownership::Owned(owner),
-            Some(None) => Ownership::Conflicting,
+            Some(claims) => match &claims.owner {
+                Some(owner) => Ownership::Owned(owner),
+                None => Ownership::Conflicting,
+            },
             None => Ownership::Unknown,
         }
     }

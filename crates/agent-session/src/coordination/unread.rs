@@ -46,3 +46,20 @@ pub(crate) fn check(
     }
     Ok(())
 }
+
+/// Only identity and revision participate in the writer's mailbox fence.
+pub(crate) fn writer_snapshot(
+    context: &CliContext,
+    id: &str,
+) -> Result<Vec<(String, u64)>, CliError> {
+    let locked = super::lock_registry_observational(context)?;
+    let mut items: Vec<_> = locked
+        .registry
+        .messages
+        .iter()
+        .filter(|message| message.recipient_session_id == id && message.state == "unread")
+        .map(|message| (message.message_id.clone(), message.revision))
+        .collect();
+    items.sort_unstable();
+    Ok(items)
+}

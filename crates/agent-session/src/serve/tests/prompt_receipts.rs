@@ -35,6 +35,8 @@ mod claude_provider_event_wait;
 mod claude_stopped_runtime;
 #[path = "codex_prompt_outcomes.rs"]
 mod codex_prompt_outcomes;
+#[path = "codex_shell.rs"]
+mod codex_shell;
 #[path = "native_reconciliation.rs"]
 mod native_reconciliation;
 

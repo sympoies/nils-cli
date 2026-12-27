@@ -1910,36 +1910,20 @@ pub(crate) fn usage_snapshot(result: &Value) -> UsageSnapshot {
 #[derive(Clone)]
 pub(crate) struct ControlHandle {
     sender: mpsc::Sender<ControlCommand>,
-    ready: watch::Receiver<bool>,
+    ready: watch::Receiver<Readiness>,
 }
 
 pub(crate) mod continuation_notice;
 mod control;
 pub(crate) mod mailbox_notice;
-pub(crate) use control::ControlCommand;
-
-pub(crate) fn starting_control_channel() -> (
-    ControlHandle,
-    mpsc::Receiver<ControlCommand>,
-    watch::Sender<bool>,
-) {
-    let (sender, receive) = mpsc::channel(4);
-    let (ready, readiness) = watch::channel(false);
-    (
-        ControlHandle {
-            sender,
-            ready: readiness,
-        },
-        receive,
-        ready,
-    )
-}
+pub(crate) use control::{ControlCommand, Readiness, starting_control_channel};
+pub(crate) mod shell;
 
 // Fixture command receivers have no startup work to complete.
 #[cfg(test)]
 pub(crate) fn control_channel() -> (ControlHandle, mpsc::Receiver<ControlCommand>) {
     let (handle, commands, ready) = starting_control_channel();
-    ready.send_replace(true);
+    ready.send_replace(Readiness::Ready { shell: false });
     (handle, commands)
 }
 
@@ -2180,7 +2164,7 @@ pub(crate) async fn run_control(
     context: CliContext,
     record: SessionRecord,
     mut commands: mpsc::Receiver<ControlCommand>,
-    ready: watch::Sender<bool>,
+    ready: watch::Sender<Readiness>,
 ) -> Result<(), String> {
     let socket = socket_path(&record)
         .map(PathBuf::from)
@@ -2196,7 +2180,7 @@ pub(crate) async fn run_control(
 
     let mut request_id = 1_u64;
     send_json(&mut websocket, initialize_request(request_id)).await?;
-    receive_response_with_timeout(
+    let initialized = receive_response_with_timeout(
         &mut websocket,
         request_id,
         None,
@@ -2274,6 +2258,7 @@ pub(crate) async fn run_control(
                 ControlCommand::Interrupt { response, .. } => {
                     let _ = response.send(Err(interrupt::Error::Unavailable));
                 }
+                ControlCommand::Shell(request) => request.refuse(shell::Error::Unavailable),
                 ControlCommand::Prompt { response, .. } => {
                     let _ =
                         response.send(Err(prompt_submit::PromptSubmissionFailure::NotDispatched));
@@ -2388,7 +2373,9 @@ pub(crate) async fn run_control(
         }
     }
 
-    ready.send_replace(true);
+    ready.send_replace(Readiness::Ready {
+        shell: shell::supported(&initialized),
+    });
 
     loop {
         tokio::select! {
@@ -2401,8 +2388,8 @@ pub(crate) async fn run_control(
                     reducer = FailureReducer::new(thread_id.clone());
                 }
                 match command {
-                    ControlCommand::Interrupt { thread_id, response } => {
-                        let result = interrupt::Client {
+                    command @ (ControlCommand::Interrupt { .. } | ControlCommand::Shell(_)) => {
+                        interrupt::Client {
                             websocket: &mut websocket,
                             request_id: &mut request_id,
                             context: &context,
@@ -2410,8 +2397,7 @@ pub(crate) async fn run_control(
                             reducer: &mut reducer,
                             external_auth: external_auth_account.as_deref()
                                 .map(|account| (&context, &record, account, external_auth_connection_id.as_str())),
-                        }.dispatch(&thread_id, &response).await;
-                        let _ = response.send(result);
+                        }.run(command).await?;
                     }
                     ControlCommand::Usage(response) => {
                         if let Err(error) = control_account_ready(

@@ -1246,3 +1246,6 @@ fn auth_recovery_guard_keeps_deferring_while_the_provider_is_busy() {
 
 #[path = "clear_relaunch_tests.rs"]
 mod relaunch;
+
+#[path = "rebind_link_tests.rs"]
+mod rebind_link;

@@ -17,6 +17,8 @@ mod archive_dropped_links;
 mod archive_reconcile;
 #[path = "integration/archive_roles.rs"]
 mod archive_roles;
+#[path = "integration/archive_transition.rs"]
+mod archive_transition;
 #[path = "integration/archive_unmarked_copies.rs"]
 mod archive_unmarked_copies;
 #[path = "integration/archive_without_role.rs"]
@@ -35,6 +37,8 @@ mod cli;
 mod cli_launch_env;
 #[path = "integration/codex_notify.rs"]
 mod codex_notify;
+#[path = "integration/codex_options.rs"]
+mod codex_options;
 #[path = "integration/codex_resume_identity.rs"]
 mod codex_resume_identity;
 #[path = "integration/conversation_archive.rs"]

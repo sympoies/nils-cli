@@ -512,6 +512,10 @@ fn operation(
         Operation::Clear(_) => clear_provider(&expected)?,
         Operation::Rebind => provider(&expected)?,
     };
+    if matches!(request, Operation::Clear(_)) {
+        let tmux = crate::resolve_tmux_bin(args.tmux_bin.as_deref());
+        crate::cli::archive::transition::before(context, &expected.id, &tmux, "cli");
+    }
     let _operation_guard = operation_guard(context, &expected)?;
     match request {
         Operation::Clear(options) => {
@@ -735,7 +739,9 @@ fn transition(
                 Some(json!({"id": current.id, "owner_session_id": owner})),
             ));
         }
-        persist_locked(context, &current, &session_id, true, None)?;
+        let link = clear::submitted_unconfirmed(context, &current)
+            .then_some(crate::provider_continuity::Kind::Clear);
+        persist_locked(context, &current, &session_id, true, link)?;
     }
     let mut confirmed = load_session_record(context, &expected.id)?;
     if confirmed

@@ -234,8 +234,12 @@ processes inherit the same configuration root. Explicit `agent_args`
 configuration flags now reach both processes: `-c key=value`, `--config
 key=value`, their attached forms (`-ckey=value`, `--config=key=value`), and
 `--enable` / `--disable` feature flags. Codex parses the TOML values and applies
-its normal precedence and managed requirements. Arguments after `--` remain
-literal TUI input.
+its normal precedence and managed requirements.
+
+Codex `agent_args` accepts only options and their values. Use one array element
+per token. Only known value-taking options accept separate values. For unknown
+options, use a flag or `--name=value`. Use `resume` on the versioned resume
+endpoint to resume a conversation.
 
 For example, a create request can supply
 `"agent_args": ["-c", "model_auto_compact_token_limit=40000"]`. The server
@@ -456,6 +460,13 @@ logs `serve-binary-replaced` to stderr, stops accepting connections, gives
 in-flight HTTP requests and streams up to 10 seconds to finish, and exits `75`
 (`EX_TEMPFAIL`). Serve itself kills no tmux session; the scoped panes survive
 exactly as they do across a manual restart.
+
+The invocation link is watched on macOS and Linux, for a start by absolute path,
+by relative path, or by bare name through `PATH`. On Linux, serve takes that path
+from its `argv[0]` and uses it only when it leads to the running executable. If it
+does not, or if serve was started directly from a versioned path, serve watches
+only the executable file: a repointed link is then not noticed, and serve needs a
+manual restart after an upgrade that keeps the old release.
 
 Without the tmux scope, sessions share the service cgroup, and a supervisor
 cleaning up the exited service would kill them. Serve therefore does not watch

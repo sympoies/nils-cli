@@ -10,7 +10,7 @@ pub(super) fn routes() -> Router<Arc<ServeState>> {
         .route("/sessions/{id}/prompt", post(structured_prompt_handler))
         .route(
             "/sessions/{id}/shell/v1",
-            post(prompt_receipts::agy_shell::submit),
+            post(prompt_receipts::shell::submit),
         )
         .route("/sessions/{id}/interrupt", post(interrupt::handler))
         .route(
@@ -358,7 +358,14 @@ pub(super) async fn finish_claude_ack(
         &delivery.turn_baseline,
         delivery.prompt_tail,
         delivery.queue_before.as_deref(),
-        &delivery.acknowledgement_text,
+        (
+            &delivery.acknowledgement_text,
+            delivery
+                .stranded_evidence
+                .as_ref()
+                .map(|input| input.attempt_id()),
+            delivery.image_caption,
+        ),
         acknowledgement_wait,
     )
     .await

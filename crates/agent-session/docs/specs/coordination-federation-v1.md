@@ -36,6 +36,26 @@ allowance or bypasses discovery for a new send. The edge binds its outbound serv
 machine and chooses destinations from its configured machine inventory. Configure an allowance in the
 owning relay implementation; no additional daemon setting is required.
 
+### Stopped-source transfer
+
+[`message transfer`](coordination-mailbox-v1.md#transfer-across-machines) uses
+schema `agent-session.remote-transfer.v1`. It has the fields and limits of
+`remote-message.v2`, always carries `forwarding`, names a session sender and has
+no `expect_label`. The sender has no current coordination support, so the relay
+accepts it only for a source that its machine reports as stopped, and answers
+`transfer-source-not-stopped` otherwise. The receipt is the ordinary
+`agent-session.remote-delivery.v1`.
+
+The source daemon proves the source stopped, and the message still unread,
+immediately before each POST. It records a refusal like a relay refusal, except
+that nothing was sent and no attempt is counted, so a transfer that never
+reached the relay ends `rejected`, not `delivery-unknown`. It retries when the
+state cannot be proven. No discovery or recipient repair applies, and a failed
+transfer admits no failure notice, which the stopped sender could not read.
+
+A journal that holds a transfer uses `agent-session.federation-journal.v8`, so a
+daemon without the source check refuses it.
+
 ### Wake status
 
 On an explicit `message delivery` read of a delivered, unsuppressed remote
@@ -159,9 +179,20 @@ A Codex switch in the TUI adds the same link:
 - In tmux mode, when a prompt hook from the managed pane names another thread.
 
 Fresh records, provider imports, and adopted external conversations begin
-without links. Any other native provider observation of a new conversation, and
-an explicit `rebind`, does not mint continuity. A no-op resume adds nothing; a
-failed relaunch that restores the previous record also restores its prior chain.
+without links. Any other native provider observation of a new conversation does
+not mint continuity. A no-op resume adds nothing; a failed relaunch that
+restores the previous record also restores its prior chain.
+
+An explicit `rebind` to another conversation adds one `clear` link only when a
+clear receipt of the session proves that the switch came from a managed clear:
+
+- The receipt has `clear_submitted_at`, and its outcome is
+  `clear-submission-unknown` or `timed-out`.
+- Its `session_incarnation` is the current incarnation.
+- Its `old_provider_session_id` is the conversation that the record is bound to,
+  and the clear was submitted after the record was bound to it.
+
+Without this proof, `rebind` changes the binding and adds no link.
 
 `clear` means "same runtime, another conversation", from `/clear`, `/new`, or
 `/resume`; `restart` and `resume` preserve the conversation while replacing the
@@ -322,8 +353,8 @@ classification below.
 
 An unavailable session or offline machine then costs one probe per destination session per retry interval
 and cannot delay due envelopes for other destinations. A fresh envelope still gets its own first attempt.
-The worker wakes on enqueue or the next pending deadline and sleeps indefinitely when no queued envelopes
-or pending failure notices require work. No registry, journal or session lock spans network I/O. A source
+The worker wakes on enqueue or the next pending deadline, and at least every 30 seconds, because a
+transfer is queued by another process. No registry, journal or session lock spans network I/O. A source
 restart preserves the journal's envelope and recipient incarnation, including an incarnation persisted
 by the conflict repair. Retries with the same idempotency key and content return the original identity
 without rediscovery; changed content is rejected.
@@ -371,10 +402,10 @@ and maximum-depth (16) checks.
 Federation preserves the local coordination registry schema unless destination notification policy admits
 suppressed mail; it never changes session runtime. Source envelopes live in the private
 `coordination/federation-journal.json`, with supported schemas `agent-session.federation-journal.v2`
-through v7. The v2 schema adds `retained` alongside `remote_outbox`, v3 retains category/forwarding
+through v8. The v2 schema adds `retained` alongside `remote_outbox`, v3 retains category/forwarding
 metadata, v4 retains audit timestamps, and v5 retains quota refusal details as described in [Mail audit
 v1](mail-audit-v1.md). The v6 schema retains destination suppression receipts, and v7 retains the send label
-precondition carried in the relay envelope.
+precondition carried in the relay envelope, and v8 marks a journal that has held a stopped-source transfer.
 
 Reads and writes are bounded to 38,535,168 bytes, 2048 queued envelopes and 16384 identities, with the
 admission reserve described above. A retired v1 journal is refused with

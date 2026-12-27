@@ -26,9 +26,21 @@ pub enum Command {
     /// Record the expected assertion failure before the fix.
     ///
     /// Supply runner output showing the expected assertion failure. The recorder
-    /// refuses compile errors, missing symbols, timeouts, and output without a
-    /// recognized assertion result. Use record-waiver with substitute validation
-    /// when the runner cannot provide a recognized result.
+    /// refuses compile errors, missing symbols, timeouts, output in which the
+    /// test in --test-name passed, and output without a recognized assertion
+    /// result. Use record-waiver with substitute validation when the runner
+    /// cannot provide a recognized result.
+    ///
+    /// Recognized results are lines that start with `assertion failed`,
+    /// ``assertion `...` failed``, `AssertionError:` or
+    /// `AssertionError [ERR_ASSERTION]:`, and a failed test in Node's TAP output
+    /// with the name `AssertionError` and the code `ERR_ASSERTION`.
+    ///
+    /// A Rust assertion with a custom message prints only that message, so the
+    /// output alone does not show that an assertion failed. State it: pass the
+    /// full name of the test in --test-name, and repeat the first line of the
+    /// message as a line of --expected-failure. An `unwrap` panic is refused
+    /// even when stated.
     RecordFailing(RecordFailingArgs),
     /// Record one materially affected test target or declare none exist.
     RecordImpact(RecordImpactArgs),

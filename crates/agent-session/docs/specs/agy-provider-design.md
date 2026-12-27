@@ -792,8 +792,17 @@ that publish the `agy_clear_v1` capability: the bridge starts the new
 conversation with a second `session/new` on the live connection, each
 attempt under its own request-id block, and a failed attempt's late frames
 — its answers and the updates for the conversation it created — are
-dropped before the mode checks and the tracker. Resume loads the
-conversation the prior launch published, and only after it proves that
+dropped before the mode checks and the tracker. This includes replies
+split across the start of another clear or a login reload.
+
+After confirming the switch, the bridge sends `session/close` for the
+previous conversation. It keeps the transcript and does not wait for a
+reply. A refused or unanswered close leaves the new conversation usable,
+but the old worker may remain and prevent proof of worker exit during a
+later login replacement. A refused clear leaves the original conversation
+in service.
+
+Resume loads the conversation the prior launch published, and only after it proves that
 launch's bridge and provider stopped. Resume stays same-host, with exact
 IDs throughout.
 

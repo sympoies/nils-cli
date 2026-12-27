@@ -330,6 +330,9 @@ fn deliver_claude_structured_prompt_inner(
     Ok(ClaudePromptDelivery {
         session_incarnation: expected_launch_id.to_string(),
         acknowledgement_text,
+        image_caption: image_prompt
+            .as_ref()
+            .and_then(image_composer::ImageCaption::new),
         turn_baseline,
         prompt_tail,
         queue_before,
@@ -341,6 +344,7 @@ fn deliver_claude_structured_prompt_inner(
 pub(crate) struct ClaudePromptDelivery {
     pub(crate) session_incarnation: String,
     pub(crate) acknowledgement_text: String,
+    pub(crate) image_caption: Option<image_composer::ImageCaption>,
     pub(crate) turn_baseline: activity::PromptTurnBaseline,
     pub(crate) prompt_tail: Option<crate::provider_prompt::ProviderPromptTail>,
     pub(crate) queue_before: Option<String>,
@@ -400,7 +404,7 @@ fn image_prompt(text: &str, cwd: &str) -> Option<(usize, String)> {
         count += 1;
         rest = after.trim_start();
     }
-    (count > 0).then(|| (count, rest.trim().to_owned()))
+    (count > 0).then(|| (count, rest.to_owned()))
 }
 
 /// The observed composer, when it is exactly `count` consecutive image labels
