@@ -110,6 +110,25 @@ fn usage_parses_grouped_response() {
         assert_eq!(window["reset_at_epoch"], serde_json::json!(reset));
     }
 }
+
+#[test]
+fn disabled_five_hour_usage_needs_an_empty_week_before_rounding() {
+    let dir = setup();
+    for (weekly, unknown) in [("0%", 0), ("0.2%", 1)] {
+        let response = format!(
+            "A\tFive Hour Limit Remaining\tdisabled\t\nA\tWeekly Limit Remaining\t{weekly}\t"
+        );
+        let input = serde_json::json!({"response": response});
+        let (code, value) = run(&dir, &["usage"], &input.to_string(), false);
+        assert_eq!(code, 0);
+        let data = &value["data"];
+        assert_eq!(data["unknown_windows"], unknown);
+        // The provider reports no numeric five-hour percentage.
+        assert_eq!(data["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(data["windows"][0]["label"], "Weekly");
+    }
+}
+
 #[test]
 fn errors_are_structured() {
     let dir = setup();
