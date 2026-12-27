@@ -22,6 +22,8 @@ def run_with_progress(command, environment, progress):
             sys.stderr.buffer.flush()
             if not progress:
                 continue
+            # A forced color setting survives redirection to a pipe.
+            line = re.sub(rb'\x1b\[[0-9;]*m', b'', line)
             start = re.match(rb'\s*Starting (\d+) tests? across ', line)
             result = re.match(rb'\s*[A-Z0-9 ]+\[\s*[\d.]+s\]\s+\(\s*(\d+)/(\d+)\)', line)
             if start:

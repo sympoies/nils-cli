@@ -21,19 +21,22 @@ class GateReports(unittest.TestCase):
             root = Path(directory)
             cargo = root / 'cargo'
             cargo.write_text('#!/bin/sh\necho "    Starting 5 tests across 1 binary" >&2\n'
-                             'echo "        PASS [   0.001s] (1/5) example first" >&2\nexit 23\n')
+                             'echo "$STATUS [   0.001s] (1/5) example first" >&2\nexit 23\n')
             cargo.chmod(0o755)
             progress = root / 'progress'
-            for target in (progress, root / 'missing' / 'progress'):
+            for target, status in ((progress, '        PASS'),
+                                   (root / 'color', '\x1b[32;1m        PASS\x1b[0m'),
+                                   (root / 'missing' / 'progress', '        PASS')):
                 env = dict(os.environ, NILS_CLI_REPORT_DIR=directory,
-                           NILS_CLI_GATE_PROGRESS=str(target))
+                           NILS_CLI_GATE_PROGRESS=str(target), STATUS=status)
                 result = subprocess.run(['python3', str(ROOT / 'scripts/ci/gate-reports.py'),
                                          str(cargo), 'nextest', 'run'],
                                         env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 23, result.stderr)
                 self.assertEqual(result.stderr, '    Starting 5 tests across 1 binary\n'
-                                 '        PASS [   0.001s] (1/5) example first\n')
-            self.assertRegex(progress.read_text(), r'^nextest 1 5 [1-9]\d*\n$')
+                                 f'{status} [   0.001s] (1/5) example first\n')
+                if target.parent == root:
+                    self.assertRegex(target.read_text(), r'^nextest 1 5 [1-9]\d*\n$')
 
     def test_default_is_unique_and_independent_of_cargo_target(self):
         with tempfile.TemporaryDirectory() as directory:
