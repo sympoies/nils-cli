@@ -15,4 +15,7 @@
 
 ### Evidence
 
-- TODO
+- The two new unit tests for the wait helper and all 16 `archive_transition`
+  integration tests pass with retries disabled.
+- The no-exemption tempdir probe with retries disabled passed 10 consecutive
+  runs of the leaking test and reported nothing left behind.
