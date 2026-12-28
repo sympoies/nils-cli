@@ -189,10 +189,12 @@ fn a_transition_continues_after_the_limit_and_a_later_run_adds_the_turns() {
 /// A run that is still writing when the limit passes must not write into the
 /// state directory after the transition returns, because the transition stops
 /// it. Without that, a slow child resurrects the fixture tree the test just
-/// dropped, which the tempdir probe reports as a leak. `strace` holds every
-/// `mkdir` of the traced processes for three seconds, so the child's first
-/// `mkdir` after it takes the run lock lands past the limit and the race does
-/// not need load to show.
+/// dropped, which the tempdir probe reports as a leak. `strace` holds the
+/// `mkdir` of `state/archive-batches`, the child's first write after it takes
+/// the run lock, for three seconds, so that write lands past the limit and the
+/// race does not need load to show. `strace` also waits for every process it
+/// traces, so a child that outlives the transition has finished writing by the
+/// time the command returns.
 #[test]
 fn a_run_stalled_past_the_limit_writes_nothing_after_the_transition_returns() {
     let Ok(output) = Command::new("sh")
@@ -213,9 +215,10 @@ fn a_run_stalled_past_the_limit_writes_nothing_after_the_transition_returns() {
     let wrapper = host.path("strace-wrapper");
     fs::create_dir_all(&wrapper).unwrap();
     let script = format!(
-        "#!/bin/sh\nexec {strace} -f -qq -e trace=mkdir,mkdirat \\
+        "#!/bin/sh\nexec {strace} -f -qq -P '{}' -e trace=mkdir,mkdirat \\
         -e inject=mkdir,mkdirat:delay_enter=3s \\
         {} \"$@\" 2>/dev/null\n",
+        host.path("state/archive-batches").display(),
         real.display()
     );
     fs::write(wrapper.join("agent-session"), script).unwrap();
@@ -241,9 +244,6 @@ fn a_run_stalled_past_the_limit_writes_nothing_after_the_transition_returns() {
         assert!(started.elapsed() >= LIMIT);
         assert_outcome(&output, "");
         assert_eq!(recorded(&host), Some("archive-reconcile-timed-out".into()));
-        // A child that outlives the transition still has its three-second
-        // delay to spend; wait out that window before judging the tree.
-        std::thread::sleep(Duration::from_secs(4));
         assert!(
             !host.path("state/archive-batches").exists(),
             "the archive run wrote after the transition returned"
