@@ -790,6 +790,13 @@ impl Model {
         if pasted && !self.post_paste_capture_succeeds() {
             return 1;
         }
+        // Pane reads fail for a while after the paste, then recover.
+        if pasted
+            && self.on("outage-captures")
+            && self.count("outage-count") <= self.number("outage-captures")
+        {
+            return 1;
+        }
         if (self.on("fail-second-capture") && count == 2)
             || (self.on("lose-submit") && pasted)
             || self.on("capture-fails")
