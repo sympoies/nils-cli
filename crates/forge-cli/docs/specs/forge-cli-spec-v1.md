@@ -845,6 +845,13 @@ backend implementations cannot diverge.
    replace a failure. Start time determines order. The higher check run ID
    breaks ties and orders queued runs without a start time.
 
+   Only reruns of one job replace each other. Jobs of one workflow run can
+   share a name, and both APIs return only the latest run of each job in a
+   suite, so rows in the same suite are different jobs and all of them count.
+   If any suite on the head holds more than one row for a name, app, workflow
+   and event, a row in another suite cannot be matched to one of those jobs
+   and every row with that identity stays separate.
+
    Checks from other apps and checks with unknown identity stay separate,
    including when the Actions lookup fails or omits a suite. Commit
    statuses remain separate from check runs.

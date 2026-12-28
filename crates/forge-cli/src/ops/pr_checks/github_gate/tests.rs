@@ -178,3 +178,44 @@ fn a_different_app_and_a_commit_status_stay_distinct() {
         2,
     );
 }
+
+#[test]
+fn same_name_jobs_in_one_suite_keep_failures_in_both_reads() {
+    let row = |id, suite: u64, result| {
+        let mut row = run(id, 1, "14:10", result);
+        row["check_suite"]["id"] = json!(suite);
+        row
+    };
+    for (runs, count) in [
+        // Two jobs of one workflow run share a name.
+        (vec![row(1, 101, "failure"), row(2, 101, "success")], 2),
+        (vec![row(1, 101, "success"), row(2, 101, "failure")], 2),
+        // Neither row of the later suite is provably the failed job.
+        (
+            vec![
+                row(1, 101, "failure"),
+                row(2, 102, "success"),
+                row(3, 102, "success"),
+            ],
+            3,
+        ),
+        // Nor is the only row of the later suite.
+        (
+            vec![
+                row(1, 101, "failure"),
+                row(2, 101, "success"),
+                row(3, 102, "success"),
+            ],
+            3,
+        ),
+    ] {
+        assert_reads(
+            Suites {
+                runs,
+                statuses: vec![],
+            },
+            "failure",
+            count,
+        );
+    }
+}

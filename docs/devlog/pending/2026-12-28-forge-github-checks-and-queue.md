@@ -11,14 +11,15 @@
 ### Why / context
 
 - Reopened pull requests can retain old suites, but different workflows can
-  share a job name. Unidentified runs stay separate. Base policy prevents a
-  head from exempting itself. A complete queue read protects live group commits.
+  share a job name, and so can jobs of one workflow run. Runs that are not
+  provably reruns of one job stay separate. Base policy prevents a head from
+  exempting itself. A complete queue read protects live group commits.
 
 ### Evidence
 
 - Focused gate, merge and cancellation tests passed with opposite suite orders,
-  distinct workflows and triggers, invalid base sections and synthetic queues
-  with null, missing and malformed commits.
+  distinct workflows and triggers, same-name jobs in one suite, invalid base
+  sections and synthetic queues with null, missing and malformed commits.
 
 ### Links
 

@@ -116,6 +116,18 @@ fn named_build_requires_both_workflows() {
 }
 
 #[test]
+fn named_build_requires_every_job_in_one_suite() {
+    let mut runs = different_workflows();
+    runs[1]["check_suite"]["id"] = json!(101);
+    merge(
+        "[checks]\nrequired = [\"build\"]",
+        runs,
+        json!([]),
+        Some("checks_failed"),
+    );
+}
+
+#[test]
 fn visible_build_failure_survives_another_workflows_success() {
     let runs = different_workflows();
     let stub = StubEnv::new().gh_stub(&format!(
