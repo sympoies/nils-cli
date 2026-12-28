@@ -778,7 +778,25 @@ json\:"Single-record JSON envelope (snake_case)"))' \
         (( CURRENT += 1 ))
         curcontext="${curcontext%:*:*}:forge-cli-pr-review-loop-command-$line[1]:"
         case $line[1] in
-            (inspect)
+            (stats)
+_arguments "${_arguments_options[@]}" : \
+'--limit=[Most recent merged pull requests to read]:LIMIT:_default' \
+'*--pr=[One to 100 merged PR numbers, comma-separated or repeated]:PR:_default' \
+'--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
+'--provider=[Override auto-detected provider]:PROVIDER:(github gitlab local)' \
+'--host=[Override the forge authority (\`hostname\` or \`hostname\:port\`). With \`--provider\`, a syntactically valid custom authority is accepted unless it is positively identified as the other provider. Without \`--provider\`, the authority must identify a supported provider]:HOST:_default' \
+'--repo=[Override the remote-derived repository path. Accepted shapes\: GitHub \`owner/name\`; GitLab \`group\[/subgroup...\]/project\`; Local \`local\:<slug>\` or \`<slug>\`]:REPOSITORY:_default' \
+'--store-root=[Root directory of the file-backed store used by \`--provider local\`. Overrides the \`FORGE_CLI_LOCAL_STORE\` env var]:path:_files' \
+'--caller-site=[Caller label recorded in identity audit records (\`\[a-z0-9._\:-\]\`, at most 64 bytes). Overrides \`FORGE_CALLER_SITE\`]:LABEL:_default' \
+'--replay[Compare merged heads to policy for historical measurement]' \
+'--dry-run[Validate and describe the planned operation without applying its mutation. Read-only preflight calls may still run]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(inspect)
 _arguments "${_arguments_options[@]}" : \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
@@ -796,6 +814,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ;;
 (observe)
 _arguments "${_arguments_options[@]}" : \
+'--raise-tier=[Raise the recorded tier as the PR author or designated reviewer]:RAISE_TIER:(low medium high)' \
 '--expected-head=[Exact provider head SHA whose review observation is being appended]:SHA:_default' \
 '--findings-file=[Merge envelope, observation array, correction, stop supersession, or rebase envelope. Rows require lifecycle identity; see the help footer for exact schemas]:PATH:_default' \
 '--expected-state=[Exact current provider-visible state-chain tip; omit only for genesis]:DIGEST:_default' \
@@ -868,7 +887,11 @@ _arguments "${_arguments_options[@]}" : \
         (( CURRENT += 1 ))
         curcontext="${curcontext%:*:*}:forge-cli-pr-review-loop-help-command-$line[1]:"
         case $line[1] in
-            (inspect)
+            (stats)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(inspect)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -1409,7 +1432,11 @@ _arguments "${_arguments_options[@]}" : \
         (( CURRENT += 1 ))
         curcontext="${curcontext%:*:*}:forge-cli-pr-help-review-loop-command-$line[1]:"
         case $line[1] in
-            (inspect)
+            (stats)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(inspect)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -4780,7 +4807,11 @@ _arguments "${_arguments_options[@]}" : \
         (( CURRENT += 1 ))
         curcontext="${curcontext%:*:*}:forge-cli-help-pr-review-loop-command-$line[1]:"
         case $line[1] in
-            (inspect)
+            (stats)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(inspect)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -6285,6 +6316,7 @@ _forge-cli__subcmd__help__subcmd__pr__subcmd__review-handoff__subcmd__test-chang
 (( $+functions[_forge-cli__subcmd__help__subcmd__pr__subcmd__review-loop_commands] )) ||
 _forge-cli__subcmd__help__subcmd__pr__subcmd__review-loop_commands() {
     local commands; commands=(
+'stats:Summarize repair rounds and risk evidence for merged pull requests' \
 'inspect:Inspect the validated ledger tip and current round state' \
 'observe:Observe one reviewed head and append the resulting state transition' \
 'extend:Consume an exact provider-visible approval to extend one budget' \
@@ -6306,6 +6338,11 @@ _forge-cli__subcmd__help__subcmd__pr__subcmd__review-loop__subcmd__inspect_comma
 _forge-cli__subcmd__help__subcmd__pr__subcmd__review-loop__subcmd__observe_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli help pr review-loop observe commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__help__subcmd__pr__subcmd__review-loop__subcmd__stats_commands] )) ||
+_forge-cli__subcmd__help__subcmd__pr__subcmd__review-loop__subcmd__stats_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli help pr review-loop stats commands' commands "$@"
 }
 (( $+functions[_forge-cli__subcmd__help__subcmd__pr__subcmd__review-loop__subcmd__validate_commands] )) ||
 _forge-cli__subcmd__help__subcmd__pr__subcmd__review-loop__subcmd__validate_commands() {
@@ -7589,6 +7626,7 @@ _forge-cli__subcmd__pr__subcmd__help__subcmd__review-handoff__subcmd__test-chang
 (( $+functions[_forge-cli__subcmd__pr__subcmd__help__subcmd__review-loop_commands] )) ||
 _forge-cli__subcmd__pr__subcmd__help__subcmd__review-loop_commands() {
     local commands; commands=(
+'stats:Summarize repair rounds and risk evidence for merged pull requests' \
 'inspect:Inspect the validated ledger tip and current round state' \
 'observe:Observe one reviewed head and append the resulting state transition' \
 'extend:Consume an exact provider-visible approval to extend one budget' \
@@ -7610,6 +7648,11 @@ _forge-cli__subcmd__pr__subcmd__help__subcmd__review-loop__subcmd__inspect_comma
 _forge-cli__subcmd__pr__subcmd__help__subcmd__review-loop__subcmd__observe_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli pr help review-loop observe commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__pr__subcmd__help__subcmd__review-loop__subcmd__stats_commands] )) ||
+_forge-cli__subcmd__pr__subcmd__help__subcmd__review-loop__subcmd__stats_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli pr help review-loop stats commands' commands "$@"
 }
 (( $+functions[_forge-cli__subcmd__pr__subcmd__help__subcmd__review-loop__subcmd__validate_commands] )) ||
 _forge-cli__subcmd__pr__subcmd__help__subcmd__review-loop__subcmd__validate_commands() {
@@ -7901,6 +7944,7 @@ _forge-cli__subcmd__pr__subcmd__review-handoff__subcmd__test-changes_commands() 
 (( $+functions[_forge-cli__subcmd__pr__subcmd__review-loop_commands] )) ||
 _forge-cli__subcmd__pr__subcmd__review-loop_commands() {
     local commands; commands=(
+'stats:Summarize repair rounds and risk evidence for merged pull requests' \
 'inspect:Inspect the validated ledger tip and current round state' \
 'observe:Observe one reviewed head and append the resulting state transition' \
 'extend:Consume an exact provider-visible approval to extend one budget' \
@@ -7917,6 +7961,7 @@ _forge-cli__subcmd__pr__subcmd__review-loop__subcmd__extend_commands() {
 (( $+functions[_forge-cli__subcmd__pr__subcmd__review-loop__subcmd__help_commands] )) ||
 _forge-cli__subcmd__pr__subcmd__review-loop__subcmd__help_commands() {
     local commands; commands=(
+'stats:Summarize repair rounds and risk evidence for merged pull requests' \
 'inspect:Inspect the validated ledger tip and current round state' \
 'observe:Observe one reviewed head and append the resulting state transition' \
 'extend:Consume an exact provider-visible approval to extend one budget' \
@@ -7945,6 +7990,11 @@ _forge-cli__subcmd__pr__subcmd__review-loop__subcmd__help__subcmd__observe_comma
     local commands; commands=()
     _describe -t commands 'forge-cli pr review-loop help observe commands' commands "$@"
 }
+(( $+functions[_forge-cli__subcmd__pr__subcmd__review-loop__subcmd__help__subcmd__stats_commands] )) ||
+_forge-cli__subcmd__pr__subcmd__review-loop__subcmd__help__subcmd__stats_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli pr review-loop help stats commands' commands "$@"
+}
 (( $+functions[_forge-cli__subcmd__pr__subcmd__review-loop__subcmd__help__subcmd__validate_commands] )) ||
 _forge-cli__subcmd__pr__subcmd__review-loop__subcmd__help__subcmd__validate_commands() {
     local commands; commands=()
@@ -7959,6 +8009,11 @@ _forge-cli__subcmd__pr__subcmd__review-loop__subcmd__inspect_commands() {
 _forge-cli__subcmd__pr__subcmd__review-loop__subcmd__observe_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli pr review-loop observe commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__pr__subcmd__review-loop__subcmd__stats_commands] )) ||
+_forge-cli__subcmd__pr__subcmd__review-loop__subcmd__stats_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli pr review-loop stats commands' commands "$@"
 }
 (( $+functions[_forge-cli__subcmd__pr__subcmd__review-loop__subcmd__validate_commands] )) ||
 _forge-cli__subcmd__pr__subcmd__review-loop__subcmd__validate_commands() {

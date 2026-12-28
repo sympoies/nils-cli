@@ -17,6 +17,7 @@ const GITHUB_REVIEW_STATE_COMMENTS_QUERY: &str = "query($owner: String!, $name: 
 
 #[derive(Debug, Clone)]
 pub(crate) struct ReviewLoopStateView {
+    pub(crate) viewer_login: String,
     pub chain: review_state::ReviewStateChain,
     pub publisher_provenance: Option<PublisherProvenance>,
     pub tip_created_at: Option<String>,
@@ -94,6 +95,7 @@ fn review_loop_state_view<R: BackendRunner>(
         .map(|comment| comment.body.clone())
         .collect();
     Ok(ReviewLoopStateView {
+        viewer_login: snapshot.viewer_login,
         chain: snapshot.chain,
         publisher_provenance: snapshot.publisher_provenance,
         tip_created_at,

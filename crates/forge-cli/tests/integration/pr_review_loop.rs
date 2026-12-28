@@ -45,6 +45,10 @@ fn gh_stub_with_head(stub: &StubEnv, head: &str) -> String {
         r#"#!/bin/sh
 echo "$*" >> "{args_log}"
 case "$1 $2" in
+  "api repos/acme/widgets") echo '{{"full_name":"acme/widgets","default_branch":"stable"}}'; exit 0 ;;
+  "api repos/acme/widgets/git/ref/heads/stable") echo '{{"ref":"refs/heads/stable","object":{{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}'; exit 0 ;;
+  "api repos/acme/widgets/git/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") echo '{{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree":{{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}}}'; exit 0 ;;
+  "api repos/acme/widgets/git/trees/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?recursive=1") echo '{{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","truncated":false,"tree":[]}}'; exit 0 ;;
   "pr view")
     cat <<'JSON'
 {{
@@ -242,6 +246,99 @@ fn combined_ledger_comment(head: &str, outcome: &str) -> (String, String) {
 
 fn ledger_comment_for_empty_findings(head: &str) -> (String, String) {
     empty_findings_ledger_comment(head, None)
+}
+
+#[test]
+fn review_tier_is_bound_by_the_immutable_record_digest() {
+    use forge_cli::ops::review_state::*;
+    let head = "1111111111111111111111111111111111111111";
+    let (legacy, digest) = empty_findings_ledger_comment(head, None);
+    let original = parse_state_marker(&legacy).unwrap().unwrap();
+    assert_eq!(original.compute_digest().unwrap(), digest);
+    let mut value = serde_json::to_value(original).unwrap();
+    assert!(value.get("tier").is_none());
+    value["tier"] = serde_json::json!({
+        "calculated":"high","effective":"high","policy_commit":head,
+        "policy_digest":sha256_digest(b"policy"),"base":head,"merge_base":head,
+        "production_lines":201,"reason":"protected_path"
+    });
+    let row: ReviewStateRecord = serde_json::from_value(value).unwrap();
+    assert_ne!(
+        row.compute_digest().unwrap(),
+        digest,
+        "tier evidence must be bound by the record digest"
+    );
+    let raised = row.clone().with_tier(row.tier).unwrap();
+    let marker = raised.marker().unwrap();
+    let make_next = |effective| {
+        let mut tier = raised.tier.clone().unwrap();
+        tier.calculated = tier::RiskTier::Low;
+        tier.effective = effective;
+        tier.reason = "docs_or_additive_tests".into();
+        ReviewStateRecord::new(
+            "acme/widgets",
+            7,
+            head,
+            1,
+            Some(raised.record_digest.clone()),
+            raised.payload.clone(),
+        )
+        .unwrap()
+        .with_tier(Some(tier))
+        .unwrap()
+        .marker()
+        .unwrap()
+    };
+    let lower = make_next(tier::RiskTier::Low);
+    assert!(parse_chain([marker.as_str(), lower.as_str()], "acme/widgets", 7).is_err());
+    let retained = make_next(tier::RiskTier::High);
+    let chain = parse_chain([retained.as_str(), marker.as_str()], "acme/widgets", 7).unwrap();
+    assert_eq!(chain.last_tier().unwrap().effective, tier::RiskTier::High);
+}
+
+#[test]
+fn stats_counts_a_merged_genesis_once_without_inventing_a_tier() {
+    let stub = StubEnv::new();
+    let head = "1111111111111111111111111111111111111111";
+    let (body, _) = empty_findings_ledger_comment(head, None);
+    let script = gh_stub_with_ledger(&stub, head, &[body])
+        .replace("\"OPEN\"", "\"MERGED\"")
+        .replace(
+            "\"mergedAt\": \"\"",
+            "\"mergedAt\": \"2026-06-01T01:00:00Z\"",
+        );
+    let stub = stub.gh_stub(&script);
+    let out = run_forge_cli(
+        &stub,
+        &[
+            "--format",
+            "json",
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "pr",
+            "review-loop",
+            "stats",
+            "--pr",
+            "7,7",
+        ],
+    );
+    assert_eq!(
+        out.code, 0,
+        "read-only stats must accept a bounded merged cohort: {}",
+        out.stderr
+    );
+    let data = &parse_envelope(&out.stdout)["data"];
+    assert_eq!(data["selected"], 1);
+    assert_eq!(data["recorded"], 0);
+    assert_eq!(data["untiered"], 1);
+    assert_eq!(data["rows"][0]["repair_rounds"], 0);
+    assert_eq!(data["rows"][0]["source"], "untiered");
+    let reads = gh_args_log(&stub);
+    assert_eq!(reads.matches("pr view").count(), 1);
+    assert!(!reads.contains("--method POST"));
+    assert!(!reads.contains("mutation"));
 }
 
 fn gh_args_log(stub: &StubEnv) -> String {

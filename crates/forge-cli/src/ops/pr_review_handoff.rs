@@ -1181,7 +1181,7 @@ fn read_complete_report<R: BackendRunner>(
     )
 }
 
-fn provider_pull_field<R: BackendRunner>(
+pub(crate) fn provider_pull_field<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     number: u64,

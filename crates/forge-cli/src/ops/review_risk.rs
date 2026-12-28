@@ -1,5 +1,6 @@
 //! Read-only GitHub review policy and risk snapshot. No admission side effects.
 use super::pr_review_handoff::test_integrity::inventory;
+mod assessment;
 use crate::{
     backend::BackendRunner,
     error::ForgeError,
@@ -8,6 +9,8 @@ use crate::{
 use agent_workflow_primitives::review_risk::{
     CanonicalChange, ChangedPath, Classification, TierPolicy,
 };
+pub use assessment::assess;
+pub(crate) use assessment::{Replay, replay};
 
 #[derive(Debug)]
 pub struct RiskSnapshot {
@@ -48,6 +51,16 @@ pub fn inspect<R: BackendRunner>(
     head: &str,
     base: &str,
 ) -> Result<Option<RiskSnapshot>, ForgeError> {
+    snapshot(runner, ctx, number, head, || Ok(base.to_owned()))
+}
+
+fn snapshot<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    number: u64,
+    head: &str,
+    resolve_base: impl FnOnce() -> Result<String, ForgeError>,
+) -> Result<Option<RiskSnapshot>, ForgeError> {
     if ctx.provider != Provider::GitHub {
         return Err(invalid("review risk requires GitHub comparison evidence"));
     }
@@ -55,12 +68,13 @@ pub fn inspect<R: BackendRunner>(
     let _scope = crate::identity::api_read_scope(&ctx.host, repo)?;
     let tip = inventory::default_tip(runner, ctx, repo)?;
     let snapshot = if let Some((policy, digest)) = inventory::policy(runner, ctx, repo, &tip)? {
-        let (merge_base, files) = inventory::comparison(runner, ctx, number, head, base)?;
+        let base = resolve_base()?;
+        let (merge_base, files) = inventory::comparison(runner, ctx, number, head, &base)?;
         let snapshot = RiskSnapshot {
             policy_commit: tip.clone(),
             policy_digest: digest,
             head: head.into(),
-            base: base.into(),
+            base,
             merge_base,
             files,
             policy,

@@ -1361,6 +1361,25 @@ operations:
         dismissed_at: string # when forge-cli observed the provider confirmation
     notes: "Automated means a provider App (Bot) account whose login is listed in the user-global [[review_convergence.bots]]; repository config never grants dismissal authority and a login spelling alone never qualifies. The PR head must equal --expected-head; the review commit must equal it or, with --stale-head, be a provider-confirmed ancestor. The review must be CHANGES_REQUESTED and submitted before the designated PASS admitted at that head by the review-handoff check gate, the designated reviewer's own review is refused, and a valid AGENT_SESSION_ID must show the actor is neither the designated reviewer session nor the designated review account. Reason, head and actor are recorded in the provider dismissal message; no review-loop ledger record is appended."
 
+  - id: pr.review-loop.stats
+    schema_version: cli.forge-cli.pr.review-loop.stats.v1
+    summary: Count validated review rounds and stops for merged pull requests.
+    inputs:
+      - { name: --limit, type: integer, required: conditional, conflicts_with: --pr, notes: "latest 1 to 100 merged PRs" }
+      - { name: --pr, type: string, required: conditional, conflicts_with: --limit, notes: "up to 100 comma-separated or repeated numbers" }
+      - { name: --replay, type: bool, default: false }
+    backends:
+      github:
+        - { program: gh, argv: [pr, list, --state, merged, --limit, "{limit}", --json, "number,..."] }
+        - { program: gh, argv: [pr, view, "{id}", --json, "number,url,...,headRefOid"] }
+        - { program: gh, argv: [api, graphql, -f, "query=<complete privileged review-state comments>"] }
+        - { program: gh, argv: [api, "repos/{repo}/pulls/{id}/files?per_page=100&page={page}"] }
+      gitlab: unsupported
+      local: unsupported
+    output:
+      data: object<{selected,recorded,replayed,untiered,missing_ledger,unavailable,by_tier,rows}>
+    notes: "Read only. A missing or invalid chain provides no repair count. Replay is a separate measurement on the provider comparison and grants no admission."
+
   - id: pr.review-loop.inspect
     schema_version: cli.forge-cli.pr.review-loop.inspect.v1
     summary: Inspect the validated provider-visible review-loop chain and latest typed round state.
@@ -1373,7 +1392,7 @@ operations:
       gitlab: unsupported
       local: unsupported
     output:
-      data: object<{provider,number,url,state_tip_digest?,generation?,state?,appended:false,outcome_posted:false,accepted_risks?,ceiling_proposal?}>
+      data: object<{provider,number,url,state_tip_digest?,generation?,state?,tier?,appended:false,outcome_posted:false,accepted_risks?,ceiling_proposal?}>
     notes: "The append-only forge-cli.review-loop.v1 chain is completely paginated, hash-validated, and fork-checked. ReviewRunReceipt and ReviewLoop records share one chain; no second provider store is created."
 
   - id: pr.review-loop.observe
@@ -1383,6 +1402,7 @@ operations:
       - { name: <id>, type: integer, required: true }
       - { name: --expected-head, type: string, required: true }
       - { name: --findings-file, type: path, required: true }
+      - { name: --raise-tier, type: string, required: false, notes: "low, medium or high, above the current floor" }
       - { name: --expected-state, type: string, required: conditional }
       - { name: --auto-state, type: bool, default: false, conflicts_with: --expected-state, notes: "read the current tip and CAS against it; cannot detect a tip that moved before the call" }
       - { name: --preflight, type: bool, default: false, notes: "run the --dry-run verdict sweep before the live append; no effect under --dry-run" }
