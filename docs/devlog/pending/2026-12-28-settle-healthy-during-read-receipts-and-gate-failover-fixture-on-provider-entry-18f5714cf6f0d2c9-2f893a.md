@@ -18,8 +18,11 @@
 
 ### Evidence
 
-- `auth_recovery_healthy_during_verification_read_keeps_recovered_outcome` fails on the pre-pass with the `auth_failed` guard (receipt stays `verifying`) and passes with the health-aware settle.
-- `auth_recovery_failover_during_verification_read_reaches_terminal_state` fails on the pre-PR `recovery.rs` (no pre-pass) and passes with the fix.
+- `auth_recovery_healthy_during_verification_read_keeps_recovered_outcome`
+  fails on the pre-pass with the `auth_failed` guard (receipt stays
+  `verifying`) and passes with the health-aware settle.
+- `auth_recovery_failover_during_verification_read_reaches_terminal_state`
+  fails on the pre-PR `recovery.rs` (no pre-pass) and passes with the fix.
 - Full auth suite: 113/113 pass.
 
 ### Links
