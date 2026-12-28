@@ -1107,6 +1107,11 @@ directories. History cannot restore the private launch settings, so it
 marks these conversations read-only and refuses resume with
 `history-resume-not-supported`. Use in-place resume while the session exists.
 
+If a shared and a private Claude transcript have the same provider UUID,
+History hides the ambiguous ID and refuses reads, change watches and resume.
+An open private watch stops if the parent or session directory is no longer
+an owned, private directory.
+
 Session deletion and temporary-directory cleanup leave the directory in
 place. Remove it manually only after retiring the session and deciding its
 history is no longer needed.

@@ -441,3 +441,195 @@ async fn local_claude_history_discovered_after_start_and_read_only_after_close()
             .contains("private")
     );
 }
+
+fn claude_transcript(projects: &Path, text: &str) -> PathBuf {
+    let project = projects.join("work");
+    fs::create_dir_all(&project).unwrap();
+    let path = project.join(format!("{PROVIDER_ID}.jsonl"));
+    let row = json!({"type":"user","sessionId":PROVIDER_ID,"cwd":"/work/example",
+        "message":{"role":"user","content":text}});
+    fs::write(&path, format!("{row}\n")).unwrap();
+    path
+}
+
+fn private_projects(root: &Path) -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = root
+        .join("local-claude")
+        .join(uuid::Uuid::new_v4().to_string());
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .unwrap();
+    dir.join("projects")
+}
+
+fn claude_catalog(root: &Path) -> (Arc<HistoryCatalog>, String) {
+    let catalog = HistoryCatalog::new(
+        vec![HistorySource {
+            provider: "claude".into(),
+            agent_profile: None,
+            root: root.join("shared"),
+        }],
+        provider_history::archive_root(root),
+        provider_history::star_root(root),
+    )
+    .with_session_state_dir(root.to_owned());
+    (
+        Arc::new(catalog),
+        provider_history::stable_history_id("claude", None, PROVIDER_ID),
+    )
+}
+
+#[test]
+fn local_claude_collision_rejects_cached_and_fresh_reads() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let shared = claude_transcript(&root.join("shared"), "shared question");
+    let (cached, id) = claude_catalog(root);
+    let page = cached
+        .list("fixture", Some(PROVIDER_ID), Some("claude"), None, 10)
+        .unwrap();
+    assert_eq!(page.sessions[0].id, id);
+    assert_eq!(
+        history_rows(&cached, &id, 10, false).unwrap().0[0]["text"],
+        "shared question"
+    );
+    let mut watch = cached.watch_changes(&id).ok().unwrap();
+    claude_transcript(&private_projects(root), "private question");
+    append_row(&shared);
+    assert!(
+        cached
+            .list("fixture", None, Some("claude"), None, 10)
+            .unwrap()
+            .sessions
+            .is_empty()
+    );
+    assert!(matches!(
+        history_rows(&cached, &id, 10, false),
+        Err(HistoryError::NotFound)
+    ));
+    assert!(matches!(
+        cached.incremental_messages(&id, None, 65536),
+        Err(HistoryError::NotFound)
+    ));
+    assert!(watch.sample(&cached, &id).is_none());
+    assert!(cached.watch_changes(&id).is_err());
+    assert!(matches!(
+        cached.resolve_fresh(&id),
+        Err(HistoryError::NotFound)
+    ));
+
+    let (fresh, _) = claude_catalog(root);
+    for catalog in [cached, fresh] {
+        for query in [Some(PROVIDER_ID), None] {
+            let page = catalog
+                .list("fixture", query, Some("claude"), None, 10)
+                .unwrap();
+            assert!(page.sessions.is_empty());
+            assert!(matches!(
+                history_rows(&catalog, &id, 10, false),
+                Err(HistoryError::NotFound)
+            ));
+        }
+        assert!(matches!(
+            catalog.incremental_messages(&id, None, 65536),
+            Err(HistoryError::NotFound)
+        ));
+        assert!(catalog.watch_changes(&id).is_err());
+    }
+}
+
+#[test]
+fn local_claude_collision_hides_cached_private_preview_from_shared_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    claude_transcript(&private_projects(root), "private question");
+    let (catalog, id) = claude_catalog(root);
+    let list = || {
+        catalog
+            .list("fixture", None, Some("claude"), None, 10)
+            .unwrap()
+            .sessions
+    };
+    assert_eq!(list()[0].id, id);
+    claude_transcript(&root.join("shared"), "shared question");
+    assert!(list().is_empty());
+    assert!(matches!(
+        history_rows(&catalog, &id, 10, false),
+        Err(HistoryError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn local_claude_collision_refuses_resume_before_launch() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    claude_transcript(&root.join("shared"), "shared question");
+    claude_transcript(&private_projects(root), "private question");
+    let (catalog, id) = claude_catalog(root);
+    let tmux = root.join("tmux");
+    fs::write(&tmux, "#!/bin/sh\ntouch \"$0.called\"\nexit 1\n").unwrap();
+    fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut state = super::super::tests::state(root, Some(TOKEN), tmux.clone());
+    Arc::get_mut(&mut state).unwrap().history_catalog = catalog;
+    let response = super::super::router(state)
+        .oneshot(
+            Request::post(format!("/history/sessions/{id}/resume"))
+                .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], "history-session-not-found");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("shared and private")
+    );
+    assert!(!tmux.with_extension("called").exists());
+}
+
+fn append_row(path: &Path) {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, r#"{{"type":"user","sessionId":"{PROVIDER_ID}","message":{{"role":"user","content":"next"}}}}"#).unwrap();
+}
+
+fn check_private_watch(invalidate: impl FnOnce(&Path, &Path)) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let projects = private_projects(root);
+    let path = claude_transcript(&projects, "private question");
+    let (catalog, id) = claude_catalog(root);
+    let mut watch = catalog.watch_changes(&id).ok().unwrap();
+    append_row(&path);
+    assert_eq!(watch.sample(&catalog, &id), Some(true));
+    invalidate(root, projects.parent().unwrap());
+    append_row(&path);
+    assert!(watch.sample(&catalog, &id).is_none());
+}
+
+#[test]
+fn local_claude_open_watch_stops_at_linked_parent() {
+    check_private_watch(|root, _| {
+        let parent = root.join("local-claude");
+        let moved = root.join("moved");
+        fs::rename(&parent, &moved).unwrap();
+        std::os::unix::fs::symlink(moved, parent).unwrap();
+    });
+}
+
+#[test]
+fn local_claude_open_watch_stops_at_public_directory() {
+    check_private_watch(|_, dir| {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    });
+}

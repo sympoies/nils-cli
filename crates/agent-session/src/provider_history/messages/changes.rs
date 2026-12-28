@@ -83,6 +83,7 @@ pub(crate) struct ChangeWatch {
     path: PathBuf,
     root: PathBuf,
     configured_root: PathBuf,
+    claude: Option<HistorySession>,
     directories: Vec<FileStamp>,
     probe: FileProbe,
     last_probe: Instant,
@@ -100,6 +101,9 @@ impl ChangeWatch {
         if !matches!(session.provider.as_str(), "claude" | "codex") {
             return Err(WatchError::Unsupported);
         }
+        catalog
+            .check_claude_source(session)
+            .map_err(WatchError::History)?;
         let local = catalog.local_source(session).map_err(WatchError::History)?;
         let source = local
             .as_ref()
@@ -127,6 +131,8 @@ impl ChangeWatch {
             path,
             root,
             configured_root: source.root.clone(),
+            claude: (session.provider == "claude" && session.agent_profile.is_none())
+                .then(|| session.clone()),
             directories,
             probe,
             last_probe,
@@ -138,6 +144,12 @@ impl ChangeWatch {
     pub(crate) fn sample(&mut self, catalog: &HistoryCatalog, id: &str) -> Option<bool> {
         if self.rebind_attempts >= MAX_REBIND_ATTEMPTS {
             return None;
+        }
+        if let Some(state) = catalog.session_state_dir.as_deref()
+            && self.configured_root.starts_with(state.join("local-claude"))
+        {
+            let dir = self.configured_root.parent()?;
+            crate::session_config_dir::local_claude::project_root(state, dir)?;
         }
         let started = Instant::now();
         if let Ok(directories) = directory_stamps(&self.path, &self.root, &self.configured_root)
@@ -152,7 +164,11 @@ impl ChangeWatch {
             self.retry_after = None;
             self.rebind_attempts = 0;
             // Probe offsets commit only after a successful sample.
-            return Some(self.probe.sample(&file, stamp).unwrap_or(false));
+            let changed = self.probe.sample(&file, stamp).unwrap_or(false);
+            if changed && let Some(session) = &self.claude {
+                catalog.check_claude_source(session).ok()?;
+            }
+            return Some(changed);
         }
         if self.retry_after.is_some_and(|at| started < at) {
             return Some(false);

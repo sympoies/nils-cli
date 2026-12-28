@@ -5061,7 +5061,7 @@ fn history_resume_catalog_error(error: HistoryError) -> CliError {
     match error {
         HistoryError::NotFound => CliError::data(
             "history-session-not-found",
-            "history session was not found",
+            "History session was not found or its ID matches both shared and private Claude settings.",
             None,
         ),
         HistoryError::InvalidCursor => CliError::data(

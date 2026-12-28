@@ -38,6 +38,27 @@ pub(super) fn local_sources(state_dir: Option<&Path>) -> impl Iterator<Item = Hi
         .map(HistorySource::local_claude)
 }
 
+// Multiple projects in one source can be segments of the same conversation.
+// A shared and a private transcript cannot share a selector.
+pub(super) fn ambiguous_claude_ids<'a>(
+    state: Option<&Path>,
+    sessions: impl Iterator<Item = &'a HistorySession>,
+) -> HashSet<String> {
+    let mut ambiguous = HashSet::new();
+    let Some(state) = state else { return ambiguous };
+    let mut origins = HashMap::new();
+    for session in sessions.filter(|s| s.provider == "claude" && s.agent_profile.is_none()) {
+        let private = session.is_local_claude(state);
+        if origins
+            .insert(&session.id, private)
+            .is_some_and(|old| old != private)
+        {
+            ambiguous.insert(session.id.clone());
+        }
+    }
+    ambiguous
+}
+
 pub(super) fn scan_catalog(
     sources: &[HistorySource],
     dsh_sources: &[DshHistorySource],
@@ -227,6 +248,17 @@ pub(super) fn scan_catalog(
         }
     }
 
+    let ambiguous = ambiguous_claude_ids(
+        session_state_dir,
+        incremental_segments
+            .values()
+            .filter(|group| group.len() > 1)
+            .flatten(),
+    );
+    if !ambiguous.is_empty() {
+        sessions.retain(|session| !ambiguous.contains(&session.id));
+        incremental_segments.retain(|id, _| !ambiguous.contains(id));
+    }
     for segments in incremental_segments.values_mut() {
         segments.sort_by(|left, right| {
             left.created_at

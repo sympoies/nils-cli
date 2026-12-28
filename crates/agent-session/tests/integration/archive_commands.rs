@@ -829,3 +829,32 @@ fn import_counts_answers_without_a_prompt() {
     host.archived_roles("roles = [\"aide\"]");
     assert_eq!(host.import(&[])["answers_without_prompt"], 0);
 }
+
+#[test]
+fn local_claude_collision_blocks_shared_cli_previews() {
+    let host = Host::new();
+    let id = uuid::Uuid::new_v4().to_string();
+    host.record("shared", "claude", None, &id);
+    host.live(&["shared"]);
+    let write = |root: PathBuf, text: &str| {
+        let project = root.join("projects/work");
+        fs::create_dir_all(&project).unwrap();
+        let row = json!({"type":"user","sessionId":id,"cwd":"/fixture/work",
+            "message":{"role":"user","content":text}});
+        fs::write(project.join(format!("{id}.jsonl")), format!("{row}\n")).unwrap();
+    };
+    let previews = || {
+        succeeded(&run_resolved(
+            "agent-session",
+            &["previews", "shared", "--format", "json"],
+            &host.options(),
+        ))
+    };
+    write(host.path("home/.claude"), "shared question");
+    assert_eq!(previews()["start"][0]["text"], "shared question");
+    write(local_claude_dir(&host), "private question");
+    let result = previews();
+    assert_eq!(result["history_error"], "history-not-found");
+    assert_eq!(result["start"], json!([]));
+    assert_eq!(result["latest"], json!([]));
+}

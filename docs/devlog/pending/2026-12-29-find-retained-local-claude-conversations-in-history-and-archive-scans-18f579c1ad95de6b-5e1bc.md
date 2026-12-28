@@ -4,20 +4,25 @@
 ### Result
 
 - Previews show private Claude transcripts. History and archive scans still
-  /usr/bin/find them after the session record is gone. History refuses resume because
-  it cannot restore the private launch settings.
+  find them after the session record is gone. History refuses resume because
+  it cannot restore the private launch settings. It hides IDs shared by a
+  private and a shared transcript. Watches stop if either private directory
+  becomes unsafe.
 
 ### Why / context
 
 - A custom endpoint gives each session a separate configuration directory. The
   shared and profile roots missed it, and the directory can outlive the session
-  record.
+  record. A provider UUID alone cannot distinguish the two sources when
+  both contain the same conversation ID.
 
 ### Evidence
 
 - Synthetic CLI tests reproduced missing previews and zero of five imported
   rows before the fix. The focused local Claude tests now cover those rows,
   catalog refresh, owned directories, scan priority and resume refusal.
+  Duplicate-ID fixtures exercise both cache orders. Open watches reject
+  a replacement parent link and a session directory with public permissions.
 
 ### Links
 
