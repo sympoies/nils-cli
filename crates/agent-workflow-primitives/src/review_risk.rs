@@ -53,6 +53,19 @@ fn matches_any(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|pattern| glob_matches(pattern, path))
 }
 
+pub(crate) struct PathSignals {
+    test: bool,
+    docs: bool,
+    generated: bool,
+    pub(crate) high: bool,
+}
+
+impl PathSignals {
+    pub(crate) fn production(&self) -> bool {
+        !(self.test || self.docs || self.generated)
+    }
+}
+
 impl TierPolicy {
     pub fn parse(source: &str) -> Result<Self, &'static str> {
         let policy: Self = toml::from_str(source).map_err(|_| "invalid review risk policy")?;
@@ -75,6 +88,15 @@ impl TierPolicy {
             return Err("expected repository-relative review risk globs");
         }
         Ok(policy)
+    }
+
+    pub(crate) fn signals(&self, path: &str) -> PathSignals {
+        PathSignals {
+            test: matches_any(&self.tests, path),
+            docs: matches_any(&self.docs, path),
+            generated: matches_any(&self.generated, path),
+            high: high_path(path) || matches_any(&self.high, path),
+        }
     }
 
     /// A canonical verdict must cover this entire comparison. Paths alone
@@ -109,11 +131,15 @@ impl TierPolicy {
             for path in file.previous_path.iter().chain([&file.path]) {
                 canonical &=
                     !structural && exception.is_some_and(|patterns| matches_any(patterns, path));
-                let test = matches_any(&self.tests, path);
-                let docs = matches_any(&self.docs, path);
-                let generated = matches_any(&self.generated, path);
-                production |= !(test || docs || generated);
-                let class = if high_path(path) || matches_any(&self.high, path) {
+                let signals = self.signals(path);
+                production |= signals.production();
+                let PathSignals {
+                    test,
+                    docs,
+                    generated,
+                    high,
+                } = signals;
+                let class = if high {
                     RiskTier::High
                 } else if test {
                     if file.deletions == 0 && file.new_mode.is_some() && file.additions > 0 {
