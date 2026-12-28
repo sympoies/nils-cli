@@ -23,7 +23,7 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join(".gemini/antigravity-cli");
         let mut state =
-            super::super::tests::state(temp.path(), Some(TOKEN), PathBuf::from("/unused-tmux"));
+            super::super::tests::state(temp.path(), Some(TOKEN), temp.path().join("unused-tmux"));
         let registry = state.context.state_dir.clone();
         let catalog = HistoryCatalog::new(
             Vec::new(),
@@ -91,17 +91,51 @@ impl Fixture {
         file
     }
 
+    fn archivable() -> Self {
+        let fixture = Self::new();
+        let path = fixture.registry.join("sessions/managed-agy/session.json");
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["tmux_runtime_never_launched"] = json!("fixture-launch");
+        // The stopped bridge and provider have distinct, absent process identities.
+        record["runtime"]["agy_acp_processes"] = json!({
+            "launch_id": "fixture-launch",
+            "processes": {
+                "bridge": {"pid": i32::MAX - 1, "start_time": 1},
+                "child": {"pid": i32::MAX, "start_time": 2}
+            }
+        });
+        record["title"] = json!("Saved question");
+        record["runtime"]["agent_profile"] = json!("fixture-profile");
+        fs::write(path, record.to_string()).unwrap();
+        fixture
+    }
+
+    async fn archive(&self) -> Value {
+        let tmux = self.temp.path().join("unused-tmux");
+        let _probe =
+            crate::tmux_probe_fixture::install(&tmux, crate::tmux_probe_fixture::Probe::Stopped);
+        let request = Request::post("/sessions/managed-agy/archive")
+            .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"expected_session_incarnation": "fixture-launch"}).to_string(),
+            ))
+            .unwrap();
+        let (status, body) = self.send(request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["data"]["archived"].clone()
+    }
+
     async fn request(&self, uri: &str, authenticated: bool) -> (StatusCode, Value) {
         let mut request = Request::get(uri);
         if authenticated {
             request = request.header(AUTHORIZATION, format!("Bearer {TOKEN}"));
         }
-        let response = self
-            .app
-            .clone()
-            .oneshot(request.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
+        self.send(request.body(Body::empty()).unwrap()).await
+    }
+
+    async fn send(&self, request: Request<Body>) -> (StatusCode, Value) {
+        let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
             .await
@@ -158,6 +192,142 @@ fn pair() -> String {
         user("first question"),
         assistant("first answer")
     )
+}
+
+#[tokio::test]
+async fn archived_agy_keeps_history_metadata() {
+    let fixture = Fixture::archivable();
+    let file = fixture.write(ID, &pair());
+    fixture.write(UNBOUND, &pair());
+    let (status, before) = fixture
+        .request("/history/sessions?provider=agy", true)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let id = before["data"]["sessions"][0]["id"].as_str().unwrap();
+    provider_history::write_star(&provider_history::star_root(&fixture.registry), id, TIME)
+        .unwrap();
+    let dir = fixture.registry.join("sessions/managed-agy");
+    let archive = fixture.archive().await;
+    assert!(!dir.exists());
+    assert_eq!(fs::read_to_string(file).unwrap(), pair());
+    let (status, list) = fixture
+        .request("/history/sessions?provider=agy", true)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let sessions = list["data"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1, "archived agy row missing from history");
+    assert_eq!(sessions[0]["title"], "Saved question");
+    assert_eq!(sessions[0]["archived_at"], archive["archived_at"]);
+    assert_eq!(sessions[0]["agent_profile"], "fixture-profile");
+    assert_eq!(sessions[0]["id"], id);
+    assert_eq!(sessions[0]["starred_at"], TIME);
+    assert_eq!(sessions[0]["resumable"], false);
+    assert_eq!(sessions[0]["provider_session_id"], ID);
+    assert_eq!(fixture.messages(UNBOUND, "").await.0, StatusCode::NOT_FOUND);
+    assert!(archive.get("agy_acp_home").is_none());
+    assert!(
+        !list
+            .to_string()
+            .contains(fixture.temp.path().to_str().unwrap())
+    );
+}
+
+#[tokio::test]
+async fn archived_agy_messages_require_bearer_and_current_archive() {
+    let fixture = Fixture::archivable();
+    fixture.write(ID, &pair());
+    let ledger = fixture.shell_events(0);
+    let archive = fixture.archive().await;
+    assert!(!ledger.exists());
+    let id = archive["history_id"].as_str().unwrap();
+    let uri = format!("/history/sessions/{id}/messages?direction=latest");
+    assert_eq!(
+        fixture.request(&uri, false).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, page) = fixture.request(&uri, true).await;
+    assert_eq!(status, StatusCode::OK);
+    let messages = page["data"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["text"], "first question");
+    assert_eq!(messages[1]["text"], "first answer");
+
+    // A cached catalog entry alone cannot authorize another read.
+    fs::remove_file(provider_history::archive_root(&fixture.registry).join(format!("{id}.json")))
+        .unwrap();
+    assert_eq!(fixture.request(&uri, true).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn missing_archived_agy_transcript_leaves_other_history_readable() {
+    let fixture = Fixture::archivable();
+    let file = fixture.write(ID, &pair());
+    fixture.write(OTHER, &pair());
+    let archive = fixture.archive().await;
+    fs::remove_file(file).unwrap();
+    let (status, list) = fixture
+        .request("/history/sessions?provider=agy", true)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["data"]["truncated"], false);
+    let sessions = list["data"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["provider_session_id"], OTHER);
+    let id = archive["history_id"].as_str().unwrap();
+    let (status, body) = fixture
+        .request(&format!("/history/sessions/{id}/messages"), true)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "history-session-not-found");
+}
+
+#[tokio::test]
+async fn archiving_agy_preserves_claude_and_codex_rows() {
+    let fixture = Fixture::archivable();
+    fixture.write(ID, &pair());
+    let sources = [
+        (
+            "claude",
+            json!({"type":"user","sessionId":"sample","cwd":"/fixture","timestamp":TIME,
+                          "message":{"role":"user","content":"Example"}}),
+        ),
+        (
+            "codex",
+            json!({"type":"session_meta","payload":{"id":"sample","cwd":"/fixture",
+                          "source":"cli","timestamp":TIME}}),
+        ),
+    ]
+    .into_iter()
+    .map(|(provider, row)| {
+        let root = fixture.temp.path().join(provider);
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("sample.jsonl"), format!("{row}\n")).unwrap();
+        HistorySource {
+            provider: provider.into(),
+            agent_profile: None,
+            root,
+        }
+    })
+    .collect();
+    let catalog = HistoryCatalog::new(
+        sources,
+        provider_history::archive_root(&fixture.registry),
+        provider_history::star_root(&fixture.registry),
+    )
+    .with_session_state_dir(fixture.registry.clone());
+    let rows = || {
+        ["claude", "codex"].map(|provider| {
+            let page = catalog
+                .list("fixture", None, Some(provider), None, 50)
+                .unwrap();
+            assert_eq!(page.sessions.len(), 1);
+            serde_json::to_value(page.sessions).unwrap()
+        })
+    };
+    let before = rows();
+    fixture.archive().await;
+    catalog.invalidate();
+    assert_eq!(rows(), before);
 }
 
 #[tokio::test]

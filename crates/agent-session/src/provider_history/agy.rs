@@ -25,10 +25,60 @@ pub(crate) fn binding(record: &crate::SessionRecord) -> Option<(&str, &Path)> {
         return None;
     }
     let id = resume.session_id.as_str();
-    let uuid = uuid::Uuid::parse_str(id).ok()?;
     let home = Path::new(crate::runtime_extra_string(record, "agy_acp_home")?);
-    (!uuid.is_nil() && uuid.hyphenated().to_string() == id && home.is_absolute())
-        .then_some((id, home))
+    valid_binding(id, home).then_some((id, home))
+}
+
+fn valid_binding(id: &str, home: &Path) -> bool {
+    home.is_absolute()
+        && uuid::Uuid::parse_str(id)
+            .is_ok_and(|uuid| !uuid.is_nil() && uuid.hyphenated().to_string() == id)
+}
+
+fn archived_home(archive: &ArchivedSession) -> Option<&Path> {
+    let home = archive.agy_acp_home.as_deref()?;
+    let id = &archive.provider_session_id;
+    (archive.provider == PROVIDER
+        && archive.schema_version == "agent-session.history-archive.v1"
+        && crate::validate_id(archive.session_id.as_deref()?).is_ok()
+        && valid_binding(id, home)
+        && archive.history_id == stable_history_id(PROVIDER, archive.agent_profile.as_deref(), id))
+    .then_some(home)
+}
+
+pub(super) fn archived_session(archive: &ArchivedSession) -> Option<HistorySession> {
+    let home = archived_home(archive)?;
+    let relative = transcript_path(&archive.provider_session_id);
+    if matches!(
+        open_transcript(home, &relative),
+        Err(HistoryError::NotFound)
+    ) {
+        return None;
+    }
+    Some(HistorySession {
+        id: archive.history_id.clone(),
+        provider: PROVIDER.into(),
+        provider_version: None,
+        provider_session_id: archive.provider_session_id.clone(),
+        agent_profile: archive.agent_profile.clone(),
+        title: archive.title.clone(),
+        prompt_preview: None,
+        first_user_prompt_preview: None,
+        last_user_prompt_preview: None,
+        cwd: archive.cwd.clone(),
+        repo_name: repo_name(&archive.cwd),
+        created_at: archive.created_at.clone(),
+        updated_at: archive.updated_at.clone(),
+        archived_at: Some(archive.archived_at.clone()),
+        starred_at: None,
+        resumable: false,
+        archived_title_mode: archive.title_mode,
+        archived_session_id: archive.session_id.clone(),
+        archived_title_state: archive.title_state.clone(),
+        transcript_path: home.join(relative),
+        catalog_stamp: Default::default(),
+        agy_session_id: archive.session_id.clone(),
+    })
 }
 
 /// The directory that holds one directory per conversation.
@@ -257,7 +307,21 @@ impl HistoryCatalog {
             .ok_or(HistoryError::NotFound)?;
         let dir = state.join("sessions").join(id);
         let relative = transcript_path(&session.provider_session_id);
-        let bound_record = || {
+        // The catalog is cached. Recheck the source of authority on both
+        // sides of the read, even when the session directory has gone away.
+        let current_binding = || {
+            if session.archived_at.is_some() {
+                let archive =
+                    read_archive(&self.archives_root, &session.id).ok_or(HistoryError::NotFound)?;
+                let home = archived_home(&archive).ok_or(HistoryError::NotFound)?;
+                if archive.session_id.as_deref() != Some(id)
+                    || session.archived_at.as_ref() != Some(&archive.archived_at)
+                    || home.join(&relative) != session.transcript_path
+                {
+                    return Err(HistoryError::NotFound);
+                }
+                return Ok((home.to_owned(), None));
+            }
             let record = catalog_scan::managed_record(&dir, id).ok_or(HistoryError::NotFound)?;
             let (provider_id, home) = binding(&record).ok_or(HistoryError::NotFound)?;
             if provider_id != session.provider_session_id
@@ -266,12 +330,16 @@ impl HistoryCatalog {
             {
                 return Err(HistoryError::NotFound);
             }
-            Ok(record)
+            Ok((home.to_owned(), record.runtime))
         };
-        let record = bound_record()?;
-        let (_, home) = binding(&record).ok_or(HistoryError::NotFound)?;
+        let (home, runtime) = current_binding()?;
+        let home = home.as_path();
         let deadline = Instant::now() + MESSAGE_SCAN_MAX_DURATION;
-        let ledger = shell::Ledger::load(&dir, &session.provider_session_id)?;
+        let ledger = if runtime.is_some() {
+            shell::Ledger::load(&dir, &session.provider_session_id)?
+        } else {
+            shell::Ledger::default()
+        };
         let mut opened = match open_transcript(home, &relative) {
             Ok(file) => Some(file),
             Err(HistoryError::NotFound) if !ledger.is_empty() => None,
@@ -370,8 +438,8 @@ impl HistoryCatalog {
         ) {
             return Err(HistoryError::Io);
         }
-        let current_record = bound_record()?;
-        if !crate::same_runtime_identity(record.runtime.as_ref(), current_record.runtime.as_ref()) {
+        let (_, current) = current_binding()?;
+        if !crate::same_runtime_identity(runtime.as_ref(), current.as_ref()) {
             return Err(HistoryError::NotFound);
         }
         Ok(page)
