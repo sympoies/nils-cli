@@ -634,17 +634,15 @@ pub(super) fn write_private_json(path: &Path, value: &serde_json::Value) {
     nils_common::fs::write_atomic(path, &bytes, 0o600).expect("write private json atomically");
 }
 
+/// Edits the registry under the product's own lock, so a running daemon can
+/// neither overwrite the edit nor have its own save overwritten.
 pub(super) fn rewrite_registry(state_dir: &Path, mutate: impl FnOnce(&mut serde_json::Value)) {
     let path = state_dir.join("coordination/registry.json");
-    let mut registry: serde_json::Value =
-        serde_json::from_slice(&fs::read(&path).expect("registry")).expect("registry json");
+    let lock = fs::File::create(path.with_extension("lock")).expect("registry lock");
+    lock.lock().expect("hold the registry lock");
+    let mut registry = load_coordination_registry(state_dir);
     mutate(&mut registry);
-    fs::write(
-        &path,
-        serde_json::to_vec_pretty(&registry).expect("registry json"),
-    )
-    .expect("write registry");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("registry mode");
+    write_private_json(&path, &registry);
 }
 
 fn coordination_registry(state_dir: &Path) -> serde_json::Value {
