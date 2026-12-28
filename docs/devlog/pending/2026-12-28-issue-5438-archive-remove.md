@@ -20,7 +20,7 @@
 
 ### Evidence
 
-- The nine command tests cover open and compressed months, the spool, a held
+- The ten command tests cover open and compressed months, the spool, a held
   month lock, a stopped removal, unusable marks, the daemon and a second
   session of the same conversation. All fixtures are synthetic.
 

@@ -114,6 +114,30 @@ fn a_removed_session_is_gone_from_every_month_and_stays_away() {
     assert!(stored.any(|line| line.contains("OTHER")));
 }
 
+#[test]
+fn a_month_that_failed_is_not_covered_and_the_others_are_done() {
+    let host = populated();
+    host.import(&[]);
+    let expected = without(&host, "claude-one");
+    let month = host.path(&month_file("builder", "2027-01"));
+    // The removal does not follow a link, so this month fails.
+    let moved = host.path("moved");
+    fs::rename(&month, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &month).unwrap();
+    let args = ["--session", "claude-one", "--execute"];
+    let output = run(&host, &args);
+    assert_eq!(output.code, 1);
+    let error = &output.stdout_json()["error"];
+    assert_eq!(error["code"], "archive-remove-incomplete");
+    assert_eq!(error["details"]["rows"], 5);
+    assert_eq!(covered(&error["details"]), ["spool"]);
+
+    fs::remove_file(&month).unwrap();
+    fs::rename(&moved, &month).unwrap();
+    assert_eq!(remove(&host, &args)["rows"], 2);
+    assert_eq!(months(&host), expected);
+}
+
 /// The session has no row yet. The daemon starts after the removal.
 #[test]
 fn the_daemon_does_not_store_a_removed_session() {
