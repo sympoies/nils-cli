@@ -342,12 +342,13 @@ fn rate_limits_single_default_output_from_network() {
 }
 
 #[test]
-fn rate_limits_single_one_line_writes_cache_and_metadata() {
+fn rate_limits_single_one_line_writes_only_the_cache() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let secrets = dir.path().join("secrets");
     fs::create_dir_all(&secrets).expect("secrets dir");
     let secret_path = write_secret(&secrets, "alpha.json", Some("tok"));
 
+    let original = fs::read(&secret_path).expect("original profile");
     let cache_root = dir.path().join("cache_root");
     fs::create_dir_all(&cache_root).expect("cache root");
 
@@ -376,20 +377,18 @@ fn rate_limits_single_one_line_writes_cache_and_metadata() {
     assert_exit(&output, 0);
     assert_eq!(stdout(&output), "5h:94% W:88% 11-21 20:53\n");
 
-    let secret_json: Value =
-        serde_json::from_str(&fs::read_to_string(&secret_path).expect("read secret"))
-            .expect("json");
-    assert_eq!(
-        secret_json["codex_rate_limits"]["weekly_reset_at_epoch"].as_i64(),
-        Some(1700600000)
-    );
-    assert_eq!(
-        secret_json["codex_rate_limits"]["non_weekly_reset_at_epoch"].as_i64(),
-        Some(1700003600)
-    );
+    assert!(fs::read(&secret_path).expect("profile") == original);
 
     let kv_path = cache_kv_path(&cache_root, "alpha");
     let kv = fs::read_to_string(&kv_path).expect("read kv");
+    assert!(
+        kv.lines()
+            .any(|line| line == "weekly_reset_epoch=1700600000")
+    );
+    assert!(
+        kv.lines()
+            .any(|line| line == "non_weekly_reset_epoch=1700003600")
+    );
     assert!(kv.contains("weekly_remaining=88"));
     assert!(kv.contains("non_weekly_remaining=94"));
 }

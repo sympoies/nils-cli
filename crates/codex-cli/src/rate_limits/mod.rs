@@ -31,7 +31,6 @@ pub use nils_common::rate_limits_ansi as ansi;
 pub mod cache;
 pub mod client;
 pub mod render;
-pub mod writeback;
 
 pub type RateLimitsOptions = RunOptions;
 
@@ -167,60 +166,13 @@ impl RateLimitsProvider for CodexRateLimits {
     }
 
     fn sequential_one_line(&self, target: &Path, cached: bool, debug: bool) -> OneLineFetch {
-        let result = single_one_line(target, cached, self.no_refresh_auth, self.usage_only, debug)
-            .unwrap_or_default();
-        OneLineFetch {
-            line: result.line,
-            no_window: result.no_window,
-            reset_credits_available: result.reset_credits_available,
-            ..Default::default()
-        }
-    }
-
-    fn row_reset_epochs(
-        &self,
-        target: &Path,
-        cached: bool,
-        fill_from_stale_cache: bool,
-    ) -> ResetEpochs {
-        row_reset_epochs(target, cached, fill_from_stale_cache)
+        single_one_line(target, cached, self.no_refresh_auth, self.usage_only, debug)
+            .unwrap_or_default()
     }
 
     fn current_name(&self, targets: &[PathBuf]) -> Option<String> {
         current_secret_basename(targets)
     }
-}
-
-/// Reset epochs of a filled table row: the cache in `--cached` mode, else the
-/// usage the fetch wrote back into the secret file.
-fn row_reset_epochs(target: &Path, cached: bool, fill_from_stale_cache: bool) -> ResetEpochs {
-    let mut epochs = ResetEpochs::default();
-    if cached {
-        if let Ok(cache_entry) = cache::read_cache_entry_for_cached_mode(target) {
-            epochs.non_weekly = cache_entry.non_weekly_reset_epoch;
-            epochs.weekly = cache_entry.weekly_reset_epoch;
-        }
-        return epochs;
-    }
-    if let Ok(values) = crate::json::read_json(target) {
-        epochs.non_weekly =
-            crate::json::i64_at(&values, &["codex_rate_limits", "non_weekly_reset_at_epoch"]);
-        epochs.weekly =
-            crate::json::i64_at(&values, &["codex_rate_limits", "weekly_reset_at_epoch"]);
-    }
-    if fill_from_stale_cache
-        && (epochs.non_weekly.is_none() || epochs.weekly.is_none())
-        && let Ok(cache_read) = cache::read_cache_entry_allow_stale(target)
-    {
-        let cache_entry = cache_read.entry;
-        if epochs.non_weekly.is_none() {
-            epochs.non_weekly = cache_entry.non_weekly_reset_epoch;
-        }
-        if epochs.weekly.is_none() {
-            epochs.weekly = cache_entry.weekly_reset_epoch;
-        }
-    }
-    epochs
 }
 
 fn codex_identity(target_file: &Path) -> TargetIdentity {
@@ -279,12 +231,11 @@ fn official_codex_auth_file() -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-fn is_official_codex_auth_file(target_file: &Path) -> bool {
-    official_codex_auth_file().as_deref() == Some(target_file)
-}
-
-fn should_writeback_usage(target_file: &Path) -> bool {
-    !is_official_codex_auth_file(target_file)
+fn cache_usage(target: &Path, weekly: &render::WeeklyValues) {
+    let fetched_at = Utc::now().timestamp();
+    if fetched_at > 0 && cache::write_prompt_segment_cache(target, fetched_at, weekly).is_err() {
+        eprintln!("codex-rate-limits: cache-write-failed");
+    }
 }
 
 fn collect_json_result_for_secret(
@@ -313,17 +264,6 @@ fn collect_json_result_for_secret(
 
     match fetch_rate_limit_usage(&usage_request, usage_only) {
         Ok(usage) => {
-            if should_writeback_usage(target_file)
-                && let Err(err) = writeback::write_weekly(target_file, &usage.json)
-            {
-                return json_result_error(
-                    target_file,
-                    "network",
-                    "writeback-failed",
-                    err.to_string(),
-                    None,
-                );
-            }
             if !no_refresh_auth
                 && is_auth_file(target_file)
                 && let Ok(sync_rc) = auth::sync::run_with_json(false)
@@ -338,19 +278,8 @@ fn collect_json_result_for_secret(
                 );
             }
             match summary_and_windows_from_usage(&usage.json) {
-                Some((summary, windows)) => {
-                    let fetched_at_epoch = Utc::now().timestamp();
-                    if fetched_at_epoch > 0 {
-                        let usage_data = render::parse_usage(&usage.json)
-                            .expect("summary requires parsed usage");
-                        let values = render::render_values(&usage_data);
-                        let weekly = render::weekly_values(&values);
-                        let _ = cache::write_prompt_segment_cache(
-                            target_file,
-                            fetched_at_epoch,
-                            &weekly,
-                        );
-                    }
+                Some((summary, windows, weekly)) => {
+                    cache_usage(target_file, &weekly);
                     RateLimitJsonResult {
                         provider: "codex".to_string(),
                         name: secret_display_name(target_file),
@@ -534,13 +463,13 @@ fn reset_credits_from_usage(usage_json: &Value, usage_only: bool) -> Option<Rese
 
 fn summary_and_windows_from_usage(
     usage_json: &Value,
-) -> Option<(RateLimitSummary, Vec<RateLimitWindow>)> {
+) -> Option<(RateLimitSummary, Vec<RateLimitWindow>, render::WeeklyValues)> {
     let usage_data = render::parse_usage(usage_json)?;
     let values = render::render_values(&usage_data);
     let weekly = render::weekly_values(&values);
     let summary = summary_from_weekly_values(&weekly);
     let windows = windows_from_usage_values(&usage_data, &values);
-    (!windows.is_empty()).then_some((summary, windows))
+    (!windows.is_empty()).then_some((summary, windows, weekly))
 }
 
 fn summary_from_weekly_values(weekly: &render::WeeklyValues) -> RateLimitSummary {
@@ -723,10 +652,8 @@ fn async_fetch_one_line(
                 ));
             }
             result = AsyncFetchResult {
-                line: cached.line,
-                stale: cached.stale,
                 reset_credits_available: live_reset_credits,
-                ..Default::default()
+                ..cached
             };
         } else if no_window_live {
             // No cache to borrow from, but a null window is still benign.
@@ -743,12 +670,8 @@ fn async_fetch_one_line(
     let err = errors.join("\n");
     AsyncFetchResult {
         line,
-        note: result.note,
-        rc: result.rc,
         err,
-        stale: result.stale,
-        no_window: result.no_window,
-        reset_credits_available: result.reset_credits_available,
+        ..result
     }
 }
 
@@ -804,17 +727,6 @@ fn fetch_one_line_network(
         }
     };
 
-    if should_writeback_usage(target_file)
-        && let Err(err) = writeback::write_weekly(target_file, &usage.json)
-    {
-        return AsyncFetchResult {
-            line: None,
-            rc: 4,
-            err: err.to_string(),
-            ..Default::default()
-        };
-    }
-
     if !no_refresh_auth && is_auth_file(target_file) {
         match sync_auth_silent() {
             Ok((sync_rc, sync_err)) => {
@@ -867,39 +779,52 @@ fn fetch_one_line_network(
         };
     }
 
-    let fetched_at_epoch = Utc::now().timestamp();
-    if fetched_at_epoch > 0 {
-        let _ = cache::write_prompt_segment_cache(target_file, fetched_at_epoch, &weekly);
-    }
+    live_one_line(
+        target_file,
+        &weekly,
+        reset_credits_available_count(&usage.json),
+    )
+}
 
-    AsyncFetchResult {
-        line: format_one_line_output(
-            weekly
+fn live_one_line(
+    target: &Path,
+    weekly: &render::WeeklyValues,
+    reset_credits_available: Option<i64>,
+) -> OneLineFetch {
+    cache_usage(target, weekly);
+    OneLineFetch {
+        line: shared_values::one_line_from_values(weekly, render::format_epoch_local_datetime),
+        reset_epochs: Some(ResetEpochs {
+            non_weekly: weekly
                 .non_weekly
                 .as_ref()
-                .map(|window| window.label.as_str()),
-            weekly.non_weekly.as_ref().map(|window| window.remaining),
-            weekly.weekly.as_ref().map(|window| window.remaining),
-            weekly.weekly.as_ref().map(|window| window.reset_epoch),
-        ),
-        rc: 0,
-        reset_credits_available: reset_credits_available_count(&usage.json),
+                .map(|w| w.reset_epoch)
+                .filter(|e| *e > 0),
+            weekly: weekly
+                .weekly
+                .as_ref()
+                .map(|w| w.reset_epoch)
+                .filter(|e| *e > 0),
+        }),
+        reset_credits_available,
+        ..Default::default()
+    }
+}
+
+fn cached_one_line(entry: &cache::CacheEntry) -> OneLineFetch {
+    OneLineFetch {
+        line: shared_values::one_line_from_cache(entry, render::format_epoch_local_datetime),
+        reset_epochs: Some(ResetEpochs {
+            non_weekly: entry.non_weekly_reset_epoch,
+            weekly: entry.weekly_reset_epoch,
+        }),
         ..Default::default()
     }
 }
 
 fn fetch_one_line_cached(target_file: &Path) -> AsyncFetchResult {
     match cache::read_cache_entry_for_cached_mode(target_file) {
-        Ok(entry) => AsyncFetchResult {
-            line: format_one_line_output(
-                entry.non_weekly_label.as_deref(),
-                entry.non_weekly_remaining,
-                entry.weekly_remaining,
-                entry.weekly_reset_epoch,
-            ),
-            rc: 0,
-            ..Default::default()
-        },
+        Ok(entry) => cached_one_line(&entry),
         Err(err) => AsyncFetchResult {
             line: None,
             rc: 1,
@@ -915,15 +840,8 @@ fn fetch_one_line_cached(target_file: &Path) -> AsyncFetchResult {
 fn fetch_one_line_cached_allow_stale(target_file: &Path) -> AsyncFetchResult {
     match cache::read_cache_entry_allow_stale(target_file) {
         Ok(read) => AsyncFetchResult {
-            line: format_one_line_output(
-                read.entry.non_weekly_label.as_deref(),
-                read.entry.non_weekly_remaining,
-                read.entry.weekly_remaining,
-                read.entry.weekly_reset_epoch,
-            ),
-            rc: 0,
             stale: read.stale,
-            ..Default::default()
+            ..cached_one_line(&read.entry)
         },
         Err(err) => AsyncFetchResult {
             line: None,
@@ -1136,25 +1054,6 @@ fn run_single_mode(
         }
     };
 
-    if should_writeback_usage(&target_file)
-        && let Err(err) = writeback::write_weekly(&target_file, &usage.json)
-    {
-        if output_json {
-            diag_output::emit_error(
-                DIAG_SCHEMA_VERSION,
-                DIAG_COMMAND,
-                "writeback-failed",
-                err.to_string(),
-                Some(serde_json::json!({
-                    "target_file": target_file.display().to_string(),
-                })),
-            )?;
-        } else {
-            eprintln!("{err}");
-        }
-        return Ok(4);
-    }
-
     if !args.no_refresh_auth && is_auth_file(&target_file) {
         let sync_rc = auth::sync::run_with_json(false)?;
         if sync_rc != 0 {
@@ -1213,10 +1112,7 @@ fn run_single_mode(
         );
     }
 
-    let fetched_at_epoch = Utc::now().timestamp();
-    if fetched_at_epoch > 0 {
-        let _ = cache::write_prompt_segment_cache(&target_file, fetched_at_epoch, &weekly);
-    }
+    cache_usage(&target_file, &weekly);
 
     if output_json {
         let windows = windows_from_usage_values(&usage_data, &values);
@@ -1339,44 +1235,28 @@ fn emit_single_no_window(
     Ok(0)
 }
 
-#[derive(Default)]
-struct SingleOneLineResult {
-    line: Option<String>,
-    no_window: bool,
-    reset_credits_available: Option<i64>,
-}
-
 fn single_one_line(
     target_file: &Path,
     cached_mode: bool,
     no_refresh_auth: bool,
     usage_only: bool,
     debug_mode: bool,
-) -> Result<SingleOneLineResult> {
+) -> Result<OneLineFetch> {
     if !target_file.is_file() {
         if debug_mode {
             eprintln!("codex-rate-limits: target file not found");
         }
-        return Ok(SingleOneLineResult::default());
+        return Ok(OneLineFetch::default());
     }
 
     if cached_mode {
         return match cache::read_cache_entry_for_cached_mode(target_file) {
-            Ok(entry) => Ok(SingleOneLineResult {
-                line: format_one_line_output(
-                    entry.non_weekly_label.as_deref(),
-                    entry.non_weekly_remaining,
-                    entry.weekly_remaining,
-                    entry.weekly_reset_epoch,
-                ),
-                no_window: false,
-                reset_credits_available: None,
-            }),
+            Ok(entry) => Ok(cached_one_line(&entry)),
             Err(err) => {
                 if debug_mode {
                     eprintln!("{err}");
                 }
-                Ok(SingleOneLineResult::default())
+                Ok(OneLineFetch::default())
             }
         };
     }
@@ -1401,13 +1281,10 @@ fn single_one_line(
             if debug_mode {
                 eprintln!("{err}");
             }
-            return Ok(SingleOneLineResult::default());
+            return Ok(OneLineFetch::default());
         }
     };
 
-    if should_writeback_usage(target_file) {
-        let _ = writeback::write_weekly(target_file, &usage.json);
-    }
     if !no_refresh_auth && is_auth_file(target_file) {
         let _ = auth::sync::run();
     }
@@ -1420,7 +1297,7 @@ fn single_one_line(
                 reset_credits_available_count(&usage.json),
             ));
         }
-        None => return Ok(SingleOneLineResult::default()),
+        None => return Ok(OneLineFetch::default()),
     };
     let values = render::render_values(&usage_data);
     let weekly = render::weekly_values(&values);
@@ -1430,43 +1307,24 @@ fn single_one_line(
             reset_credits_available_count(&usage.json),
         ));
     }
-    let fetched_at_epoch = Utc::now().timestamp();
-    if fetched_at_epoch > 0 {
-        let _ = cache::write_prompt_segment_cache(target_file, fetched_at_epoch, &weekly);
-    }
-    Ok(SingleOneLineResult {
-        line: format_one_line_output(
-            weekly
-                .non_weekly
-                .as_ref()
-                .map(|window| window.label.as_str()),
-            weekly.non_weekly.as_ref().map(|window| window.remaining),
-            weekly.weekly.as_ref().map(|window| window.remaining),
-            weekly.weekly.as_ref().map(|window| window.reset_epoch),
-        ),
-        no_window: false,
-        reset_credits_available: reset_credits_available_count(&usage.json),
-    })
+    Ok(live_one_line(
+        target_file,
+        &weekly,
+        reset_credits_available_count(&usage.json),
+    ))
 }
 
 fn single_one_line_no_window(
     target_file: &Path,
     reset_credits_available: Option<i64>,
-) -> SingleOneLineResult {
-    let line = cache::read_cache_entry_allow_stale(target_file)
-        .ok()
-        .and_then(|read| {
-            format_one_line_output(
-                read.entry.non_weekly_label.as_deref(),
-                read.entry.non_weekly_remaining,
-                read.entry.weekly_remaining,
-                read.entry.weekly_reset_epoch,
-            )
-        });
-    SingleOneLineResult {
-        line,
+) -> OneLineFetch {
+    let cached = cache::read_cache_entry_allow_stale(target_file)
+        .map(|read| cached_one_line(&read.entry))
+        .unwrap_or_default();
+    OneLineFetch {
         no_window: true,
         reset_credits_available,
+        ..cached
     }
 }
 

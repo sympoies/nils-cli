@@ -1,7 +1,7 @@
 use chrono::Utc;
 use nils_test_support::bin;
 use nils_test_support::cmd::{self, CmdOptions, CmdOutput};
-use nils_test_support::http::{HttpResponse, LoopbackServer};
+use nils_test_support::http::{HttpResponse, LoopbackServer, TestServer};
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use std::fs;
@@ -369,6 +369,8 @@ fn rate_limits_all_exposes_reset_credits_and_aligns_the_complete_table() {
         r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
     )
     .expect("secret");
+    let profile = secrets.join("alpha.json");
+    let original = fs::read(&profile).expect("original profile");
     let reset_at = Utc::now().timestamp().saturating_add(604_800);
     let response = serde_json::json!({
         "rate_limit": {
@@ -412,15 +414,7 @@ fn rate_limits_all_exposes_reset_credits_and_aligns_the_complete_table() {
             .get("rate_limit_reset_credits")
             .is_none()
     );
-    let stored: Value =
-        serde_json::from_slice(&fs::read(secrets.join("alpha.json")).expect("stored secret"))
-            .expect("stored json");
-    assert!(stored.get("rate_limit_reset_credits").is_none());
-    assert!(
-        stored["codex_rate_limits"]
-            .get("rate_limit_reset_credits")
-            .is_none()
-    );
+    assert!(fs::read(&profile).expect("profile after JSON poll") == original);
 
     let text_output = run(
         &["diag", "rate-limits", "--all", "--no-refresh-auth"],
@@ -431,6 +425,7 @@ fn rate_limits_all_exposes_reset_credits_and_aligns_the_complete_table() {
             ("NO_COLOR", "1"),
         ],
     );
+    assert!(fs::read(&profile).expect("profile after text poll") == original);
     assert_exit(&text_output, 0);
     let text = stdout(&text_output);
     let lines: Vec<&str> = text.lines().collect();
@@ -830,6 +825,160 @@ fn rate_limits_all_rejects_positional_secret_arg() {
     let output = run(&["diag", "rate-limits", "--all", "alpha.json"], &[], &[]);
     assert_exit(&output, 64);
     assert!(stderr(&output).contains("usage: codex-rate-limits"));
+}
+
+fn usage_response(reset: i64) -> HttpResponse {
+    HttpResponse::new(200, serde_json::json!({
+        "rate_limit": {
+            "primary_window": { "limit_window_seconds": 18000, "used_percent": 6, "reset_at": reset - 2 * 86_400 },
+            "secondary_window": { "limit_window_seconds": 604800, "used_percent": 12, "reset_at": reset }
+        }
+    }).to_string())
+}
+
+fn poll_profile(root: &Path, server: &TestServer, flags: &[&str]) -> CmdOutput {
+    let mut args = vec!["diag", "rate-limits", "--usage-only"];
+    args.extend_from_slice(flags);
+    run(
+        &args,
+        &[
+            ("CODEX_SECRET_DIR", &root.join("secrets")),
+            ("CODEX_HOME", root),
+            ("CODEX_AUTH_FILE", &root.join("auth.json")),
+            ("ZSH_CACHE_DIR", &root.join("cache")),
+        ],
+        &[
+            ("CODEX_CHATGPT_BASE_URL", &server.url()),
+            ("CODEX_RATE_LIMITS_DEFAULT_ALL_ENABLED", "false"),
+            ("NO_COLOR", "1"),
+            ("TZ", "UTC"),
+        ],
+    )
+}
+
+fn assert_poll_preserves_login(flags: &[&str]) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    fs::create_dir(&secrets).expect("secret dir");
+    let profile = secrets.join("alpha.json");
+    let login = identity_auth_json("synthetic-before", "2026-01-01T00:00:00Z");
+    fs::write(&profile, &login).expect("seed profile");
+    let server =
+        TestServer::new(|_| usage_response(Utc::now().timestamp() + 300000)).expect("server");
+    let output = poll_profile(dir.path(), &server, flags);
+    assert_exit(&output, 0);
+    assert_eq!(server.take_requests().len(), 1);
+    assert!(cache_kv_path(&dir.path().join("cache"), "alpha").is_file());
+    for stream in [stdout(&output), stderr(&output)] {
+        nils_test_support::credential::assert_credential_absent(
+            "poll",
+            &stream,
+            "synthetic-before",
+        );
+    }
+    assert!(fs::read(profile).expect("read profile") == login.as_bytes());
+}
+
+#[test]
+fn rate_limits_no_refresh_auth_preserves_login_bytes() {
+    assert_poll_preserves_login(&["--all", "--format", "json", "--no-refresh-auth"]);
+}
+
+#[test]
+fn rate_limits_without_refresh_preserves_login_bytes() {
+    assert_poll_preserves_login(&["alpha.json"]);
+}
+
+fn assert_live_resets(text: &str, reset: i64) {
+    let row = text
+        .lines()
+        .find(|line| line.starts_with("alpha"))
+        .expect("alpha row");
+    let reset_time = chrono::DateTime::from_timestamp(reset, 0).expect("reset time");
+    let expected = format!(
+        "94% 2h 5m 88% 2d 2h {}",
+        reset_time.format("%m-%d %H:%M +00:00")
+    );
+    assert!(
+        row.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains(&expected)
+    );
+}
+
+#[test]
+fn rate_limits_async_keeps_resets_when_cache_is_cleared_between_fetches() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    fs::create_dir(&secrets).expect("secret dir");
+    let login = identity_auth_json("synthetic-before", "2026-01-01T00:00:00Z");
+    for name in ["alpha.json", "beta.json"] {
+        fs::write(secrets.join(name), &login).expect("seed profile");
+    }
+    let first_cache = cache_kv_path(&dir.path().join("cache"), "alpha");
+    let calls = AtomicUsize::new(0);
+    let reset = Utc::now().timestamp() + 2 * 86_400 + 2 * 3600 + 330;
+    let server = TestServer::new(move |_| {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            return usage_response(reset);
+        }
+        // With one worker the first fetch has persisted its cache, but the
+        // table cannot render until this second request returns.
+        fs::remove_file(&first_cache).expect("clear first entry");
+        usage_response(reset - 3600)
+    })
+    .expect("server");
+    let output = poll_profile(
+        dir.path(),
+        &server,
+        &["--async", "--jobs", "1", "--no-refresh-auth"],
+    );
+    assert_exit(&output, 0);
+    assert_eq!(server.take_requests().len(), 2);
+    let text = stdout(&output);
+    assert_live_resets(&text, reset);
+    assert!(text.find("beta").expect("beta") < text.find("alpha").expect("alpha"));
+    for name in ["alpha.json", "beta.json"] {
+        nils_test_support::credential::assert_credential_file_eq(
+            "async profile",
+            &secrets.join(name),
+            &login,
+        );
+    }
+}
+
+#[test]
+fn rate_limits_all_reports_cache_failure_and_preserves_rotated_login() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    fs::create_dir(&secrets).expect("secret dir");
+    fs::write(dir.path().join("cache"), "").expect("block cache directory");
+    let profile = secrets.join("alpha.json");
+    fs::write(
+        &profile,
+        identity_auth_json("synthetic-before", "2026-01-01T00:00:00Z"),
+    )
+    .expect("seed profile");
+    let rotated = identity_auth_json("synthetic-after", "2026-01-02T00:00:00Z");
+    let next = rotated.clone();
+    let reset = Utc::now().timestamp() + 2 * 86_400 + 2 * 3600 + 330;
+    let server = TestServer::new(move |_| {
+        fs::write(&profile, &next).expect("rotate during fetch");
+        usage_response(reset)
+    })
+    .expect("server");
+    let output = poll_profile(dir.path(), &server, &["--all"]);
+    assert_exit(&output, 0);
+    assert_live_resets(&stdout(&output), reset);
+    assert!(stderr(&output).contains("cache-write-failed"));
+    nils_test_support::credential::assert_credential_file_eq(
+        "rotated profile",
+        &secrets.join("alpha.json"),
+        &rotated,
+    );
 }
 
 /// Runs a usage poll with a stale stored login and a newer active file of the

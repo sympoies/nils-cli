@@ -73,7 +73,7 @@ fn now_epoch() -> i64 {
 }
 
 #[cfg(unix)]
-fn assert_partial_live_ignores_invalid_reset_cache(fetched_at: i64) {
+fn assert_partial_live_ignores_cached_reset(fetched_at: i64) {
     // The fixture below is deliberately made read-only for the duration of the
     // run, which is exactly the shape whose teardown can fail, so it uses the
     // handle that reports a failed cleanup instead of leaking quietly.
@@ -99,9 +99,7 @@ fn assert_partial_live_ignores_invalid_reset_cache(fetched_at: i64) {
     )
     .expect("write cache");
 
-    // Keep the invalid entry readable while preventing the successful live
-    // request from replacing it before collect_async_round performs reset
-    // metadata backfill.
+    // Keep a conflicting entry readable when the live cache write fails.
     let restored_mode = RestoredMode::read_only_shared(cache_dir);
 
     let server = LoopbackServer::new().expect("server");
@@ -146,14 +144,20 @@ fn assert_partial_live_ignores_invalid_reset_cache(fetched_at: i64) {
 
 #[cfg(unix)]
 #[test]
+fn rate_limits_async_partial_live_does_not_backfill_fresh_cache_reset() {
+    assert_partial_live_ignores_cached_reset(now_epoch());
+}
+
+#[cfg(unix)]
+#[test]
 fn rate_limits_async_partial_live_does_not_backfill_expired_cache_reset() {
-    assert_partial_live_ignores_invalid_reset_cache(now_epoch().saturating_sub(600));
+    assert_partial_live_ignores_cached_reset(now_epoch().saturating_sub(600));
 }
 
 #[cfg(unix)]
 #[test]
 fn rate_limits_async_partial_live_does_not_backfill_future_invalid_cache_reset() {
-    assert_partial_live_ignores_invalid_reset_cache(now_epoch().saturating_add(30));
+    assert_partial_live_ignores_cached_reset(now_epoch().saturating_add(30));
 }
 
 #[test]
@@ -733,8 +737,10 @@ fn rate_limits_async_empty_window_object_preserves_fallback_cache_and_metadata()
     let kv_path = cache_kv_path(&cache_root, "alpha");
     fs::create_dir_all(kv_path.parent().expect("cache parent")).expect("cache dir");
     let fetched_at = now_epoch().saturating_sub(300);
+    let short_reset = now_epoch() + 7530;
+    let weekly_reset = short_reset + 172800;
     let cache = format!(
-        "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nnon_weekly_reset_epoch=1700003600\nweekly_remaining=70\nweekly_reset_epoch=1700600000\n"
+        "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nnon_weekly_reset_epoch={short_reset}\nweekly_remaining=70\nweekly_reset_epoch={weekly_reset}\n"
     );
     fs::write(&kv_path, &cache).expect("write alpha cache");
 
@@ -768,6 +774,8 @@ fn rate_limits_async_empty_window_object_preserves_fallback_cache_and_metadata()
         out.contains("(stale)"),
         "expected stale marker, got:\n{out}"
     );
+    assert!(out.contains("2h  5m"));
+    assert!(out.contains("2d  2h"));
     nils_test_support::credential::assert_credential_file_eq(
         "alpha secret file",
         &secret_file,

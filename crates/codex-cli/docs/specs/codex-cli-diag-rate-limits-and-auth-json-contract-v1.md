@@ -320,13 +320,19 @@ When no explicit `CODEX_SECRET_DIR` is configured and the default nils-managed
 secret store is missing or empty, `diag rate-limits` may fall back read-only to
 official Codex auth (`$CODEX_HOME/auth.json`, or `$HOME/.codex/auth.json` when
 `CODEX_HOME` is unset). Explicit env/config overrides and nils-managed secrets
-still take precedence. Official auth fallback is never written back with
-`codex_rate_limits`; prompt-segment cache writeback remains allowed.
+still take precedence.
 
-Writeback to a nils-managed secret file holds that account's writer lock (an
-exclusive `flock` on the sibling `<secret file>.lock`), re-reads the file under
-the lock and changes only `codex_rate_limits`. A secret file that cannot be read
-or parsed is left untouched and the account result reports `writeback-failed`.
+`diag rate-limits` persists usage only in the prompt-segment cache. It never
+reads or updates `codex_rate_limits` in a login. With `--no-refresh-auth`, the
+command leaves credential files byte-for-byte unchanged. Without that flag,
+authentication refresh and active-login synchronization can still update
+credentials independently of usage storage.
+
+Each table row takes its percentages and reset times from the same live
+response or eligible cache entry. A missing reset stays absent. Clearing the
+cache during a poll cannot remove reset times from rows already fetched.
+If a cache write fails, the command reports `cache-write-failed` on stderr
+and returns the live result with the usual output format and exit status.
 
 ### diag rate-limits (command-level failure)
 
