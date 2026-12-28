@@ -1099,9 +1099,17 @@ isolation continue running in their original location. Start a new session
 to use a custom endpoint if the original record has no private directory.
 The launcher does not move existing conversations or repair shared preferences.
 
-Claude keeps conversation history under this directory. Session deletion and
-temporary-directory cleanup leave it in place. Remove it manually only after
-retiring the session and deciding its history is no longer needed.
+Claude keeps conversation history under this directory. History discovers
+new private directories on catalog refresh. History and archive scans keep
+finding transcripts after session deletion while the private directory
+remains. They skip linked, foreign-owned or non-private configuration
+directories. History cannot restore the private launch settings, so it
+marks these conversations read-only and refuses resume with
+`history-resume-not-supported`. Use in-place resume while the session exists.
+
+Session deletion and temporary-directory cleanup leave the directory in
+place. Remove it manually only after retiring the session and deciding its
+history is no longer needed.
 
 ## Per-session temporary directory
 

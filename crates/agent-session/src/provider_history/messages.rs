@@ -56,6 +56,7 @@ impl HistoryCatalog {
                     .find(|session| session.id == history_id)
             })
             .ok_or(HistoryError::NotFound)?;
+        self.local_source(session)?;
         // A rejected direct match can still have a row in the cached catalog.
         // Never read a replacement rollout under the previous session's ID.
         if direct.is_none()

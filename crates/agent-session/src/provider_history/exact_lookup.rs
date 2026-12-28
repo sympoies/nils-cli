@@ -95,6 +95,7 @@ impl HistoryCatalog {
         let source_id = incremental_source_id(&segments[0]);
         let resolved = resolve_incremental_segment(segments, cursor, &source_id)?;
         let session = &segments[resolved.index];
+        self.local_source(session)?;
         let mut file =
             fs::File::open(&session.transcript_path).map_err(|_| HistoryError::NotFound)?;
         let file_len = file.metadata().map_err(|_| HistoryError::Io)?.len();
@@ -153,9 +154,17 @@ impl HistoryCatalog {
 
     pub(super) fn enrich_previews(
         &self,
-        sessions: &mut [HistorySession],
+        sessions: &mut Vec<HistorySession>,
         cache: &mut HashMap<PathBuf, LatestPromptCacheEntry>,
     ) {
+        sessions.retain_mut(|session| {
+            match self.local_source(session) {
+                Ok(Some(_)) => session.resumable = false,
+                Ok(None) => {}
+                Err(_) => return false,
+            }
+            true
+        });
         enrich_launch_previews(
             sessions,
             cache,
@@ -187,18 +196,27 @@ impl HistoryCatalog {
         let mut seen = HashSet::new();
         let mut truncated = false;
         let mut stamps = IncrementalCatalogStampCache::default();
-        for source in &self.sources {
+        let local = self
+            .session_state_dir
+            .as_deref()
+            .filter(|_| provider != Some("codex"));
+        for source in self
+            .sources
+            .iter()
+            .cloned()
+            .chain(catalog_scan::local_sources(local))
+        {
             if provider.is_some_and(|value| value != source.provider) {
                 continue;
             }
-            for path in exact_paths(source, uuid, &id) {
+            for path in exact_paths(&source, uuid, &id) {
                 let physical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
                 if !seen.insert(physical) {
                     continue;
                 }
                 let deadline = Instant::now() + SCAN_MAX_DURATION;
                 let Some(mut session) = inspect_exact_history_file(
-                    source,
+                    &source,
                     &path,
                     deadline,
                     &mut stamps,
@@ -280,12 +298,7 @@ impl HistoryCatalog {
             next_cursor,
             truncated: snapshot.truncated,
         };
-        enrich_launch_previews(
-            &mut page.sessions,
-            &mut HashMap::new(),
-            self.session_state_dir.as_deref(),
-            &self.history_reads,
-        );
+        self.enrich_previews(&mut page.sessions, &mut HashMap::new());
         Ok(Some(page))
     }
 
@@ -311,7 +324,7 @@ impl HistoryCatalog {
         let cached = self.direct_session(id)?;
         let source = self.direct_source(&cached)?;
         let session = inspect_history_file(
-            source,
+            &source,
             &cached.transcript_path,
             Instant::now() + SCAN_MAX_DURATION,
             &mut IncrementalCatalogStampCache::default(),
@@ -361,7 +374,35 @@ impl HistoryCatalog {
         valid.then_some(session)
     }
 
-    fn direct_source(&self, session: &HistorySession) -> Option<&HistorySource> {
+    // The catalog can outlive the directory it scanned. Recheck cached
+    // private paths before opening a transcript, including after exact lookup.
+    pub(super) fn local_source(
+        &self,
+        session: &HistorySession,
+    ) -> Result<Option<HistorySource>, HistoryError> {
+        let Some(state) = self
+            .session_state_dir
+            .as_deref()
+            .filter(|state| session.is_local_claude(state))
+        else {
+            return Ok(None);
+        };
+        let path = &session.transcript_path;
+        let project = path.parent().ok_or(HistoryError::NotFound)?;
+        let root = project.parent().ok_or(HistoryError::NotFound)?;
+        let dir = root.parent().ok_or(HistoryError::NotFound)?;
+        let projects = crate::session_config_dir::local_claude::project_root(state, dir)
+            .filter(|projects| projects == root)
+            .filter(|_| real_subdirectory(root, project))
+            .filter(|_| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
+            .ok_or(HistoryError::NotFound)?;
+        Ok(Some(HistorySource::local_claude(projects)))
+    }
+
+    fn direct_source(&self, session: &HistorySession) -> Option<HistorySource> {
+        if let Some(source) = self.local_source(session).ok()? {
+            return Some(source);
+        }
         let directory = session.transcript_path.parent()?;
         let depth = match session.provider.as_str() {
             "claude" => 1,
@@ -369,12 +410,15 @@ impl HistoryCatalog {
             _ => return None,
         };
         let root = directory.ancestors().nth(depth)?;
-        self.sources.iter().find(|source| {
-            source.provider == session.provider
-                && source.agent_profile == session.agent_profile
-                && source.root == root
-                && real_subdirectory(root, directory)
-        })
+        self.sources
+            .iter()
+            .find(|source| {
+                source.provider == session.provider
+                    && source.agent_profile == session.agent_profile
+                    && source.root == root
+                    && real_subdirectory(root, directory)
+            })
+            .cloned()
     }
 }
 

@@ -345,3 +345,99 @@ fn cli_previews_read_does_not_write_unrelated_session_records() {
     collect(&context, &args).unwrap();
     assert_eq!(fs::read(&unrelated).unwrap(), before);
 }
+
+#[tokio::test]
+async fn local_claude_history_discovered_after_start_and_read_only_after_close() {
+    use std::os::unix::fs::DirBuilderExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut state = super::super::tests::state(root, Some(TOKEN), root.join("unused-tmux"));
+    let catalog = Arc::new(
+        HistoryCatalog::new(
+            Vec::new(),
+            provider_history::archive_root(root),
+            provider_history::star_root(root),
+        )
+        .with_session_state_dir(root.to_owned()),
+    );
+    Arc::get_mut(&mut state).unwrap().history_catalog = catalog.clone();
+    let app = super::super::router(state);
+    let list = |query| {
+        catalog
+            .list("fixture", query, Some("claude"), None, 10)
+            .unwrap()
+            .sessions
+    };
+    assert!(list(None).is_empty());
+
+    let parent = root.join("local-claude");
+    let dir = parent.join(uuid::Uuid::new_v4().to_string());
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .unwrap();
+    let project = dir.join("projects/work");
+    fs::create_dir_all(&project).unwrap();
+    let row = json!({"type":"user","sessionId":PROVIDER_ID,"cwd":"/work/example",
+        "message":{"role":"user","content":"private question"}});
+    fs::write(
+        project.join(format!("{PROVIDER_ID}.jsonl")),
+        format!("{row}\n"),
+    )
+    .unwrap();
+    let record = root.join("sessions/local");
+    fs::create_dir_all(&record).unwrap();
+    fs::write(record.join("session.json"),json!({
+        "schema_version": crate::SESSION_DOCUMENT_VERSION, "id":"local", "agent":"claude",
+        "mode":"interactive","cwd":"/work/example","tmux_session":"local",
+        "created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z",
+        "runtime":{"kind":"tmux","tmux_session":"local","generation":1,
+          "started_at":"2026-01-01T00:00:00Z","launch_id":"fixture","local_claude_config_dir":dir},
+        "provider_resume":{"provider":"claude","session_id":PROVIDER_ID,
+          "captured_at":"2026-01-01T00:00:00Z","capture_method":"fixture","resume_args":[]}
+    }).to_string()).unwrap();
+    let history = provider_history::stable_history_id("claude", None, PROVIDER_ID);
+    // Exact-id lookup must work even before the cached empty page expires.
+    assert_eq!(list(Some(PROVIDER_ID)).len(), 1);
+    catalog.invalidate();
+    assert_eq!(list(None).len(), 1);
+    assert_eq!(
+        serve_rows(&app, &history, "forward", false).await[0]["text"],
+        "private question"
+    );
+    assert!(catalog.watch_changes(&history).is_ok());
+
+    fs::remove_file(record.join("session.json")).unwrap();
+    catalog.invalidate();
+    for query in [None, Some(PROVIDER_ID)] {
+        let sessions = list(query);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, history);
+        assert!(!sessions[0].resumable);
+    }
+    assert_eq!(
+        serve_rows(&app, &history, "latest", false).await[0]["text"],
+        "private question"
+    );
+    let response = app
+        .oneshot(
+            Request::post(format!("/history/sessions/{history}/resume"))
+                .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], "history-resume-not-supported");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("private")
+    );
+}

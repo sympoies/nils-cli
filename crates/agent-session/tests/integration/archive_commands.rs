@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -579,6 +579,75 @@ fn conflicting_owners_are_not_resolved_by_guessing() {
     mixed.record("claude-one", "claude", Some("aide"), "prov-claude-1");
     mixed.deleted("claude-two", Some("builder"), "prov-claude-1", None);
     refused(&mixed);
+}
+
+fn local_claude_dir(host: &Host) -> PathBuf {
+    let parent = host.path("state/local-claude");
+    let dir = parent.join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir_all(&dir).unwrap();
+    for path in [&parent, &dir] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn local_claude_history_archive_import_after_record_removal() {
+    let host = Host::new();
+    host.deleted("claude-gone", Some("builder"), "prov-claude-1", None);
+    let project = local_claude_dir(&host).join("projects/work");
+    fs::create_dir_all(&project).unwrap();
+    fs::copy(
+        fixture("claude-main.jsonl"),
+        project.join("prov-claude-1.jsonl"),
+    )
+    .unwrap();
+    let foreign_uid = fs::metadata(&project)
+        .unwrap()
+        .uid()
+        .wrapping_add(1)
+        .to_string();
+    let foreign = succeeded(&host.run_with(
+        &["import", "--since", "2026-12-01", "--dry-run"],
+        &[("NILS_AGENT_SESSION_TEST_EFFECTIVE_UID", &foreign_uid)],
+    ));
+    assert_eq!(foreign["written"], 0);
+    assert_eq!(host.import(&[])["written"], 5);
+    assert!(
+        host.rows()
+            .iter()
+            .all(|(role, row)| role == "builder" && row["session_id"] == "claude-gone")
+    );
+}
+
+#[test]
+fn local_claude_history_previews_for_running_session() {
+    let host = Host::new();
+    let id = uuid::Uuid::new_v4().to_string();
+    let dir = local_claude_dir(&host);
+    let mut record = host.record("local", "claude", None, &id);
+    record["runtime"]["local_claude_config_dir"] = json!(dir);
+    host.write_record(&record);
+    host.live(&["local"]);
+    let project = dir.join("projects/work");
+    fs::create_dir_all(&project).unwrap();
+    let prompt = json!({"type":"user","sessionId":id,"cwd":"/fixture/work",
+        "message":{"role":"user","content":"fixture question"}});
+    let answer = json!({"type":"assistant","sessionId":id,
+        "message":{"role":"assistant","content":[{"type":"text","text":"fixture reply"}]}});
+    fs::write(
+        project.join(format!("{id}.jsonl")),
+        format!("{prompt}\n{answer}\n"),
+    )
+    .unwrap();
+    let result = succeeded(&run_resolved(
+        "agent-session",
+        &["previews", "local", "--format", "json"],
+        &host.options(),
+    ));
+    assert!(result.get("history_error").is_none());
+    assert_eq!(result["start"][0]["text"], "fixture question");
+    assert_eq!(result["latest"][1]["text"], "fixture reply");
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Registry-bound transcripts get the first share of the existing scan budget.
 use super::*;
+use crate::session_config_dir::local_claude;
 use std::collections::BTreeSet;
 
 mod catalog_stamp;
@@ -12,6 +13,29 @@ pub(super) fn scan_max_duration() -> Duration {
         "AGENT_SESSION_HISTORY_CATALOG_SCAN_MAX_DURATION_MS",
         u64::try_from(SCAN_MAX_DURATION.as_millis()).unwrap_or(u64::MAX),
     ))
+}
+
+impl HistorySession {
+    pub(crate) fn is_local_claude(&self, state: &Path) -> bool {
+        self.provider == "claude" && self.transcript_path.starts_with(state.join("local-claude"))
+    }
+}
+
+impl HistorySource {
+    pub(super) fn local_claude(root: PathBuf) -> Self {
+        Self {
+            provider: "claude".into(),
+            agent_profile: None,
+            root,
+        }
+    }
+}
+
+pub(super) fn local_sources(state_dir: Option<&Path>) -> impl Iterator<Item = HistorySource> {
+    state_dir
+        .into_iter()
+        .flat_map(local_claude::project_roots)
+        .map(HistorySource::local_claude)
 }
 
 pub(super) fn scan_catalog(
@@ -94,7 +118,11 @@ pub(super) fn scan_catalog(
         }
     }
 
-    for source in sources {
+    for source in sources
+        .iter()
+        .cloned()
+        .chain(local_sources(session_state_dir))
+    {
         let mut paths = Vec::new();
         collect_jsonl(
             &source.root,
@@ -116,7 +144,7 @@ pub(super) fn scan_catalog(
                 continue;
             }
             let Some(mut session) = inspect_history_file(
-                source,
+                &source,
                 &path,
                 deadline,
                 &mut catalog_stamps,
@@ -253,6 +281,7 @@ fn managed_sessions(
         return sessions;
     };
     let mut identities = BTreeSet::new();
+    let mut pinned = Vec::new();
     for entry in entries.flatten() {
         if !scan_step(visited, deadline, truncated) {
             break;
@@ -275,13 +304,28 @@ fn managed_sessions(
         let Ok(id) = uuid::Uuid::parse_str(&resume.session_id) else {
             continue;
         };
-        identities.insert(id.hyphenated().to_string());
+        let id = id.hyphenated().to_string();
+        if let Some(dir) = local_claude::directory(&record) {
+            if let Some(root) = local_claude::project_root(state_dir, &dir) {
+                pinned.push((HistorySource::local_claude(root), id));
+            }
+        } else {
+            identities.insert(id);
+        }
     }
-    if identities.is_empty() {
-        return sessions;
-    }
+    // A private session has exactly one root. Never probe every retained
+    // directory for every managed id.
+    let identities: Vec<_> = identities.into_iter().collect();
+    let shared = sources
+        .iter()
+        .filter(|source| !identities.is_empty() && source.provider == "claude")
+        .map(|source| (source, identities.as_slice()));
     let mut seen = HashSet::new();
-    for source in sources.iter().filter(|source| source.provider == "claude") {
+    for (source, ids) in pinned
+        .iter()
+        .map(|(source, id)| (source, std::slice::from_ref(id)))
+        .chain(shared)
+    {
         let Ok(projects) = fs::read_dir(&source.root) else {
             continue;
         };
@@ -292,7 +336,7 @@ fn managed_sessions(
             if !project.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
-            for id in &identities {
+            for id in ids {
                 if !scan_step(visited, deadline, truncated) {
                     return sessions;
                 }

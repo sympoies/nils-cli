@@ -100,13 +100,15 @@ impl ChangeWatch {
         if !matches!(session.provider.as_str(), "claude" | "codex") {
             return Err(WatchError::Unsupported);
         }
-        let source = catalog
-            .sources
-            .iter()
-            .find(|source| {
-                source.provider == session.provider
-                    && source.agent_profile == session.agent_profile
-                    && session.transcript_path.starts_with(&source.root)
+        let local = catalog.local_source(session).map_err(WatchError::History)?;
+        let source = local
+            .as_ref()
+            .or_else(|| {
+                catalog.sources.iter().find(|source| {
+                    source.provider == session.provider
+                        && source.agent_profile == session.agent_profile
+                        && session.transcript_path.starts_with(&source.root)
+                })
             })
             .ok_or(WatchError::History(HistoryError::NotFound))?;
         let relative = session
