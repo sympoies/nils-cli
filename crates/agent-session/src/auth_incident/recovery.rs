@@ -283,7 +283,10 @@ pub(crate) fn tick(
     // not orphan an earlier receipt still waiting on a verdict that may never
     // land, so settle any other interrupted verification the same way the
     // selected one settles below. An in-flight failover still owns its own
-    // receipt; its next tick settles it, and this pass follows.
+    // receipt; its next tick settles it, and this pass follows. A health
+    // observation during the read can settle the older incident as recovered
+    // before the verdict lands, so the healthy outcome is preserved exactly
+    // as the selected path preserves it.
     let selected = store.incidents.iter().rposition(|i| {
         same_runtime(i, &record) && i.status == "auth_failed"
             || i.same_account_recovery.as_ref().is_some_and(active)
@@ -293,19 +296,27 @@ pub(crate) fn tick(
         if Some(position) == selected {
             continue;
         }
+        let healthy = same_runtime(incident, &record)
+            && incident.status == "recovered"
+            && incident.recovery_result.as_deref() == Some("healthy");
+        let in_flight = incident
+            .failover
+            .as_ref()
+            .is_some_and(failover::Receipt::in_flight);
         let Some(receipt) = incident.same_account_recovery.as_mut() else {
             continue;
         };
-        if incident.status == "auth_failed"
-            && receipt.state == "verifying"
+        if receipt.state == "verifying"
             && receipt.verification == Some(Verification::Started)
-            && !incident
-                .failover
-                .as_ref()
-                .is_some_and(failover::Receipt::in_flight)
+            && !in_flight
         {
-            receipt.verification = Some(Verification::Failed(Failure::VerificationInterrupted));
-            blocked(receipt, Failure::VerificationInterrupted.code());
+            if healthy {
+                receipt.state = "recovered_in_place".into();
+                receipt.last_reason = None;
+            } else {
+                receipt.verification = Some(Verification::Failed(Failure::VerificationInterrupted));
+                blocked(receipt, Failure::VerificationInterrupted.code());
+            }
             settled_orphan = true;
         }
     }
