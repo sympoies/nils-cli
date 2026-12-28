@@ -156,6 +156,36 @@ user requests, assistant replies and tool names. The final completed planner rep
 of the turn. Every page excludes incomplete lines. File offsets distinguish rows with repeated step indices.
 A replaced or truncated transcript invalidates its old cursors.
 
+Bound agy sessions are found only from managed agy sessions whose conversation
+id was captured at the ACP handshake; the daemon never scans the agy data
+directory for them. A bound session whose transcript path is unsafe (a
+symlink, a hard link or not a regular file) stays in the list, while its
+messages route returns the generic 500 `history-read-failed` with no path or
+reason. A missing transcript is not listed unless shell command rows exist.
+
+Pages report oversized rows and incomplete tails as follows:
+
+| Case | Forward | Latest and older |
+| --- | --- | --- |
+| Complete row of 1 MiB or more | Skipped with no placeholder; paging continues after it | Skipped with no placeholder |
+| Row that does not end inside the 16 MiB read window | Rows before it are returned. The page that starts at that row fails with HTTP 500 `history-read-failed`, and a retry fails the same way | The row is not shown. If the window holds no line boundary, the page is empty and has no `older_cursor`, so it looks like the start of the history |
+| Last row without a newline | Not returned. `next_cursor` stays at the start of that row, and the row appears once its newline is written | Not returned. A later latest read shows it once it is complete |
+
+Client polling for forward pages:
+
+- An empty forward page with a `next_cursor` is not the end and not an error.
+  It can mean an unfinished last row, or a scan that reached its line or time
+  limit without a visible row.
+- Poll again with the newest cursor after a delay, not in a tight loop. The
+  cursor also covers the file length, so its text can change while its
+  position does not. Do not compare cursors to detect progress.
+- `next_cursor: null` means that every byte was read. There is no cursor to
+  poll from; use `direction=latest` for later rows.
+
+The older-page case above 16 MiB is a known limitation: a window holding no
+line boundary returns an empty page with no `older_cursor`, so clients cannot
+tell it from the start of the history.
+
 With `parts=v1`, agy planner calls include bounded summaries of structured
 arguments. Missing input has an empty `input_summary`. The transcript has no
 native call ID, so the planner's History ID and call position identify each

@@ -410,6 +410,11 @@ the contract below describes implemented behavior.
   [guarded send](send-v1.md); a later failure after possible paste or native
   dispatch is `unknown`, even if no submission was confirmed.
 
+  For an agy session, a guarded prompt whose turn ends with only a quota error
+  is refused with `agy-quota-exhausted` and `details.resets_at` (the RFC 3339
+  reset time, or null when agy names none). The prompt reached the provider,
+  the key stays consumed, and nothing is sent again automatically.
+
   Owner-typed slash commands on the authenticated v2 conversation route always
   use the existing guarded live TUI composer, including when `require_idle` is
   absent or false. They never enter an app-server model turn. The route pins
@@ -613,7 +618,9 @@ active turn**. Each command needs an exclusive idle reservation. No prompt or
 wake may begin during execution. After 30 seconds the daemon kills the process
 group and reaps the child. Authenticated [history](serve-history-v1.md)
 contains separate `shell_command` input and output rows. Input can precede
-output by a turn. Each output stream keeps up to 65,536 Unicode scalars.
+output by a turn. A queued shell input row can stay without an output row
+when a later refusal, such as `agy-shell-wait-timeout`, prevents execution.
+The receipt says whether the command ran. Each output stream keeps up to 65,536 Unicode scalars.
 `truncated` indicates a cut stream or timeout. No command text or output
 appears in receipts. A shell request never creates a model turn.
 
