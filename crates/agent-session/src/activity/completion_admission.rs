@@ -213,8 +213,9 @@ fn completion_failure_extra(
 const LATER_TURN: &str = "later_turn_after_stop";
 const IGNORED: &str = "ignored_non_open_completions";
 
-pub(super) fn tracked_reduce(
+pub(super) fn apply(
     path: &Path,
+    record: &SessionRecord,
     document: &mut ActivityDocument,
     event: &TurnEvent,
     at: &str,
@@ -263,6 +264,9 @@ pub(super) fn tracked_reduce(
             && document.extra.get(LATER_TURN).and_then(Value::as_str) != turn.map(String::as_str)
         {
             document.extra.remove(LATER_TURN);
+        }
+        if turn == open {
+            claude_attention::reconcile_denials(record, document, event);
         }
     }
     let applied = reduce(document, event, at);
