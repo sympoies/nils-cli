@@ -411,9 +411,14 @@ the contract below describes implemented behavior.
   dispatch is `unknown`, even if no submission was confirmed.
 
   For an agy session, a guarded prompt whose turn ends with only a quota error
-  is refused with `agy-quota-exhausted` and `details.resets_at` (the RFC 3339
-  reset time, or null when agy names none). The prompt reached the provider,
-  the key stays consumed, and nothing is sent again automatically.
+  is refused by the CLI guarded send with `agy-quota-exhausted` and
+  `details.resets_at` (the RFC 3339 reset time, or null when agy names none).
+  This route reports it differently: the error marks the prompt dispatched,
+  so the route returns HTTP 409 `structured-prompt-outcome-unknown` instead.
+  Without a request ID, the response still carries the original details,
+  including `resets_at`; with one, the stored receipt records only the
+  outcome and code, so `resets_at` is not returned. The prompt reached the
+  provider, the key stays consumed, and nothing is sent again automatically.
 
   Owner-typed slash commands on the authenticated v2 conversation route always
   use the existing guarded live TUI composer, including when `require_idle` is

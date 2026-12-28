@@ -168,7 +168,7 @@ Pages report oversized rows and incomplete tails as follows:
 | Case | Forward | Latest and older |
 | --- | --- | --- |
 | Complete row of 1 MiB or more | Skipped with no placeholder; paging continues after it | Skipped with no placeholder |
-| Row that does not end inside the 16 MiB read window | Rows before it are returned. The page that starts at that row fails with HTTP 500 `history-read-failed`, and a retry fails the same way | The row is not shown. If the window holds no line boundary, the page is empty and has no `older_cursor`, so it looks like the start of the history |
+| Row longer than 16 MiB | Rows before it are returned. The page that starts at that row fails with HTTP 500 `history-read-failed`, and a retry fails the same way. A row that only crosses the end of one window is not affected: the next page starts at its beginning and skips it normally | The row is not shown. A page blocked by such a row returns HTTP 200 with no messages and the same `older_cursor` it was asked for, so paging repeats the same empty page. Only a window that holds no line boundary, such as a latest read whose unfinished tail is longer than 16 MiB, returns an empty page with no `older_cursor`, which looks like the start of the history |
 | Last row without a newline | Not returned. `next_cursor` stays at the start of that row, and the row appears once its newline is written | Not returned. A later latest read shows it once it is complete |
 
 Client polling for forward pages:
@@ -184,7 +184,9 @@ Client polling for forward pages:
 
 The older-page case above 16 MiB is a known limitation: a window holding no
 line boundary returns an empty page with no `older_cursor`, so clients cannot
-tell it from the start of the history.
+tell it from the start of the history, and a page blocked by a complete row
+longer than 16 MiB returns the same `older_cursor` it was asked for, so
+paging repeats the same empty page.
 
 With `parts=v1`, agy planner calls include bounded summaries of structured
 arguments. Missing input has an empty `input_summary`. The transcript has no
