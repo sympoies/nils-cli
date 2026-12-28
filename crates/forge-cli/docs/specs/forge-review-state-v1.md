@@ -19,7 +19,9 @@ and the verified policy. The switch for native review convergence controls
 only native polling. Removing the policy disables new exemptions and retains
 existing assignments, receipts, blockers and repair history.
 
-Path lists contain repository-relative globs. The optional `generated_check` string names the required CI job that rebuilds generated outputs and compares them with the proposed tree.
+Path lists contain repository-relative globs. The optional `generated_check`
+string names the required CI job that rebuilds and compares each allowlisted
+output against the proposed tree.
 `*` and `?` match within a segment and `**` matches whole segments.
 At least one pattern is required. Unknown keys and parent traversal fail.
 

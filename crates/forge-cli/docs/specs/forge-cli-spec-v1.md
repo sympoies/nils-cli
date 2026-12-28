@@ -736,6 +736,7 @@ forge-cli pr deliver \
   [--timeout <duration>] \
   [--review-convergence[=<true|false>]] \
   [--no-merge]        # stop after wait-checks; useful in CI
+  [--no-review]       # request an exact-head, owner-verified exception
 ```
 
 Steps:
