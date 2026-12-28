@@ -303,7 +303,10 @@ pub fn scope(cli: &Cli, global: &GlobalFlags) -> Result<Scope, ForgeError> {
             if matches!(
                 &cli.command,
                 Some(Command::Issue(crate::cli::IssueArgs {
-                    command: Some(crate::cli::IssueCommand::Events(_)),
+                    command: Some(
+                        crate::cli::IssueCommand::Events(_)
+                            | crate::cli::IssueCommand::LabelEvents { .. }
+                    ),
                 }))
             ) {
                 return Err(crate::ops::issue_events::unsupported(ctx.provider));

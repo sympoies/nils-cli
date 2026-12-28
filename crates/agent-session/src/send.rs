@@ -831,16 +831,12 @@ fn guarded(
                     args.origin.as_ref(),
                 )?;
                 if args.guards.claude_structured_prompt
-                    && let (Some(key), Some(claimed_text), Some(stranded)) = (
-                        &args.guards.receipt_request_id,
-                        args.text.as_deref(),
-                        &stranded,
-                    )
+                    && let (Some(claimed_text), Some(stranded)) = (args.text.as_deref(), &stranded)
                 {
                     crate::serve::prompt_receipts::evidence::capture_claude(
                         context,
                         &record,
-                        key,
+                        args.guards.receipt_request_id.as_deref(),
                         claimed_text,
                         true,
                         stranded,

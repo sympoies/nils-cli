@@ -1673,6 +1673,23 @@ operations:
       github: { program: gh,   argv: [issue, view, "{id}", --json, "number,url,state,title,labels,assignees,body,closedAt,stateReason"] }
       gitlab: { program: glab, argv: [issue, view, "{id}", -F, json] }
 
+  - id: issue.label-events
+    schema_version: cli.forge-cli.issue.label-events.v1
+    summary: Read GitHub issue or pull request label changes in chronological order.
+    inputs:
+      - { name: <id>, type: integer, required: true }
+      - { name: --label, type: string, required: false }
+    backends:
+      github: { program: gh, argv: [api, graphql, "{optional_hostname}", -f, "owner={owner}", -f, "name={name}", -F, "number={id}", -f, "query={label_events_query}", "-f after={cursor}?"] }
+      gitlab: provider_unsupported
+      local: provider_unsupported
+    output:
+      data:
+        provider: github
+        repo: string
+        number: integer
+        events: list<{ event, label, actor, created_at }>
+
   - id: issue.list
     schema_version: cli.forge-cli.issue.list.v1
     summary: List issues filtered by state / labels / author / assignee.

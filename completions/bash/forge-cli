@@ -268,6 +268,9 @@ _forge__cli() {
             forge__cli__help__issue,events)
                 cmd="forge__cli__help__issue__events"
                 ;;
+            forge__cli__help__issue,label-events)
+                cmd="forge__cli__help__issue__label__events"
+                ;;
             forge__cli__help__issue,list)
                 cmd="forge__cli__help__issue__list"
                 ;;
@@ -694,6 +697,9 @@ _forge__cli() {
             forge__cli__issue,help)
                 cmd="forge__cli__issue__help"
                 ;;
+            forge__cli__issue,label-events)
+                cmd="forge__cli__issue__label__events"
+                ;;
             forge__cli__issue,list)
                 cmd="forge__cli__issue__list"
                 ;;
@@ -726,6 +732,9 @@ _forge__cli() {
                 ;;
             forge__cli__issue__help,help)
                 cmd="forge__cli__issue__help__help"
+                ;;
+            forge__cli__issue__help,label-events)
+                cmd="forge__cli__issue__help__label__events"
                 ;;
             forge__cli__issue__help,list)
                 cmd="forge__cli__issue__help__list"
@@ -2810,7 +2819,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__issue)
-            opts="create view events list edit comment comment-edit close reopen tracker"
+            opts="create view events label-events list edit comment comment-edit close reopen tracker"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2894,6 +2903,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__issue__events)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__help__issue__label__events)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -5456,7 +5479,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help create view events list edit comment comment-edit close reopen tracker help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help create view events label-events list edit comment comment-edit close reopen tracker help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5842,7 +5865,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__help)
-            opts="create view events list edit comment comment-edit close reopen tracker help"
+            opts="create view events label-events list edit comment comment-edit close reopen tracker help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5940,6 +5963,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__issue__help__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__issue__help__label__events)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -6058,6 +6095,52 @@ _forge__cli() {
                 return 0
             fi
             case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__issue__label__events)
+            opts="-h --label --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --label)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --remote)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --provider)
+                    COMPREPLY=($(compgen -W "github gitlab local" -- "${cur}"))
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --repo)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;
