@@ -13,7 +13,7 @@ use crate::provider::ProviderContext;
 
 pub(super) const MAX_REVIEW_STATE_PAGES: usize = 100;
 pub(super) const MAX_REVIEW_STATE_PAGE_BYTES: usize = 8 * 1024 * 1024;
-const GITHUB_REVIEW_STATE_COMMENTS_QUERY: &str = "query($owner: String!, $name: String!, $pr: Int!, $after: String) { viewer { login } repository(owner: $owner, name: $name) { id owner { id } pullRequest(number: $pr) { comments(first: 100, after: $after) { nodes { fullDatabaseId lastEditedAt author { login } authorAssociation body createdAt } pageInfo { hasNextPage endCursor } } } } }";
+const GITHUB_REVIEW_STATE_COMMENTS_QUERY: &str = "query($owner: String!, $name: String!, $pr: Int!, $after: String) { viewer { login } repository(owner: $owner, name: $name) { id owner { id } pullRequest(number: $pr) { comments(first: 100, after: $after) { totalCount nodes { fullDatabaseId lastEditedAt author { login } authorAssociation body createdAt } pageInfo { hasNextPage endCursor } } } } }";
 
 #[derive(Debug, Clone)]
 pub(crate) struct ReviewLoopStateView {
@@ -42,7 +42,12 @@ pub(crate) fn read_handoff_state_view<R: BackendRunner>(
     repository: &str,
     number: u64,
 ) -> Result<ReviewLoopStateView, ForgeError> {
-    review_loop_state_view(runner, ctx, repository, number, true)
+    review_loop_state_view(runner, ctx, repository, number, true).map_err(|error| {
+        match error.kind() {
+            "backend_error" | "review_state_snapshot_incomplete" => ledger_unavailable(),
+            _ => error,
+        }
+    })
 }
 
 fn review_loop_state_view<R: BackendRunner>(
@@ -50,10 +55,10 @@ fn review_loop_state_view<R: BackendRunner>(
     ctx: &ProviderContext,
     repository: &str,
     number: u64,
-    include_provenance: bool,
+    inspecting_handoff: bool,
 ) -> Result<ReviewLoopStateView, ForgeError> {
     let snapshot =
-        read_review_state_after(runner, ctx, repository, number, None, include_provenance)?;
+        read_review_state_after(runner, ctx, repository, number, None, inspecting_handoff)?;
     let tip_created_at = snapshot.chain.tip_digest.as_deref().and_then(|tip| {
         snapshot.trusted_comments.iter().find_map(|comment| {
             review_state::parse_state_marker(&comment.body)
@@ -121,6 +126,8 @@ pub(super) struct LedgerComments {
 }
 
 pub(super) struct ReviewStatePage {
+    total_count: Option<usize>,
+    readable_count: usize,
     // Candidate positions count preceding trusted comments, preserving provider order.
     candidates: Vec<(usize, ReviewStateComment)>,
     repository_scope: Option<RepositoryScope>,
@@ -145,7 +152,7 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
     repository: &str,
     number: u64,
     previous: Option<&ReviewStateSnapshot>,
-    include_provenance: bool,
+    inspecting_handoff: bool,
 ) -> Result<ReviewStateSnapshot, ForgeError> {
     let mut cursor = previous.and_then(|s| s.end_cursor.clone());
     let mut comments = LedgerComments {
@@ -154,6 +161,8 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
             .unwrap_or_default(),
         candidates: Vec::new(),
     };
+    let mut readable_count = 0;
+    let mut handoff_candidates = BTreeSet::new();
     let mut seen_cursors = BTreeSet::new();
     let mut viewer_login = previous.map(|s| s.viewer_login.clone());
     let mut repository_scope = previous.and_then(|s| s.repository_scope.clone());
@@ -166,6 +175,10 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
             cursor.as_deref(),
         ))?;
         let page = parse_review_state_page(&output)?;
+        readable_count += page.readable_count;
+        if inspecting_handoff && !page.has_next_page && page.total_count != Some(readable_count) {
+            return Err(ledger_unavailable());
+        }
         if viewer_login
             .as_deref()
             .is_some_and(|viewer| viewer != page.viewer_login)
@@ -184,9 +197,24 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
             repository_scope = None;
         }
         for (offset, comment) in page.candidates {
-            comments
-                .candidates
-                .push((comments.trusted.len() + offset, comment));
+            // A candidate is evidence of a possible assignment, never authority.
+            // Check its digest against the validated chain after publisher selection.
+            if inspecting_handoff
+                && let Ok(Some(record)) = review_state::parse_state_marker(&comment.body)
+                && record.repository == repository
+                && record.pr == number
+                && matches!(
+                    record.payload,
+                    review_state::ReviewStatePayload::ReviewHandoff { .. }
+                )
+            {
+                handoff_candidates.insert(record.record_digest);
+            }
+            if comment.unedited && comment.comment_id.is_some() {
+                comments
+                    .candidates
+                    .push((comments.trusted.len() + offset, comment));
+            }
         }
         comments.trusted.extend(page.trusted_comments);
         if !page.has_next_page {
@@ -197,7 +225,7 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
                 number,
                 repository_scope.as_ref(),
                 &mut comments,
-                include_provenance,
+                inspecting_handoff,
             )?;
             let trusted_comments = comments.trusted;
             let chain = review_state::parse_chain(
@@ -205,6 +233,15 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
                 repository,
                 number,
             )?;
+            for record in &chain.records {
+                handoff_candidates.remove(&record.record_digest);
+            }
+            for digest in &chain.ignored_stale_records {
+                handoff_candidates.remove(digest);
+            }
+            if !handoff_candidates.is_empty() {
+                return Err(publisher::unavailable());
+            }
             let mut snapshot = ReviewStateSnapshot {
                 chain,
                 repository_scope: repository_scope.clone(),
@@ -214,7 +251,7 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
                 end_cursor: page.end_cursor,
             };
             snapshot.publisher_provenance =
-                publisher::verify_publishers(&publishers, &snapshot, include_provenance)?;
+                publisher::verify_publishers(&publishers, &snapshot, inspecting_handoff)?;
             return Ok(snapshot);
         }
         let next = page.end_cursor.ok_or_else(|| {
@@ -241,6 +278,15 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
         "review-state comment pagination exceeded the safety page limit",
         Some(format!("max_pages={MAX_REVIEW_STATE_PAGES}")),
     ))
+}
+
+fn ledger_unavailable() -> ForgeError {
+    ForgeError::unavailable(
+        "cli.forge-cli.pr.review-handoff.v1",
+        "review_ledger_unavailable",
+        "could not read a complete set of pull request comments for handoff inspection",
+        None,
+    )
 }
 
 pub(super) fn parse_review_state_page(
@@ -310,12 +356,14 @@ pub(super) fn parse_review_state_page(
                 None,
             )
         })?;
+    let mut readable_count = 0;
     let mut trusted_comments = Vec::new();
     let mut candidates = Vec::new();
     for node in nodes {
         let Some(body) = node.get("body").and_then(|v| v.as_str()) else {
             continue;
         };
+        readable_count += 1;
         let author = node.pointer("/author/login").and_then(|item| item.as_str());
         let association = node.get("authorAssociation").and_then(|item| item.as_str());
         let trusted = author
@@ -342,7 +390,7 @@ pub(super) fn parse_review_state_page(
         };
         if trusted {
             trusted_comments.push(comment);
-        } else if comment.unedited && comment.comment_id.is_some() {
+        } else {
             candidates.push((trusted_comments.len(), comment));
         }
     }
@@ -371,6 +419,10 @@ pub(super) fn parse_review_state_page(
         .filter(|item| !item.is_empty())
         .map(str::to_string);
     Ok(ReviewStatePage {
+        total_count: comments["totalCount"]
+            .as_u64()
+            .and_then(|n| n.try_into().ok()),
+        readable_count,
         candidates,
         repository_scope: value
             .pointer("/data/repository")

@@ -6,7 +6,10 @@ use pretty_assertions::assert_eq;
 use std::{fs, os::unix::fs::PermissionsExt};
 
 fn app_fixture() -> StubEnv {
-    let stub = writable_ledger(fixture(HEAD, &[], vec![]), &[]);
+    with_app(writable_ledger(fixture(HEAD, &[], vec![]), &[]))
+}
+
+pub(super) fn with_app(stub: StubEnv) -> StubEnv {
     let root = stub.tempdir.path();
     let config = root.join("xdg-config/forge-cli");
     fs::create_dir_all(&config).unwrap();
@@ -59,6 +62,9 @@ if reader:
         print(' '.join(args[:2]), file=log)
 if args[:2] == ['api', 'user'] and reader:
     print('{"login":"fixture-reader"}')
+elif os.getenv('LIMIT_LEDGER') and 'comments(first:' in ' '.join(args):
+    print('API rate limit exceeded', file=sys.stderr)
+    sys.exit(1)
 elif args[:2] == ['issue', 'view']:
     if not reader:
         print('API rate limit exceeded', file=sys.stderr)
@@ -189,4 +195,15 @@ fn broader_comment_grant_never_reaches_the_provider() {
         fs::read_to_string(stub.tempdir.path().join("ledger.json")).unwrap(),
         "[]"
     );
+}
+
+#[test]
+fn throttled_inspection_never_tries_the_configured_user() {
+    let stub = app_fixture().env("LIMIT_LEDGER", "1");
+    let out = super::inspect_handoff(&stub);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "backend_rate_limited"
+    );
+    assert!(!stub.tempdir.path().join("reader-calls").exists());
 }
