@@ -32,11 +32,19 @@ At least one pattern is required. Unknown keys and parent traversal fail.
 | `generated` | None for outputs that CI regenerates and compares. |
 | `devlog_fold`, `release_bump` | None only with an independently verified canonical change and a matching allowlist for every path. |
 
-For ordinary changes the table order breaks ties and unmatched paths are
-high. Built-in high floors cover the policy, forge configuration, workflows,
+High rules take precedence. Test globs refine broad medium source globs,
+then medium wins over docs or generated matches. Unlisted paths are high. Built-in high floors cover the policy, forge configuration, workflows,
 release and CI gates, credential handling, forge review and merge controls,
 and session coordination and storage. Every path under `scripts/`, `.config/`
 or `.cargo/` and every `build.rs` has a high floor even under a lower glob.
+
+Within crates, the built-in controls follow source modules. Repository
+tests, documentation and Rust test modules can use their own explicit rules
+even when they describe a protected operation. For example, session
+coordination and the send guard are protected. Ordinary send formatting
+and lifecycle diagnostics follow the repository rules. The production
+counter uses the same docs, tests and generated matches as specialist scope.
+
 An explicit medium list lets maintainers review each new source subtree before
 reducing its tier. A rename, mode change, executable,
 symlink or submodule requires at least medium. The higher rename endpoint
@@ -753,15 +761,21 @@ and role. An identical retry consumes no round. `inspect` reports the latest
 evidence. Policy-free observations omit the field from both the marker and its
 digest input. Existing repair and no-progress budgets apply.
 
+#### Merged PR statistics
+
 `pr review-loop stats --limit 100` reads recent merged PRs. For a fixed cohort,
 supply `--pr 7,9` instead. Each PR contributes once. Repair rounds come from
 durable state and each distinct stop proposal counts once. Missing chains have
 unknown rounds, while a validated genesis has zero. Failed reads and invalid
-chains appear as unavailable. Use `--format json` for per-PR rows and coverage.
+chains appear as unavailable.
+
+Use `--format json` for per-PR rows and coverage.
 `--replay` measures untiered comparisons against a built-in sample rubric.
 It records the rubric digest in the report and applies no admission exceptions.
 Replay uses the provider comparison available at measurement time. It never
 writes back or replaces a recorded tier.
+
+#### Review observations and extensions
 
 - These GitHub-only commands make the repair/re-review loop resumable from the
   append-only `forge-cli.review-loop.v1` chain. `inspect <id>` validates the

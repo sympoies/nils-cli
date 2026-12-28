@@ -108,6 +108,16 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
             super::super::pr_review_handoff::latest(&before.chain).map(|h| h.assignment_generation)
         }
     };
+    if let Some(tier) = &evidence {
+        super::super::review_risk::ensure_current(
+            runner,
+            ctx,
+            repository,
+            number,
+            expected_head,
+            tier,
+        )?;
+    }
     let record = review_state::ReviewStateRecord::new(
         repository,
         number,

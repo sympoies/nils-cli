@@ -429,6 +429,72 @@ fn configured_documentation_review_records_a_single_repair_budget_at_round_zero(
     assert_eq!(data["tier"]["effective"], "low");
 }
 
+#[test]
+fn stats_separates_absent_and_corrupt_chains_from_recorded_rounds() {
+    use forge_cli::ops::review_state::*;
+    let head = "1".repeat(40);
+    let (legacy, _) = empty_findings_ledger_comment(&head, None);
+    let old = parse_state_marker(&legacy).unwrap().unwrap();
+    let evidence = tier::TierEvidence {
+        calculated: tier::RiskTier::Low,
+        effective: tier::RiskTier::High,
+        policy_commit: head.clone(),
+        policy_digest: sha256_digest(b"policy"),
+        base: head.clone(),
+        merge_base: head.clone(),
+        production_lines: 0,
+        reason: "docs_or_additive_tests".into(),
+        exemption: None,
+        raised: Some(tier::TierRaise {
+            role: tier::RaiseRole::Author,
+            actor_digest: sha256_digest(b"contributor"),
+            requested: tier::RiskTier::High,
+        }),
+    };
+    let marked = old.with_tier(Some(evidence)).unwrap().marker().unwrap();
+    for (bodies, source) in [
+        (vec![], "missing_ledger"),
+        (vec![legacy, marked.clone()], "unavailable"),
+        (vec![marked.clone(), marked], "recorded"),
+    ] {
+        let stub = StubEnv::new();
+        let script = gh_stub_with_ledger(&stub, &head, &bodies)
+            .replace("\"OPEN\"", "\"MERGED\"")
+            .replace(
+                "\"mergedAt\": \"\"",
+                "\"mergedAt\": \"2026-06-01T01:00:00Z\"",
+            );
+        let stub = stub.gh_stub(&script);
+        let out = run_forge_cli(
+            &stub,
+            &[
+                "--format",
+                "json",
+                "--provider",
+                "github",
+                "--repo",
+                "acme/widgets",
+                "pr",
+                "review-loop",
+                "stats",
+                "--pr",
+                "7",
+            ],
+        );
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let report = &parse_envelope(&out.stdout)["data"];
+        assert_eq!(report["rows"][0]["source"], source);
+        if source == "recorded" {
+            assert_eq!(report["by_tier"]["high"]["repair_rounds"]["0"], 1);
+            assert_eq!(report["recorded"], 1);
+        } else {
+            assert!(report["rows"][0]["repair_rounds"].is_null());
+            assert_eq!(report[source], 1);
+        }
+        assert!(!gh_args_log(&stub).contains("--method POST"));
+    }
+}
+
 fn gh_args_log(stub: &StubEnv) -> String {
     fs::read_to_string(stub.tempdir.path().join("gh-args.log")).unwrap_or_default()
 }
