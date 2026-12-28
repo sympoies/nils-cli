@@ -190,5 +190,3 @@ bullet — is refused by `devlog check` before it can merge or fold.
 ## Pending
 
 <!-- devlog-pending-index -->
-
-- [2026-12-25-issue-5207-agy-quota-group-windows](pending/2026-12-25-issue-5207-agy-quota-group-windows.md)
