@@ -743,8 +743,9 @@ On Linux:
   window after freezing that cgroup, revalidates the pane membership and cgroup
   inode, conditionally kills the exact tmux identity, and invokes `cgroup.kill`
   while the boundary remains frozen.
-- Members present at either verified boundary cannot survive by changing
-  process session or by later cgroup migration.
+- The pane cgroup pins cover detached descendants and later cgroup migration.
+  A helper pinned only through the process session must still belong to that
+  session when signalled.
 - The cgroup identity also records the Linux boot id, so startup recovery never
   applies an old PID/start-time or cgroup identity to a different boot.
 - A durable ownership marker lets a delete retry or a restarted server thaw only
@@ -1017,15 +1018,21 @@ runtime after ordinary deletion refused the split cgroup boundary:
 agent-session delete <id> --recover-split-cgroup --format json
 ```
 
-This Linux-only path pins the pane's dedicated cgroup and every captured
-process-session member independently. It requires exact PID/start-time and
-session membership matches. It temporarily stops each external captured member
-by its pinned PID while it verifies that the complete process-session snapshot
-is unchanged. A refusal resumes only those exact members stopped by this
-attempt. With a stable snapshot, it terminates the pinned processes and verifies
-the tmux session, process session, and recorded cgroup are stopped before
-removing provider and session state. A changed or incomplete snapshot refuses
-before termination; a failed stop retains metadata for inspection or retry.
+This Linux-only path and verified Codex idle deletion keep outside helpers
+separate from the pane's cgroup evidence. Each helper is pinned by PID and
+start time. After writing the pause journal, deletion checks the start time
+and process session again immediately before SIGSTOP. It arms automatic
+resume only after sending the stop. SIGCONT and SIGKILL also require a fresh
+match. Retry and interrupted teardown check the retained identities before
+acting, including a helper recorded in both member lists.
+
+A changed or incomplete snapshot blocks termination and keeps the record for
+inspection. With a stable snapshot, deletion verifies that the tmux session,
+process session and recorded cgroup have stopped before removing state.
+The kernel does not combine a session check with signalling a pidfd. If a
+helper changes sessions between those operations, it can still receive the
+signal. A later mismatch blocks further signals to that helper, so a stopped
+helper may require manual recovery.
 
 This option does not relocate processes or signal a process group. It is
 mutually exclusive with `--if-idle`, `--if-stopped` and `--leave-processes`.
