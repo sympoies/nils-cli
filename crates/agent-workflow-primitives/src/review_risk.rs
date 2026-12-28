@@ -178,6 +178,8 @@ fn high_path(path: &str) -> bool {
             | "AGENTS.md"
             | "lefthook.yml"
             | "rust-toolchain.toml"
+            | "scripts/workspace-bins.sh"
+            | "scripts/generate-third-party-artifacts.sh"
     ) || path.starts_with(".github/")
         || path.starts_with("scripts/ci/")
         || path.starts_with("release/")

@@ -42,6 +42,24 @@ fn highest_endpoint_wins_and_production_counts_each_change_once() {
 }
 
 #[test]
+fn release_packaging_scripts_override_generated_globs() {
+    let policy = TierPolicy::parse("generated = ['scripts/**']").unwrap();
+    for path in [
+        "scripts/workspace-bins.sh",
+        "scripts/generate-third-party-artifacts.sh",
+    ] {
+        let mut file = change(path);
+        file.old_mode = Some("100755".into());
+        file.new_mode = file.old_mode.clone();
+        assert_eq!(
+            policy.classify(&[file], None).unwrap().tier,
+            RiskTier::High,
+            "release packaging stays high for {path}"
+        );
+    }
+}
+
+#[test]
 fn high_floors_win_over_repository_exclusions() {
     for path in [
         POLICY_PATH,
