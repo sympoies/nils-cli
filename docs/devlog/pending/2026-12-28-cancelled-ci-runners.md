@@ -33,8 +33,11 @@
   on the required `test` check was not relied on either: whether a
   multi-predicate condition ends as cancelled or skipped is not guaranteed
   by construction, and a skipped required check would pass. The worker and
-  aggregator split removes that ambiguity, and the mid-suite behaviour of
-  the worker without `always()` is measured live on the pull request.
+  aggregator split removes that ambiguity. Measured live on the pull
+  request (run 52217872818, normal `gh run cancel`, no `--force`): the
+  worker stops 3 seconds after the request when queued and 20 seconds
+  after it when 96 seconds into the suite, and the required `test`
+  aggregator ends as failure in every case.
 
 ### Evidence
 
