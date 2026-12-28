@@ -332,14 +332,34 @@ the contract below describes implemented behavior.
   The baseline survives daemon restart even if the original result was never
   published. Lookup and replay send no input.
 
-  Only one request may bind a turn. Lookup and settle check later keyed
-  attempts in the same runtime, including those already confirmed by a hook.
-  If a later attempt sent identical text and the turn was absent from its
-  baseline, the earlier receipt stays unknown. The later attempt may bind
-  the unclaimed turn. A different subsequent paste does not change this
-  rule. Lookup and settle check reservations only for fresh matching queue
-  records appended after this request's transcript baseline. If another
-  attempt reserved such a record, the request cannot bind the turn.
+  Only one request may bind a turn. Lookup and settle check later structured
+  attempts in the same runtime, including resends without a request ID and
+  attempts already confirmed by a hook. If a later attempt sent identical
+  text and its baseline does not show that the turn already existed, the
+  earlier request cannot claim that turn. A different subsequent paste or
+  daemon restart does not erase the competing attempt.
+
+  Raw terminal input leaves only the current stranded-input record. A
+  different paste replaces that record. After that, lookup can mistake a
+  raw resend's turn for delivery of an earlier lost request with the same text.
+
+  A matching enqueue between two structured sends can account for a user
+  turn after the second send, even if the first wait expired and nobody
+  queried the first request. This applies with or without a request ID on
+  the first send. A matching user turn before the second dispatch or a
+  matching `queued_command` attachment before the candidate turn accounts
+  for the earlier message. Later assistant output does not hide that evidence.
+
+  An earlier send competes only if the scan finds a matching enqueue or
+  the earlier send already has a queue confirmation. Missing or unreadable
+  history alone does not block a later direct delivery. An interrupted scan
+  cannot prove that a known queue entry drained.
+
+  While the earlier message could still account for the turn, the later
+  request needs independent evidence. A fresh queue sighting can confirm
+  the later paste without binding the ambiguous turn. Otherwise the receipt
+  stays `unknown`. A reservation held by another attempt also prevents
+  the request from binding a turn to that queue record.
 
   Only one attempt can reserve a given queue record, including during the
   first wait. Lookup and settle can use a saved sighting for that request or a
@@ -350,14 +370,6 @@ the contract below describes implemented behavior.
   paste, even if the attachment was appended later. Lookup and settle
   discard stale entries before comparing the remaining queue records.
   Ambiguous ownership of a visible record leaves the receipt unknown.
-
-  An earlier request with the same text may already have been confirmed
-  from the queue before this request's baseline. If that queued message
-  later appears as an unwrapped user turn, lookup can incorrectly confirm
-  this request with `transcript_match` even if it was lost. The earlier
-  queue record is outside the lookup window.
-  [#5357](https://github.com/sympoies/nils-cli/issues/5357) tracks this
-  limitation and a related case involving a resend without a request ID.
 
   Unknown receipts can include a value-free `confirmation_diagnostic`:
   `native_input_unconfirmed` means a native turn acknowledgment was retained but
