@@ -201,3 +201,57 @@ shift 2
         );
     }
 }
+
+#[tokio::test]
+async fn claude_plan_permission_http_guides_operator_and_only_dismisses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (tmux, journal) = recording_tmux(tmp.path());
+    let plan = include_str!("../../../../tests/fixtures/claude-plan-2.1.354.txt");
+    let script = fs::read_to_string(&tmux).unwrap().replace(
+        "capture-pane) printf 'pane\\n'; exit 0 ;;",
+        &format!(
+            "capture-pane) printf '%s' {}; exit 0 ;;",
+            shell_words::quote(plan)
+        ),
+    );
+    fs::write(&tmux, script).unwrap();
+    seed_session_with_runtime(tmp.path(), "blocked", "claude", "hs-claude-blocked");
+    let st = state(tmp.path(), Some(TOKEN), tmux);
+    provider_version(tmp.path(), &st.context, "blocked", "2.1.354");
+    block_on_provider_attention(&st, "blocked", "claude");
+    let app = router(st);
+    let uri = "/sessions/blocked/permissions";
+    let (status, _) = call(app.clone(), get(uri)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(tmux_never_ran(&journal));
+    let (status, body) = call(app.clone(), get_auth(uri, Some(TOKEN))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"]["code"],
+        "permission-provider-version-unsupported"
+    );
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("agent-session attach blocked"),
+        "{body}"
+    );
+    let send = |key: &str| post_json("/sessions/blocked/send", Some(TOKEN), json!({"keys":[key]}));
+    let (status, body) = call(app.clone(), send("enter")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"]["code"],
+        "permission-terminal-input-unsupported"
+    );
+    assert!(
+        !fs::read_to_string(&journal)
+            .unwrap()
+            .lines()
+            .any(|v| matches!(v, "send-keys" | "paste-buffer"))
+    );
+    let (status, body) = call(app, send("escape")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let calls = fs::read_to_string(journal).unwrap();
+    assert_eq!(calls.lines().filter(|v| *v == "send-keys").count(), 1);
+}
