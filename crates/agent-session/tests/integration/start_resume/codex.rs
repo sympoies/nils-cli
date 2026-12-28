@@ -42,6 +42,7 @@ printf '%s\n' '{{"schema_version":"agent-session.codex-auth-broker.v1","accounts
         r#"#!/bin/sh
 case "$*" in
 --version) echo 'codex-cli 0.145.0';;
+--help) echo '  --no-daemon';;
 'app-server --help') echo '--listen <URL> unix://PATH';;
 *) exit 1;;
 esac
@@ -192,6 +193,7 @@ fn codex_start_uses_same_conversation_new_managed_id_and_normal_registration() {
             "fixture bootstrap",
             "--agent-arg=--model",
             "--agent-arg=fixture-model",
+            "--agent-arg=--no-daemon",
             "--paste-delay-ms",
             "0",
         ],
@@ -228,6 +230,8 @@ fn codex_start_uses_same_conversation_new_managed_id_and_normal_registration() {
     assert!(calls.contains(CONVERSATION));
     assert!(!calls.contains("--session-id"));
     assert!(calls.contains("fixture-model"));
+    assert!(calls.contains("--remote"));
+    assert!(!calls.contains("--no-daemon"));
     assert_eq!(
         fs::read_to_string(f.state.join("sessions/replacement/prompt.md")).unwrap(),
         "fixture bootstrap"

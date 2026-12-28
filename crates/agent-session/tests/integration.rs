@@ -37,6 +37,8 @@ mod claude_doctor;
 mod cli;
 #[path = "integration/cli_launch_env.rs"]
 mod cli_launch_env;
+#[path = "integration/codex_daemon.rs"]
+mod codex_daemon;
 #[path = "integration/codex_notify.rs"]
 mod codex_notify;
 #[path = "integration/codex_options.rs"]
