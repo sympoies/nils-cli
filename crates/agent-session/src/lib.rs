@@ -6622,6 +6622,7 @@ enum SessionTerminationFailure {
     RuntimeIdentityMismatch,
     RuntimeIdentityUnavailable,
     ProcessIdentityUnavailable,
+    #[cfg(target_os = "linux")]
     ProcessSessionMemberCgroupMismatch(String),
     VerificationFailed,
     TmuxStatusUnavailable,
@@ -6688,9 +6689,9 @@ impl SessionTerminationFailure {
             Self::StillRunning | Self::ObservedTmuxRunning(_) => "session-still-running",
             Self::ProcessStillRunning | Self::ObservedProcessRunning(_) => "process-still-running",
             Self::RuntimeIdentityChanged => "runtime-identity-changed",
-            Self::RuntimeIdentityMismatch | Self::ProcessSessionMemberCgroupMismatch(_) => {
-                "runtime-identity-mismatch"
-            }
+            Self::RuntimeIdentityMismatch => "runtime-identity-mismatch",
+            #[cfg(target_os = "linux")]
+            Self::ProcessSessionMemberCgroupMismatch(_) => "runtime-identity-mismatch",
             Self::RuntimeIdentityUnavailable
             | Self::ProcessIdentityUnavailable
             | Self::ObservedProcessUnavailable(_) => "runtime-identity-unavailable",
@@ -6724,6 +6725,7 @@ impl SessionTerminationFailure {
             Self::RuntimeIdentityUnavailable => {
                 "the recorded tmux runtime identity could not be established"
             }
+            #[cfg(target_os = "linux")]
             Self::ProcessSessionMemberCgroupMismatch(_) => {
                 "process-session member is outside the pane's recorded cgroup; termination was refused before signaling"
             }
@@ -6741,27 +6743,17 @@ impl SessionTerminationFailure {
     }
 
     fn retryable(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::ProcessSessionMemberCgroupMismatch(_)) {
+            return false;
+        }
         !matches!(
             self,
             Self::RuntimeIdentityMismatch
                 | Self::RuntimeIdentityUnavailable
                 | Self::ProcessIdentityUnavailable
                 | Self::ObservedProcessUnavailable(_)
-                | Self::ProcessSessionMemberCgroupMismatch(_)
         )
-    }
-
-    fn action(&self, operation: SessionTerminationOperation) -> &'static str {
-        match self {
-            Self::ProcessSessionMemberCgroupMismatch(_) => {
-                "inspect-processes-or-delete-with-leave-processes"
-            }
-            Self::RuntimeIdentityMismatch => "resolve-runtime-identity-mismatch",
-            Self::RuntimeIdentityUnavailable
-            | Self::ProcessIdentityUnavailable
-            | Self::ObservedProcessUnavailable(_) => "manual-runtime-verification-required",
-            _ => operation.retry_action(),
-        }
     }
 }
 

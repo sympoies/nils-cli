@@ -695,6 +695,22 @@ pub(super) fn session_termination_error(
     termination_error_with_scan(record, reason, operation, scan)
 }
 
+impl SessionTerminationFailure {
+    fn action(&self, operation: SessionTerminationOperation) -> &'static str {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::ProcessSessionMemberCgroupMismatch(_) => {
+                "inspect-processes-or-delete-with-leave-processes"
+            }
+            Self::RuntimeIdentityMismatch => "resolve-runtime-identity-mismatch",
+            Self::RuntimeIdentityUnavailable
+            | Self::ProcessIdentityUnavailable
+            | Self::ObservedProcessUnavailable(_) => "manual-runtime-verification-required",
+            _ => operation.retry_action(),
+        }
+    }
+}
+
 fn termination_error_with_scan(
     record: &SessionRecord,
     reason: SessionTerminationFailure,
@@ -706,6 +722,9 @@ fn termination_error_with_scan(
         "reason": reason.reason(), "retryable": reason.retryable(),
         "action": reason.action(operation),
     });
+    #[cfg(not(target_os = "linux"))]
+    let split = false;
+    #[cfg(target_os = "linux")]
     let split = matches!(
         reason,
         SessionTerminationFailure::ProcessSessionMemberCgroupMismatch(_)
@@ -738,6 +757,7 @@ fn termination_error_with_scan(
         }
     }
     let observation = match reason {
+        #[cfg(target_os = "linux")]
         SessionTerminationFailure::ProcessSessionMemberCgroupMismatch(ref member) => {
             format!("; {member}")
         }

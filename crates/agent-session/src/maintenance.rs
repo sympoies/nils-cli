@@ -1018,8 +1018,9 @@ fn maintenance_failure_error(
         SessionTerminationFailure::ProcessStillRunning
         | SessionTerminationFailure::ObservedProcessRunning(_) => "process_boundary_live",
         SessionTerminationFailure::RuntimeIdentityChanged
-        | SessionTerminationFailure::RuntimeIdentityMismatch
-        | SessionTerminationFailure::ProcessSessionMemberCgroupMismatch(_) => {
+        | SessionTerminationFailure::RuntimeIdentityMismatch => "runtime_identity_changed",
+        #[cfg(target_os = "linux")]
+        SessionTerminationFailure::ProcessSessionMemberCgroupMismatch(_) => {
             "runtime_identity_changed"
         }
         SessionTerminationFailure::RuntimeIdentityUnavailable
