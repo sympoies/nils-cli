@@ -31,11 +31,21 @@ case "$*" in "acp --stdio"|"acp --stdio --process-per-session") ;; *) exit 10 ;;
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 OTHER=0b6e3c39-5d0e-4c1e-9d0e-6a3c1a2b7f41
 MODES='"modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}'
+# Extract the simple fields in these synthetic frames in this shell. Linux
+# verifies a stable process list at stop, so do not spawn parser processes.
+string_field() {
+  rest=${line#*\"$1\":\"}
+  field=${rest%%\"*}
+  [ "$rest" != "$line" ] || field=
+}
 while IFS= read -r line; do
-  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  string_field method
+  method=$field
   [ -n "$method" ] || continue
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+  id=${line#*\"id\":}
+  id=${id%%[!0-9]*}
+  string_field sessionId
+  sid=$field
   printf '%s\n' "$method" >> methods.log
   case "$method" in
     initialize)
@@ -69,10 +79,12 @@ while IFS= read -r line; do
       done
       printf '{"jsonrpc":"2.0","id":%s,"result":{%s,"configOptions":[{"id":"model","type":"select","currentValue":"fixture-default","options":[{"value":"fixture-configured"}]}]}}\n' "$id" "$MODES" ;;
     session/set_config_option)
-      value=$(printf '%s' "$line" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+      string_field value
+      value=$field
       printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"%s"}]}}\n' "$id" "$value" ;;
     session/set_mode)
-      mode=$(printf '%s' "$line" | sed -n 's/.*"modeId":"\([^"]*\)".*/\1/p')
+      string_field modeId
+      mode=$field
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"current_mode_update","currentModeId":"%s"}}}\n' "$sid" "$mode" ;;
   esac

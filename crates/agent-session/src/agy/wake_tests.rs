@@ -17,8 +17,8 @@ const BODY: &str = "synthetic-private-mailbox-body";
 
 /// Every prompt is recorded in `prompts`. A turn emits provider work, asks
 /// the permission in `permission-request` if present, and ends when `finish`
-/// appears. Each permission reply is recorded in `replies`. `silent` leaves a
-/// prompt without any provider evidence.
+/// appears. Permission turns stay open after recording the reply unless
+/// finish was set before the wake. Silent turns withhold all provider evidence.
 pub(super) const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
 if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
@@ -34,7 +34,9 @@ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":
 while IFS= read -r line; do
   case "$line" in
     *'"method":"session/prompt"'*)
-      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      # Keep parser processes out of the guarded send's evidence window.
+      id=${line#*\"id\":}
+      id=${id%%[!0-9]*}
       printf '%s\n' "$line" >> prompts
       [ -f silent ] && continue
       if [ -f no-work ]; then
@@ -43,9 +45,14 @@ while IFS= read -r line; do
         continue
       fi
       if [ -f permission-request ]; then
-        printf '%s\n' "$(cat permission-request)"
+        IFS= read -r request < permission-request || [ -n "$request" ] || exit 31
+        printf '%s\n' "$request"
         IFS= read -r reply || exit 32
         printf '%s\n' "$reply" >> replies
+        # Approval tests inspect the active turn. Publish only a complete
+        # reply and leave no polling worker racing the harness cleanup.
+        : > reply-ready
+        [ -f finish ] || continue
       fi
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}}}'
       owner=$$
