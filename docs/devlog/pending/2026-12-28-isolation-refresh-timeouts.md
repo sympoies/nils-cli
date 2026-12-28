@@ -3,8 +3,11 @@
 
 ### Result
 
-- Queued-clear probe waits now each get their own 4s budget instead of sharing
-  one deadline across probes, so a slow first probe cannot starve the second.
+- Each queued-clear probe wait now has its own 4s limit, and the fixture's
+  single `wait_idle` window is 15s instead of 5s. The window still covers all
+  probes together: at most two waits (8s) plus 7s for the relaunch and the
+  final admission. A slow first probe within its limit no longer starves the
+  second.
 - The 65-refresh retention test now waits up to the production refresh receipt
   deadline (9s) for each credential response and control retirement, instead of
   3s.
@@ -19,8 +22,10 @@
 - Prescribed isolation stress run (NEXTEST_TEST_THREADS=1, retries=0,
   stress-count=5) passes 5/5 for both tests.
 - Local instrumentation showed refresh responses at or below 0.21s and busy
-  probes within 0.17s when unloaded, so the failures were scheduling stalls,
-  not handler latency.
+  probes within 0.17s when unloaded, which suggests scheduling stalls rather
+  than handler latency. The cause of the recorded stalls was not measured.
+- Fault injection (3s delay after the first probe, record lock held 2.5s after
+  the relaunch): `wait_idle` 5 fails with `missing busy probe`, 15 passes.
 
 ### Links
 

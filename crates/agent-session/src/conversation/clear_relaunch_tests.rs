@@ -163,7 +163,10 @@ cat "$CLAUDE_CONFIG_DIR/agents.json"
             format: crate::OutputFormat::Json,
         };
         let options = ClearOptions {
-            wait_idle: Some(5),
+            // One window covers the whole wait, across a relaunch. The longest
+            // cases wait for two probes of up to 4 s each (8 s), which leaves
+            // 7 s for the relaunch and the final admission.
+            wait_idle: Some(15),
             initial_prompt_file: Some(prompt),
             ..Default::default()
         };
@@ -171,9 +174,8 @@ cat "$CLAUDE_CONFIG_DIR/agents.json"
         if matches!(change, Change::AfterSubmission) {
             return clear.join().unwrap();
         }
-        // Each probe is an independent observation, so its budget starts
-        // when the wait begins; a shared deadline would let a slow first
-        // probe consume the second probe's allowance under load.
+        // Each probe has 4 s from the start of its own wait. The clear must
+        // still be running, so `wait_idle` above also bounds all probes together.
         let wait_for_probe = |dir: &Path| {
             let deadline = Instant::now() + Duration::from_secs(4);
             while !dir.join("probed").exists() {
