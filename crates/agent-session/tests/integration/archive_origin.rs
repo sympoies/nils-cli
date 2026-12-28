@@ -6,14 +6,14 @@ use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::fs;
 
-fn host(agent: &str) -> Host {
+pub(super) fn host(agent: &str) -> Host {
     let host = Host::new();
     host.record("target", agent, Some("builder"), "provider");
     host.live(&["target"]);
     host
 }
 
-fn prompt(host: &Host, turn: &str, text: &str) {
+pub(super) fn prompt(host: &Host, turn: &str, text: &str) {
     host.hook(
         "target",
         &json!({"hook_event_name":"UserPromptSubmit", "session_id":"provider",
@@ -23,7 +23,7 @@ fn prompt(host: &Host, turn: &str, text: &str) {
     );
 }
 
-fn send_as(host: &Host, sender: &str) {
+pub(super) fn send_as(host: &Host, sender: &str) {
     let sent = run_resolved(
         "agent-session",
         &["send", "target", "--text", "same input", "--sender", sender],

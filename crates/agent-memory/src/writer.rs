@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::lock::{IMPORT_WAIT, LIVE_WAIT, Lock};
+use crate::removed::refused;
 use crate::{ArchiveConfig, Cls, Row, zstd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +55,12 @@ impl Archive {
                 outcomes.push(Outcome::Failed);
                 return false;
             }
+            // Keep the text of a removed row out of the spool as well. The
+            // check that counts comes later, under the lock of the month.
+            if refused(&self.config.dir, std::slice::from_ref(row)).is_ok_and(|row| row[0]) {
+                outcomes.push(Outcome::Disabled);
+                return false;
+            }
             row.prepare();
             indices.push(outcomes.len());
             outcomes.push(Outcome::Failed);
@@ -94,9 +101,7 @@ impl Archive {
     }
 
     fn spool_dir(&self) -> PathBuf {
-        let mut path = self.config.dir.as_os_str().to_owned();
-        path.push(".spool");
-        path.into()
+        spool_dir(&self.config.dir)
     }
 
     /// The receipt of each row, or `None` for a row that was not saved.
@@ -303,19 +308,26 @@ fn persist_new(
     }
 }
 
+pub(crate) fn spool_dir(archive: &Path) -> PathBuf {
+    let mut path = archive.as_os_str().to_owned();
+    path.push(".spool");
+    path.into()
+}
+
 /// Shared by everything that replaces or removes a spooled row.
-fn spool_lock(dir: &Path, wait: Duration) -> io::Result<Lock> {
+pub(crate) fn spool_lock(dir: &Path, wait: Duration) -> io::Result<Lock> {
     #[cfg(test)]
     tests::SPOOL_WAITS.set(tests::SPOOL_WAITS.get() + 1);
     Lock::on(File::open(dir)?, wait)
 }
 
-fn private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
 /// Every caller supplies a single prepared role/month/host group. Dry runs
-/// consult the same records without creating directories, locks or files.
+/// consult the same records without creating directories, locks or files. A
+/// removed row is not stored and counts as one that is known.
 pub(crate) fn append_batch(
     root: &Path,
     rows: &[Row],
@@ -336,6 +348,10 @@ pub(crate) fn append_batch(
         private_dir(&dir)?;
         Some(Lock::acquire(&path(".lock"), wait)?)
     };
+    let refused = refused(root, rows)?;
+    if refused.iter().all(|refused| *refused) {
+        return Ok(vec![false; rows.len()]);
+    }
     let closed = path(".jsonl.zst");
     let compressed = closed.try_exists()?;
     let mut known = Known::default();
@@ -366,8 +382,8 @@ pub(crate) fn append_batch(
         }
     }
     let mut outcome = Vec::with_capacity(rows.len());
-    for row in rows {
-        let fresh = known.add(row);
+    for (row, refused) in rows.iter().zip(refused) {
+        let fresh = !refused && known.add(row);
         if fresh && !dry {
             let mut line = serde_json::to_vec(row)?;
             line.push(b'\n');

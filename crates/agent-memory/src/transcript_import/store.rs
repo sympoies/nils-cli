@@ -6,6 +6,7 @@ use super::unchanged::Unchanged;
 use super::{Harness, NoticeParser, Owner, Owners, Parsed, Root, Row, Source, parse_source};
 use super::{VersionCounts, VersionRange, WithoutRole};
 use crate::lock::IMPORT_WAIT;
+use crate::removed::Marks;
 use crate::row::{UNASSIGNED, sanitize_role};
 use crate::writer::append_batch;
 use crate::{ArchiveConfig, Cls};
@@ -79,6 +80,8 @@ pub struct Report {
     /// Rows from before `since` that the archive does not have. A reconcile run
     /// has no first date and would store them.
     pub missing_before_since: usize,
+    /// Rows that were removed, and rows of removed sessions.
+    pub removed: usize,
     /// Transcripts that were not read, because nothing had changed.
     pub unchanged: usize,
 }
@@ -140,6 +143,14 @@ fn run(
     mut failures: Vec<String>,
 ) -> Result<Report, Incomplete> {
     let mut report = Report::default();
+    let marks = match Marks::load(&options.config.dir) {
+        Ok(marks) => marks,
+        Err(error) => {
+            failures.push(format!("the marks of removed rows: {error}"));
+            let report = Box::new(report);
+            return Err(Incomplete { report, failures });
+        }
+    };
     // (role, month) -> rows, and the source of each
     let mut groups: BTreeMap<(String, String), Vec<(Row, usize)>> = BTreeMap::new();
     let mut held = HeldRows::default();
@@ -269,6 +280,10 @@ fn run(
                 if row.role == UNASSIGNED && !early(&row) {
                     report.without_role.add(&row);
                 }
+                continue;
+            }
+            if marks.hold(&row) {
+                report.removed += usize::from(!early(&row));
                 continue;
             }
             let answer = row.cls == Cls::Final && !early(&row);

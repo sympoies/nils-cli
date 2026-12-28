@@ -1,4 +1,5 @@
-//! Removal of one batch: the rows that one import or reconcile run added.
+//! Removal of rows from the months of a host, and of one batch: the rows that
+//! one import or reconcile run added.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -12,7 +13,7 @@ use crate::close::compress_and_verify;
 use crate::lock::{IMPORT_WAIT, Lock};
 use crate::zstd;
 
-/// The rows of the batch in one month of one role.
+/// The removed rows in one month of one role.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Month {
     pub role: String,
@@ -27,22 +28,37 @@ pub struct Removal {
     pub failures: Vec<String>,
 }
 
-/// Remove every row of `host` whose `batch` is exactly `batch`. Each month is
-/// replaced as a whole, so a removal that stops leaves complete files, and the
-/// next one finds the rest. Without `execute` the rows are only counted.
+/// Remove every row of `host` whose `batch` is exactly `batch`. Without
+/// `execute` the rows are only counted.
 pub fn remove(config: &ArchiveConfig, host: &str, batch: &str, execute: bool) -> Removal {
-    let mut removal = Removal::default();
-    let months = match months(&config.dir, host) {
-        Ok(months) => months,
-        Err(error) => {
-            let failure = format!("{}: {error}", config.dir.display());
-            removal.failures.push(failure);
-            return removal;
+    match months(&config.dir, host) {
+        Ok(months) => {
+            let mut matches = |row: &Value| row["batch"] == batch;
+            remove_rows(config, host, months, &mut matches, &|_| Ok(()), execute)
         }
-    };
+        Err(error) => Removal {
+            months: Vec::new(),
+            failures: vec![format!("{}: {error}", config.dir.display())],
+        },
+    }
+}
+
+/// Remove the matching rows of `host` from `months`. Each month is replaced as a
+/// whole, so a removal that stops leaves complete files, and the next one finds
+/// the rest. `before` gets the rows of a month before they are removed. If it
+/// fails, that month does not change.
+pub(crate) fn remove_rows(
+    config: &ArchiveConfig,
+    host: &str,
+    months: impl IntoIterator<Item = (String, String)>,
+    matches: &mut dyn FnMut(&Value) -> bool,
+    before: &dyn Fn(&[Value]) -> io::Result<()>,
+    execute: bool,
+) -> Removal {
+    let mut removal = Removal::default();
     for (role, month) in months {
         let base = config.dir.join(&role).join(format!("{month}.{host}"));
-        match remove_from(&base, batch, execute) {
+        match remove_from(&base, matches, before, execute) {
             Ok(0) => {}
             Ok(rows) => removal.months.push(Month { role, month, rows }),
             Err(error) => removal.failures.push(format!("{role}/{month}: {error}")),
@@ -52,7 +68,7 @@ pub fn remove(config: &ArchiveConfig, host: &str, batch: &str, execute: bool) ->
 }
 
 /// The role and month of each open or closed file of `host`.
-fn months(dir: &Path, host: &str) -> io::Result<BTreeSet<(String, String)>> {
+pub(crate) fn months(dir: &Path, host: &str) -> io::Result<BTreeSet<(String, String)>> {
     let mut months = BTreeSet::new();
     let roles = match fs::read_dir(dir) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(months),
@@ -78,7 +94,12 @@ fn months(dir: &Path, host: &str) -> io::Result<BTreeSet<(String, String)>> {
     Ok(months)
 }
 
-fn remove_from(base: &Path, batch: &str, execute: bool) -> io::Result<usize> {
+fn remove_from(
+    base: &Path,
+    matches: &mut dyn FnMut(&Value) -> bool,
+    before: &dyn Fn(&[Value]) -> io::Result<()>,
+    execute: bool,
+) -> io::Result<usize> {
     let path = |suffix: &str| {
         let mut path = base.as_os_str().to_owned();
         path.push(suffix);
@@ -100,23 +121,24 @@ fn remove_from(base: &Path, batch: &str, execute: bool) -> io::Result<usize> {
             true => zstd::decompress(&path)?,
             false => fs::read(&path)?,
         };
-        let (kept, rows) = without(&content, batch);
-        if execute && rows != 0 {
+        let (kept, rows) = without(&content, matches);
+        if execute && !rows.is_empty() {
+            before(&rows)?;
             replace(&path, &kept, closed)?;
         }
         // A close that stopped leaves the same rows in both files.
-        removed = removed.max(rows);
+        removed = removed.max(rows.len());
     }
     Ok(removed)
 }
 
 /// Every other line keeps its bytes, also one that is not a row.
-fn without(content: &[u8], batch: &str) -> (Vec<u8>, usize) {
+fn without(content: &[u8], matches: &mut dyn FnMut(&Value) -> bool) -> (Vec<u8>, Vec<Value>) {
     let mut kept = Vec::with_capacity(content.len());
-    let mut rows = 0;
+    let mut rows = Vec::new();
     for line in content.split_inclusive(|byte| *byte == b'\n') {
         match serde_json::from_slice::<Value>(line) {
-            Ok(row) if row["batch"] == batch => rows += 1,
+            Ok(row) if matches(&row) => rows.push(row),
             _ => kept.extend_from_slice(line),
         }
     }

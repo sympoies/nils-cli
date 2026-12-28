@@ -21,12 +21,12 @@ fn zstd(args: &[&str], path: &Path) -> Vec<u8> {
 }
 
 /// Compress a month as `close-month` does.
-fn close(host: &Host, month: &str) {
+pub(super) fn close(host: &Host, month: &str) {
     zstd(&["-q", "--rm"], &host.path(month));
 }
 
 /// The lines of each month, open or closed, without the extension of its file.
-fn months(host: &Host) -> BTreeMap<String, Vec<String>> {
+pub(super) fn months(host: &Host) -> BTreeMap<String, Vec<String>> {
     let root = host.path("archive");
     let mut months = BTreeMap::new();
     for (path, bytes) in tree(&root) {
@@ -58,7 +58,7 @@ fn id(report: &Value) -> String {
 }
 
 /// A row of live capture, which has no batch, and an unreadable line.
-fn live_rows(host: &Host, month: &str) {
+pub(super) fn live_rows(host: &Host, month: &str) {
     let path = host.path(&month_file("builder", month));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let live = json!({"v": 1, "id": hex(month), "cls": "human", "text": "LIVE", "capture": "hook"});

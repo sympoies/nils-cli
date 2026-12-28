@@ -1,11 +1,12 @@
-//! `archive import`, `archive reconcile`, `archive remove-batch` and
-//! `archive close-month`. This module lists the session records and renders the
+//! `archive import`, `archive reconcile`, `archive remove-batch`, `archive
+//! remove` and `archive close-month`. This module lists the session records and renders the
 //! result. The archive work is in `agent-memory`.
 
 mod batch;
 pub(crate) mod deleted;
 mod last_turn;
 mod reconcile;
+mod remove;
 pub(crate) mod transition;
 mod without_role;
 
@@ -31,6 +32,7 @@ use crate::{
 pub(crate) const IMPORT: &str = "archive-import";
 pub(crate) const RECONCILE: &str = "archive-reconcile";
 pub(crate) const REMOVE_BATCH: &str = "archive-remove-batch";
+pub(crate) const REMOVE: &str = "archive-remove";
 pub(crate) const CLOSE_MONTH: &str = "archive-close-month";
 
 #[derive(Debug, ClapArgs)]
@@ -47,6 +49,8 @@ pub enum Command {
     Reconcile(reconcile::Args),
     /// Remove the rows that one import or reconcile run added.
     RemoveBatch(batch::Args),
+    /// Remove the rows of sessions or of a speaker, and keep them out.
+    Remove(remove::Args),
     /// Compress each month that ended at least seven days ago.
     CloseMonth(CloseMonth),
 }
@@ -79,6 +83,7 @@ impl Args {
             Command::Import(_) => IMPORT,
             Command::Reconcile(_) => RECONCILE,
             Command::RemoveBatch(_) => REMOVE_BATCH,
+            Command::Remove(_) => REMOVE,
             Command::CloseMonth(_) => CLOSE_MONTH,
         }
     }
@@ -88,6 +93,7 @@ impl Args {
             Command::Import(args) => args.format,
             Command::Reconcile(args) => args.format,
             Command::RemoveBatch(args) => args.format,
+            Command::Remove(args) => args.format,
             Command::CloseMonth(args) => args.format,
         }
     }
@@ -106,6 +112,7 @@ pub(crate) fn run(context: &CliContext, args: Args) -> i32 {
         Command::Import(args) => import(context, args),
         Command::Reconcile(args) => reconcile::run(context, args),
         Command::RemoveBatch(args) => batch::run(args),
+        Command::Remove(args) => remove::run(context, args),
         Command::CloseMonth(_) => close_month(),
     };
     match result {
@@ -117,6 +124,9 @@ pub(crate) fn run(context: &CliContext, args: Args) -> i32 {
         }
         Ok(value) if name == REMOVE_BATCH => {
             crate::render_single_success(name, format, &value, batch::text)
+        }
+        Ok(value) if name == REMOVE => {
+            crate::render_single_success(name, format, &value, remove::text)
         }
         Ok(value) => crate::render_single_success(name, format, &value, close_text),
         Err(error) => crate::render_error(name, format, error),
@@ -420,6 +430,7 @@ fn view(report: &Report) -> Value {
         "same_text_same_time": report.same_text_same_time,
         "same_text_other_time": report.same_text_other_time,
         "missing_before_since": report.missing_before_since,
+        "removed": report.removed,
         "claude": claude.collect::<Vec<_>>(),
         "counts": owned.chain(unowned).collect::<Vec<_>>(),
     })
@@ -461,6 +472,12 @@ fn import_text(value: &Value) -> String {
         "held back because another role has the same text: same time {}, other time {}\n",
         value["same_text_same_time"], value["same_text_other_time"]
     ));
+    if value["removed"] != 0 {
+        text.push_str(&format!(
+            "held back because they were removed: {}\n",
+            value["removed"]
+        ));
+    }
     if value["since"].is_string() {
         text.push_str(&format!(
             "rows before {} that the archive does not have: {}\n",
