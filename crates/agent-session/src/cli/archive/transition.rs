@@ -59,6 +59,7 @@ fn run(context: &CliContext, id: &str, tmux: &Path) -> Result<(), CliError> {
         )
     };
     let limit = LIMIT.as_secs().to_string();
+    let started = Instant::now();
     let mut child = match command(context, tmux).and_then(|mut command| {
         command
             .args(["--session", id, "--wait", &limit])
@@ -68,7 +69,7 @@ fn run(context: &CliContext, id: &str, tmux: &Path) -> Result<(), CliError> {
         Ok(child) => child,
         Err(_) => return failed(),
     };
-    match wait(&mut child, LIMIT) {
+    match wait(&mut child, started, LIMIT) {
         Wait::Finished(status) if status.success() => Ok(()),
         Wait::Finished(_) => failed(),
         Wait::TimedOut => error(
@@ -84,21 +85,32 @@ enum Wait {
     TimedOut,
 }
 
+/// Judge an exit that `try_wait` reported. A success always counts; a failure
+/// counts only before the limit, and at or after it the run timed out.
+fn judge(status: std::process::ExitStatus, started: Instant, limit: Duration) -> Wait {
+    if status.success() || started.elapsed() < limit {
+        Wait::Finished(status)
+    } else {
+        Wait::TimedOut
+    }
+}
+
 /// Wait for `child` up to `limit`. A child that outlives the limit is stopped
 /// and reaped, so no process writes into the state directory after the
 /// transition returns. A stopped run leaves its batch file; the next run of
 /// the same command continues it.
-fn wait(child: &mut std::process::Child, limit: Duration) -> Wait {
-    let started = Instant::now();
+fn wait(child: &mut std::process::Child, started: Instant, limit: Duration) -> Wait {
     loop {
-        if started.elapsed() >= limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Wait::TimedOut;
-        }
         match child.try_wait() {
-            Ok(Some(status)) => return Wait::Finished(status),
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Ok(Some(status)) => return judge(status, started, limit),
+            Ok(None) => {
+                if started.elapsed() >= limit {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Wait::TimedOut;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -145,7 +157,7 @@ mod tests {
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
         let started = Instant::now();
         assert!(matches!(
-            wait(&mut child, Duration::from_millis(100)),
+            wait(&mut child, started, Duration::from_millis(100)),
             Wait::TimedOut
         ));
         assert!(started.elapsed() < Duration::from_secs(2));
@@ -157,9 +169,46 @@ mod tests {
     #[test]
     fn a_child_that_finishes_in_time_reports_its_status() {
         let mut child = Command::new("true").spawn().unwrap();
-        match wait(&mut child, Duration::from_secs(5)) {
+        let started = Instant::now();
+        match wait(&mut child, started, Duration::from_secs(5)) {
             Wait::Finished(status) => assert!(status.success()),
             Wait::TimedOut => panic!("`true` outlived the limit"),
         }
+    }
+
+    /// Judge an exit against the limit, with the clock already past it.
+    fn judge_at(status: std::process::ExitStatus, past: bool) -> Wait {
+        let started = Instant::now()
+            - if past {
+                Duration::from_secs(1)
+            } else {
+                Duration::ZERO
+            };
+        judge(status, started, Duration::from_millis(100))
+    }
+
+    #[test]
+    fn an_exit_before_the_limit_reports_its_status() {
+        let ok = std::process::ExitStatus::from_raw(0);
+        let failed = std::process::ExitStatus::from_raw(1 << 8);
+        match judge_at(ok, false) {
+            Wait::Finished(status) => assert!(status.success()),
+            Wait::TimedOut => panic!("a success before the limit timed out"),
+        }
+        match judge_at(failed, false) {
+            Wait::Finished(status) => assert!(!status.success()),
+            Wait::TimedOut => panic!("a failure before the limit timed out"),
+        }
+    }
+
+    #[test]
+    fn an_exit_at_the_limit_reports_success_or_a_timeout() {
+        let ok = std::process::ExitStatus::from_raw(0);
+        let failed = std::process::ExitStatus::from_raw(1 << 8);
+        match judge_at(ok, true) {
+            Wait::Finished(status) => assert!(status.success()),
+            Wait::TimedOut => panic!("a success at the limit timed out"),
+        }
+        assert!(matches!(judge_at(failed, true), Wait::TimedOut));
     }
 }

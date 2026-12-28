@@ -15,7 +15,11 @@
 
 ### Evidence
 
-- The two new unit tests for the wait helper and all 16 `archive_transition`
+- The four new unit tests for the wait helper and all 17 `archive_transition`
   integration tests pass with retries disabled.
+- A forced-delay reproduction, which holds every `mkdir` of the traced
+  transition for three seconds, fails on the pre-fix code because the run
+  writes `state/archive-batches` after the transition returns, and passes
+  with the fix.
 - The no-exemption tempdir probe with retries disabled passed 10 consecutive
   runs of the leaking test and reported nothing left behind.
