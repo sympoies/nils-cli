@@ -282,6 +282,14 @@ pub(crate) fn applied_identity(record: &SessionRecord) -> Option<(String, u64)> 
     .then_some((binding.selected_account, binding.revision))
 }
 
+pub(crate) fn account_for_archive(record: &SessionRecord) -> Result<Option<String>, CliError> {
+    match decode_binding(record) {
+        Decoded::Absent => Ok(None),
+        Decoded::Valid(binding) => Ok(Some(binding.selected_account)),
+        Decoded::Invalid => Err(invalid_binding_error(record)),
+    }
+}
+
 pub(crate) fn has_binding_state(record: &SessionRecord) -> bool {
     record.extra.contains_key(BINDING_KEY) || record.extra.contains_key(NEXT_KEY)
 }

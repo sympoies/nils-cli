@@ -334,6 +334,14 @@ pub(crate) fn selected_account(record: &SessionRecord) -> Option<String> {
     }
 }
 
+pub(crate) fn account_for_archive(record: &SessionRecord) -> Result<Option<String>, CliError> {
+    match decode_binding(record) {
+        DecodedBinding::Absent => Ok(None),
+        DecodedBinding::Valid(binding) => Ok(Some(binding.selected_account)),
+        DecodedBinding::Invalid => Err(invalid_binding_error(record)),
+    }
+}
+
 pub(crate) fn binding_is_present(record: &SessionRecord) -> bool {
     record.extra.contains_key(BINDING_KEY)
 }

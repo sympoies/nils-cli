@@ -4962,7 +4962,9 @@ async fn history_resume_handler_inner(
     let result = tokio::task::spawn_blocking(move || {
         let _mutation = mutation;
         let _journal_owner = crate::lifecycle::ServeGuard::enter("history-resume");
-        let history = catalog.resolve_fresh(&id).map_err(history_resume_catalog_error)?;
+        let history = catalog
+            .resolve_fresh(&id)
+            .map_err(history_resume_catalog_error)?;
         let expected_id = provider_history::stable_history_id(
             &history.provider,
             history.agent_profile.as_deref(),
@@ -4982,27 +4984,18 @@ async fn history_resume_handler_inner(
             )),
             "codex" | "claude" => {
                 let agent = AgentKind::from_name(&history.provider).expect("matched provider");
-                let profile = history
-                    .agent_profile
-                    .as_deref()
-                    .map(|profile_id| {
-                        let profile = profiles
-                            .get(profile_id)
-                            .ok_or_else(|| history_resume_profile_unavailable(profile_id))?;
-                        if !profile.provider_resume_import_supported() {
-                            return Err(history_resume_not_supported(
-                                "the history launch profile does not support provider resume import",
-                            ));
-                        }
-                        if !profile.is_ready() {
-                            return Err(history_resume_profile_unavailable(profile_id));
-                        }
-                        Ok(profile)
-                    })
-                    .transpose()?;
+                let profile =
+                    history_resume::resolve_profile(&profiles, history.agent_profile.as_deref())?;
+                let known = !restored.account.is_unknown();
+                let history_account = crate::history_archive::ResumeAccount::prepare(
+                    agent,
+                    restored.account,
+                    profile.and_then(|p| p.provider_config_dir.as_deref()),
+                )?;
                 start_provider_resume_session(
                     &context,
                     ProviderResumeImportArgs {
+                        history_account,
                         ordinary_start: None,
                         launch_env: crate::launch_env::LaunchEnv::new(),
                         title_mode: restored.title_mode,
@@ -5029,6 +5022,7 @@ async fn history_resume_handler_inner(
                         format: nils_common::cli_contract::OutputFormat::Json,
                     },
                 )
+                .map(|view| (view, known))
             }
             _ => Err(history_resume_not_supported(
                 "the history provider does not support daemon-owned resume",
@@ -5037,7 +5031,9 @@ async fn history_resume_handler_inner(
     })
     .await;
     match result {
-        Ok(Ok(view)) => envelope_ok(json!({ "machine": state.machine, "session": view.result })),
+        Ok(Ok((view, known))) => envelope_ok(
+            json!({ "machine": state.machine, "session": view.result, "original_account_known": known }),
+        ),
         Ok(Err(error)) => envelope_err(error),
         Err(_) => join_err(),
     }

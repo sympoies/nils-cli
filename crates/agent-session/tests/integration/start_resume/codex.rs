@@ -3,7 +3,10 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 pub(super) fn fixture() -> Fixture {
-    let f = Fixture::new();
+    configure(Fixture::new())
+}
+
+pub(super) fn configure(f: Fixture) -> Fixture {
     fs::create_dir_all(f.root.join("sessions/2026/01/01")).unwrap();
     fs::write(f.root.join(format!("sessions/2026/01/01/rollout-{CONVERSATION}.jsonl")),
         json!({"type":"session_meta","payload":{"id":CONVERSATION,"cwd":f.tmp.path(),"source":"cli","timestamp":"2026-01-01T00:00:00Z"}}).to_string()).unwrap();
