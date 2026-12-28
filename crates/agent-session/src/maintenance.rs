@@ -1019,7 +1019,7 @@ fn maintenance_failure_error(
         | SessionTerminationFailure::ObservedProcessRunning(_) => "process_boundary_live",
         SessionTerminationFailure::RuntimeIdentityChanged
         | SessionTerminationFailure::RuntimeIdentityMismatch
-        | SessionTerminationFailure::ProcessSessionMemberCgroupMismatch => {
+        | SessionTerminationFailure::ProcessSessionMemberCgroupMismatch(_) => {
             "runtime_identity_changed"
         }
         SessionTerminationFailure::RuntimeIdentityUnavailable

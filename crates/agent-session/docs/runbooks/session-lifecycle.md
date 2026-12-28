@@ -767,11 +767,13 @@ Cleanup and retry rules:
   retained and returns `runtime-identity-unavailable`, `retryable: false`, and
   `action: manual-runtime-verification-required`; an operator must verify its
   runtime manually before removing that state.
-- A live process-session member outside the pane's recorded cgroup returns
+- Plain deletion of a session with a live process-session member outside the
+  pane's recorded cgroup returns
   `runtime-identity-mismatch`, `check: process-session-member-cgroup`, and
-  `retryable: false`. This can occur with a pre-upgrade launcher whose helpers
-  share the pane's process session but occupy another cgroup. Termination is
-  refused before signaling; metadata remains available for owner inspection.
+  `retryable: false`. The refusal names the outside PID, command and cgroup,
+  even when the process lacks the runtime markers used for the process list.
+  This can happen when a wrapper starts a helper in a separate user scope.
+  Deletion refuses before signaling and retains the session metadata.
   Inspect the process tree and cgroup membership, then deliberately stop or
   relocate those processes, or use the explicit `delete --leave-processes`
   recovery below to remove only the verified tmux session and retain processes.
@@ -932,7 +934,12 @@ delivery. The locks stay held through ownership-checked teardown and removal.
   types within the last interval between the final client check and teardown.
 - Codex verifies the live primary thread. The proxy fences native provider
   requests such as turn starts, reviews, shell commands, and compaction.
-  Read-only inspection requests can pass through.
+  Read-only inspection requests can pass through. On Linux, once these checks
+  pass, `--if-idle` automatically uses the [split-scope recovery checks](#terminate-a-verified-split-scope-runtime-explicitly).
+  An MCP server in another user scope can be stopped if it still belongs to
+  the pane's verified process session. Sharing that extra scope alone never
+  selects a process for termination. The deleting command must run outside
+  the target process session.
 - agy requires recorded activity of the bound conversation in `waiting`. The
   bridge then holds its idle state until teardown, so no prompt, mail wake or
   clear can start. The hold is checked again immediately before teardown.
@@ -1021,7 +1028,7 @@ removing provider and session state. A changed or incomplete snapshot refuses
 before termination; a failed stop retains metadata for inspection or retry.
 
 This option does not relocate processes or signal a process group. It is
-mutually exclusive with `--if-stopped` and `--leave-processes`.
+mutually exclusive with `--if-idle`, `--if-stopped` and `--leave-processes`.
 Reason classes include `permission-denied`, `process-read-failed`,
 `argv-only-or-sip-redacted`, `process-changed`, `time-budget-exhausted`, and
 `entry-limit-reached`, and `process-list-output-limit`. Counts cover observed

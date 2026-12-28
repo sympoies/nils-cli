@@ -6606,7 +6606,7 @@ fn cleanup_session_delete_tombstones(context: &CliContext, limit: usize) -> io::
     Ok(removed)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum SessionTerminationFailure {
     GracefulShutdownIncomplete,
     KillFailed,
@@ -6622,7 +6622,7 @@ enum SessionTerminationFailure {
     RuntimeIdentityMismatch,
     RuntimeIdentityUnavailable,
     ProcessIdentityUnavailable,
-    ProcessSessionMemberCgroupMismatch,
+    ProcessSessionMemberCgroupMismatch(String),
     VerificationFailed,
     TmuxStatusUnavailable,
     ProcessStatusUnavailable,
@@ -6679,7 +6679,7 @@ pub fn stop_session_runtime_locked_unjournaled(
 }
 
 impl SessionTerminationFailure {
-    fn reason(self) -> &'static str {
+    fn reason(&self) -> &'static str {
         match self {
             Self::GracefulShutdownIncomplete => "graceful-shutdown-incomplete",
             Self::KillFailed => "kill-failed",
@@ -6688,7 +6688,7 @@ impl SessionTerminationFailure {
             Self::StillRunning | Self::ObservedTmuxRunning(_) => "session-still-running",
             Self::ProcessStillRunning | Self::ObservedProcessRunning(_) => "process-still-running",
             Self::RuntimeIdentityChanged => "runtime-identity-changed",
-            Self::RuntimeIdentityMismatch | Self::ProcessSessionMemberCgroupMismatch => {
+            Self::RuntimeIdentityMismatch | Self::ProcessSessionMemberCgroupMismatch(_) => {
                 "runtime-identity-mismatch"
             }
             Self::RuntimeIdentityUnavailable
@@ -6701,7 +6701,7 @@ impl SessionTerminationFailure {
         }
     }
 
-    fn message(self) -> &'static str {
+    fn message(&self) -> &'static str {
         match self {
             Self::GracefulShutdownIncomplete => {
                 "the launch profile's graceful shutdown did not reach a verified stop"
@@ -6724,7 +6724,7 @@ impl SessionTerminationFailure {
             Self::RuntimeIdentityUnavailable => {
                 "the recorded tmux runtime identity could not be established"
             }
-            Self::ProcessSessionMemberCgroupMismatch => {
+            Self::ProcessSessionMemberCgroupMismatch(_) => {
                 "process-session member is outside the pane's recorded cgroup; termination was refused before signaling"
             }
             Self::VerificationFailed => "tmux session termination could not be verified",
@@ -6740,20 +6740,20 @@ impl SessionTerminationFailure {
         }
     }
 
-    fn retryable(self) -> bool {
+    fn retryable(&self) -> bool {
         !matches!(
             self,
             Self::RuntimeIdentityMismatch
                 | Self::RuntimeIdentityUnavailable
                 | Self::ProcessIdentityUnavailable
                 | Self::ObservedProcessUnavailable(_)
-                | Self::ProcessSessionMemberCgroupMismatch
+                | Self::ProcessSessionMemberCgroupMismatch(_)
         )
     }
 
-    fn action(self, operation: SessionTerminationOperation) -> &'static str {
+    fn action(&self, operation: SessionTerminationOperation) -> &'static str {
         match self {
-            Self::ProcessSessionMemberCgroupMismatch => {
+            Self::ProcessSessionMemberCgroupMismatch(_) => {
                 "inspect-processes-or-delete-with-leave-processes"
             }
             Self::RuntimeIdentityMismatch => "resolve-runtime-identity-mismatch",

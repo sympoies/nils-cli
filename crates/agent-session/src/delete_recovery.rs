@@ -706,7 +706,11 @@ fn termination_error_with_scan(
         "reason": reason.reason(), "retryable": reason.retryable(),
         "action": reason.action(operation),
     });
-    if reason == SessionTerminationFailure::ProcessSessionMemberCgroupMismatch {
+    let split = matches!(
+        reason,
+        SessionTerminationFailure::ProcessSessionMemberCgroupMismatch(_)
+    );
+    if split {
         details["check"] = json!("process-session-member-cgroup");
     }
     if operation == SessionTerminationOperation::Delete
@@ -734,6 +738,9 @@ fn termination_error_with_scan(
         }
     }
     let observation = match reason {
+        SessionTerminationFailure::ProcessSessionMemberCgroupMismatch(ref member) => {
+            format!("; {member}")
+        }
         SessionTerminationFailure::ObservedProcessRunning(observation)
         | SessionTerminationFailure::ObservedTmuxRunning(observation)
         | SessionTerminationFailure::ObservedProcessUnavailable(observation)
@@ -755,7 +762,7 @@ fn termination_error_with_scan(
         ),
         Some(details),
     );
-    let recovery_hint = if reason == SessionTerminationFailure::ProcessSessionMemberCgroupMismatch {
+    let recovery_hint = if split {
         "Inspect the runtime process tree and cgroup membership. The owner may stop or relocate the out-of-boundary processes, or explicitly use delete --leave-processes to remove only the verified tmux session while retaining those processes."
     } else {
         ""
