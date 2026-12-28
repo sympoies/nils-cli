@@ -55,7 +55,7 @@ fn cache_kv_path(cache_root: &Path, key: &str) -> PathBuf {
     cache_root
         .join("codex")
         .join("prompt-segment-rate-limits")
-        .join(format!("{key}.kv"))
+        .join(format!("{key}.kv2"))
 }
 
 #[test]
@@ -622,15 +622,20 @@ fn rate_limits_all_json_no_window_payloads_serve_preserved_cache() {
         let secrets = dir.path().join("secrets");
         fs::create_dir_all(&secrets).expect("secret dir");
         let secret_file = secrets.join("alpha.json");
-        let secret = r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#;
+        let secret = &super::usage_cache::identified(
+            r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
+        );
         fs::write(&secret_file, secret).expect("write alpha");
 
         let cache_root = dir.path().join("cache_root");
         let kv_path = cache_kv_path(&cache_root, "alpha");
         fs::create_dir_all(kv_path.parent().expect("cache parent")).expect("cache dir");
         let fetched_at = Utc::now().timestamp().saturating_sub(300);
-        let cache = format!(
-            "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nnon_weekly_reset_epoch=1700003600\nweekly_remaining=70\nweekly_reset_epoch=1700600000\n"
+        let cache = super::usage_cache::bound(
+            "acct_001",
+            &format!(
+                "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nnon_weekly_reset_epoch=1700003600\nweekly_remaining=70\nweekly_reset_epoch=1700600000\n"
+            ),
         );
         fs::write(&kv_path, &cache).expect("cache");
 
@@ -679,7 +684,9 @@ fn rate_limits_all_json_no_window_payload_omits_cache_at_max_stale_age() {
     fs::create_dir_all(&secrets).expect("secret dir");
     fs::write(
         secrets.join("alpha.json"),
-        r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
+        super::usage_cache::identified(
+            r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
+        ),
     )
     .expect("write alpha");
 
@@ -689,9 +696,9 @@ fn rate_limits_all_json_no_window_payload_omits_cache_at_max_stale_age() {
     let fetched_at = Utc::now().timestamp().saturating_sub(600);
     fs::write(
         &kv_path,
-        format!(
+        super::usage_cache::bound("acct_001", &format!(
             "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nweekly_remaining=70\nweekly_reset_epoch=1700600000\n"
-        ),
+        )),
     )
     .expect("cache");
 
@@ -887,6 +894,212 @@ fn rate_limits_no_refresh_auth_preserves_login_bytes() {
 #[test]
 fn rate_limits_without_refresh_preserves_login_bytes() {
     assert_poll_preserves_login(&["alpha.json"]);
+}
+
+fn assert_replaced_profile_misses_cache(no_refresh: bool) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    fs::create_dir(&secrets).expect("secret dir");
+    let profile = secrets.join("alpha.json");
+    let original = identity_auth_json("synthetic-before", "2026-01-01T00:00:00Z");
+    fs::write(&profile, &original).expect("seed profile");
+    let replacement = identity_auth_json("synthetic-after", "2026-01-02T00:00:00Z")
+        .replace("acct_001", "acct_002");
+    let next = replacement.clone();
+    let reset = Utc::now().timestamp() + 300000;
+    let server = TestServer::new(move |_| {
+        fs::write(&profile, &next).expect("replace during fetch");
+        usage_response(reset)
+    })
+    .expect("server");
+    let mut flags = vec!["--all", "--format", "json"];
+    if no_refresh {
+        flags.push("--no-refresh-auth");
+    }
+    let live = poll_profile(dir.path(), &server, &flags);
+    assert_exit(&live, 0);
+    let cache = cache_kv_path(&dir.path().join("cache"), "alpha");
+    assert!(cache.is_file());
+    let contents = fs::read_to_string(cache).expect("cache");
+    for secret in [
+        "synthetic-before",
+        JWT_PAYLOAD_ALPHA,
+        "acct_001",
+        "user_123",
+        "alpha@example.com",
+    ] {
+        nils_test_support::credential::assert_credential_absent("cache", &contents, secret);
+    }
+    let cached = poll_profile(
+        dir.path(),
+        &server,
+        &["--all", "--async", "--format", "json", "--cached"],
+    );
+    assert_exit(&cached, 0);
+    assert_eq!(server.take_requests().len(), 1);
+    nils_test_support::credential::assert_credential_file_eq(
+        "replacement",
+        &secrets.join("alpha.json"),
+        &replacement,
+    );
+    let payload: Value = serde_json::from_str(&stdout(&cached)).expect("json");
+    assert_eq!(payload["ok"], true);
+    let row = &payload["results"][0];
+    assert!(row["summary"]["weekly_remaining"].is_null());
+    assert!(!stdout(&cached).contains(&reset.to_string()));
+    assert_eq!(row["error"]["code"], "cache-read-failed");
+
+    let empty = TestServer::new(|_| HttpResponse::new(200, r#"{"rate_limit":null}"#))
+        .expect("empty window server");
+    let fallback = poll_profile(dir.path(), &empty, &["--async", "--format", "json"]);
+    assert_exit(&fallback, 0);
+    let payload: Value = serde_json::from_str(&stdout(&fallback)).expect("json");
+    assert_eq!(payload["results"][0]["source"], "network");
+    assert!(payload["results"][0]["summary"].is_null());
+    nils_test_support::credential::assert_credential_file_eq(
+        "replacement after fallback",
+        &secrets.join("alpha.json"),
+        &replacement,
+    );
+
+    // Rotate every token while keeping the original subject and account.
+    let refreshed = identity_auth_json("synthetic-refreshed", "2026-01-03T00:00:00Z")
+        .replace(".sig", ".rotated");
+    fs::write(secrets.join("alpha.json"), &refreshed).expect("refresh original");
+    let hit = poll_profile(
+        dir.path(),
+        &server,
+        &["--async", "--format", "json", "--cached"],
+    );
+    assert_exit(&hit, 0);
+    let payload: Value = serde_json::from_str(&stdout(&hit)).expect("json");
+    let row = &payload["results"][0];
+    assert_eq!(row["source"], "cache");
+    assert_eq!(row["summary"]["weekly_remaining"], 88);
+    assert_eq!(row["summary"]["weekly_reset_epoch"], reset);
+    assert!(server.take_requests().is_empty());
+}
+
+#[test]
+fn rate_limits_replaced_profile_misses_cache() {
+    assert_replaced_profile_misses_cache(false);
+}
+
+#[test]
+fn rate_limits_replaced_profile_misses_cache_no_refresh_auth() {
+    assert_replaced_profile_misses_cache(true);
+}
+
+#[test]
+fn rate_limits_unbound_and_unidentified_usage_miss_without_failing_the_poll() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    fs::create_dir(&secrets).expect("secret dir");
+    let profile = secrets.join("alpha.json");
+    let cache = cache_kv_path(&dir.path().join("cache"), "alpha");
+    fs::create_dir_all(cache.parent().expect("parent")).expect("cache dir");
+    let now = Utc::now().timestamp();
+    let unbound = format!(
+        "fetched_at={now}\nweekly_remaining=73\nweekly_reset_epoch={}\n",
+        now + 600
+    );
+    fs::write(cache.with_extension("kv"), &unbound).expect("older cache");
+    let server = TestServer::new(move |_| usage_response(now + 300000)).expect("server");
+    fs::write(
+        &profile,
+        identity_auth_json("synthetic-before", "2026-01-01T00:00:00Z"),
+    )
+    .expect("profile");
+    let cached = || {
+        let output = poll_profile(
+            dir.path(),
+            &server,
+            &["--async", "--format", "json", "--cached"],
+        );
+        assert_exit(&output, 0);
+        let payload: Value = serde_json::from_str(&stdout(&output)).expect("json");
+        assert_eq!(payload["ok"], true);
+        assert_eq!(payload["results"][0]["error"]["code"], "cache-read-failed");
+        assert!(payload["results"][0]["summary"].is_null());
+    };
+    cached();
+    fs::write(&cache, &unbound).expect("missing binding");
+    cached();
+    let live = poll_profile(dir.path(), &server, &["--all", "--format", "json"]);
+    assert_exit(&live, 0);
+    let bound = fs::read(&cache).expect("cache");
+    assert!(bound != unbound.as_bytes());
+
+    let login = serde_json::json!({"tokens":{"access_token": "synthetic-opaque"}}).to_string();
+    fs::write(&profile, &login).expect("unidentified profile");
+    cached();
+    let live = poll_profile(dir.path(), &server, &["--all", "--format", "json"]);
+    assert_exit(&live, 0);
+    let payload: Value = serde_json::from_str(&stdout(&live)).expect("json");
+    assert_eq!(payload["results"][0]["summary"]["weekly_remaining"], 88);
+    assert!(fs::read(cache).expect("unchanged cache") == bound);
+    nils_test_support::credential::assert_credential_file_eq("profile", &profile, &login);
+    assert_eq!(server.take_requests().len(), 2);
+}
+
+#[test]
+fn rate_limits_cache_uses_the_successful_retry_identity() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets = dir.path().join("secrets");
+    fs::create_dir(&secrets).expect("secret dir");
+    let profile = secrets.join("alpha.json");
+    let first = super::usage_cache::identified(
+        r#"{"tokens":{"access_token":"synthetic-first","account_id":"acct_001"}}"#,
+    );
+    fs::write(&profile, &first).expect("profile");
+    let retried = first
+        .replace("acct_001", "acct_002")
+        .replace("synthetic-first", "synthetic-next");
+    let initial = AtomicBool::new(true);
+    let reset = Utc::now().timestamp() + 300000;
+    let server = TestServer::new(move |_| {
+        if initial.swap(false, Ordering::SeqCst) {
+            fs::write(&profile, &retried).expect("switch before retry");
+            return HttpResponse::new(401, "");
+        }
+        usage_response(reset)
+    })
+    .expect("server");
+    let output = run(
+        &[
+            "diag",
+            "rate-limits",
+            "--usage-only",
+            "--all",
+            "--format",
+            "json",
+        ],
+        &[
+            ("CODEX_SECRET_DIR", &secrets),
+            ("CODEX_HOME", dir.path()),
+            ("CODEX_AUTH_FILE", &dir.path().join("auth.json")),
+            ("ZSH_CACHE_DIR", &dir.path().join("cache")),
+        ],
+        &[
+            ("CODEX_CHATGPT_BASE_URL", &server.url()),
+            ("CODEX_AUTO_REFRESH_ENABLED", "true"),
+        ],
+    );
+    assert_exit(&output, 0);
+    let hit = poll_profile(
+        dir.path(),
+        &server,
+        &["--async", "--format", "json", "--cached"],
+    );
+    assert_exit(&hit, 0);
+    let payload: Value = serde_json::from_str(&stdout(&hit)).expect("json");
+    assert_eq!(
+        payload["results"][0]["summary"]["weekly_reset_epoch"],
+        reset
+    );
+    assert_eq!(server.take_requests().len(), 2);
 }
 
 fn assert_live_resets(text: &str, reset: i64) {

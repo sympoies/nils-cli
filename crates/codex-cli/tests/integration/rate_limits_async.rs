@@ -61,7 +61,7 @@ fn cache_kv_path(cache_root: &Path, key: &str) -> PathBuf {
     cache_root
         .join("codex")
         .join("prompt-segment-rate-limits")
-        .join(format!("{key}.kv"))
+        .join(format!("{key}.kv2"))
 }
 
 fn now_epoch() -> i64 {
@@ -82,7 +82,9 @@ fn assert_partial_live_ignores_cached_reset(fetched_at: i64) {
     fs::create_dir_all(&secret_dir).expect("secret dir");
     fs::write(
         secret_dir.join("alpha.json"),
-        r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
+        super::usage_cache::identified(
+            r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
+        ),
     )
     .expect("write alpha");
 
@@ -93,9 +95,9 @@ fn assert_partial_live_ignores_cached_reset(fetched_at: i64) {
     let reset_epoch = now_epoch().saturating_add(900_000);
     fs::write(
         &kv_path,
-        format!(
+        super::usage_cache::bound("acct_001", &format!(
             "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nnon_weekly_reset_epoch={reset_epoch}\n"
-        ),
+        )),
     )
     .expect("write cache");
 
@@ -372,8 +374,12 @@ fn rate_limits_async_watch_rescans_secrets_and_updates_last_rendered_rows() {
     let secret_dir = dir.path().join("secrets");
     fs::create_dir_all(&secret_dir).expect("secret dir");
 
-    let alpha_json = r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#;
-    let beta_json = r#"{"tokens":{"access_token":"tok-beta","account_id":"acct_002"}}"#;
+    let alpha_json = &super::usage_cache::identified(
+        r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
+    );
+    let beta_json = super::usage_cache::identified(
+        r#"{"tokens":{"access_token":"tok-beta","account_id":"acct_002"}}"#,
+    );
     fs::write(secret_dir.join("alpha.json"), alpha_json).expect("write alpha");
 
     let auth_file = dir.path().join("auth.json");
@@ -402,8 +408,8 @@ fn rate_limits_async_watch_rescans_secrets_and_updates_last_rendered_rows() {
     let updater = thread::spawn(move || {
         thread::sleep(Duration::from_millis(500));
         fs::remove_file(secret_dir_for_update.join("alpha.json")).expect("remove alpha");
-        fs::write(secret_dir_for_update.join("beta.json"), beta_json).expect("write beta");
-        fs::write(auth_file_for_update, beta_json).expect("switch auth");
+        fs::write(secret_dir_for_update.join("beta.json"), &beta_json).expect("write beta");
+        fs::write(auth_file_for_update, &beta_json).expect("switch auth");
     });
 
     let output = run(
@@ -542,12 +548,14 @@ fn rate_limits_async_json_falls_back_to_cache_for_missing_access_token() {
     fs::create_dir_all(&secret_dir).expect("secret dir");
     fs::write(
         secret_dir.join("alpha.json"),
-        r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
+        super::usage_cache::identified(
+            r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
+        ),
     )
     .expect("write alpha");
     fs::write(
         secret_dir.join("beta.json"),
-        r#"{"tokens":{"account_id":"acct_002"}}"#,
+        super::usage_cache::identified(r#"{"tokens":{"account_id":"acct_002"}}"#),
     )
     .expect("write beta");
 
@@ -557,9 +565,9 @@ fn rate_limits_async_json_falls_back_to_cache_for_missing_access_token() {
     let fetched_at = now_epoch().saturating_sub(300);
     fs::write(
         &kv_path,
-        format!(
+        super::usage_cache::bound("acct_002", &format!(
             "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nweekly_remaining=70\nweekly_reset_epoch=1700600000\n"
-        ),
+        )),
     )
     .expect("write beta cache");
 
@@ -721,7 +729,8 @@ fn rate_limits_async_empty_window_object_preserves_fallback_cache_and_metadata()
     let secret_dir = dir.path().join("secrets");
     fs::create_dir_all(&secret_dir).expect("secret dir");
     let secret_file = secret_dir.join("alpha.json");
-    let secret_json = r#"{
+    let secret_json = &super::usage_cache::identified(
+        r#"{
   "tokens": {"access_token":"tok-alpha","account_id":"acct_001"},
   "codex_rate_limits": {
     "weekly_reset_at_epoch": 1700600000,
@@ -730,7 +739,8 @@ fn rate_limits_async_empty_window_object_preserves_fallback_cache_and_metadata()
     "non_weekly_reset_at_epoch": 1700003600,
     "non_weekly_reset_at": "2023-11-14T23:13:20Z"
   }
-}"#;
+}"#,
+    );
     fs::write(&secret_file, secret_json).expect("write alpha");
 
     let cache_root = dir.path().join("cache_root");
@@ -739,8 +749,11 @@ fn rate_limits_async_empty_window_object_preserves_fallback_cache_and_metadata()
     let fetched_at = now_epoch().saturating_sub(300);
     let short_reset = now_epoch() + 7530;
     let weekly_reset = short_reset + 172800;
-    let cache = format!(
-        "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nnon_weekly_reset_epoch={short_reset}\nweekly_remaining=70\nweekly_reset_epoch={weekly_reset}\n"
+    let cache = super::usage_cache::bound(
+        "acct_001",
+        &format!(
+            "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nnon_weekly_reset_epoch={short_reset}\nweekly_remaining=70\nweekly_reset_epoch={weekly_reset}\n"
+        ),
     );
     fs::write(&kv_path, &cache).expect("write alpha cache");
 
@@ -791,7 +804,9 @@ fn rate_limits_async_text_null_payload_serves_stale_cache() {
     fs::create_dir_all(&secret_dir).expect("secret dir");
     fs::write(
         secret_dir.join("alpha.json"),
-        r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
+        super::usage_cache::identified(
+            r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
+        ),
     )
     .expect("write alpha");
 
@@ -802,9 +817,9 @@ fn rate_limits_async_text_null_payload_serves_stale_cache() {
     let fetched_at = now_epoch().saturating_sub(300);
     fs::write(
         &kv_path,
-        format!(
+        super::usage_cache::bound("acct_001", &format!(
             "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nnon_weekly_reset_epoch=1700003600\nweekly_remaining=70\nweekly_reset_epoch=1700600000\n"
-        ),
+        )),
     )
     .expect("write alpha cache");
 
@@ -942,7 +957,9 @@ fn rate_limits_async_json_null_payload_serves_stale_cache() {
     fs::create_dir_all(&secret_dir).expect("secret dir");
     fs::write(
         secret_dir.join("alpha.json"),
-        r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
+        super::usage_cache::identified(
+            r#"{"tokens":{"access_token":"tok-alpha","account_id":"acct_001"}}"#,
+        ),
     )
     .expect("write alpha");
 
@@ -952,9 +969,9 @@ fn rate_limits_async_json_null_payload_serves_stale_cache() {
     let fetched_at = now_epoch().saturating_sub(300);
     fs::write(
         &kv_path,
-        format!(
+        super::usage_cache::bound("acct_001", &format!(
             "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nweekly_remaining=70\nweekly_reset_epoch=1700600000\n"
-        ),
+        )),
     )
     .expect("write alpha cache");
 

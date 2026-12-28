@@ -231,9 +231,17 @@ fn official_codex_auth_file() -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-fn cache_usage(target: &Path, weekly: &render::WeeklyValues) {
+fn cache_usage(target: &Path, usage: &client::UsageResponse, weekly: &render::WeeklyValues) {
     let fetched_at = Utc::now().timestamp();
-    if fetched_at > 0 && cache::write_prompt_segment_cache(target, fetched_at, weekly).is_err() {
+    if fetched_at > 0
+        && cache::write_prompt_segment_cache(
+            target,
+            usage.cache_identity.as_ref(),
+            fetched_at,
+            weekly,
+        )
+        .is_err()
+    {
         eprintln!("codex-rate-limits: cache-write-failed");
     }
 }
@@ -279,7 +287,7 @@ fn collect_json_result_for_secret(
             }
             match summary_and_windows_from_usage(&usage.json) {
                 Some((summary, windows, weekly)) => {
-                    cache_usage(target_file, &weekly);
+                    cache_usage(target_file, &usage, &weekly);
                     RateLimitJsonResult {
                         provider: "codex".to_string(),
                         name: secret_display_name(target_file),
@@ -779,19 +787,16 @@ fn fetch_one_line_network(
         };
     }
 
-    live_one_line(
-        target_file,
-        &weekly,
-        reset_credits_available_count(&usage.json),
-    )
+    live_one_line(target_file, &usage, &weekly)
 }
 
 fn live_one_line(
     target: &Path,
+    usage: &client::UsageResponse,
     weekly: &render::WeeklyValues,
-    reset_credits_available: Option<i64>,
 ) -> OneLineFetch {
-    cache_usage(target, weekly);
+    cache_usage(target, usage, weekly);
+    let reset_credits_available = reset_credits_available_count(&usage.json);
     OneLineFetch {
         line: shared_values::one_line_from_values(weekly, render::format_epoch_local_datetime),
         reset_epochs: Some(ResetEpochs {
@@ -1112,7 +1117,7 @@ fn run_single_mode(
         );
     }
 
-    cache_usage(&target_file, &weekly);
+    cache_usage(&target_file, &usage, &weekly);
 
     if output_json {
         let windows = windows_from_usage_values(&usage_data, &values);
@@ -1307,11 +1312,7 @@ fn single_one_line(
             reset_credits_available_count(&usage.json),
         ));
     }
-    Ok(live_one_line(
-        target_file,
-        &weekly,
-        reset_credits_available_count(&usage.json),
-    ))
+    Ok(live_one_line(target_file, &usage, &weekly))
 }
 
 fn single_one_line_no_window(
@@ -1602,7 +1603,11 @@ mod tests {
         fs::create_dir_all(&cache_root).expect("cache");
 
         let alpha = secret_dir.join("alpha.json");
-        fs::write(&alpha, "{}").expect("alpha");
+        fs::write(
+            &alpha,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("alpha");
 
         let _secret = EnvGuard::set(
             &lock,
@@ -1611,8 +1616,7 @@ mod tests {
         );
         let _cache = EnvGuard::set(&lock, "ZSH_CACHE_DIR", cache_root.to_str().expect("cache"));
         let values = complete_weekly_values("3h", 92, 88, 1_700_003_600, Some(1_700_001_200));
-        cache::write_prompt_segment_cache(&alpha, fresh_fetched_at(), &values)
-            .expect("write cache");
+        cache::seed_cache(&alpha, fresh_fetched_at(), &values).expect("write cache");
 
         let hit = collect_json_from_cache(&alpha, "cache", true);
         assert!(hit.ok);
@@ -1640,7 +1644,11 @@ mod tests {
         fs::create_dir_all(&cache_root).expect("cache");
 
         let alpha = secret_dir.join("alpha.json");
-        fs::write(&alpha, "{}").expect("alpha");
+        fs::write(
+            &alpha,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("alpha");
 
         let _secret = EnvGuard::set(
             &lock,
@@ -1649,8 +1657,7 @@ mod tests {
         );
         let _cache = EnvGuard::set(&lock, "ZSH_CACHE_DIR", cache_root.to_str().expect("cache"));
         let values = complete_weekly_values("3h", 70, 55, 1_700_003_600, Some(1_700_001_200));
-        cache::write_prompt_segment_cache(&alpha, fresh_fetched_at(), &values)
-            .expect("write cache");
+        cache::seed_cache(&alpha, fresh_fetched_at(), &values).expect("write cache");
 
         let cached = fetch_one_line_cached(&alpha);
         assert_eq!(cached.rc, 0);
@@ -1673,6 +1680,9 @@ mod tests {
         fs::create_dir_all(&cache_root).expect("cache");
 
         let missing = secret_dir.join("ghost.json");
+        // Missing access token, but the identity must still be verifiable.
+        let login = serde_json::json!({"tokens": {"id_token": token(PAYLOAD_ALPHA)}});
+        fs::write(&missing, login.to_string()).expect("write profile");
         let _secret = EnvGuard::set(
             &lock,
             "CODEX_SECRET_DIR",
@@ -1680,8 +1690,7 @@ mod tests {
         );
         let _cache = EnvGuard::set(&lock, "ZSH_CACHE_DIR", cache_root.to_str().expect("cache"));
         let values = complete_weekly_values("3h", 68, 42, 1_700_003_600, Some(1_700_001_200));
-        cache::write_prompt_segment_cache(&missing, fresh_fetched_at(), &values)
-            .expect("write cache");
+        cache::seed_cache(&missing, fresh_fetched_at(), &values).expect("write cache");
 
         let result = async_fetch_one_line(&missing, false, true, false, "ghost");
         assert_eq!(result.rc, 0);
@@ -1701,7 +1710,11 @@ mod tests {
 
         let alpha = secret_dir.join("alpha.json");
         let beta = secret_dir.join("beta.json");
-        fs::write(&alpha, "{}").expect("alpha");
+        fs::write(
+            &alpha,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("alpha");
         fs::write(&beta, "{}").expect("beta");
 
         let _secret = EnvGuard::set(
@@ -1711,8 +1724,7 @@ mod tests {
         );
         let _cache = EnvGuard::set(&lock, "ZSH_CACHE_DIR", cache_root.to_str().expect("cache"));
         let values = complete_weekly_values("3h", 61, 39, 1_700_003_600, Some(1_700_001_200));
-        cache::write_prompt_segment_cache(&alpha, fresh_fetched_at(), &values)
-            .expect("write cache");
+        cache::seed_cache(&alpha, fresh_fetched_at(), &values).expect("write cache");
 
         let hit = single_one_line(&alpha, true, true, false, false).expect("single");
         assert!(hit.line.expect("line").contains("3h:61%"));

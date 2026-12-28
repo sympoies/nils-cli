@@ -328,6 +328,20 @@ command leaves credential files byte-for-byte unchanged. Without that flag,
 authentication refresh and active-login synchronization can still update
 credentials independently of usage storage.
 
+Diagnostics, prompt segments and account selection share Codex `.kv2` entries.
+Each starts with `identity_sha256`, the SHA-256 digest of the auth identity key
+(subject and account when available) from the login used for the successful
+usage request. A retry uses its own login snapshot. The binding contains no
+token, email or raw account identifier. Rotating tokens for the same identity
+preserves cache hits. An unmatched active login uses a hash of its path for
+the filename so token changes do not move the entry.
+
+All reads, including async and stale fallback, require a matching binding.
+Missing or mismatched bindings and older `.kv` files count as cache misses.
+A login without a usable identity can return live usage but cannot read or
+populate the cache. A cached async collection reports individual misses
+without failing the command.
+
 Each table row takes its percentages and reset times from the same live
 response or eligible cache entry. A missing reset stays absent. Clearing the
 cache during a poll cannot remove reset times from rows already fetched.
@@ -430,7 +444,7 @@ and returns the live result with the usual output format and exit status.
     "prompt_segment_authenticated": true,
     "auth_file": "$HOME/.agents/auth.json",
     "auth_reason": "ready",
-    "cache_file": "$HOME/.config/zsh/cache/codex/prompt-segment-rate-limits/alpha.kv",
+    "cache_file": "$HOME/.config/zsh/cache/codex/prompt-segment-rate-limits/alpha.kv2",
     "cache_exists": true,
     "cache_stale": false,
     "would_render": true,

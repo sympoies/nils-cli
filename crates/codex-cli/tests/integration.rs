@@ -103,3 +103,5 @@ mod runtime_error_contract;
 mod runtime_exec_contract;
 #[path = "integration/runtime_paths_config_contract.rs"]
 mod runtime_paths_config_contract;
+#[path = "integration/usage_cache.rs"]
+mod usage_cache;

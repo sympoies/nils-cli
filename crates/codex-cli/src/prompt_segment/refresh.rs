@@ -100,7 +100,12 @@ fn fetch_and_write_cache(target_file: &Path) -> anyhow::Result<prompt_segment_re
 
     let fetched_at_epoch = Utc::now().timestamp();
     if fetched_at_epoch > 0 {
-        let _ = cache::write_prompt_segment_cache(target_file, fetched_at_epoch, &weekly);
+        let _ = cache::write_prompt_segment_cache(
+            target_file,
+            usage.cache_identity.as_ref(),
+            fetched_at_epoch,
+            &weekly,
+        );
     }
 
     Ok(prompt_segment_render::CacheEntry {
