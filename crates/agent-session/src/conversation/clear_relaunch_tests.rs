@@ -171,8 +171,11 @@ cat "$CLAUDE_CONFIG_DIR/agents.json"
         if matches!(change, Change::AfterSubmission) {
             return clear.join().unwrap();
         }
-        let deadline = Instant::now() + Duration::from_secs(4);
+        // Each probe is an independent observation, so its budget starts
+        // when the wait begins; a shared deadline would let a slow first
+        // probe consume the second probe's allowance under load.
         let wait_for_probe = |dir: &Path| {
+            let deadline = Instant::now() + Duration::from_secs(4);
             while !dir.join("probed").exists() {
                 assert!(
                     !clear.is_finished() && Instant::now() < deadline,
