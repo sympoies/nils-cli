@@ -18,6 +18,7 @@ const TOKEN: &str = "synthetic-structured-prompt-token";
 const TEXT: &str = "inspect the fixture";
 const BOX: &str = "────────────────────────────";
 const PROMPT: &str = "/sessions/guarded/prompt/v2";
+const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 
 struct Server(Child);
 
@@ -44,8 +45,12 @@ impl Drop for Server {
     }
 }
 
-fn wait_until(mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+fn wait_until(ready: impl FnMut() -> bool) {
+    wait_within(Duration::from_secs(15), ready);
+}
+
+fn wait_within(limit: Duration, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + limit;
     while !ready() {
         assert!(Instant::now() < deadline, "fixture condition timed out");
         std::thread::sleep(Duration::from_millis(20));
@@ -130,16 +135,20 @@ fn start_server(root: &Path) -> (Server, String) {
 fn post(root: &Path, url: &str, require_idle: bool, hook: bool, text: &str) -> (u16, Value) {
     let client = Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(60))
+        .timeout(HTTP_TIMEOUT)
         .build()
         .unwrap();
 
-    let response_received = AtomicBool::new(false);
+    let request_ended = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let observer = hook.then(|| {
             scope.spawn(|| {
                 let submitted = root.join("submissions");
-                wait_until(|| submitted.exists() || response_received.load(Ordering::Acquire));
+                // A withheld Enter leaves only the end of the request to wait
+                // for, so outlast the client instead of racing the send budget.
+                wait_within(HTTP_TIMEOUT + Duration::from_secs(15), || {
+                    submitted.exists() || request_ended.load(Ordering::Acquire)
+                });
                 if submitted.exists() {
                     event(root, "composer-hook", "turn_started", "composer-turn");
                 }
@@ -154,12 +163,13 @@ fn post(root: &Path, url: &str, require_idle: bool, hook: bool, text: &str) -> (
                 "request_id": "composer-attempt",
                 "require_idle": require_idle,
             }))
-            .send()
-            .unwrap();
-        response_received.store(true, Ordering::Release);
+            .send();
+        // Before the unwrap, so a failed request also ends the observer.
+        request_ended.store(true, Ordering::Release);
         if let Some(observer) = observer {
             observer.join().unwrap();
         }
+        let response = response.unwrap();
         (response.status().as_u16(), response.json().unwrap())
     })
 }
