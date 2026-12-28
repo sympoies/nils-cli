@@ -20,7 +20,8 @@
 - A forced-delay test, which holds the `mkdir` of `state/archive-batches` for
   three seconds under `strace`, fails on the pre-fix code because the run
   writes that directory after the transition returns, and passes with the fix.
-- The Linux CI test jobs and the tempdir probe install `strace`, so the
-  forced-delay test runs there instead of returning early.
+- The Linux CI test jobs and the tempdir probe list `strace` in their
+  packages. The current runner image already ships it, and the listing keeps
+  the forced-delay test from depending on that.
 - The no-exemption tempdir probe with retries disabled passed 10 consecutive
   runs of the leaking test and reported nothing left behind.
