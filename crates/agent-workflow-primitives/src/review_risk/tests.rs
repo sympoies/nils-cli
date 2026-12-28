@@ -5,6 +5,7 @@ fn policy() -> TierPolicy {
     TierPolicy::parse(
         r#"
         docs = ["docs/**", "*.md"]
+        medium = ["lib.rs", "src/**"]
         tests = ["**/tests/**"]
         generated = ["dist/**"]
         high = ["docs/gate.md"]
@@ -60,6 +61,79 @@ fn release_packaging_scripts_override_generated_globs() {
 }
 
 #[test]
+fn tracked_ci_and_build_inputs_cannot_be_excluded() {
+    let fixture = nils_test_support::fixture::Fixture::new();
+    let listing = fixture
+        .command("git")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "ls-files",
+            "-z",
+            "--full-name",
+            "--",
+            ":(top)scripts/",
+            ":(top).config/",
+            ":(top).github/",
+            ":(top).cargo/",
+            ":(top,glob)**/Cargo.toml",
+            ":(top,glob)**/build.rs",
+        ])
+        .output()
+        .expect("enumerate tracked CI and build inputs");
+    assert!(listing.status.success());
+    let listing = String::from_utf8(listing.stdout).unwrap();
+    let paths = listing.split_terminator('\0').collect::<Vec<_>>();
+    assert!(paths.contains(&".config/nextest.toml"));
+    assert!(paths.contains(&"scripts/dev/workspace-test-stale-audit.sh"));
+    assert!(paths.iter().filter(|p| p.ends_with("/build.rs")).count() >= 2);
+    let exclusions =
+        TierPolicy::parse("docs = ['**']\ntests = ['**']\ngenerated = ['**']\nmedium = ['**']")
+            .unwrap();
+    for path in paths
+        .into_iter()
+        .chain(["scripts/new/input", ".config/future", "build.rs"])
+    {
+        let mut file = change(path);
+        file.old_mode = file.new_mode.clone();
+        file.deletions = 1;
+        for policy in [&policy(), &exclusions] {
+            assert_eq!(
+                policy
+                    .classify(std::slice::from_ref(&file), None)
+                    .unwrap()
+                    .tier,
+                RiskTier::High,
+                "protected CI or build input: {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unlisted_paths_default_high_and_medium_requires_an_explicit_rule() {
+    let docs = TierPolicy::parse("docs = ['docs/**']").unwrap();
+    for path in ["new-control", "crates/tool/untagged/input.bin"] {
+        assert_eq!(
+            docs.classify(&[change(path)], None).unwrap().tier,
+            RiskTier::High,
+            "unlisted paths must default to high"
+        );
+    }
+    let explicit =
+        TierPolicy::parse("medium = ['crates/*/src/**', 'wrappers/**', 'completions/**']").unwrap();
+    for path in [
+        "crates/tool/src/main.rs",
+        "wrappers/test.sh",
+        "completions/bash/cli",
+    ] {
+        assert_eq!(
+            explicit.classify(&[change(path)], None).unwrap().tier,
+            RiskTier::Medium
+        );
+    }
+}
+
+#[test]
 fn high_floors_win_over_repository_exclusions() {
     for path in [
         POLICY_PATH,
@@ -94,7 +168,7 @@ fn high_floors_win_over_repository_exclusions() {
 }
 
 #[test]
-fn additive_tests_and_docs_are_low_but_deleted_tests_and_unmatched_paths_are_medium() {
+fn additive_tests_and_docs_are_low_but_deletions_and_listed_sources_are_medium() {
     let policy = policy();
     for (path, deletions, tier, production) in [
         ("docs/specs/contract.md", 7, RiskTier::Low, 0),
