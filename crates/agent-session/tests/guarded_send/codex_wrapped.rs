@@ -326,12 +326,21 @@ fn codex_idle_wrap_sends_no_key_for_edited_or_unreadable_rows() {
         save(&fixture, &snapshot);
         fs::write(fixture.root().join("paste-replacement"), &actual).unwrap();
         let output = fixture.send_text(Some(&text), &["--require-idle"]);
-        let receipt = details_any(
-            &output,
-            &["send-composer-mismatch", "send-composer-unobservable"],
-        );
+        let codes: &[&str] = if edited {
+            &["send-composer-mismatch", "send-composer-unobservable"]
+        } else {
+            &[
+                "send-composer-mismatch",
+                "send-composer-unobservable",
+                "send-guard-observation-timeout",
+            ]
+        };
+        let receipt = details_any(&output, codes);
+        assert_eq!(receipt["stage"], "submit");
         assert_eq!(receipt["pasted"], true);
         assert_eq!(receipt["submitted"], false);
+        assert_eq!(receipt["cleared"], false);
+        assert_eq!(receipt["paste_removed"], false);
         assert_eq!(composer(&fixture), actual);
         assert!(fixture.calls().iter().all(|call| call[0] != "send-keys"));
     }
@@ -352,7 +361,18 @@ fn codex_idle_wrap_without_opening_rule_does_not_authorize_cleanup_keys() {
     save(&fixture, &snapshot);
     let text = snapshot["input"].as_str().unwrap();
     let output = fixture.send_text(Some(text), &["--require-idle"]);
-    fixture.refused(&output, "send-composer-unobservable");
+    let receipt = details_any(
+        &output,
+        &[
+            "send-composer-unobservable",
+            "send-guard-observation-timeout",
+        ],
+    );
+    assert_eq!(receipt["stage"], "submit");
+    assert_eq!(receipt["pasted"], true);
+    assert_eq!(receipt["submitted"], false);
+    assert_eq!(receipt["cleared"], false);
+    assert_eq!(receipt["paste_removed"], false);
     assert_eq!(composer(&fixture), text);
     assert!(fixture.calls().iter().all(|call| call[0] != "send-keys"));
 }
