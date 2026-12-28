@@ -1719,7 +1719,6 @@ fn evaluate_observe<R: BackendRunner>(
                                                 view.number,
                                                 &args.expected_head,
                                                 &state_view.chain,
-                                                previous,
                                                 &observations.observations,
                                                 risk,
                                                 &error,
@@ -1864,13 +1863,12 @@ fn plan_hard_stop_comment(
     number: u64,
     expected_head: &str,
     chain: &review_state::ReviewStateChain,
-    previous: Option<&review_state::ReviewLoopState>,
     observations: &[review_state::ReviewFindingObservation],
     tier: Option<review_state::tier::TierEvidence>,
     error: &ForgeError,
 ) -> Option<PlannedStateComment> {
     let stopped = review_state::record_review_loop_hard_stop(
-        previous?,
+        review_state::latest_review_loop_state(chain)?,
         expected_head,
         observations,
         chain.tip_digest.as_deref()?,

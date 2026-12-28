@@ -1227,7 +1227,7 @@ fn review_specialists_scope_requires_production_breadth_and_a_protected_path() {
     let config = repo.join(agent_workflow_primitives::review_risk::POLICY_PATH);
     fs::write(
         &config,
-        "docs = ['*.md']\ntests = ['tests/**']\ngenerated = ['dist/**']\n",
+        "docs = ['*.md']\ntests = ['tests/**']\ngenerated = ['dist/**']\nmedium = ['src/**']\n",
     )
     .unwrap();
     git(repo, &["add", "."]);
@@ -1260,6 +1260,11 @@ fn review_specialists_scope_requires_production_breadth_and_a_protected_path() {
     let broad = scope();
     assert_eq!(broad["red_team"]["suggested"], true);
     assert_eq!(broad["red_team"]["required"], false);
+    fs::write(repo.join("unlisted"), "new input").unwrap();
+    git(repo, &["add", "unlisted"]);
+    assert_eq!(scope()["red_team"]["required"], true);
+    git(repo, &["restore", "--staged", "unlisted"]);
+    fs::remove_file(repo.join("unlisted")).unwrap();
     fs::create_dir_all(repo.join(".github")).unwrap();
     fs::write(repo.join(".github/gate"), "").unwrap();
     git(repo, &["add", ".github/gate"]);

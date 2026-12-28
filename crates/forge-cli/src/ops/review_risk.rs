@@ -10,7 +10,7 @@ use agent_workflow_primitives::review_risk::{
     CanonicalChange, ChangedPath, Classification, TierPolicy,
 };
 pub use assessment::assess;
-pub(crate) use assessment::{Replay, replay};
+pub(crate) use assessment::{Replay, ensure_current, replay};
 
 #[derive(Debug)]
 pub struct RiskSnapshot {
