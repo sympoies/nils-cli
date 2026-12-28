@@ -233,7 +233,11 @@ fn a_run_stalled_past_the_limit_writes_nothing_after_the_transition_returns() {
             drop(lock);
         });
         let binary = wrapper.join("agent-session");
-        let output = run_with(&binary, &["delete", "one", "--format", "json"], &host.options());
+        let output = run_with(
+            &binary,
+            &["delete", "one", "--format", "json"],
+            &host.options(),
+        );
         assert!(started.elapsed() >= LIMIT);
         assert_outcome(&output, "");
         assert_eq!(recorded(&host), Some("archive-reconcile-timed-out".into()));
