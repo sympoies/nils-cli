@@ -220,7 +220,7 @@ fn a_run_stalled_past_the_limit_writes_nothing_after_the_transition_returns() {
     );
     fs::write(wrapper.join("agent-session"), script).unwrap();
     fs::set_permissions(
-        &wrapper.join("agent-session"),
+        wrapper.join("agent-session"),
         fs::Permissions::from_mode(0o755),
     )
     .unwrap();
@@ -232,11 +232,8 @@ fn a_run_stalled_past_the_limit_writes_nothing_after_the_transition_returns() {
             std::thread::sleep(Duration::from_millis(4600));
             drop(lock);
         });
-        let output = run_with(
-            &wrapper.join("agent-session"),
-            &["delete", "one", "--format", "json"],
-            &host.options(),
-        );
+        let binary = wrapper.join("agent-session");
+        let output = run_with(&binary, &["delete", "one", "--format", "json"], &host.options());
         assert!(started.elapsed() >= LIMIT);
         assert_outcome(&output, "");
         assert_eq!(recorded(&host), Some("archive-reconcile-timed-out".into()));
