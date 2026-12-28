@@ -278,6 +278,40 @@ pub(crate) fn tick(
     let mut record = crate::load_session_record(context, &expected.id)?;
     crate::ensure_same_session_identity(expected, &record)?;
     let mut store = read(context, &record)?;
+    // The body below serves only the last matching incident. A newer incident
+    // (for example one opened by a failover during a verification read) must
+    // not orphan an earlier receipt still waiting on a verdict that may never
+    // land, so settle any other interrupted verification the same way the
+    // selected one settles below. An in-flight failover still owns its own
+    // receipt; its next tick settles it, and this pass follows.
+    let selected = store.incidents.iter().rposition(|i| {
+        same_runtime(i, &record) && i.status == "auth_failed"
+            || i.same_account_recovery.as_ref().is_some_and(active)
+    });
+    let mut settled_orphan = false;
+    for (position, incident) in store.incidents.iter_mut().enumerate() {
+        if Some(position) == selected {
+            continue;
+        }
+        let Some(receipt) = incident.same_account_recovery.as_mut() else {
+            continue;
+        };
+        if incident.status == "auth_failed"
+            && receipt.state == "verifying"
+            && receipt.verification == Some(Verification::Started)
+            && !incident
+                .failover
+                .as_ref()
+                .is_some_and(failover::Receipt::in_flight)
+        {
+            receipt.verification = Some(Verification::Failed(Failure::VerificationInterrupted));
+            blocked(receipt, Failure::VerificationInterrupted.code());
+            settled_orphan = true;
+        }
+    }
+    if settled_orphan {
+        save(context, &record, &store)?;
+    }
     let Some(mut index) = store.incidents.iter().rposition(|i| {
         same_runtime(i, &record) && i.status == "auth_failed"
             || i.same_account_recovery.as_ref().is_some_and(active)
