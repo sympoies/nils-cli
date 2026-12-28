@@ -131,7 +131,7 @@ struct Receipt {
     delivery_proof: Option<DeliveryProof>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     composer_cleanup: Option<terminal::ComposerCleanup>,
-    /// Which composer observation step failed, when a guard refusal says so.
+    /// Which composer observation failed, even when the paste may remain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observation: Option<crate::send_submit::Unobserved>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -831,6 +831,7 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
     let code = body["error"]["code"].as_str().unwrap_or("");
     let details = &body["error"]["details"];
     receipt.composer_cleanup = terminal::ComposerCleanup::from_details(details);
+    receipt.observation = serde_json::from_value(details["observation"].clone()).ok();
     // Ids and codes only: this is the one record of why a send ended unresolved.
     eprintln!(
         "prompt-receipt request={} status={} code={}",
@@ -841,7 +842,6 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
     if terminal::refusal(code, details) {
         receipt.outcome = Outcome::Refused;
         receipt.code = Some(code.to_string());
-        receipt.observation = serde_json::from_value(details["observation"].clone()).ok();
         if code == "send-idle-unobservable" {
             receipt.native_idle_reason =
                 serde_json::from_value(details["native_idle_reason"].clone()).ok();

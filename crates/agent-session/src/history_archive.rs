@@ -15,6 +15,9 @@ pub(crate) struct ArchivedSession {
     pub(crate) title_mode: crate::display_metadata::TitleMode,
     pub(crate) schema_version: String,
     pub(crate) history_id: String,
+    /// Only the private archive file may contain the verified launch home.
+    #[serde(skip_serializing)]
+    pub(crate) agy_acp_home: Option<PathBuf>,
     pub(crate) provider: String,
     pub(crate) provider_session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,6 +80,7 @@ pub(crate) fn prepare_session_archive(
         account: ArchivedAccount::of(record)?,
         title_mode: display_metadata::title_mode(record),
         schema_version: "agent-session.history-archive.v1".to_string(),
+        agy_acp_home: provider_history::agy::binding(record).map(|(_, home)| home.to_owned()),
         history_id: provider_history::stable_history_id(
             &provider_resume.provider,
             agent_profile.as_deref(),
