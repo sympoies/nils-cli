@@ -50,6 +50,7 @@ fn evidence(
         production_lines: result.production_lines,
         reason: reason.into(),
         raised: requested,
+        exemption: None,
     })
 }
 
@@ -71,6 +72,33 @@ pub fn assess<R: BackendRunner>(
         }
         None => Ok(None),
     }
+}
+
+pub(crate) fn excepted(
+    snapshot: RiskSnapshot,
+    proof: Option<CanonicalChange>,
+    reason: crate::ops::review_state::tier::ExemptionReason,
+    owner_digest: String,
+) -> Result<TierEvidence, ForgeError> {
+    let verdict = snapshot.classify(proof)?;
+    if verdict.tier != RiskTier::None {
+        return Err(invalid("review exception does not cover the comparison"));
+    }
+    Ok(TierEvidence {
+        calculated: verdict.tier,
+        effective: verdict.tier,
+        policy_commit: snapshot.policy_commit,
+        policy_digest: snapshot.policy_digest,
+        base: snapshot.base,
+        merge_base: snapshot.merge_base,
+        production_lines: verdict.production_lines,
+        reason: "verified_no_review".into(),
+        raised: None,
+        exemption: Some(crate::ops::review_state::tier::ReviewExemption {
+            owner_digest,
+            reason,
+        }),
+    })
 }
 
 /// Offline activation is forbidden. Replay may use this explicit measurement

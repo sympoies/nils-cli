@@ -341,6 +341,94 @@ fn stats_counts_a_merged_genesis_once_without_inventing_a_tier() {
     assert!(!reads.contains("mutation"));
 }
 
+#[test]
+fn configured_documentation_review_records_a_single_repair_budget_at_round_zero() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use forge_cli::ops::review_state::*;
+    use sha1::{Digest, Sha1};
+    let head = "1".repeat(40);
+    let base = "2".repeat(40);
+    let tip = "a".repeat(40);
+    let blob = "c".repeat(40);
+    let policy = "docs = ['docs/**']";
+    let hash = format!(
+        "{:x}",
+        Sha1::digest(format!("blob {}\0{}", policy.len(), policy))
+    );
+    let mut state = observe_review_loop(None, &head, &[]).unwrap().state;
+    state.budget.max_repair_rounds = 1;
+    let evidence = tier::TierEvidence {
+        calculated: tier::RiskTier::Low,
+        effective: tier::RiskTier::Low,
+        policy_commit: tip.clone(),
+        policy_digest: sha256_digest(policy.as_bytes()),
+        base: base.clone(),
+        merge_base: base.clone(),
+        production_lines: 0,
+        reason: "docs_or_additive_tests".into(),
+        raised: None,
+        exemption: None,
+    };
+    let record = ReviewStateRecord::new(
+        "acme/widgets",
+        7,
+        &head,
+        0,
+        None,
+        ReviewStatePayload::ReviewLoop { state },
+    )
+    .unwrap()
+    .with_tier(Some(evidence))
+    .unwrap();
+    let comment = render_state_comment_body(&record, None).unwrap();
+    let stub = StubEnv::new();
+    let content = STANDARD.encode(policy);
+    let script = gh_stub_that_accepts_one_append(&stub, &head, &comment);
+    let configured=script.replace(r#""truncated":false,"tree":[]"#,&format!(r#""truncated":false,"tree":[{{"path":".forge-review-risk.toml","type":"blob","mode":"100644","sha":"{hash}"}}]"#));
+    assert!(configured.contains(&hash));
+    let script=configured.replace("  \"pr view\")",&format!(r#"  "api repos/acme/widgets/contents/.forge-review-risk.toml?ref={tip}") echo '{{"type":"file","size":{size},"sha":"{hash}"}}'; exit 0 ;;
+  "api repos/acme/widgets/git/blobs/{hash}") echo '{{"size":{size},"sha":"{hash}","encoding":"base64","content":"{content}"}}'; exit 0 ;;
+  "api repos/acme/widgets/pulls/7")
+      case "$*" in
+        *"changed_files"*) echo '{{"head":"{head}","base":"{base}","author":"contributor","body":"","changed_files":1}}' ;;
+        *".base.sha"*) echo '{base}' ;;
+        *".head.sha"*) echo '{head}' ;;
+        *) exit 99 ;;
+      esac; exit 0 ;;
+  "api repos/acme/widgets/pulls/7/files?per_page=100&page=1") echo '[{{"filename":"docs/rules.md","status":"added","sha":"{blob}","additions":3,"deletions":0}}]'; exit 0 ;;
+  "api repos/acme/widgets/compare/{base}...{head}") echo '{{"sha":"{base}"}}'; exit 0 ;;
+  "api repos/acme/widgets/git/commits/"*) id="$(basename "$2")"; echo '{{"sha":"'"$id"'","tree":{{"sha":"'"$id"'"}}}}'; exit 0 ;;
+  "api repos/acme/widgets/git/trees/{base}?recursive=1") echo '{{"sha":"{base}","truncated":false,"tree":[]}}'; exit 0 ;;
+  "api repos/acme/widgets/git/trees/{head}?recursive=1") echo '{{"sha":"{head}","truncated":false,"tree":[{{"path":"docs/rules.md","type":"blob","mode":"100644","sha":"{blob}"}}]}}'; exit 0 ;;
+  "pr view")"#,size=policy.len()));
+    let findings = write_findings(&stub, "quick.json", "[]");
+    let stub = stub.gh_stub(&script);
+    let out = run_forge_cli(
+        &stub,
+        &[
+            "--format",
+            "json",
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "pr",
+            "review-loop",
+            "observe",
+            "7",
+            "--expected-head",
+            &head,
+            "--findings-file",
+            &findings,
+        ],
+    );
+    assert_eq!(out.code, 0, "{} {}", out.stderr, out.stdout);
+    let data = &parse_envelope(&out.stdout)["data"];
+    assert_eq!(data["state"]["budget"]["max_repair_rounds"], 1);
+    assert_eq!(data["state"]["round"], 0);
+    assert_eq!(data["tier"]["effective"], "low");
+}
+
 fn gh_args_log(stub: &StubEnv) -> String {
     fs::read_to_string(stub.tempdir.path().join("gh-args.log")).unwrap_or_default()
 }

@@ -516,8 +516,11 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     )?;
     let tier = tier::observation(runner, &ctx, &repository, &state_view, &args)?;
     let previous = review_state::latest_review_loop_state(&state_view.chain);
-    let mut transition = match input.transition(runner, &ctx, &repository, &state_view.chain, &args)
-    {
+    let mut transition = match input
+        .transition(runner, &ctx, &repository, &state_view.chain, &args)
+        .and_then(|transition| {
+            review_state::tier::apply_budget(&state_view.chain, tier.as_ref(), transition)
+        }) {
         Ok(transition) => transition,
         Err(error) if review_state::stop_budget_field(error.kind()).is_some() => {
             if let Some(stop) = previous
@@ -913,6 +916,12 @@ pub fn ensure_merge_ready<R: BackendRunner>(
         )
     })?;
     let state_view = pr_review::read_review_loop_state_view(runner, ctx, &repository, number)?;
+    super::pr_review_handoff::no_review::check_retained(
+        runner,
+        ctx,
+        &repository,
+        &state_view.chain,
+    )?;
     let carried = super::pr_review_handoff::ensure_published(
         runner,
         ctx,
@@ -1638,13 +1647,15 @@ fn evaluate_observe<R: BackendRunner>(
                         Some(observations) => {
                             let previous =
                                 review_state::latest_review_loop_state(&state_view.chain);
-                            let transition = observations.transition(
-                                runner,
-                                ctx,
-                                &repository,
-                                &state_view.chain,
-                                args,
-                            );
+                            let transition = observations
+                                .transition(runner, ctx, &repository, &state_view.chain, args)
+                                .and_then(|transition| {
+                                    review_state::tier::apply_budget(
+                                        &state_view.chain,
+                                        risk.as_ref(),
+                                        transition,
+                                    )
+                                });
                             // `state_comment_body` is reported only when a write
                             // is actually planned. A current chain writes
                             // nothing, so there is no body to size-check and an
@@ -1719,7 +1730,6 @@ fn evaluate_observe<R: BackendRunner>(
                                                 view.number,
                                                 &args.expected_head,
                                                 &state_view.chain,
-                                                previous,
                                                 &observations.observations,
                                                 risk,
                                                 &error,
@@ -1864,13 +1874,12 @@ fn plan_hard_stop_comment(
     number: u64,
     expected_head: &str,
     chain: &review_state::ReviewStateChain,
-    previous: Option<&review_state::ReviewLoopState>,
     observations: &[review_state::ReviewFindingObservation],
     tier: Option<review_state::tier::TierEvidence>,
     error: &ForgeError,
 ) -> Option<PlannedStateComment> {
     let stopped = review_state::record_review_loop_hard_stop(
-        previous?,
+        review_state::latest_review_loop_state(chain)?,
         expected_head,
         observations,
         chain.tip_digest.as_deref()?,

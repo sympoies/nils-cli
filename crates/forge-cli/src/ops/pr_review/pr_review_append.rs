@@ -56,6 +56,15 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
             )),
         ));
     }
+    if let Some(receipt) = evidence.as_ref().and_then(|tier| tier.exemption.as_ref())
+        && (before.viewer_login.is_empty()
+            || review_state::sha256_digest(before.viewer_login.to_ascii_lowercase().as_bytes())
+                != receipt.owner_digest)
+    {
+        return Err(super::super::review_risk::invalid(
+            "the delivery actor changed before publishing the exemption",
+        ));
+    }
     if let review_state::ReviewStatePayload::ReviewHandoff { handoff } = &payload {
         // Assignment and recovery bind a new interval to the provider scope;
         // surrender deliberately retains the old scope for recovery.

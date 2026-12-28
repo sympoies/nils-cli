@@ -19,6 +19,7 @@ mod approval;
 mod diagnostics;
 mod inspect_reads;
 mod inspection;
+pub(crate) mod no_review;
 mod policy;
 mod rebase_admission;
 mod surrender;
@@ -749,6 +750,7 @@ pub(crate) fn ensure_delivery_ready<R: BackendRunner>(
     let repository = super::pr_comments::github_repo_slug_from_url(&view.url)
         .ok_or_else(|| fail("repo_required", "delivery review requires a repository"))?;
     let state = pr_review::read_review_loop_state_view(runner, ctx, &repository, view.number)?;
+    no_review::check_retained(runner, ctx, &repository, &state.chain)?;
     if !is_assigned(&state.chain) {
         return Ok(None);
     }

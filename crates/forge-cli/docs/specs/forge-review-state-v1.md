@@ -14,10 +14,12 @@ reads `.forge-review-risk.toml` at that commit. A complete tree that omits
 the file means the repository has no risk policy. A truncated tree, invalid
 blob, malformed policy or moving tip stops classification. A configured
 snapshot includes the policy commit and content digest, PR head, target
-commit and merge base. This library supplies evidence for review consumers.
-The admission commands retain their existing review requirements.
+commit and merge base. Delivery and merge require the latest observation to match the live subject
+and the verified policy. The switch for native review convergence controls
+only native polling. Removing the policy disables new exemptions and retains
+existing assignments, receipts, blockers and repair history.
 
-Each optional TOML key holds an array of repository-relative path globs.
+Path lists contain repository-relative globs. The optional `generated_check` string names the required CI job that rebuilds generated outputs and compares them with the proposed tree.
 `*` and `?` match within a segment and `**` matches whole segments.
 At least one pattern is required. Unknown keys and parent traversal fail.
 
@@ -713,6 +715,31 @@ repository's trusted identity policy requires verified publishers, the shared
 reader returns `review_publisher_unavailable` (exit 69) for an unverifiable
 retained record.
 [Forge identity policy](../../../nils-common/docs/specs/forge-identity-policy-v1.md#github-review-handoff-publishers)
+
+### Delivery exceptions and quick review
+
+A low observation records one quick review at round zero. An actual repair
+head consumes its one repair. A retry on the same head costs nothing. A
+verified content-neutral rebase keeps the round, the effective risk floor
+and existing stop receipts. Unresolved blockers still prevent merge. The
+existing approved extension can add one repair. A raise to medium or high
+restores the ordinary budget and keeps approved increments. The no-progress
+limit stays at two.
+
+`pr deliver --no-review` requests an explicit, owner-attributed observation.
+It requires an authenticated same-repository PR author with write permission,
+an empty validated history, an exact head on the trusted default base, and
+a nonempty set of successful required checks. Each path must be a regular
+file covered by the trusted policy. Renames and mode changes fail admission.
+Generated output needs the named required comparison job. Release bumps
+and devlog folds need exact reproduction by the base detector. See
+[merge admission](forge-merge-v1.md#review-exceptions).
+
+The observation digest binds the authenticated writer digest, category, policy,
+base, merge base and head. An identical retry reuses its receipt. The reader
+requires an unedited provider comment by the recorded principal. Delivery
+and both provider merge routes verify the comparison and required checks again.
+The explicit request grants no authority over holds, assignments or findings.
 
 ### `pr review-loop inspect` / `observe` / `extend` / `validate`
 

@@ -1274,6 +1274,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--caller-site=[Caller label recorded in identity audit records (\`\[a-z0-9._\:-\]\`, at most 64 bytes). Overrides \`FORGE_CALLER_SITE\`]:LABEL:_default' \
 '--strict-labels[Fail when selected labels are missing, not applicable, or conflict]' \
 '--no-merge[Stop after \`pr.wait-checks\` — do not promote to ready or merge]' \
+'(--allow-no-checks)--no-review[Request a verified review exemption for an allowlisted exact-head change]' \
 '--no-issue-closeout[Skip the post-merge linked-issue closeout. By default, after a successful merge the macro deterministically closes any still-open issue referenced by a \`Closes/Fixes #N\` closing keyword (GitHub surfaces these via \`closingIssuesReferences\`), so delivery does not depend on GitHub'\''s asynchronous auto-close latency. Plan-tracking PRs use non-closing \`Refs #N\` (empty \`closingIssuesReferences\`) and are unaffected either way]' \
 '--allow-non-default-base[Allow merges where the PR'\''s base is not the repo'\''s default branch]' \
 '--allow-unresolved-threads[Merge despite unresolved review threads. Without this flag, any non-outdated unresolved thread (bot or human) triggers \`unresolved_review_threads\` at the merge step. Requires \`--allow-unresolved-threads-reason\`]' \

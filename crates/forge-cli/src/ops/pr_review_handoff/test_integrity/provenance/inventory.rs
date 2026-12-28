@@ -142,3 +142,52 @@ pub(crate) fn comparison<R: BackendRunner>(
     super::super::unchanged(runner, ctx, number, &subject)?;
     Ok((merge_base, changes))
 }
+
+/// The subject author may request the exception only when that provider
+/// principal can publish and maintain review evidence in this repository.
+pub(crate) fn authenticated_owner<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    number: u64,
+    viewer: &str,
+) -> Result<String, ForgeError> {
+    #[derive(Deserialize)]
+    struct Rights {
+        user: Login,
+        permission: String,
+    }
+    #[derive(Deserialize)]
+    struct Login {
+        login: String,
+    }
+    let repo = ctx.repo.as_deref().ok_or_else(unavailable)?;
+    let _scope = crate::identity::api_read_scope(&ctx.host, repo)?;
+    let subject = super::super::read_subject(runner, ctx, number)?;
+    if viewer.is_empty()
+        || !subject.author.eq_ignore_ascii_case(viewer)
+        || !viewer
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'[' | b']'))
+    {
+        return Err(invalid(
+            "no-review requires the authenticated delivery owner",
+        ));
+    }
+    let permission: Rights = read(
+        runner,
+        ctx,
+        format!("repos/{repo}/collaborators/{viewer}/permission"),
+        unavailable,
+    )?;
+    if !permission.user.login.eq_ignore_ascii_case(viewer)
+        || !matches!(
+            permission.permission.as_str(),
+            "admin" | "maintain" | "write"
+        )
+    {
+        return Err(invalid(
+            "no-review requires an owner with repository write permission",
+        ));
+    }
+    Ok(super::sha256_digest(viewer.to_ascii_lowercase().as_bytes()))
+}
