@@ -158,6 +158,11 @@ pub(crate) fn resume_status(tmux: &Path, record: &SessionRecord) -> ResumeStatus
     if crate::recorded_runtime_is_from_prior_boot(record) {
         return ResumeStatus::Stopped;
     }
+    resume_tmux_status(tmux, record)
+}
+
+/// A new managed writer must also exclude reuse of the exact name after a reboot.
+pub(crate) fn resume_tmux_status(tmux: &Path, record: &SessionRecord) -> ResumeStatus {
     let started = Instant::now();
     let budget = Duration::from_secs(2);
     loop {

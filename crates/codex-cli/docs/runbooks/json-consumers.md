@@ -45,8 +45,9 @@ Codex-specific contract source:
 - `auth save` refuses (exit `1`) to overwrite a stored login that has a refresh token with an
   active file that has none, even with `--yes`:
   - `refresh-token-downgrade-refused`
-- `auth remove` confirmation failure code:
-  - `remove-confirmation-required`
+- `auth remove` can refuse before confirmation (exit `1`, `sole-refresh-token-refused`, `error.details.removed=false`).
+  Check for another current login for the same identity before deciding whether to pass `--force`.
+  Never retry automatically with `--force`. JSON mode still requires `--yes` to confirm (exit `64`, `usage-error` if missing).
 - `auth status` exits `0` for unauthenticated states and reports the machine-readable reason in `result.reason`.
 - `auth refresh` may report `result.remote_sync=true` with `remote_ssh` and `remote_name` when default active-auth refresh delegates to a
   configured remote token authority; in that mode `synced=false` because local secret files are not overwritten with access-only auth.

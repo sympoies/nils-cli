@@ -266,12 +266,17 @@ impl Receipt {
         }
         if let Err(error) = result
             && let Some(failure) = super::super::resume_preflight::forward_refusal(
-                &json!({"code":error.code(),"details":error.details()}),
+                &json!({"code":error.code(),"details":error.details(),"hint":error.0.hint}),
             )
         {
             self.value["state"] = json!("not_created");
             self.value["safe_to_retry"] = json!(false);
             self.value["failure"] = json!({"code":failure.code(),"details":failure.details()});
+            if failure.code() == "resume-history-missing"
+                && let Some(hint) = failure.0.hint
+            {
+                self.value["failure"]["hint"] = json!(hint);
+            }
             return self.save(context);
         }
         if let Err(error) = result
@@ -328,6 +333,11 @@ impl Receipt {
             }
             self.value["session"] = session;
             self.value["state"] = json!("created");
+            if let Ok(value) = result
+                && crate::start_resume::valid_stop_gaps(&value["stop_gaps"])
+            {
+                self.value["stop_gaps"] = value["stop_gaps"].clone();
+            }
             if let Err(error) = result {
                 self.value["failure_code"] = json!(error.code());
             } else if let Some(requested) = self.value["launch_env_digest"].as_str()
@@ -390,6 +400,9 @@ impl Receipt {
                 return Err(attestation::unavailable());
             }
             result["session"] = self.value["session"].clone();
+            if crate::start_resume::valid_stop_gaps(&self.value["stop_gaps"]) {
+                result["stop_gaps"] = self.value["stop_gaps"].clone();
+            }
             if let Some(digest) = self.value["launch_env_digest"].as_str() {
                 result["launch_env_digest"] = json!(digest);
             }

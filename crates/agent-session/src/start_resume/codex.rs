@@ -9,8 +9,7 @@ pub(super) fn admit(
 ) -> Result<Admission, CliError> {
     let (records, sources) = matching_sources(context, AgentKind::Codex, &request.resume, None)?;
     if records.is_empty() {
-        resolve_provider_resume_source(AgentKind::Codex, &request.resume, None, None)
-            .map_err(history_error)?;
+        resolve_history(AgentKind::Codex, &request.resume, None)?;
         // Shared host history and an execution-account pin do not prove the
         // original broker account after every managed source was deleted.
         return Err(refusal("resume-source-unknown"));
@@ -36,8 +35,9 @@ pub(super) fn admit(
                 nils_provider_resume::codex_sessions_root()
                     .and_then(|root| root.parent().map(Path::to_path_buf))
             })
-            .ok_or_else(|| refusal("resume-history-missing"))?;
-        let root = fs::canonicalize(root).map_err(|_| refusal("resume-history-missing"))?;
+            .ok_or_else(|| refusal("resume-source-unknown"))?;
+        let root =
+            fs::canonicalize(root).map_err(|error| history::root_error(AgentKind::Codex, error))?;
         let binding = (account, root);
         if original
             .as_ref()
@@ -62,24 +62,14 @@ pub(super) fn admit(
     if !accounts.iter().any(|entry| entry.account == account) {
         return Err(refusal("resume-account-mismatch"));
     }
-    let source =
-        resolve_provider_resume_source(AgentKind::Codex, &request.resume, Some(&config_dir), None)
-            .map_err(history_error)?;
+    let source = resolve_history(AgentKind::Codex, &request.resume, Some(&config_dir))?;
     let cwd = resolve_cwd(Some(&source.cwd)).map_err(|_| refusal("resume-unsupported"))?;
     if let Some(requested) = request.cwd.as_deref()
         && resolve_cwd(Some(requested)).map_err(|_| refusal("resume-unsupported"))? != cwd
     {
         return Err(refusal("resume-unsupported"));
     }
-    for record in &records {
-        if resolve_cwd(Some(Path::new(&record.cwd)))
-            .map_err(|_| refusal("resume-source-unknown"))?
-            != cwd
-        {
-            return Err(refusal("resume-source-unknown"));
-        }
-        prove_stopped(context, record, tmux)?;
-    }
+    let stop_gaps = observe_sources(context, &records, tmux, &cwd)?;
     if !codex_app_server::resume_transport_supported(&resolve_agent_bin(
         AgentKind::Codex,
         agent_bin,
@@ -87,6 +77,7 @@ pub(super) fn admit(
         return Err(refusal("resume-unsupported"));
     }
     Ok(Admission {
+        stop_gaps,
         account,
         config_dir,
         cwd,

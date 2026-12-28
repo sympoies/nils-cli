@@ -1710,11 +1710,7 @@ fn start_session_inner_unjournaled(
                 created.release_lifecycle_lock();
             }
             return match result {
-                Some(result) => Ok(StartView {
-                    format: args.format,
-                    result,
-                    prompt_delivery_observation: None,
-                }),
+                Some(result) => Ok(StartView::new(args.format, result, None)),
                 None => Err(with_retained_startup(
                     with_failed_launch_cleanup(err, cleanup),
                     &created.record,
@@ -1834,11 +1830,11 @@ fn start_session_inner_unjournaled(
     } else {
         created.release_lifecycle_lock();
     }
-    Ok(StartView {
-        format: args.format,
+    Ok(StartView::new(
+        args.format,
         result,
         prompt_delivery_observation,
-    })
+    ))
 }
 
 fn start_run_session(context: &CliContext, args: cli::RunArgs) -> Result<StartView, CliError> {
@@ -1993,11 +1989,7 @@ fn start_run_session_unjournaled(
         Some(&tmux_bin),
     );
     record_workdir_usage(context, &cwd);
-    Ok(StartView {
-        format: args.format,
-        result,
-        prompt_delivery_observation: None,
-    })
+    Ok(StartView::new(args.format, result, None))
 }
 
 pub(crate) fn start_provider_resume_session(
@@ -2036,19 +2028,7 @@ pub(crate) fn start_provider_resume_session_unjournaled(
         validate_provider_resume_import_agent_args(args.agent, &args.agent_args)?;
     }
     validate_agent_args(args.agent, &args.agent_args, Invocation::Interactive)?;
-    let source = resolve_provider_resume_source(
-        args.agent,
-        &args.provider_resume_id,
-        args.provider_config_dir.as_deref(),
-        args.agent_profile.as_deref(),
-    )
-    .map_err(|error| {
-        if args.ordinary_start.is_some() {
-            start_resume::history_error(error)
-        } else {
-            error
-        }
-    })?;
+    let source = start_resume::import_source(&args)?;
     let cwd = resolve_cwd(Some(&source.cwd))?;
     if let Some(ordinary) = &args.ordinary_start
         && ordinary.cwd.as_deref() != Some(cwd.as_path())
@@ -2268,11 +2248,7 @@ fn start_resolved_provider_resume_session(
     reconcile_owned_startup_projection(context, &mut created.record, &status);
     let result = session_view(context, &created.record, Some(status), Some(&tmux_bin));
     record_workdir_usage(context, &cwd);
-    Ok(StartView {
-        format: args.format,
-        result,
-        prompt_delivery_observation: None,
-    })
+    Ok(StartView::new(args.format, result, None))
 }
 
 fn persist_initial_profile_context(

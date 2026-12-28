@@ -181,9 +181,12 @@ fn handle_auth(args: &cli::AuthArgs) -> i32 {
         Some(cli::AuthCommand::Save { output, yes, name }) => {
             auth::save::run_with_json(name, *yes, output.is_json()).unwrap_or(1)
         }
-        Some(cli::AuthCommand::Remove { output, yes, name }) => {
-            auth::remove::run_with_json(name, *yes, output.is_json()).unwrap_or(1)
-        }
+        Some(cli::AuthCommand::Remove {
+            output,
+            yes,
+            force,
+            name,
+        }) => auth::remove::run_with_json(name, *yes, *force, output.is_json()).unwrap_or(1),
         Some(cli::AuthCommand::Refresh { output, name }) => {
             auth::refresh::run_with_json(name.as_slice(), output.is_json()).unwrap_or(1)
         }

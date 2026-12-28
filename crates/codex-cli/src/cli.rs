@@ -306,6 +306,9 @@ pub enum AuthCommand {
         /// Remove target file without prompt (non-interactive)
         #[arg(short = 'y', long = "yes")]
         yes: bool,
+        /// Allow removal even if this may be the only refresh token (still requires confirmation)
+        #[arg(long)]
+        force: bool,
         /// Secret name or secret.json
         #[arg(id = "secret", value_name = "secret", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         name: String,
