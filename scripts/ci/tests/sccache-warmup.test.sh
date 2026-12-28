@@ -9,6 +9,7 @@ fi
 repo_root="$(git rev-parse --show-toplevel)"
 work="$(mktemp -d /tmp/nils-sccache-test.XXXXXX)"
 export SCCACHE_SERVER_UDS="$work/socket"
+export SCCACHE_DIR="$work/cache"
 export SCCACHE_IDLE_TIMEOUT=1
 cleanup() {
   sccache --stop-server >/dev/null 2>&1 || true
@@ -52,9 +53,33 @@ PY
 
 long_tmp="$work/abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
 mkdir -p "$long_tmp"
-TMPDIR="$long_tmp" bash "$repo_root/scripts/ci/sccache-warmup.sh"
+AGENT_SESSION_ID=fixture AGENT_SESSION_RUNTIME_ID=fixture CLAUDE_CODE_TEST=fixture \
+  UNRELATED_TEST_MARKER=fixture TMPDIR="$long_tmp" bash "$repo_root/scripts/ci/sccache-warmup.sh"
 sleep 2
 wait_for_socket_state reachable "warmup server did not remain reachable"
+if [[ "$OSTYPE" == linux* ]]; then
+  python3 - "$SCCACHE_SERVER_UDS" <<'PY'
+import os
+import socket
+import struct
+import sys
+from pathlib import Path
+
+with socket.socket(socket.AF_UNIX) as client:
+    client.connect(sys.argv[1])
+    pid, _, _ = struct.unpack('3i', client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+server = Path('/proc') / str(pid)
+names = {entry.partition(b'=')[0] for entry in (server / 'environ').read_bytes().split(b'\0')}
+leaked = sorted(name for name in names if name.startswith(
+    (b'AGENT_SESSION_', b'CLAUDE_CODE_', b'UNRELATED_TEST_MARKER')))
+assert not leaked, f'server inherited session variables: {leaked}'
+runtime = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}'))
+if (runtime / 'systemd/private').is_socket():
+    assert (server / 'cgroup').read_bytes() != Path('/proc/self/cgroup').read_bytes(), \
+        'server still in caller scope'
+PY
+fi
+TMPDIR="$long_tmp" bash "$repo_root/scripts/ci/sccache-warmup.sh"
 TMPDIR="$long_tmp" sccache "$(command -v rustc)" -vV >/dev/null
 [[ -d "$long_tmp" ]]
 sccache --stop-server >/dev/null
