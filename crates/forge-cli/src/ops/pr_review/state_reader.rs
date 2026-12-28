@@ -390,16 +390,21 @@ pub(super) fn parse_review_state_page(
                 .unwrap_or_default()
                 .to_string(),
         };
+        // Non-member markers are candidates for provider-backed handoff
+        // recovery only. Do not parse ordinary candidate text as a trusted
+        // exemption or let it deny service to a legitimate observation.
         if body.contains(review_state::STATE_MARKER_OPEN)
-            && let Some(row) = review_state::parse_state_marker(body)?
+            && let Ok(Some(row)) = review_state::parse_state_marker(body)
             && let Some(proof) = row.tier.as_ref().and_then(|tier| tier.exemption.as_ref())
-            && (!trusted
-                || !comment.unedited
+            && (!comment.unedited
                 || author.is_none_or(|login| {
                     review_state::sha256_digest(login.to_ascii_lowercase().as_bytes())
                         != proof.owner_digest
                 }))
         {
+            if !trusted {
+                continue;
+            }
             return Err(ForgeError::validation(
                 schema_err(),
                 "review_exception_writer_mismatch",

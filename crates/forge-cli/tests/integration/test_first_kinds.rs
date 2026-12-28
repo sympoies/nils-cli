@@ -1060,7 +1060,7 @@ unmatched = "unknown"
         "github.com/example/project",
     ]);
 
-    let stub = StubEnv::new().gh_stub(
+    let stub = StubEnv::new().gh_stub(&super::support::check_gate_fixture::without_review_policy(
         r#"#!/bin/sh
 case "$1 $2" in
   "auth status") printf '%s\n' '  ✓ Logged in to github.com account reviewer (keyring)' >&2 ;;
@@ -1085,7 +1085,7 @@ case "$1 $2" in
   *) printf 'unexpected fake provider call: %s\n' "$*" >&2; exit 99 ;;
 esac
 "#,
-    );
+    ));
     for (kind, branch) in [("feature", "feat/sample"), ("bug", "fix/sample")] {
         if kind == "bug" {
             git(&repo, &["checkout", "-qb", branch]);

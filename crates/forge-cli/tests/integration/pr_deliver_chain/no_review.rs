@@ -105,6 +105,28 @@ esac
             first,
             "a repeated delivery cannot publish a second observation"
         );
+        let original = fs::read_to_string(&path).unwrap();
+        for tampered in [
+            original.replace(
+                r#"author=dict(login="publisher")"#,
+                r#"author=dict(login="other")"#,
+            ),
+            original.replace(
+                "lastEditedAt=None",
+                r#"lastEditedAt="2026-06-01T01:01:00Z""#,
+            ),
+        ] {
+            fs::write(&path, tampered).unwrap();
+            let denied = run_in_repo(&stub, &root, args);
+            assert_ne!(denied.code, 0);
+            assert_eq!(
+                parse_envelope(&denied.stdout)["error"]["code"],
+                "review_exception_writer_mismatch",
+                "{}",
+                denied.stdout
+            );
+            assert_eq!(fs::read(&receipt).unwrap(), first);
+        }
     }
     (stub, out)
 }
