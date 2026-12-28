@@ -1071,6 +1071,13 @@ mode `0600` and starts with only the managed hooks from the configured
 The launcher passes the original inline settings, hooks, model and effort
 to Claude. It copies no credentials or settings from a login.
 
+The private directory also links `CLAUDE.md` and `rules/` from
+`$HOME/.claude`, so the session gets the user's global instructions and later
+edits reach it. Every start, resume and restart adds a missing link after the
+directory passes validation. A missing source adds nothing. An existing entry
+in the private directory is never replaced, and nothing else is linked or
+copied from `$HOME/.claude`.
+
 The private `.claude.json` starts with onboarding and the auto-mode notice
 marked complete. The launcher copies a positive trust decision from
 `$HOME/.claude.json` only for the canonical working directory or its verified
