@@ -24,15 +24,19 @@ At least one pattern is required. Unknown keys and parent traversal fail.
 | Key | Effect |
 | --- | --- |
 | `high` | Raise matching paths to high. |
+| `medium` | Include ordinary implementation paths, for example `crates/*/src/**`, `completions/**` or `wrappers/**`. |
 | `tests` | Low for additions with zero deletions, medium otherwise. |
 | `docs` | Low for ordinary documentation, including specifications. |
 | `generated` | None for outputs that CI regenerates and compares. |
 | `devlog_fold`, `release_bump` | None only with an independently verified canonical change and a matching allowlist for every path. |
 
 For ordinary changes the table order breaks ties and unmatched paths are
-medium. Built-in high floors cover the policy, forge configuration, workflows,
+high. Built-in high floors cover the policy, forge configuration, workflows,
 release and CI gates, credential handling, forge review and merge controls,
-and session coordination and storage. A rename, mode change, executable,
+and session coordination and storage. Every path under `scripts/`, `.config/`
+or `.cargo/` and every `build.rs` has a high floor even under a lower glob.
+An explicit medium list lets maintainers review each new source subtree before
+reducing its tier. A rename, mode change, executable,
 symlink or submodule requires at least medium. The higher rename endpoint
 wins. Production additions and deletions count once per row if either
 endpoint falls outside docs, tests and generated files.

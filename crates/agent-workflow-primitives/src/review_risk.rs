@@ -45,6 +45,7 @@ pub struct TierPolicy {
     tests: Vec<String>,
     generated: Vec<String>,
     high: Vec<String>,
+    medium: Vec<String>,
     devlog_fold: Vec<String>,
     release_bump: Vec<String>,
 }
@@ -74,6 +75,7 @@ impl TierPolicy {
             &policy.tests,
             &policy.generated,
             &policy.high,
+            &policy.medium,
             &policy.devlog_fold,
             &policy.release_bump,
         ];
@@ -141,6 +143,8 @@ impl TierPolicy {
                 } = signals;
                 let class = if high {
                     RiskTier::High
+                } else if matches_any(&self.medium, path) {
+                    RiskTier::Medium
                 } else if test {
                     if file.deletions == 0 && file.new_mode.is_some() && file.additions > 0 {
                         RiskTier::Low
@@ -152,7 +156,7 @@ impl TierPolicy {
                 } else if generated {
                     RiskTier::None
                 } else {
-                    RiskTier::Medium
+                    RiskTier::High
                 };
                 tier = tier.max(class);
             }
@@ -205,13 +209,11 @@ fn high_path(path: &str) -> bool {
             | "lefthook.yml"
             | "rust-toolchain.toml"
     ) || path.starts_with(".github/")
-        || path.starts_with("scripts/ci/")
+        || path.starts_with("scripts/")
+        || path.starts_with(".config/")
+        || path.starts_with(".cargo/")
+        || path.rsplit('/').next() == Some("build.rs")
         || path.starts_with("release/")
-        || path.strip_prefix("scripts/").is_some_and(|script| {
-            script
-                .split(['/', '.', '-', '_'])
-                .any(|part| matches!(part, "release" | "publish"))
-        })
     {
         return true;
     }
