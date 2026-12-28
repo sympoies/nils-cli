@@ -181,6 +181,11 @@ fn high_path(path: &str) -> bool {
     ) || path.starts_with(".github/")
         || path.starts_with("scripts/ci/")
         || path.starts_with("release/")
+        || path.strip_prefix("scripts/").is_some_and(|script| {
+            script
+                .split(['/', '.', '-', '_'])
+                .any(|part| matches!(part, "release" | "publish"))
+        })
     {
         return true;
     }
@@ -216,6 +221,8 @@ fn high_path(path: &str) -> bool {
             matches!(
                 part,
                 "merge"
+                    | "hold"
+                    | "freeze"
                     | "review"
                     | "reviews"
                     | "settings"
