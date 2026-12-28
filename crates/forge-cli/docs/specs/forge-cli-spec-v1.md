@@ -513,10 +513,24 @@ freeing a runner pool:
 - Without `--current-head` the superseded-only behaviour and receipt are
   unchanged.
 
-The guard is not atomic with the write: the pull request is read after the
-run and immediately before the single `POST .../actions/runs/<run-id>/cancel`
-request, but a push landing between that read and the write cannot be
-excluded. The command requests `/cancel` only, never `/force-cancel`, and
+`run cancel <run-id> --merge-group --expected-head <sha>` requests cancellation
+of a superseded GitHub `merge_group` run. The full group commit and run ID
+must match. The command derives the base branch from the run's
+`gh-readonly-queue/<base>/pr-…` branch and reads its merge queue immediately
+before the request. Any live entry with that head commit blocks cancellation
+(`merge_group_live`). There is no live-entry override.
+
+An entry with an explicit `headCommit: null` has no group commit to match. The command skips
+it and checks the remaining entries. A missing queue, missing `headCommit`
+field, malformed commit, partial response or additional page beyond the
+first 100 entries blocks the write. PR options cannot be combined with this form.
+
+The receipt identifies the run and `run_head_sha` and omits `pr` and
+`current_head`. A `pending` outcome means the request was accepted and the
+run may still be running. Only a confirmed cancellation yields `cancelled`.
+
+A push or queue change can occur between the last read and the single
+`POST .../actions/runs/<run-id>/cancel` request. The command requests `/cancel` only, never `/force-cancel`, and
 never replays the write; a failed receipt read within
 `--receipt-timeout-secs` (default 10) is reported in the receipt and never
 fails the command. GitLab and local targets are unsupported.
@@ -824,6 +838,25 @@ backend implementations cannot diverge.
    TTL-zero re-check that addresses the
    `github-pr-required-check-gating` operation record.
 
+   On GitHub the merge gate and waiting polls use the newest Actions run
+   across suites on the head only when the exact check name, app ID,
+   workflow ID and triggering event all match. REST matches Actions runs
+   to checks by suite ID. GraphQL reads the workflow and event from each
+   suite. A passing job in another workflow or on another event cannot
+   replace a failure. Start time determines order. The higher check run ID
+   breaks ties and orders queued runs without a start time.
+
+   Only reruns of one job replace each other. Jobs of one workflow run can
+   share a name, and both APIs return only the latest run of each job in a
+   suite, so rows in the same suite are different jobs and all of them count.
+   If any suite on the head holds more than one row for a name, app, workflow
+   and event, a row in another suite cannot be matched to one of those jobs
+   and every row with that identity stays separate.
+
+   Checks from other apps and checks with unknown identity stay separate,
+   including when the Actions lookup fails or omits a suite. Commit
+   statuses remain separate from check runs.
+
    **Absence is not success.** "All required checks passed" is vacuously
    true over an empty set, so a snapshot reporting no required checks
    *and* no visible check rows means nothing ran — not that everything
@@ -841,14 +874,22 @@ backend implementations cannot diverge.
    force-with-lease — the window in which delivery previously reported
    success against an unchecked head.
 
-   Be precise about what happens to the zero-required-with-visible-rows
-   case, because the two commands differ. `pr deliver` re-gates those rows
-   against the full visible set — but only on GitHub
-   (`should_gate_visible_checks`). Standalone `pr merge` does **not**
-   re-gate them on any provider: its snapshot is taken with
-   `required_only`, so a non-required failing row is not in `failed` and
-   the gate accepts the head. That gap predates this rule and is not
-   closed by it.
+   With visible rows and no provider requirements, GitHub `pr deliver`
+   waits on all visible checks. Standalone `pr merge` accepts optional
+   failures by default. On GitHub a repository can opt in to additional
+   requirements with `required = ["build", "lint"]` under `[checks]`.
+   Merge reads the root `.forge-cli.toml` directly from the target branch
+   on GitHub. This keeps a pull request from removing its own requirements
+   and avoids relying on a stale checkout or the caller's global settings.
+
+   Every listed name must match a check run or commit status on the exact
+   head. All matching apps and same-name statuses count, alongside every
+   provider requirement. A failure returns `checks_failed`. Pending or
+   missing names return `checks_pending`, even with `--allow-no-checks`.
+   Unlisted optional failures do not block merge. If present, `checks`
+   must be a table and `checks.required` must be a non-empty array of
+   non-blank strings. Either violation returns `invalid_required_checks_config`.
+   A change to the list during merge requires a fresh attempt.
 
    The rule is provider-neutral, and on GitLab that is a behaviour change
    worth stating: an MR whose head has no pipeline — no `.gitlab-ci.yml`,
@@ -1375,6 +1416,7 @@ bug_prefix = "fix/"
 timeout = "30m"
 interval = "20s"
 required_only = true
+# required = ["build", "lint"]  # Optional GitHub merge requirements (rule 8)
 none = false                          # true: this repo configures no CI; a
 none_reason = "<why no CI is needed>" # head with no checks may pass (needs
                                       # a non-empty none_reason)
@@ -1421,7 +1463,8 @@ The global layer feeds the sections forge-cli actually consumes from
 config today — `[merge]`, `[inbox]`, `[test_first]`,
 `[review_convergence]`, `[body]`, plus `[checks].none` / `none_reason`.
 Repository `[body]` values override global defaults field by field, so either
-heading can be configured independently. The other `[checks]` keys and the
+heading can be configured independently. GitHub merge reads `[checks].required`
+only from the provider base as described in rule 8. The remaining `[checks]` keys and the
 `[branch]` keys are parsed (and validated) for forward-compatibility but are
 not yet wired into the corresponding command paths at either layer, so values
 placed there are accepted but currently inert.
