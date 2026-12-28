@@ -49,6 +49,9 @@ mod text;
 
 #[derive(Clone, Debug, Default, Args)]
 pub struct GuardArgs {
+    /// An idle-only Codex terminal prompt must preserve any pre-existing draft.
+    #[arg(skip)]
+    pub(crate) codex_idle_prompt: bool,
     /// Structured Claude prompt with an empty composer admitted before paste.
     #[arg(skip)]
     pub(crate) claude_structured_prompt: bool,
@@ -229,7 +232,7 @@ impl Admission<'_> {
                         stage,
                     ));
                 }
-            } else if self.args.require_empty_composer
+            } else if (self.args.require_empty_composer || self.args.codex_idle_prompt)
                 && !input.is_empty()
                 && !(stale && drafts::clear(self, &input)?)
             {
