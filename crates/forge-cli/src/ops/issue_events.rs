@@ -1,9 +1,12 @@
-//! Read GitHub's closed and reopened issue timeline entries.
+//! Read GitHub issue lifecycle and issue or pull request label timelines.
+
+mod labels;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
 
 use nils_common::cli_contract::{OutputFormat, schema_version_for};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -39,11 +42,11 @@ const QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!, $af
 }"#;
 
 #[derive(Serialize)]
-struct IssueEventsPayload<'a> {
+struct IssueEventsPayload<'a, T> {
     provider: &'static str,
     repo: &'a str,
     number: i32,
-    events: Vec<IssueEvent>,
+    events: Vec<T>,
 }
 
 #[derive(Serialize)]
@@ -64,8 +67,8 @@ enum EventKind {
 }
 
 #[derive(Deserialize)]
-struct GithubPage {
-    nodes: Vec<GithubEvent>,
+struct GithubPage<T> {
+    nodes: Vec<T>,
     page_info: PageInfo,
 }
 
@@ -127,9 +130,33 @@ impl From<GithubEvent> for IssueEvent {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Timeline<'a> {
+    Lifecycle,
+    Labels(Option<&'a str>),
+}
+
 pub fn run(
     global: &GlobalFlags,
     args: IssueEventsArgs,
+    format: OutputFormat,
+) -> Result<i32, ForgeError> {
+    read(global, args.id, Timeline::Lifecycle, format)
+}
+
+pub fn run_labels(
+    global: &GlobalFlags,
+    number: i32,
+    label: Option<&str>,
+    format: OutputFormat,
+) -> Result<i32, ForgeError> {
+    read(global, number, Timeline::Labels(label), format)
+}
+
+fn read(
+    global: &GlobalFlags,
+    number: i32,
+    timeline: Timeline<'_>,
     format: OutputFormat,
 ) -> Result<i32, ForgeError> {
     let ctx = detect(
@@ -145,13 +172,18 @@ pub fn run(
         ForgeError::validation(
             error_schema(),
             "repo_required",
-            "issue events requires --repo owner/name or a GitHub remote",
+            "reading issue timelines requires --repo owner/name or a GitHub remote",
             None,
         )
     })?;
-    let schema = schema_version_for(BINARY, "issue.events", 1);
+    let (operation, query) = match timeline {
+        Timeline::Lifecycle => ("issue.events", QUERY),
+        Timeline::Labels(_) => ("issue.label-events", labels::QUERY),
+    };
+    let schema = schema_version_for(BINARY, operation, 1);
+    let call = |after: Option<&str>| page_call(&ctx, repo, number, query, after);
     if global.dry_run {
-        let call = page_call(&ctx, repo, args.id, None);
+        let call = call(None);
         return Ok(emit_success(
             schema,
             DryRunPayload::new(ctx.provider, &call),
@@ -160,28 +192,46 @@ pub fn run(
         ));
     }
 
-    let payload = IssueEventsPayload {
-        provider: ctx.provider.as_str(),
-        repo,
-        number: args.id,
-        events: fetch_events(&default_runner(), &ctx, repo, args.id)?,
-    };
-    Ok(emit_success(schema, payload, format, render_text))
+    let runner = default_runner();
+    let provider = ctx.provider.as_str();
+    match timeline {
+        Timeline::Lifecycle => {
+            let nodes = fetch_events::<GithubEvent>(&runner, call, timeline)?;
+            let events = nodes.into_iter().map(IssueEvent::from).collect();
+            let payload = IssueEventsPayload {
+                provider,
+                repo,
+                number,
+                events,
+            };
+            Ok(emit_success(schema, payload, format, render_text))
+        }
+        Timeline::Labels(label) => {
+            let nodes = fetch_events(&runner, call, timeline).map_err(labels::provider_error)?;
+            let events = labels::ordered(nodes, label)?;
+            let payload = IssueEventsPayload {
+                provider,
+                repo,
+                number,
+                events,
+            };
+            Ok(emit_success(schema, payload, format, labels::render_text))
+        }
+    }
 }
 
-fn fetch_events(
+fn fetch_events<T: DeserializeOwned>(
     runner: &impl BackendRunner,
-    ctx: &ProviderContext,
-    repo: &str,
-    number: i32,
-) -> Result<Vec<IssueEvent>, ForgeError> {
+    call: impl Fn(Option<&str>) -> BackendCall,
+    timeline: Timeline<'_>,
+) -> Result<Vec<T>, ForgeError> {
     let mut events = Vec::new();
     let mut after = None;
     let mut seen_cursors = HashSet::new();
     for _ in 0..MAX_PAGES {
-        let output = runner.run(&page_call(ctx, repo, number, after.as_deref()))?;
-        let page = parse_page(&output.stdout)?;
-        events.extend(page.nodes.into_iter().map(IssueEvent::from));
+        let output = runner.run(&call(after.as_deref()))?;
+        let page = parse_page::<T>(&output.stdout, timeline)?;
+        events.extend(page.nodes);
         if !page.page_info.has_next_page {
             return Ok(events);
         }
@@ -200,7 +250,13 @@ fn fetch_events(
     )))
 }
 
-fn page_call(ctx: &ProviderContext, repo: &str, number: i32, after: Option<&str>) -> BackendCall {
+fn page_call(
+    ctx: &ProviderContext,
+    repo: &str,
+    number: i32,
+    query: &str,
+    after: Option<&str>,
+) -> BackendCall {
     let (owner, name) = repo.split_once('/').expect("validated GitHub repository");
     let mut argv = vec![OsString::from("api"), OsString::from("graphql")];
     ctx.push_github_api_hostname(&mut argv);
@@ -212,7 +268,7 @@ fn page_call(ctx: &ProviderContext, repo: &str, number: i32, after: Option<&str>
         "-F".into(),
         format!("number={number}").into(),
         "-f".into(),
-        format!("query={QUERY}").into(),
+        format!("query={query}").into(),
     ]);
     if let Some(after) = after {
         argv.extend(["-f".into(), format!("after={after}").into()]);
@@ -220,17 +276,26 @@ fn page_call(ctx: &ProviderContext, repo: &str, number: i32, after: Option<&str>
     BackendCall::new(BackendProgram::Gh, argv)
 }
 
-fn parse_page(stdout: &str) -> Result<GithubPage, ForgeError> {
+fn parse_page<T: DeserializeOwned>(
+    stdout: &str,
+    history: Timeline<'_>,
+) -> Result<GithubPage<T>, ForgeError> {
     let response: Value =
         serde_json::from_str(stdout).map_err(|_| incomplete("GitHub returned invalid JSON"))?;
-    if response["errors"]
-        .as_array()
-        .is_some_and(|errors| !errors.is_empty())
+    if let Some(errors) = response.get("errors")
+        && !errors.as_array().is_some_and(Vec::is_empty)
     {
-        return Err(incomplete("GitHub returned GraphQL errors"));
+        return Err(match history {
+            Timeline::Lifecycle => incomplete("GitHub returned GraphQL errors"),
+            Timeline::Labels(_) => labels::graphql_error(errors),
+        });
     }
+    let path = match history {
+        Timeline::Lifecycle => "/data/repository/issue/timelineItems",
+        Timeline::Labels(_) => "/data/repository/issueOrPullRequest/timelineItems",
+    };
     let timeline = response
-        .pointer("/data/repository/issue/timelineItems")
+        .pointer(path)
         .ok_or_else(|| incomplete("GitHub response omitted the issue timeline"))?;
     GithubPage::deserialize(timeline)
         .map_err(|err| incomplete(format!("GitHub returned an invalid timeline page ({err})")))
@@ -240,7 +305,7 @@ pub(crate) fn unsupported(provider: Provider) -> ForgeError {
     ForgeError::provider_unsupported(
         error_schema(),
         format!(
-            "issue events supports GitHub only (provider: {})",
+            "issue timelines support GitHub only (provider: {})",
             provider.as_str()
         ),
         None,
@@ -255,7 +320,7 @@ fn error_schema() -> String {
     schema_version_for(BINARY, "error", 1)
 }
 
-fn render_text(payload: &IssueEventsPayload<'_>) {
+fn render_text(payload: &IssueEventsPayload<'_, IssueEvent>) {
     if payload.events.is_empty() {
         println!(
             "No close or reopen events for {}#{}",

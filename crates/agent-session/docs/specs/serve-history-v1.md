@@ -183,6 +183,14 @@ precede the next provider row. Equal offsets retain ledger order. Forward and
 older cursors track both the transcript boundary and the shell position.
 Discard previously cached agy cursors on upgrade and reload the first page.
 
+Archiving a managed agy conversation keeps its history ID, title, profile and
+stars. The private archive records the verified launch home so History can
+read the same provider transcript without searching for other conversations.
+Archive removes the session directory, including the shell command and output
+ledger. Archived pages therefore contain no rows from that ledger. If the
+transcript is missing, a fresh scan omits the row and a messages request
+without a cursor returns `404 history-session-not-found`.
+
 Both history reads require the server bearer because conversation content is more sensitive than the live
 list projection.
 
@@ -276,11 +284,25 @@ allocated id. When a live managed record already owns the conversation, resume
 launches nothing and returns `history-session-live` with that session's `id` in
 the error details, so one conversation never runs under two session ids.
 
+For Claude and Codex, archive records the binding in `archived.account` as
+`{"named":"<account name>"}` or `"default"` for the host login. It stores no
+credentials, tokens or account directories. A broker-selected default with a
+name is a named binding. Resume checks that name with the local broker before
+launch and uses the same account even if the broker default has changed.
+If the account is unavailable, the daemon returns HTTP 503
+`history-resume-account-unavailable` without starting a session.
+
+A successful resume returns `data.original_account_known` alongside
+`data.session`. It is `true` for a named binding or a recorded host login.
+When the archive has no account field or the conversation has no archive,
+resume uses the host login and returns `false` so the client can warn that
+the original account is unknown.
+
 The history-resume boundary uses this bounded status mapping: 404
 `history-session-not-found`; 409 `provider-session-already-running` or
 `history-session-live`; 422
 `history-resume-not-supported` or `history-resume-identity-mismatch`; 503
-`history-resume-profile-unavailable`; and 500
+`history-resume-profile-unavailable` or `history-resume-account-unavailable`; and 500
 `history-read-failed`. Errors raised after trusted launch admission retain the
 existing managed-session startup error contract.
 
@@ -291,6 +313,11 @@ be stored is reported as unstarred rather than failing the completed archive. It
 mode-0600 Console metadata for the captured provider session and then runs the existing verified session
 deletion path. A changed incarnation returns a conflict. If verified deletion fails, the new archive
 metadata is rolled back and the live record remains retryable.
+
+Only an absent Claude or Codex binding records the host login. If a stored
+binding is invalid, archive returns HTTP 422 `claude-account-binding-invalid`
+or `codex-account-binding-invalid` before writing archive metadata or removing
+the managed session record.
 
 Archive never deletes or rewrites the provider transcript. Existing `DELETE /sessions/{id}` remains the
 distinct permanent Console-record removal operation and likewise does not delete provider history.

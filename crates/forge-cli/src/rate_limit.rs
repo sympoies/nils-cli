@@ -203,6 +203,7 @@ pub struct RateLimitedRunner<R, C> {
     quota_scope: fn(&BackendCall) -> Option<QuotaScope>,
     /// Per-invocation call ceiling and core floor, for ops that opt in.
     budget: Option<CallBudget>,
+    allow_read_fallback: bool,
 }
 
 /// The live runner [`default_runner`] builds.
@@ -235,7 +236,14 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
             probe_cache: Mutex::new(HashMap::new()),
             quota_scope: |_| None,
             budget: None,
+            allow_read_fallback: true,
         }
+    }
+
+    /// Keep viewer-dependent reads on one identity, including concurrent reads.
+    pub(crate) fn without_read_fallback(mut self) -> Self {
+        self.allow_read_fallback = false;
+        self
     }
 
     /// Opt this invocation into the provider call ceiling and the core-budget
@@ -371,7 +379,7 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
             reactive::Reaction::Unconfigured(err) => err,
             settled => return settled,
         };
-        if left.is_some_and(|duration| duration.is_zero()) {
+        if !self.allow_read_fallback || left.is_some_and(|duration| duration.is_zero()) {
             return reactive::Reaction::Unconfigured(err);
         }
         reactive::read_fallback(

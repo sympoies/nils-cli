@@ -30,7 +30,7 @@ pub(crate) fn conversation_guards(
     };
     let conversation = crate::start_resume::conversation_lock(context, plan.agent, id)?;
     let sources =
-        crate::start_resume::guard_other_writers(context, plan.agent, id, Some(&record.id), tmux)?;
+        crate::start_resume::guard_other_writers(context, plan.agent, id, Some(record), tmux)?;
     Ok((Some(conversation), sources))
 }
 

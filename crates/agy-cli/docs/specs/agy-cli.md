@@ -29,8 +29,11 @@ percentage and its complement. Empty reset columns leave the reset time
 unknown. Structured `windows` supply a label, used and remaining percentages,
 and an optional RFC 3339 or epoch reset time. Percentages round to integers.
 The summary uses the first reported group with valid windows. Other groups
-remain in `windows`. The raw usage object retains unrecognized fields and
-redacts credential-named fields.
+remain in `windows`. The raw usage object retains unrecognized fields.
+Usage output replaces credential fields, credential arrays and strings inside
+`tokens` objects with `[REDACTED]`. Numeric token counts remain visible.
+Redaction also covers bearer tokens, credential parameters and URL userinfo
+embedded in strings, including window and summary labels.
 
 A five-hour row with `disabled` counts as recognized only when the same model
 group reports exactly zero weekly quota before rounding. Row order does not

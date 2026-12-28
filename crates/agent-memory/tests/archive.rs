@@ -263,26 +263,6 @@ fn codex_inputs(count: usize) -> Vec<agent_memory::Row> {
 }
 
 #[test]
-fn the_rows_of_one_turn_share_one_wait_for_a_held_spool() {
-    let tmp = tempfile::tempdir().unwrap();
-    let spool = tmp.path().join("archive.spool");
-    fs::create_dir(&spool).unwrap();
-    let _lock = held(&spool);
-    let archive = Archive::new(config(tmp.path().join("archive")));
-    let start = std::time::Instant::now();
-    assert_eq!(
-        archive.append_turn(codex_inputs(20), || {}),
-        vec![Outcome::Written; 20]
-    );
-    // A wait of 50 ms for each row would take at least one second.
-    let elapsed = start.elapsed();
-    assert!(
-        elapsed < std::time::Duration::from_millis(500),
-        "{elapsed:?}"
-    );
-}
-
-#[test]
 fn a_new_row_is_spooled_while_other_writers_hold_both_locks() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("archive");

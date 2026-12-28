@@ -340,7 +340,7 @@ fn app_server_probe(agent_bin: &Path) -> AppServerProbe {
 
 mod resume_admission;
 use resume_admission::bounded_command_output;
-pub(crate) use resume_admission::{resume_runtime_ready, resume_transport_supported};
+pub(crate) use resume_admission::{no_daemon_ok, resume_runtime_ready, resume_transport_supported};
 
 fn bounded_command_output_with_timeout(
     agent_bin: &Path,

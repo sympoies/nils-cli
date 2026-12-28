@@ -2,10 +2,17 @@
 use super::*;
 
 mod codex;
+mod history;
+use history::resolve_history;
+pub(crate) use history::{import_source, missing_history, root_error};
+mod source_evidence;
+pub(crate) use source_evidence::valid_stop_gaps;
+use source_evidence::{StopGaps, observe_sources, report_gaps};
 mod source_lock;
 use source_lock::lock_source;
 
 pub(crate) struct ProviderResumeImportArgs {
+    pub(crate) history_account: Option<history_archive::ResumeAccount>,
     pub(crate) ordinary_start: Option<Box<cli::StartArgs>>,
     pub(crate) launch_env: launch_env::LaunchEnv,
     pub(crate) agent: AgentKind,
@@ -30,9 +37,31 @@ pub(crate) struct ProviderResumeImportArgs {
 
 #[derive(Debug)]
 pub struct StartView {
+    pub(crate) stop_gaps: StopGaps,
     pub(crate) format: OutputFormat,
     pub result: SessionView,
     pub prompt_delivery_observation: Option<PromptDeliveryObservation>,
+}
+
+impl StartView {
+    pub(crate) fn new(
+        format: OutputFormat,
+        result: SessionView,
+        prompt_delivery_observation: Option<PromptDeliveryObservation>,
+    ) -> Self {
+        Self {
+            format,
+            result,
+            prompt_delivery_observation,
+            stop_gaps: StopGaps::new(),
+        }
+    }
+
+    pub(crate) fn resume_data(&self) -> Value {
+        let mut data = json!({"session":self.result});
+        report_gaps(&mut data, &self.stop_gaps);
+        data
+    }
 }
 
 pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
@@ -140,9 +169,13 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
             CONSOLE_START_COMMAND
         };
         return match start_via_console(context, args, &work) {
-            Ok(result) => {
-                render_single_success(command, format, &result, render_console_started_text)
-            }
+            Ok(result) => render_single_success(command, format, &result, |value| {
+                let mut text = render_console_started_text(value);
+                if source_evidence::valid_stop_gaps(&value["stop_gaps"]) {
+                    text.push_str(&source_evidence::gap_text(value));
+                }
+                text
+            }),
             Err(err) => render_error(command, format, err),
         };
     }
@@ -194,9 +227,15 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
             view.format,
             &match move_id {
                 Some(id) => json!({"session":view.result,"move_id":id,"admission":"created"}),
-                None => json!({"session":view.result}),
+                None => view.resume_data(),
             },
-            |value| format!("started resumed session {}\n", value["session"]["id"]),
+            |value| {
+                format!(
+                    "started resumed session {}\n{}",
+                    value["session"]["id"],
+                    source_evidence::gap_text(value)
+                )
+            },
         ),
         Ok(view) => render_single_success(
             START_COMMAND,
@@ -249,6 +288,7 @@ pub(crate) fn unproven_codex_binding() -> CliError {
 }
 
 struct Admission {
+    stop_gaps: StopGaps,
     account: String,
     config_dir: PathBuf,
     cwd: PathBuf,
@@ -486,12 +526,22 @@ pub(super) fn guard_other_writers(
     context: &CliContext,
     agent: AgentKind,
     id: &str,
-    exclude: Option<&str>,
+    target: Option<&SessionRecord>,
     tmux: &Path,
 ) -> Result<Vec<fs::File>, CliError> {
+    let exclude = target.map(|record| record.id.as_str());
     let (records, locks) = matching_sources(context, agent, id, exclude)?;
-    for record in &records {
-        prove_stopped(context, record, tmux)?;
+    // A local relaunch must recheck the same source evidence as start --resume.
+    // Imports have no target record and still require a complete stop.
+    if let Some(target) = target
+        && matches!(agent, AgentKind::Claude | AgentKind::Codex)
+        && !records.is_empty()
+    {
+        observe_sources(context, &records, tmux, Path::new(&target.cwd))?;
+    } else {
+        for record in &records {
+            prove_stopped(context, record, tmux)?;
+        }
     }
     Ok(locks)
 }
@@ -522,26 +572,26 @@ fn admit(
                 // admission needs one exact file, even when copies share cwd.
                 let mut matches = std::collections::BTreeSet::new();
                 let mut budget = nils_provider_resume::ClaudeResumeScanBudget::from_env();
-                nils_provider_resume::collect_claude_named_resume_matches(
+                let complete = nils_provider_resume::collect_claude_named_resume_matches(
                     &config_dir.join("projects"),
                     id,
                     &mut matches,
                     &mut budget,
                 );
-                if budget.truncated || matches.len() > 1 {
+                if !complete || budget.truncated || matches.len() > 1 {
                     return Err(refusal("resume-source-unknown"));
                 }
                 if !matches.iter().any(|candidate| {
                     candidate.path.file_name().and_then(|name| name.to_str())
                         == Some(format!("{id}.jsonl").as_str())
                 }) {
-                    return Err(refusal("resume-history-missing"));
+                    return Err(missing_history(AgentKind::Claude));
                 }
                 Some((account.to_string(), config_dir))
             }
             None => {
                 // Host-login history alone is never account authority.
-                resolve_provider_resume_source(agent, id, None, None).map_err(history_error)?;
+                resolve_history(agent, id, None)?;
                 return Err(refusal("resume-source-unknown"));
             }
         }
@@ -566,8 +616,7 @@ fn admit(
     if account.is_empty() {
         return Err(refusal("resume-source-unknown"));
     }
-    let source = resolve_provider_resume_source(agent, id, Some(&config_dir), None)
-        .map_err(history_error)?;
+    let source = resolve_history(agent, id, Some(&config_dir))?;
     let cwd = resolve_cwd(Some(&source.cwd)).map_err(|_| refusal("resume-unsupported"))?;
     if let Some(requested) = args.cwd.as_deref() {
         let requested = resolve_cwd(Some(requested)).map_err(|_| refusal("resume-unsupported"))?;
@@ -586,9 +635,7 @@ fn admit(
             return Err(refusal("resume-account-mismatch"));
         }
     }
-    for record in &matching {
-        prove_stopped(context, record, tmux)?;
-    }
+    let stop_gaps = observe_sources(context, &matching, tmux, &cwd)?;
     let history_scope = match history_scope {
         Some(scope) => scope,
         None => claude_account::history::observed_scope(&config_dir)?,
@@ -602,20 +649,13 @@ fn admit(
         }
     }
     Ok(Admission {
+        stop_gaps,
         account,
         config_dir,
         cwd,
         history_scope: Some(history_scope),
         abandoned_sources,
         _sources: sources,
-    })
-}
-
-pub(super) fn history_error(error: CliError) -> CliError {
-    refusal(match error.code() {
-        "provider-resume-not-found" => "resume-history-missing",
-        "provider-resume-ambiguous" | "provider-resume-scan-truncated" => "resume-source-unknown",
-        _ => "resume-history-missing",
     })
 }
 
@@ -643,6 +683,7 @@ fn preflight_with_bin(
     if let Some(scope) = admitted.history_scope {
         data["history_scope"] = json!(scope);
     }
+    report_gaps(&mut data, &admitted.stop_gaps);
     Ok(data)
 }
 
@@ -663,8 +704,10 @@ fn run_check(context: &CliContext, args: &cli::StartArgs) -> i32 {
     match result {
         Ok(data) => render_single_success(CHECK_COMMAND, args.format, &data, |value| {
             format!(
-                "resume available for {} on {}\n",
-                value["agent"], value["machine"]
+                "resume available for {} on {}\n{}",
+                value["agent"],
+                value["machine"],
+                source_evidence::gap_text(value)
             )
         }),
         Err(error) => render_error(CHECK_COMMAND, args.format, error),
@@ -781,6 +824,7 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         agent_args: args.agent_args.clone(),
         initial_lineage,
         format: args.format,
+        history_account: None,
         ordinary_start: Some(Box::new(args)),
     };
     let journal_id = lifecycle::start_id(
@@ -789,9 +833,11 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         import.agent,
         import.title.as_deref(),
     )?;
-    lifecycle::attempt_created(context, &journal_id, "start", || {
+    let mut view = lifecycle::attempt_created(context, &journal_id, "start", || {
         start_provider_resume_session(context, import)
-    })
+    })?;
+    view.stop_gaps = admitted.stop_gaps;
+    Ok(view)
 }
 
 pub(super) fn conversation_lock(

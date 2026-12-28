@@ -1159,7 +1159,7 @@ _codex__cli() {
             return 0
             ;;
         codex__cli__auth__remove)
-            opts="-y -h --format --json --yes --help"
+            opts="-y -h --format --json --yes --force --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

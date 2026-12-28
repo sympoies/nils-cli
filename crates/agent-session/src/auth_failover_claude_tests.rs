@@ -551,3 +551,63 @@ fn local_claude_refuses_account_switch_before_queue_or_stop() {
     assert_eq!(result.unwrap_err().code(), "local-claude-account-conflict");
     assert_eq!(fs::read(&path).unwrap(), before);
 }
+
+#[test]
+fn quarantine_admits_a_switch_during_a_working_turn() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = failover_broker(tmp.path(), &lock, json!("beta"));
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = launched_runtime(&context, tmp.path(), &tmux, true);
+    let launch = launch_id(&record).unwrap();
+    claude_hook(
+        &context,
+        &launch,
+        json!({"hook_event_name":"UserPromptSubmit","session_id":CONVERSATION,"prompt":"work"}),
+    );
+    fail_authentication(&context, &record);
+    assert_eq!(
+        crate::activity::state_for_view(&context, &record)
+            .unwrap()
+            .phase,
+        crate::activity::TurnPhase::Working
+    );
+    assert_eq!(
+        crate::auth_incident::recovery::ensure_input_allowed(&context, &record)
+            .unwrap_err()
+            .code(),
+        "auth-quarantined"
+    );
+    let before = fs::read(crate::session_dir(&context, ID).join("session.json")).unwrap();
+    for (account, expected, code) in [
+        (
+            "beta",
+            "stale",
+            "claude-account-session-incarnation-conflict",
+        ),
+        ("unknown", launch.as_str(), "claude-account-unknown"),
+    ] {
+        let error = crate::session_account::switch_unjournaled(
+            &context,
+            ID,
+            account,
+            Some(expected),
+            &tmux,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), code);
+        assert_eq!(
+            fs::read(crate::session_dir(&context, ID).join("session.json")).unwrap(),
+            before
+        );
+    }
+    fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
+    let result =
+        crate::session_account::switch_unjournaled(&context, ID, "beta", Some(&launch), &tmux)
+            .unwrap();
+    let receipt = serde_json::to_value(result).unwrap();
+    assert_ne!(receipt["session_incarnation"], launch, "{receipt}");
+    assert_eq!(receipt["claude_account"]["selected_account"], "beta");
+    assert_eq!(receipt["admission_reason"], "auth_quarantine");
+}

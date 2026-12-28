@@ -44,6 +44,14 @@ fn best_effort(work: impl FnOnce() + Send + 'static) {
         })
         .is_ok()
     {
+        // Integration tests that inspect the completed archive run the
+        // debug CLI in a child process. Keep that child alive until the
+        // writer finishes, including when the role filter rejects a row.
+        #[cfg(debug_assertions)]
+        if std::env::var("NILS_AGENT_SESSION_TEST_WAIT_FOR_ARCHIVE").as_deref() == Ok("1") {
+            rx.recv().expect("archive writer exited without finishing");
+            return;
+        }
         let _ = rx.recv_timeout(std::time::Duration::from_millis(150));
     }
 }

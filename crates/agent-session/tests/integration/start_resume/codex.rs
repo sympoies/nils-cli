@@ -2,8 +2,11 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
-fn fixture() -> Fixture {
-    let f = Fixture::new();
+pub(super) fn fixture() -> Fixture {
+    configure(Fixture::new())
+}
+
+pub(super) fn configure(f: Fixture) -> Fixture {
     fs::create_dir_all(f.root.join("sessions/2026/01/01")).unwrap();
     fs::write(f.root.join(format!("sessions/2026/01/01/rollout-{CONVERSATION}.jsonl")),
         json!({"type":"session_meta","payload":{"id":CONVERSATION,"cwd":f.tmp.path(),"source":"cli","timestamp":"2026-01-01T00:00:00Z"}}).to_string()).unwrap();
@@ -42,6 +45,7 @@ printf '%s\n' '{{"schema_version":"agent-session.codex-auth-broker.v1","accounts
         r#"#!/bin/sh
 case "$*" in
 --version) echo 'codex-cli 0.145.0';;
+--help) echo '  --no-daemon';;
 'app-server --help') echo '--listen <URL> unix://PATH';;
 *) exit 1;;
 esac
@@ -49,7 +53,7 @@ esac
     );
     f
 }
-fn run(f: &Fixture, extra: &[&str]) -> nils_test_support::cmd::CmdOutput {
+pub(super) fn run(f: &Fixture, extra: &[&str]) -> nils_test_support::cmd::CmdOutput {
     let (_runtime, socket) = nils_test_support::short_socket_path("resume.sock");
     let runtime_root = socket.parent().unwrap();
     fs::set_permissions(runtime_root, fs::Permissions::from_mode(0o700)).unwrap();
@@ -192,6 +196,7 @@ fn codex_start_uses_same_conversation_new_managed_id_and_normal_registration() {
             "fixture bootstrap",
             "--agent-arg=--model",
             "--agent-arg=fixture-model",
+            "--agent-arg=--no-daemon",
             "--paste-delay-ms",
             "0",
         ],
@@ -228,6 +233,8 @@ fn codex_start_uses_same_conversation_new_managed_id_and_normal_registration() {
     assert!(calls.contains(CONVERSATION));
     assert!(!calls.contains("--session-id"));
     assert!(calls.contains("fixture-model"));
+    assert!(calls.contains("--remote"));
+    assert!(!calls.contains("--no-daemon"));
     assert_eq!(
         fs::read_to_string(f.state.join("sessions/replacement/prompt.md")).unwrap(),
         "fixture bootstrap"

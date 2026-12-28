@@ -14,7 +14,8 @@ async fn list(
         return response;
     }
     let context = state.context.clone();
-    match tokio::task::spawn_blocking(move || permission::list(&context, &id)).await {
+    let tmux = state.tmux_bin.clone();
+    match tokio::task::spawn_blocking(move || permission::list(&context, &id, &tmux)).await {
         Ok(Ok(value)) => envelope_ok(value),
         Ok(Err(error)) => envelope_err(error),
         Err(_) => join_err(),

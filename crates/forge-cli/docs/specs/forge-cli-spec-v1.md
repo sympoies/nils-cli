@@ -96,7 +96,7 @@ In scope (v1):
   never past the timeout budget, then re-reads. A throttle that lasts to the
   deadline ends the wait with that `backend_rate_limited` error
   (`UNAVAILABLE 69`), not `checks_timeout` or `checks_not_registered`.
-- Issue lifecycle: `issue create`, `view`, `edit`, `comment`, `close`,
+- Issue lifecycle: `issue create`, `view`, `events`, `label-events`, `edit`, `comment`, `close`,
   `reopen`.
 - Program tracker maintenance: `issue tracker lint`, `graph`, and `tick`
   check a tracker issue's phase table, regenerate its dependency graph block,
@@ -182,6 +182,7 @@ Parity matrix (v1):
 | `issue create`                                                          | `gh issue create …`                                                                                                                                                           | `glab issue create …`                                                  | exact                                                                                                                                                                    |
 | `issue view <id>`                                                       | `gh issue view <id> --json …`                                                                                                                                                 | `glab issue view <id> -F json`                                         | exact                                                                                                                                                                    |
 | `issue events <id>`                                                     | `gh api graphql` query for issue timeline items                                                                                                                               | unsupported                                                            | GitHub only                                                                                                                                                              |
+| `issue label-events <id> [--label NAME]`                                | `gh api graphql` query for issue or pull request label changes                                                                                                                | unsupported                                                            | GitHub only                                                                                                                                                              |
 | `issue edit <id>`                                                       | `gh issue edit <id> …`                                                                                                                                                        | `glab issue update <id> …`                                             | exact                                                                                                                                                                    |
 | `issue comment <id>`                                                    | `gh issue comment <id> --body …`                                                                                                                                              | `glab issue note <id> --message …`                                     | exact                                                                                                                                                                    |
 | `issue comment-edit <comment-id>`                                       | GitHub issue-comment REST edit                                                                                                                                                | GitLab issue note REST edit                                            | edited body                                                                                                                                                              |
@@ -1818,8 +1819,9 @@ Two mechanisms harden this:
   `forge-identity-policy-v1.md`) is retried exactly once as that fallback
   principal, GraphQL and REST reads alike, instead of the same-credential retry.
   If the fallback is skipped, fails or is limited too, the caller gets the original
-  error unchanged. Writes never use the fallback. Without `read_fallback`, read
-  behaviour is unchanged.
+  error unchanged. Writes and `pr review-handoff inspect` never use the fallback.
+  Inspection keeps the same viewer across the entire read. Without
+  `read_fallback`, read behaviour is unchanged.
 - Under an enforced identity policy, a write that fails with `backend_rate_limited`
   is never retried in place. It becomes a durable job under
   `<state>/forge-cli/write-queue/` (directories `0700`, files `0600`; symlinks,
@@ -2064,6 +2066,40 @@ page budget returns `issue_events_incomplete` (exit 65). Provider call failures
 use the standard backend errors. Each failure returns a single error with
 no partial event list. `--dry-run` returns the first query plan without
 fetching timeline pages.
+
+### GitHub issue and pull request label events
+
+`forge-cli issue label-events <id> [--label NAME] --format json` reads
+[additions](https://docs.github.com/en/graphql/reference/issues#labeledevent)
+and [removals](https://docs.github.com/en/graphql/reference/issues#unlabeledevent)
+for one GitHub issue or pull request. Use its repository number for `<id>`.
+The optional label name matches exactly, including case. Events appear oldest
+first, with timeline order preserved for ties. A successful read with no
+matches returns an empty `events` array. An unavailable actor is `null`.
+
+```json
+{
+  "schema_version": "cli.forge-cli.issue.label-events.v1",
+  "ok": true,
+  "data": {
+    "provider": "github",
+    "repo": "example/widget",
+    "number": 42,
+    "events": [
+      { "event": "labeled", "label": "hold", "actor": "triage", "created_at": "2030-01-01T00:00:00Z" },
+      { "event": "unlabeled", "label": "hold", "actor": "reviewer", "created_at": "2030-01-02T00:00:00Z" }
+    ]
+  }
+}
+```
+
+Each page uses the selected principal's audited `api_read` path and GraphQL
+request budget. The command reads up to 100 pages of 100 label events before
+applying the filter. An incomplete timeline returns `issue_events_incomplete`
+(exit 65). GitHub permission denials return `github_permission_denied` (65)
+and exhausted provider requests return `backend_rate_limited` (69). Failures
+omit `data`. GitLab and Local return `provider_unsupported` (64).
+`--dry-run` shows the first query without reading any pages.
 
 ## Repository inventory and security reads
 

@@ -11,6 +11,15 @@ pub enum IssueCommand {
     View(IssueViewArgs),
     /// Read GitHub issue closure and reopen events.
     Events(IssueEventsArgs),
+    /// Read GitHub issue or pull request label changes, oldest first.
+    LabelEvents {
+        /// Numeric GitHub issue or pull request number.
+        #[arg(value_parser = clap::value_parser!(i32).range(1..))]
+        id: i32,
+        /// Return only events with this exact label name.
+        #[arg(long, value_name = "NAME")]
+        label: Option<String>,
+    },
     /// List issues filtered by state / labels / author / assignee.
     List(IssueListArgs),
     /// Mutate an issue.
@@ -47,6 +56,9 @@ pub(super) fn run(
         IssueCommand::Create(args) => ops::issue_create::run(global, args, format),
         IssueCommand::View(args) => ops::issue_view::run(global, args, format),
         IssueCommand::Events(args) => ops::issue_events::run(global, args, format),
+        IssueCommand::LabelEvents { id, label } => {
+            ops::issue_events::run_labels(global, id, label.as_deref(), format)
+        }
         IssueCommand::List(args) => ops::issue_list::run(global, args, format),
         IssueCommand::Edit(args) => ops::issue_edit::run(global, args, format),
         IssueCommand::Comment(args) => ops::issue_comment::run(global, args, format),

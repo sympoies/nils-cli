@@ -4,6 +4,8 @@ use pretty_assertions::assert_eq;
 
 #[path = "permission/fence.rs"]
 mod fence;
+#[path = "permission/plan.rs"]
+mod plan;
 
 fn hook(f: &Fixture, name: &str, call: Option<&str>) {
     hook_tool(f, name, call, "Bash");
@@ -201,6 +203,10 @@ fn permission(f: &Fixture, args: &[&str]) -> CmdOutput {
         &CmdOptions::new()
             .with_cwd(f.root())
             .with_env_remove_prefix("AGENT_SESSION_")
+            .with_env(
+                "AGENT_SESSION_TMUX_BIN",
+                f.root().join("tmux").to_str().unwrap(),
+            )
             .with_env(
                 "AGENT_SESSION_CLAUDE_BIN",
                 f.root().join("claude-fixture").to_str().unwrap(),

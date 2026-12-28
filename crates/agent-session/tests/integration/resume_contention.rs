@@ -94,7 +94,12 @@ fn resume_provision_contention_restores_prior_state_and_retry_action() {
     fs::write(
         &provider,
         format!(
-            "#!/bin/sh\nprintf 'called\\n' >> {}\n",
+            r#"#!/bin/sh
+case "$*" in
+  --help) echo '  --no-daemon' ;;
+  *) printf 'called\n' >> {} ;;
+esac
+"#,
             shell_words::quote(&provider_calls.to_string_lossy())
         ),
     )

@@ -255,6 +255,7 @@ pub(super) async fn create_handler_inner(
             ));
         }
         let args = ProviderResumeImportArgs {
+            history_account: None,
             ordinary_start: None,
             replaces,
             launch_env: body.launch_env,
@@ -523,7 +524,9 @@ pub(super) async fn create_handler_inner(
                     }
                 }
             }
-            envelope_ok(json!({ "machine": state.machine, "session": view.result }))
+            let mut data = view.resume_data();
+            data["machine"] = json!(state.machine);
+            envelope_ok(data)
         }
         Ok(Err(err)) => envelope_err(err),
         Err(_) => join_err(),

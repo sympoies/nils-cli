@@ -483,6 +483,30 @@ or parsed is left untouched and the account result reports `writeback-failed`.
 }
 ```
 
+### auth remove (sole refresh token, failure)
+
+Before confirmation, removal checks stored logins and the active auth file for another real refresh token with the same identity
+and account. Access-only placeholders and provably older copies do not count. As with `auth sync`, a missing or unparseable
+`last_refresh` cannot prove a copy older. An unreadable target identity or malformed sibling also triggers this refusal.
+The command exits `1` and keeps the file, even with `--yes`. Only `--force` overrides this check.
+JSON mode still requires `--yes` to confirm removal.
+
+```json
+{
+  "schema_version": "codex-cli.auth.v1",
+  "command": "auth remove",
+  "ok": false,
+  "error": {
+    "code": "sole-refresh-token-refused",
+    "message": "codex-remove: team-alpha.json may hold the only current refresh token for this identity; use --force to remove it",
+    "details": {
+      "target_file": "team-alpha.json",
+      "removed": false
+    }
+  }
+}
+```
+
 ### auth remove (confirmation required, failure)
 
 ```json
@@ -491,7 +515,7 @@ or parsed is left untouched and the account result reports `writeback-failed`.
   "command": "auth remove",
   "ok": false,
   "error": {
-    "code": "remove-confirmation-required",
+    "code": "usage-error",
     "message": "codex-remove: /home/user/.agents/secrets/team-alpha.json exists; rerun with --yes to remove",
     "details": {
       "target_file": "/home/user/.agents/secrets/team-alpha.json",

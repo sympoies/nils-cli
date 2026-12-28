@@ -560,11 +560,19 @@ fn relay_create(
     if status.is_success() {
         let created = body.pointer("/data/session").filter(|_| body["ok"] == true);
         return match created {
-            Some(created) if created["id"].is_string() => Ok(json!({
-                "schema_version": RESULT_SCHEMA,
-                "machine": machine.unwrap_or(&config.machine),
-                "session": created,
-            })),
+            Some(created) if created["id"].is_string() => {
+                let mut result = json!({
+                    "schema_version": RESULT_SCHEMA,
+                    "machine": machine.unwrap_or(&config.machine),
+                    "session": created,
+                });
+                if request["session"]["resume"].is_string()
+                    && crate::start_resume::valid_stop_gaps(&body["data"]["stop_gaps"])
+                {
+                    result["stop_gaps"] = body["data"]["stop_gaps"].clone();
+                }
+                Ok(result)
+            }
             _ => Err(unavailable(
                 "aggregator_response",
                 "created_session_unconfirmed",

@@ -42,8 +42,10 @@ fn saved_overlays(root: &Path) -> String {
     write_archive(
         &archives,
         &ArchivedSession {
+            account: Default::default(),
             title_mode: Default::default(),
             schema_version: "agent-session.history-archive.v1".into(),
+            agy_acp_home: None,
             history_id: id.clone(),
             provider: "claude".into(),
             provider_session_id: PROVIDER_ID.into(),

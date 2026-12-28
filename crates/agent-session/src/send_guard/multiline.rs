@@ -68,4 +68,5 @@ pub(super) fn capture(
 }
 
 mod verify;
+pub(super) use verify::check_until_pane_visible;
 pub(crate) use verify::{capture_joined, readable_conflict, verify_claude_before_enter};

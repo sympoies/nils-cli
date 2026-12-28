@@ -170,7 +170,7 @@ fn fixture_with_unbound_native_and_comments(
         })
         .collect();
     let ledger = json!({"data":{"viewer":{"login":"review-app[bot]"},
-        "repository":{"pullRequest":{"comments":{"nodes":comments,
+        "repository":{"pullRequest":{"comments":{"totalCount":comments.len(),"nodes":comments,
             "pageInfo":{"hasNextPage":false,"endCursor":null}}}}}});
     let native_cases = reviews
         .iter()
@@ -1738,7 +1738,7 @@ elif args[:2] == ['api', 'graphql'] and any('comments(first:' in a for a in args
               'createdAt': '2026-07-20T12:00:03Z' if i >= seed_count else '2026-07-20T12:00:00Z', 'body': b}
              for i, b in enumerate(json.loads(ledger.read_text()))]
     print(json.dumps({'data': {'viewer': {'login': 'review-app[bot]'}, 'repository': {
-        'pullRequest': {'comments': {'nodes': nodes, 'pageInfo': {'hasNextPage': False, 'endCursor': None}}}}}}))
+        'pullRequest': {'comments': {'totalCount': len(nodes), 'nodes': nodes, 'pageInfo': {'hasNextPage': False, 'endCursor': None}}}}}}))
 else:
     os.execv(str(root / 'gh-inner'), [str(root / 'gh-inner')] + args)
 "#;
