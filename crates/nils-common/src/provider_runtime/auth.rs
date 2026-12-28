@@ -56,18 +56,17 @@ pub fn auth_file_has_real_refresh_token(path: &Path) -> bool {
 
 pub fn identity_key_from_auth_file(path: &Path) -> Result<Option<String>, CoreError> {
     let value = json::read_json(path)?;
-    let payload = decoded_payload_from_auth_json(&value);
-    let identity = identity_from_auth_json(payload.as_ref());
-    let identity = match identity {
-        Some(value) => value,
-        None => return Ok(None),
-    };
-    let account_id = account_id_from_auth_json(&value, payload.as_ref());
-    let key = match account_id {
-        Some(account) => format!("{}::{}", identity, account),
-        None => identity,
-    };
-    Ok(Some(key))
+    Ok(identity_key_from_auth_json(&value))
+}
+
+/// The same identity and account key used by auth sync, from a single snapshot.
+pub fn identity_key_from_auth_json(value: &Value) -> Option<String> {
+    let payload = decoded_payload_from_auth_json(value);
+    let identity = identity_from_auth_json(payload.as_ref())?;
+    match account_id_from_auth_json(value, payload.as_ref()) {
+        Some(account) => Some(format!("{}::{}", identity, account)),
+        None => Some(identity),
+    }
 }
 
 pub fn resolve_secret_file_by_email(secret_dir: &Path, target: &str) -> SecretFileResolution {

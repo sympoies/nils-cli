@@ -42,25 +42,32 @@ pub(super) fn visit_metadata(
     depth: usize,
     budget: &mut CodexResumeScanBudget,
     visit: &mut impl FnMut(PathBuf, CodexSessionMeta),
-) {
+) -> bool {
     if depth > CODEX_RESUME_SCAN_MAX_DEPTH {
-        return;
+        return false;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return depth == 0 && error.kind() == io::ErrorKind::NotFound,
     };
-    for entry in entries.flatten() {
+    let mut complete = true;
+    for entry in entries {
         if !budget.visit_entry() {
-            return;
+            return false;
         }
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
         let path = entry.path();
         let Ok(file_type) = entry.file_type() else {
+            complete = false;
             continue;
         };
         if file_type.is_dir() {
-            visit_metadata(&path, depth + 1, budget, visit);
+            complete &= visit_metadata(&path, depth + 1, budget, visit);
             if budget.truncated {
-                return;
+                return false;
             }
             continue;
         }
@@ -69,10 +76,26 @@ pub(super) fn visit_metadata(
         {
             continue;
         }
-        if let Some(meta) = read_codex_resumable_session_meta(&path) {
+        let Some(header) = fs::File::open(&path)
+            .ok()
+            .and_then(|mut file| read_codex_session_header(&mut file))
+        else {
+            complete = false;
+            continue;
+        };
+        let Some(meta) = decode_codex_session_meta(&header) else {
+            complete = false;
+            continue;
+        };
+        if header
+            .pointer("/payload/source")
+            .and_then(Value::as_str)
+            .is_some_and(|s| RESUMABLE_CODEX_SOURCES.contains(&s))
+        {
             visit(path, meta);
         }
     }
+    complete
 }
 
 #[cfg(test)]

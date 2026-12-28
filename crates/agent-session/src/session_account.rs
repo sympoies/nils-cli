@@ -35,6 +35,8 @@ pub(crate) struct SessionAccount {
     claude_account: Option<ClaudeAccountView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     auth_recheck: Option<auth_recheck::AuthRecheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    admission_reason: Option<&'static str>,
     /// The exact bound and pending nickname, the same for every provider.
     #[serde(flatten)]
     nicknames: nicknames::Nicknames,
@@ -62,6 +64,7 @@ pub(crate) struct ClaudeSwitch {
     pub(crate) session_incarnation: Option<String>,
     pub(crate) view: Option<ClaudeAccountView>,
     pub(crate) auth_recheck: Option<auth_recheck::AuthRecheck>,
+    pub(crate) admission_reason: Option<&'static str>,
 }
 
 /// Where `claude_switch_locked` left the switch. A required restart runs
@@ -162,6 +165,7 @@ pub(crate) fn switch_unjournaled(
         let mut result = session_account(&record, switch.session_incarnation);
         result.claude_account = switch.view;
         result.auth_recheck = switch.auth_recheck;
+        result.admission_reason = switch.admission_reason;
         result.read_nicknames(&record);
         return Ok(result);
     }
@@ -175,7 +179,7 @@ pub(crate) fn switch_unjournaled(
 
 /// Claude has no live credential swap, so a switch is a durable next-account
 /// intent applied by a restart plus `--resume` in the new account directory.
-/// The restart happens now only when the running session is idle; otherwise
+/// A running session can switch while idle or in auth quarantine. Otherwise
 /// the intent stays queued for the daemon's next idle check. A stopped session
 /// applies it on its next explicit resume. Requesting the bound account again
 /// is a recheck; one that needs the guarded same-account restart runs it here.
@@ -267,8 +271,8 @@ fn claude_switch_locked(
     }
     let checked_at = jiff::Timestamp::now();
     let reason = claude_idle::blocking_reason(context, &record, tmux_bin, may_restart, checked_at);
-    let idle = crate::claude_account::has_queued_next(&record) && reason.is_none();
-    if idle {
+    let admitted = crate::claude_account::has_queued_next(&record) && reason.is_none();
+    if admitted {
         // Prepare the new account before anything is stopped. A refusal
         // returns before the intent is written, so durable state (including
         // any previously queued intent) is left exactly as it was.
@@ -278,16 +282,17 @@ fn claude_switch_locked(
     let now = jiff::Timestamp::now().to_string();
     record.updated_at = now;
     write_session_record(context, &record)?;
-    let (session_incarnation, view) = if idle {
+    let switch = if admitted {
         claude_idle::restart_locked(context, &mut record, tmux_bin, checked_at)?
     } else {
-        (launch_id, crate::claude_account::view_for_record(&record))
+        ClaudeSwitch {
+            session_incarnation: launch_id,
+            view: crate::claude_account::view_for_record(&record),
+            auth_recheck,
+            admission_reason: None,
+        }
     };
-    Ok(Step::Done(Box::new(ClaudeSwitch {
-        session_incarnation,
-        view,
-        auth_recheck,
-    })))
+    Ok(Step::Done(Box::new(switch)))
 }
 
 /// Resume a session the switch just verified stopped, under its queued
@@ -493,6 +498,7 @@ fn session_account(record: &SessionRecord, session_incarnation: Option<String>) 
             .then(|| crate::codex_account::view_for_record(record)),
         claude_account: crate::claude_account::view_for_record(record),
         auth_recheck: None,
+        admission_reason: None,
         nicknames: Default::default(),
     };
     result.read_nicknames(record);
@@ -503,6 +509,9 @@ fn render_text(result: &SessionAccount) -> String {
     let mut text = format!("session {} ({})\n", result.id, result.agent);
     if let Some(incarnation) = &result.session_incarnation {
         text.push_str(&format!("incarnation: {incarnation}\n"));
+    }
+    if let Some(reason) = result.admission_reason {
+        text.push_str(&format!("switch admitted: {reason}\n"));
     }
     let view = result
         .codex_account

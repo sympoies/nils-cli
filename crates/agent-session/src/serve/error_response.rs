@@ -123,6 +123,11 @@ pub(crate) fn envelope_err(err: CliError) -> Response {
     let status = status_for(&err);
     let data = err.into_inner();
     let mut error = json!({ "code": data.code, "message": data.message });
+    if data.code == "resume-history-missing"
+        && let Some(hint) = data.hint
+    {
+        error["hint"] = json!(hint);
+    }
     if let Some(details) = data.details
         && let Some(map) = error.as_object_mut()
     {

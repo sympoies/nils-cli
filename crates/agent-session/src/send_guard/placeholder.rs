@@ -186,15 +186,40 @@ pub(crate) fn submit_after_empty(
                         None,
                     ));
                 }
-                let joined = super::capture_joined(tmux, &target, navigation.remaining());
-                let verified = super::verify_claude_before_enter(
-                    joined.as_deref(),
-                    physical.borrow().as_deref(),
-                    text,
-                    !attempted,
-                    &mut known.borrow_mut(),
-                    |label| !changed.get() && navigation.prove(label),
-                )?;
+                let first_enter = !attempted;
+                let mut physical = physical.borrow().clone();
+                let mut check = |reread| {
+                    if reread {
+                        physical = crate::capture_visible_pane_with_timeout(
+                            tmux,
+                            &target,
+                            navigation.remaining(),
+                        );
+                    }
+                    let joined = super::capture_joined(tmux, &target, navigation.remaining());
+                    let verified = super::verify_claude_before_enter(
+                        joined.as_deref(),
+                        physical.as_deref(),
+                        text,
+                        first_enter,
+                        &mut known.borrow_mut(),
+                        |label| !changed.get() && navigation.prove(label),
+                    )?;
+                    // The runtime may have changed while the pane was unreadable.
+                    if reread && !navigation.identity() {
+                        return Err(CliError::runtime(
+                            "send-identity-mismatch",
+                            "paste runtime identity changed",
+                            None,
+                        ));
+                    }
+                    Ok(verified)
+                };
+                let verified = if first_enter {
+                    super::multiline::check_until_pane_visible(deadline, check)?
+                } else {
+                    check(false)?
+                };
                 unobserved_enter.set(!verified);
                 attempted = true;
                 return enter().map(|()| verified);

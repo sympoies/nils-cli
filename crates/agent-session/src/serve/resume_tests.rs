@@ -198,7 +198,7 @@ async fn console_resume_operation_replay_never_rechecks_or_resubmits_and_keeps_t
                     return (status,Json(json!({"ok":false,"error":{"code":code,
                         "message":"fixture refusal","details":{"session_created":false,"safe_to_retry":false}}})));
                 }
-                (StatusCode::OK,Json(json!({"ok":true,"data":{"session":{"id":"new-child","provider_resume":{"session_id":ID}}}})))
+                (StatusCode::OK,Json(json!({"ok":true,"data":{"stop_gaps":["pending"],"session":{"id":"new-child","provider_resume":{"session_id":ID}}}})))
             }
         }));
         let server = tokio::spawn(async move {
@@ -242,6 +242,7 @@ async fn console_resume_operation_replay_never_rechecks_or_resubmits_and_keeps_t
                 assert_eq!(result["error"]["details"]["session_created"], false);
             } else {
                 assert_eq!(result["session"]["id"], "new-child", "{result}");
+                assert_eq!(result["stop_gaps"], json!(["pending"]));
             }
         }
         for fields in [
@@ -328,6 +329,10 @@ async fn target_create_rechecks_liveness_and_history_after_a_successful_check() 
     assert_eq!(
         result["error"]["code"], "resume-history-missing",
         "{result}"
+    );
+    assert_eq!(
+        result["error"]["hint"],
+        "Searched projects/*/<id>.jsonl under the selected provider configuration directory"
     );
     assert_eq!(result["error"]["details"]["session_created"], false);
     assert!(!state.join("sessions/must-not-exist").exists());

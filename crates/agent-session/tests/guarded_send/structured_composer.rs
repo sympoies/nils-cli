@@ -92,7 +92,11 @@ fn submit(fixture: &Fixture, require_idle: bool, hook: bool) -> (u16, Value) {
 }
 
 fn submit_text(fixture: &Fixture, require_idle: bool, hook: bool, text: &str) -> (u16, Value) {
-    let root = fixture.root();
+    let (_server, url) = start_server(fixture.root());
+    post(fixture.root(), &url, require_idle, hook, text)
+}
+
+fn start_server(root: &Path) -> (Server, String) {
     let state = root.join("state");
     let endpoint = state.join("coordination/daemon-endpoint.json");
     let binary = nils_test_support::bin::resolve("agent-session");
@@ -120,6 +124,10 @@ fn submit_text(fixture: &Fixture, require_idle: bool, hook: bool, text: &str) ->
     let url = endpoint["url"].as_str().unwrap();
     event(root, "idle-start", "turn_started", "idle-turn");
     event(root, "idle-done", "turn_completed", "idle-turn");
+    (server, url.to_owned())
+}
+
+fn post(root: &Path, url: &str, require_idle: bool, hook: bool, text: &str) -> (u16, Value) {
     let client = Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(60))
@@ -321,12 +329,100 @@ fn standalone_confirmation_dialog_is_not_an_unobservable_composer() {
 }
 
 #[test]
+fn failed_pane_reads_over_a_confirmation_dialog_withhold_enter() {
+    let dialog = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n";
+    let failures = &["fail-joined-after-paste", "fail-physical-after-paste"][..];
+    let check = |flags: &[&str], rendering: Option<&str>, hook: bool, require_idle: bool| {
+        let fixture = fixture(flags, rendering);
+        let (_server, url) = start_server(fixture.root());
+        let (status, response) = post(fixture.root(), &url, require_idle, hook, TEXT);
+        assert!(fixture.root().join("paste-completed").exists());
+        assert_eq!(enter_count(&fixture), 0, "{response}");
+        assert_eq!(status, if require_idle { 409 } else { 500 }, "{response}");
+        let receipt = &response["error"]["details"]["receipt"];
+        assert_eq!(receipt["outcome"], "unknown", "{response}");
+        assert_eq!(receipt["code"], "structured-prompt-outcome-unknown");
+        assert_eq!(receipt["observation"], "capture-failed", "{response}");
+        assert_eq!(
+            receipt["composer_cleanup"],
+            json!({"cleared":false,"remaining_input":"unobservable"})
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.root().join("composer")).unwrap(),
+            TEXT
+        );
+        if rendering == Some(dialog) {
+            let (_, replay) = post(fixture.root(), &url, require_idle, false, TEXT);
+            assert_eq!(&replay["error"]["details"]["receipt"], receipt);
+            assert_eq!(enter_count(&fixture), 0);
+            assert_eq!(
+                fixture
+                    .calls()
+                    .iter()
+                    .filter(|call| call[0] == "paste-buffer")
+                    .count(),
+                1
+            );
+        }
+    };
+    // Each case reads until the send deadline, so run them side by side.
+    std::thread::scope(|scope| {
+        for (flags, rendering, hook) in [
+            (failures, Some(dialog), true),
+            (failures, None, true),
+            (failures, None, false),
+            (&[][..], Some("  \n"), false),
+        ] {
+            for require_idle in [true, false] {
+                scope.spawn(move || check(flags, rendering, hook, require_idle));
+            }
+        }
+    });
+}
+
+/// More reads than the paste settling window makes, so the verifier meets the
+/// outage on both routes. Counted, not timed, to stay independent of load.
+const OUTAGE_CAPTURES: usize = 30;
+
+fn submit_through_outage(rendering: Option<&str>, require_idle: bool) -> (Fixture, u16, Value) {
+    let fixture = fixture(&[], rendering);
+    let captures = OUTAGE_CAPTURES.to_string();
+    fs::write(fixture.root().join("outage-captures"), captures).unwrap();
+    let (status, response) = submit(&fixture, require_idle, true);
+    (fixture, status, response)
+}
+
+#[test]
+fn pane_reads_that_recover_without_a_dialog_submit_once() {
+    for require_idle in [false, true] {
+        let (fixture, status, response) = submit_through_outage(None, require_idle);
+        assert_eq!(enter_count(&fixture), 1, "{response}");
+        assert_eq!(status, 200, "{response}");
+        assert_eq!(response["data"]["receipt"]["outcome"], "submitted");
+        assert_eq!(response["data"]["receipt"]["delivery_proof"], "hook_turn");
+    }
+}
+
+#[test]
+fn pane_reads_that_recover_over_a_dialog_withhold_enter() {
+    let dialog = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n";
+    for require_idle in [false, true] {
+        let (fixture, status, response) = submit_through_outage(Some(dialog), require_idle);
+        assert_eq!(enter_count(&fixture), 0, "{response}");
+        assert!(status >= 400, "{response}");
+        // The refusal rests on the dialog that was read, not on failed reads.
+        let receipt = &response["error"]["details"]["receipt"];
+        assert_eq!(receipt["observation"], Value::Null, "{response}");
+    }
+}
+
+#[test]
 fn unreadable_composer_after_empty_admission_submits_once_with_hook() {
     let drawn_wrap = format!("{BOX}\n❯ inspect the\n  fixture\n{BOX}\n");
     for (flags, rendering) in [
         (
-            &["fail-joined-after-paste", "fail-physical-after-paste"][..],
-            None,
+            &["fail-physical-after-paste"][..],
+            Some("unknown composer\n"),
         ),
         (&["fail-joined-after-paste"][..], None),
         (&[][..], Some("unknown composer\n")),
@@ -367,10 +463,7 @@ fn unreadable_paste_does_not_override_a_guarded_runtime_change() {
 #[test]
 fn unreadable_composer_after_empty_admission_stays_unknown_without_hook() {
     for (require_idle, expected_status) in [(false, 500), (true, 409)] {
-        let fixture = fixture(
-            &["fail-joined-after-paste", "fail-physical-after-paste"],
-            None,
-        );
+        let fixture = fixture(&[], Some("unknown composer\n"));
         let (status, response) = submit(&fixture, require_idle, false);
         assert_eq!(enter_count(&fixture), 1, "{response}");
         assert_eq!(status, expected_status, "{response}");

@@ -76,6 +76,24 @@ pub(super) fn scan_catalog(
         }
     }
 
+    if session_state_dir.is_some() {
+        for archive in archives
+            .values()
+            .filter(|archive| archive.provider == "agy")
+        {
+            if !scan_step(&mut visited, deadline, &mut truncated) {
+                break;
+            }
+            if !seen.contains(&archive.history_id)
+                && let Some(mut session) = agy::archived_session(archive)
+            {
+                session.starred_at = stars.get(&session.id).cloned();
+                seen.insert(session.id.clone());
+                sessions.push(session);
+            }
+        }
+    }
+
     for source in sources {
         let mut paths = Vec::new();
         collect_jsonl(

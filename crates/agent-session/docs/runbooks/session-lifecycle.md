@@ -160,6 +160,38 @@ quarantine. A managed session directory without a `session.json` is skipped with
 `warning:` line on stderr; a present but unreadable or invalid record still
 refuses with `resume-source-unknown`.
 
+On the registered host, an unfinished stop can still pass admission. The
+exact tmux name must be absent. Each launched runtime and every retained
+prior process boundary must be verified stopped, including by evidence of a
+previous boot where available. If the record lost its runtime identity, the
+private broker must supply a valid copy matching the session, launch,
+generation and digest. The same exit checks apply to that copy. An active
+broker with a fresh heartbeat, a busy source lock or a live tmux target
+returns `resume-source-live`. Conflicting identities, a surviving process
+after tmux exits or an inconclusive probe return `resume-source-unknown`.
+
+When stop metadata is incomplete, successful checks and starts report the
+observed gaps in text and in `data.stop_gaps`. The list contains each
+applicable value once and is omitted for a clean stop.
+
+| Value | Observation |
+| --- | --- |
+| `broker-active` | The broker still reported ready or degraded after runtime exit. |
+| `pending` | Termination was pending. |
+| `freeze-pending` | The freeze step was pending. |
+| `identity-missing` | The record lacked its runtime identity. |
+| `identity-unreadable` | The record's runtime identity could not be decoded. |
+
+These observations do not settle a stop, thaw a process or revoke a broker.
+Start repeats admission after preparation under the conversation and source
+locks and holds them through launch. A successful check grants no permission
+to skip those checks. Cross-host moves still require their signed stop proof.
+
+When you resume or restart the replacement by its managed ID, the same exit
+checks run again for other Claude or Codex records bound to that conversation.
+The original record can stay in place, even if its runtime identity is missing
+or unreadable. The replacement must still meet its own lifecycle checks.
+
 For retained sources, an omitted account resolves from the unique original
 binding; `--account` cannot rebind that source to another account. Missing or
 ambiguous account/ownership evidence refuses; the host login is never a
@@ -184,8 +216,8 @@ The Codex broker must still list the selected account. The target Codex must
 advertise the ordinary app-server account capability. Checks probe it without
 preparing socket directories or resolving credentials. Start prepares the
 runtime and binds the same account. The daemon waits for that binding before
-delivering a deferred bootstrap prompt. Codex checks emit exactly the four
-required data fields below, with `agent` set to `codex`. Deleted Codex sources
+delivering a deferred bootstrap prompt. Codex checks emit the four required
+data fields below with `agent` set to `codex` and optional `stop_gaps`. Deleted Codex sources
 cannot establish original account authority from shared rollout history alone.
 
 After a managed Claude source is deleted, an explicit account selects the execution
@@ -224,8 +256,15 @@ scope:
 Relays preserve a valid target-reported `history_scope` (`account` or `shared`);
 an absent value is not authority to guess a history root.
 
-The response contains no paths, credentials or history content. A supported
-refusal has `ok:false`, one of `resume-history-missing`,
+Responses exclude absolute paths, credentials and history content.
+For confirmed absence, `resume-history-missing` lists the locations searched
+in `error.hint` relative to the selected config root.
+Claude probes `projects/*/<id>.jsonl` for the exact conversation. Codex
+checks the canonical UTC day when encoded in the ID, then searches
+`sessions/**/*.jsonl` within its scan limits. An inconclusive search
+returns `resume-source-unknown`.
+
+A supported refusal has `ok:false`, one of `resume-history-missing`,
 `resume-account-mismatch`, `resume-source-live`, `resume-source-unknown`,
 `resume-account-transition-pending` or `resume-unsupported`, and `error.details` with `session_created:false` and
 `safe_to_retry:false`. Malformed conversation IDs and unsupported capability
@@ -387,6 +426,11 @@ one guarded dialog key; text and batches remain refused, including with
 `--allow-blocked`. An unreadable version refuses retryably; retry rechecks the
 binary, or answer at the attached terminal. Refresh managed hook setup before
 the upgrade. See the [permission answer contract](../specs/session-runtime-v1.md#claude-permission-answers-3687).
+
+For a live Claude Code 2.1.354 plan prompt, dismiss with
+`agent-session send <id> --key escape`. To review and approve the plan or
+answer a clarification, use `agent-session attach <id>`. A successful send
+records the key attempt. Check the terminal to confirm dismissal.
 
 For other dialogs, while a session is `needs_input`, its pane belongs to a provider approval or
 question dialog, not to a prompt box. The routes that write to the pane refuse
@@ -1129,9 +1173,11 @@ relaunches the session with `--resume` in the new account directory. See the
 same switch as serve's `PUT /sessions/{id}/account`; both call one shared code
 path and need no serve token.
 
-- Claude queues the next account. When the session is idle it preflights that
-  account, stops the session and resumes the same conversation under it; while
-  busy the switch stays queued.
+- Claude preflights the next account, stops the session and resumes the same
+  conversation under that account. A busy session queues the switch unless
+  authentication quarantine blocks input. In that case a different-account
+  switch can proceed without waiting for the turn to become idle. The receipt
+  reports `admission_reason` as `auth_quarantine` when this exception applies.
 - Run from inside the session's own tmux session, a Claude switch only queues.
 - Codex binds the account for the next prompt: the CLI durably queues it and
   the serve daemon's control connection applies it at the idle boundary, so the

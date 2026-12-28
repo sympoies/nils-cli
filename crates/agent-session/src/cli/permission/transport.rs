@@ -132,9 +132,37 @@ fn check<T>(
     })
 }
 
-pub(super) fn list(context: &CliContext, id: &str) -> Result<Vec<Value>, CliError> {
+// Release the record lock before checking individual hook registrations.
+fn check_list_version(context: &CliContext, id: &str, tmux: &Path) -> Result<(), CliError> {
+    let _record_lock = crate::acquire_session_record_lock(context, id)?;
     let record = crate::load_session_record(context, id)?;
-    super::version::check(&record)?;
+    let Err(error) = super::version::check(&record) else {
+        return Ok(());
+    };
+    if error.code() == "permission-provider-version-unsupported"
+        && record.agent == "claude"
+        && record.runtime.as_ref().is_some_and(|r| r.kind == "tmux")
+        && crate::restart::ensure_not_fenced(context, &record).is_ok()
+        && let Some(_ingress) = crate::activity::pending::probe_lock(context, id)?
+        && crate::activity::claude_attention::has_permission(context, &record)?
+        && matches!(
+            super::terminal::observe(&record, tmux),
+            Some(super::terminal::Dialog::Plan)
+        )
+    {
+        return Err(CliError::runtime(
+            error.code(),
+            format!(
+                "permission list cannot approve Claude plans. Use agent-session attach {id} to review and approve interactively or agent-session send {id} --key escape to dismiss."
+            ),
+            Some(json!({"recovery": {"kind": "operator"}})),
+        ));
+    }
+    Err(error)
+}
+
+pub(super) fn list(context: &CliContext, id: &str, tmux: &Path) -> Result<Vec<Value>, CliError> {
+    check_list_version(context, id, tmux)?;
     let directory = directory(context, id);
     let mut requests = Vec::new();
     let entries = match fs::read_dir(&directory) {

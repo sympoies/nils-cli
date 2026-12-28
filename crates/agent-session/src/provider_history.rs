@@ -88,6 +88,9 @@ pub(crate) struct ArchivedSession {
     pub(crate) title_mode: crate::display_metadata::TitleMode,
     pub(crate) schema_version: String,
     pub(crate) history_id: String,
+    /// Only the private archive file may contain the verified launch home.
+    #[serde(skip_serializing)]
+    pub(crate) agy_acp_home: Option<PathBuf>,
     pub(crate) provider: String,
     pub(crate) provider_session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -831,7 +834,7 @@ pub(crate) fn write_archive(
         archive.history_id,
         uuid::Uuid::new_v4()
     ));
-    let bytes = serde_json::to_vec_pretty(archive).map_err(|_| HistoryError::Io)?;
+    let bytes = archive_read::encode(archive)?;
     let result = (|| {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
@@ -2194,14 +2197,7 @@ fn read_archives(
         if path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
         }
-        let Ok(metadata) = fs::metadata(&path) else {
-            continue;
-        };
-        if metadata.len() > MAX_ARCHIVE_BYTES {
-            continue;
-        }
-        let Ok(bytes) = fs::read(path) else { continue };
-        let Ok(archive) = serde_json::from_slice::<ArchivedSession>(&bytes) else {
+        let Some(archive) = archive_read::read_entry(&path) else {
             continue;
         };
         archives.insert(archive.history_id.clone(), archive);
@@ -2700,6 +2696,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
             &ArchivedSession {
                 title_mode: crate::display_metadata::TitleMode::Pinned,
                 schema_version: "agent-session.history-archive.v1".to_string(),
+                agy_acp_home: None,
                 history_id: history_id.clone(),
                 provider: "codex".to_string(),
                 provider_session_id: "abc".to_string(),
@@ -4895,6 +4892,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
             &ArchivedSession {
                 title_mode: Default::default(),
                 schema_version: "agent-session.history-archive.v1".into(),
+                agy_acp_home: None,
                 history_id: profile_a_id.clone(),
                 provider: "codex".into(),
                 provider_session_id: "shared-id".into(),
@@ -4966,6 +4964,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
             &ArchivedSession {
                 title_mode: Default::default(),
                 schema_version: "agent-session.history-archive.v1".into(),
+                agy_acp_home: None,
                 history_id: stable_history_id("codex", None, "missing"),
                 provider: "codex".into(),
                 provider_session_id: "missing".into(),
@@ -5007,6 +5006,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
         let mut archive = ArchivedSession {
             title_mode: Default::default(),
             schema_version: "agent-session.history-archive.v1".to_string(),
+            agy_acp_home: None,
             history_id: stable_history_id("codex", None, "abc"),
             provider: "codex".to_string(),
             provider_session_id: "abc".to_string(),
