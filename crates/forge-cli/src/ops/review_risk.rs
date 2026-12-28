@@ -1,0 +1,82 @@
+//! Read-only GitHub review policy and risk snapshot. No admission side effects.
+use super::pr_review_handoff::test_integrity::inventory;
+use crate::{
+    backend::BackendRunner,
+    error::ForgeError,
+    provider::{Provider, ProviderContext},
+};
+use agent_workflow_primitives::review_risk::{
+    CanonicalChange, ChangedPath, Classification, TierPolicy,
+};
+
+#[derive(Debug)]
+pub struct RiskSnapshot {
+    pub policy_commit: String,
+    pub policy_digest: String,
+    pub head: String,
+    pub base: String,
+    pub merge_base: String,
+    pub files: Vec<ChangedPath>,
+    policy: TierPolicy,
+}
+
+impl RiskSnapshot {
+    /// The caller verifies any canonical exception on these exact revisions.
+    pub fn classify(
+        &self,
+        verified: Option<CanonicalChange>,
+    ) -> Result<Classification, ForgeError> {
+        self.policy.classify(&self.files, verified).map_err(invalid)
+    }
+}
+
+pub(crate) fn invalid(message: &'static str) -> ForgeError {
+    ForgeError::validation(
+        nils_common::cli_contract::schema_version_for(crate::cli::BINARY, "error", 1),
+        "review_risk_incomplete",
+        message,
+        None,
+    )
+}
+
+/// Only a confirmed missing policy at the provider default tip returns None.
+/// Callers bind the comparison to the same PR head and base as their ledger.
+pub fn inspect<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    number: u64,
+    head: &str,
+    base: &str,
+) -> Result<Option<RiskSnapshot>, ForgeError> {
+    if ctx.provider != Provider::GitHub {
+        return Err(invalid("review risk requires GitHub comparison evidence"));
+    }
+    let repo = ctx.repo.as_deref().ok_or_else(inventory::unavailable)?;
+    let _scope = crate::identity::api_read_scope(&ctx.host, repo)?;
+    let tip = inventory::default_tip(runner, ctx, repo)?;
+    let snapshot = if let Some((policy, digest)) = inventory::policy(runner, ctx, repo, &tip)? {
+        let (merge_base, files) = inventory::comparison(runner, ctx, number, head, base)?;
+        let snapshot = RiskSnapshot {
+            policy_commit: tip.clone(),
+            policy_digest: digest,
+            head: head.into(),
+            base: base.into(),
+            merge_base,
+            files,
+            policy,
+        };
+        snapshot.classify(None)?;
+        Some(snapshot)
+    } else {
+        None
+    };
+    if inventory::default_tip(runner, ctx, repo)? != tip {
+        return Err(invalid(
+            "repository policy moved during risk classification",
+        ));
+    }
+    Ok(snapshot)
+}
+
+#[cfg(test)]
+mod tests;
