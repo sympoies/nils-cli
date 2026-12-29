@@ -49,7 +49,12 @@ HTTP list, read and discard routes require the existing daemon bearer token. Dra
 never appears in board projections, diagnostic messages, or lifecycle logs.
 
 `observation.json` holds a text digest, unchanged-since timestamp, and runtime
-and provider-session identity. `injected.json` privately remembers the exact last
+and provider-session identity. Before the first save, the observation reserves
+a draft ID. A retry of that same observation reuses the uncleared record and
+its original timestamp, including after a restart or interrupted metadata write.
+Successful cleanup marks that record cleared. Discarding the pending record
+resets the observation. Equal text in a later observation starts a new record.
+`injected.json` privately remembers the exact last
 notice paste and the runtime incarnation that typed it; it is ownership evidence,
 not a saved draft and is never projected. `saved/<draft-id>.json` is a durable event record
 with schema `agent-session.saved-draft.v1`, event `stale_draft_stashed`, its draft
@@ -61,7 +66,7 @@ session and are not silently evicted.
 
 Each draft may contain at most 64 KiB of UTF-8 text. A session holds at most
 128 saved drafts and 8 MiB of serialized saved records. Reaching either store
-bound refuses user-draft cleanup without sending keys. Recognized runtime
+bound refuses a new save before any keys. A retry needs no new space. Recognized runtime
 residue does not consume saved-draft quota. Draft IDs are opaque UUIDs.
 
 - `GET /sessions/{id}/drafts` returns `{ drafts: [...] }` in the usual serve

@@ -110,6 +110,7 @@ pub(super) fn persist(path: &Path, value: &impl Serialize) -> Result<(), CliErro
 struct Observation {
     fingerprint: String,
     unchanged_since: i64,
+    pending_id: Option<String>,
 }
 
 /// Observe only exact reader output. Unknown, empty, disabled, edited and
@@ -161,6 +162,7 @@ pub(crate) fn observe_at(
         &Observation {
             fingerprint,
             unchanged_since: now,
+            pending_id: None,
         },
     )?;
     Ok(false)
@@ -261,6 +263,61 @@ pub(crate) fn read(
     Ok(draft)
 }
 
+/// observe() already matched the text, runtime and provider under this lock.
+/// Only this observation may reuse its record, even if older text is identical.
+fn stash(
+    context: &CliContext,
+    record: &SessionRecord,
+    root: &Path,
+    text: &str,
+) -> Result<SavedDraft, CliError> {
+    let observation_path = root.join("observation.json");
+    let mut observation: Observation = read_json(&observation_path, 1024)?;
+    private_dir(&root.join("saved"))?;
+    let mut drafts = list(context, record)?;
+    let incarnation = record.runtime.as_ref().map(|r| r.launch_id.clone());
+    if let Some(id) = &observation.pending_id
+        && let Some(index) = drafts.iter().position(|draft| draft.draft_id == *id)
+    {
+        let draft = drafts.swap_remove(index);
+        if draft.cleared || draft.text != text || draft.session_incarnation != incarnation {
+            return Err(unavailable());
+        }
+        return Ok(draft);
+    }
+    let draft = SavedDraft {
+        schema_version: "agent-session.saved-draft.v1".into(),
+        event: "stale_draft_stashed".into(),
+        draft_id: observation
+            .pending_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        timestamp: jiff::Timestamp::now().to_string(),
+        session_incarnation: incarnation,
+        text: text.to_owned(),
+        cleared: false,
+    };
+    let used = drafts
+        .iter()
+        .try_fold(0u64, |total, d| {
+            serde_json::to_vec(d).map(|b| total + b.len() as u64)
+        })
+        .map_err(|_| unavailable())?;
+    let size = serde_json::to_vec(&draft).map_err(|_| unavailable())?.len() as u64;
+    if text.len() > MAX_TEXT || drafts.len() >= MAX_COUNT || used + size > MAX_STORE {
+        return Err(unavailable());
+    }
+    let path = saved_path(root, &draft.draft_id)?;
+    // Reserve the ID first. An interruption on either side of the save or
+    // before latest.json is synced must not allocate a second record.
+    if observation.pending_id.is_none() {
+        observation.pending_id = Some(draft.draft_id.clone());
+        persist(&observation_path, &observation)?;
+    }
+    persist(&path, &draft)?;
+    Ok(draft)
+}
+
 /// The caller has reached the existing mutation admission boundary. Saving
 /// never grants admission; cleanup must still prove an empty composer.
 pub(crate) fn clear(admission: &Admission<'_>, text: &str) -> Result<bool, CliError> {
@@ -277,35 +334,9 @@ pub(crate) fn clear(admission: &Admission<'_>, text: &str) -> Result<bool, CliEr
         )?;
         return Ok(true);
     }
-    let drafts = list(admission.context, admission.record)?;
     let root = root(admission.context, admission.record);
-    private_dir(&root)?;
-    private_dir(&root.join("saved"))?;
-    let mut draft = SavedDraft {
-        schema_version: "agent-session.saved-draft.v1".into(),
-        event: "stale_draft_stashed".into(),
-        draft_id: uuid::Uuid::new_v4().to_string(),
-        timestamp: jiff::Timestamp::now().to_string(),
-        session_incarnation: admission
-            .record
-            .runtime
-            .as_ref()
-            .map(|r| r.launch_id.clone()),
-        text: text.to_owned(),
-        cleared: false,
-    };
-    let used = drafts
-        .iter()
-        .try_fold(0u64, |total, d| {
-            serde_json::to_vec(d).map(|b| total + b.len() as u64)
-        })
-        .map_err(|_| unavailable())?;
-    let size = serde_json::to_vec(&draft).map_err(|_| unavailable())?.len() as u64;
-    if text.len() > MAX_TEXT || drafts.len() >= MAX_COUNT || used + size > MAX_STORE {
-        return Err(unavailable());
-    }
+    let mut draft = stash(admission.context, admission.record, &root, text)?;
     let path = saved_path(&root, &draft.draft_id)?;
-    persist(&path, &draft)?;
     persist(
         &root.join("latest.json"),
         &draft.metadata(&admission.record.id),
