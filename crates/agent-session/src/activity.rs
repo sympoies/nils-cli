@@ -2814,7 +2814,7 @@ fn ingest_event_with_lock(
     }
     let applied = completion_receipts::allows_reconciliation(&journal_path, &document, &event) && {
         codex_completion::restore_progress_turn(&journal_path, &mut document, &event);
-        completion_admission::tracked_reduce(&journal_path, &mut document, &event, &received_at)
+        completion_admission::apply(&journal_path, &record, &mut document, &event, &received_at)
     };
     completion_admission::record_ignored(&mut document, &event, applied);
     if applied {

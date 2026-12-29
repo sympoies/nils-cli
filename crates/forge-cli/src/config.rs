@@ -67,6 +67,7 @@ const KNOWN_CHECKS_KEYS: &[&str] = &[
     "timeout",
     "interval",
     "required_only",
+    "required",
     "none",
     "none_reason",
 ];
@@ -193,6 +194,8 @@ pub struct ForgeConfig {
     pub checks_timeout: Option<Duration>,
     pub checks_interval: Option<Duration>,
     pub checks_required_only: Option<bool>,
+    /// Additional check names for GitHub merge, read only from the provider base.
+    pub checks_required: Vec<String>,
     /// `[checks].none` — the repository declares that it configures no CI, so
     /// a head with no registered checks may pass. Only kept as `Some(true)`
     /// when paired with a non-empty `none_reason`.
@@ -444,6 +447,7 @@ impl ForgeConfig {
             checks_timeout: top.checks_timeout.or(self.checks_timeout),
             checks_interval: top.checks_interval.or(self.checks_interval),
             checks_required_only: top.checks_required_only.or(self.checks_required_only),
+            checks_required: top.checks_required,
             checks_none,
             checks_none_reason,
             inbox_gitlab_vpn: top.inbox_gitlab_vpn.or(self.inbox_gitlab_vpn),
@@ -1096,6 +1100,23 @@ fn parse_checks(table: &toml::map::Map<String, Value>, cfg: &mut ForgeConfig) {
                     .warnings
                     .push(format!("invalid-config-value:checks.{key}:not_a_string")),
             },
+            "required" => {
+                let names = value.as_array().filter(|a| !a.is_empty()).and_then(|a| {
+                    a.iter()
+                        .map(|v| {
+                            v.as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_owned)
+                        })
+                        .collect::<Option<Vec<_>>>()
+                });
+                if let Some(names) = names {
+                    cfg.checks_required = names;
+                } else {
+                    cfg.warnings
+                        .push("invalid-config-value:checks.required".into());
+                }
+            }
             "required_only" => match value.as_bool() {
                 Some(b) => cfg.checks_required_only = Some(b),
                 None => cfg

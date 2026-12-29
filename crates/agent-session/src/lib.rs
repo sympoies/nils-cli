@@ -1186,6 +1186,8 @@ struct DurableResumeRecord {
 
 #[derive(Debug, Serialize)]
 pub struct SessionView {
+    #[serde(skip)]
+    bundle: Option<runtime_environment::bundle::Launch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_notice: Option<send::claude_notice::attach::Diagnostic>,
     /// Present on fresh start results; contains no private receipt metadata.
@@ -1283,27 +1285,7 @@ pub struct SessionView {
 
 pub use start_resume::StartView;
 
-pub(crate) struct ProviderResumeImportArgs {
-    pub(crate) ordinary_start: Option<Box<cli::StartArgs>>,
-    pub(crate) launch_env: launch_env::LaunchEnv,
-    pub(crate) agent: AgentKind,
-    pub(crate) title_mode: display_metadata::TitleMode,
-    pub(crate) provider_resume_id: String,
-    pub(crate) title: Option<String>,
-    pub(crate) title_state: Option<SessionTitleState>,
-    pub(crate) id: Option<String>,
-    pub(crate) coordination_mode: cli::CoordinationMode,
-    pub(crate) tmux_bin: Option<PathBuf>,
-    pub(crate) agent_bin: Option<PathBuf>,
-    pub(crate) agent_profile: Option<String>,
-    pub(crate) provider_config_dir: Option<PathBuf>,
-    pub(crate) profile_auto_resume_supported: Option<bool>,
-    pub(crate) profile_graceful_shutdown: Option<String>,
-    pub(crate) codex_usage_account: Option<String>,
-    pub(crate) agent_args: Vec<String>,
-    pub(crate) initial_lineage: InitialLineage,
-    pub(crate) format: OutputFormat,
-}
+pub(crate) use start_resume::ProviderResumeImportArgs;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct SessionRegistryFence {
@@ -2127,6 +2109,15 @@ fn start_resolved_provider_resume_session(
         args.profile_graceful_shutdown.as_deref(),
         args.codex_usage_account.as_deref(),
     )?;
+
+    if let Some(account) = args.history_account
+        && let Err(error) = account
+            .bind(&mut created.record)
+            .and_then(|()| write_session_record(context, &created.record))
+    {
+        cleanup_created_record(context, &created);
+        return Err(error);
+    }
 
     // DSH's durable provider identity becomes valid only after the owning
     // profile context is persisted.
@@ -5868,11 +5859,8 @@ fn session_view_from_parts(
         display_revision: display_metadata::revision(record),
         retitle_attempt: retitle::latest_attempt_observation(record),
         retitle_v3_memory_revision: retitle_v3::memory_revision(record),
-        session_incarnation: record
-            .runtime
-            .as_ref()
-            .map(|runtime| runtime.launch_id.clone())
-            .filter(|launch_id| !launch_id.is_empty()),
+        session_incarnation: record.launch_id().map(str::to_owned),
+        bundle: runtime_environment::bundle::Launch::for_record(record),
         cwd: record.cwd.clone(),
         tmux_session: record.tmux_session.clone(),
         conversation_view: conversation::unfollowed::view(context, record, &status, tmux_bin),
@@ -7864,6 +7852,7 @@ fn persist_launched_tmux_identity(
     record: &mut SessionRecord,
     identity: &TmuxRuntimeIdentity,
 ) -> Result<(), CliError> {
+    runtime_environment::bundle::capture(record);
     runtime_environment::boot_recovery::persist_launch(context, record, identity)
 }
 

@@ -1,6 +1,7 @@
 use super::*;
 
 pub(crate) mod boot_recovery;
+pub(crate) mod bundle;
 mod claude_environment;
 pub(crate) mod provider_facts;
 pub(crate) use claude_environment::output;
@@ -50,6 +51,7 @@ pub(super) fn add_runtime_tmux_environment(
     if record.agent == "claude" {
         if record.mode == "interactive" {
             session_config_dir::local_claude::validate(state_dir, record)?;
+            session_config_dir::local_claude::link_global_instructions(record)?;
         }
         claude_environment::prepare(command, state_dir, record);
     }

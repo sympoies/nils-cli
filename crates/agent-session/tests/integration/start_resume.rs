@@ -131,7 +131,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        Self::in_dir(tempfile::tempdir().unwrap())
+    }
+
+    fn in_dir(tmp: tempfile::TempDir) -> Self {
         let state = tmp.path().join("state");
         let root = tmp.path().join("account");
         fs::create_dir_all(state.join("sessions/source")).unwrap();

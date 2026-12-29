@@ -31,6 +31,8 @@ mod attested_create;
 mod board;
 #[path = "integration/broker_retirement.rs"]
 mod broker_retirement;
+#[path = "integration/bundle.rs"]
+mod bundle;
 #[path = "integration/claude_doctor.rs"]
 mod claude_doctor;
 #[path = "integration/cli.rs"]

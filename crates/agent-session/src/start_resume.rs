@@ -11,6 +11,29 @@ use source_evidence::{StopGaps, observe_sources, report_gaps};
 mod source_lock;
 use source_lock::lock_source;
 
+pub(crate) struct ProviderResumeImportArgs {
+    pub(crate) history_account: Option<history_archive::ResumeAccount>,
+    pub(crate) ordinary_start: Option<Box<cli::StartArgs>>,
+    pub(crate) launch_env: launch_env::LaunchEnv,
+    pub(crate) agent: AgentKind,
+    pub(crate) title_mode: display_metadata::TitleMode,
+    pub(crate) provider_resume_id: String,
+    pub(crate) title: Option<String>,
+    pub(crate) title_state: Option<SessionTitleState>,
+    pub(crate) id: Option<String>,
+    pub(crate) coordination_mode: cli::CoordinationMode,
+    pub(crate) tmux_bin: Option<PathBuf>,
+    pub(crate) agent_bin: Option<PathBuf>,
+    pub(crate) agent_profile: Option<String>,
+    pub(crate) provider_config_dir: Option<PathBuf>,
+    pub(crate) profile_auto_resume_supported: Option<bool>,
+    pub(crate) profile_graceful_shutdown: Option<String>,
+    pub(crate) codex_usage_account: Option<String>,
+    pub(crate) agent_args: Vec<String>,
+    pub(crate) initial_lineage: InitialLineage,
+    pub(crate) format: OutputFormat,
+}
+
 #[derive(Debug)]
 pub struct StartView {
     pub(crate) stop_gaps: StopGaps,
@@ -794,6 +817,7 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         agent_args: args.agent_args.clone(),
         initial_lineage,
         format: args.format,
+        history_account: None,
         ordinary_start: Some(Box::new(args)),
     };
     let journal_id = lifecycle::start_id(
