@@ -325,12 +325,16 @@ mismatched nickname is `claude-account-broker-invalid-response`.
     A later Stop reporting no tasks clears the hold. A failed turn, such as one that hit a usage limit,
     does not hold the switch.
 
-  When the 15 seconds end without a turn, the switch applies and reports the dropped input in
-  `unanswered_input`, both in the switch result and in later account views. The daemon does not send it again.
-  An entry has the input-origin `kind` and the delivery time, never the text. Only input delivered while no turn
-  was open is listed. The list can include input that never starts a turn, such as a local command, a draft
-  left in the composer or a failed delivery. The next launch clears the report; choosing another account
-  after a failed switch keeps it.
+  When the 15 seconds end without a turn, a verified stop drops the unanswered input.
+  The switch result and account views report it in `unanswered_input`. If the new runtime
+  fails to launch, the account view shows the report immediately. Choosing another account
+  or cancelling the switch by choosing the original account keeps the report through the
+  first successful launch. The following launch clears it. A refused stop adds no report.
+  A switch with no unanswered input omits the field.
+
+  The daemon does not resend dropped input. Each entry contains the input-origin `kind`
+  and delivery time, never the text. Only input delivered while no turn was open is listed.
+  This can include a local command, a draft left in the composer or a failed delivery.
 
   Repeated broker or stop refusals retry at most once every 30 seconds for an unchanged intent and
   runtime, with a warning only when the refusal reason changes. A new intent revision, changed turn-state
