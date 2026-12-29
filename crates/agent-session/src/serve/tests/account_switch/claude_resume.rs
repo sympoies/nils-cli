@@ -231,3 +231,68 @@ fn queued_drain_observes_cancellation_while_recovery_owns_the_operation() {
         assert!(!log.contains(action), "unexpected {action}");
     }
 }
+
+fn switch_creation_id(with_transcript: bool) {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let root = tmp.path();
+    let broker = claude_broker_fixture(&lock, root);
+    let context = CliContext {
+        state_dir: root.into(),
+        host: None,
+    };
+    let id = "first-turn";
+    seed_bound_claude_session(root, id, root, "alpha");
+    let mut record = load_session_record(&context, id).unwrap();
+    record.provider_resume =
+        crate::session_record::initial_provider_resume_plan(crate::AgentKind::Claude)
+            .unwrap()
+            .provider_resume;
+    let conversation = &record.provider_resume.as_ref().unwrap().session_id;
+    let project = broker.config_dir("alpha").join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    if with_transcript {
+        fs::write(
+            project.join(format!("{conversation}.jsonl")),
+            json!({"sessionId": conversation, "cwd": root, "type": "user"}).to_string(),
+        )
+        .unwrap();
+    }
+    crate::claude_account::bind_initial(&mut record, "alpha", "explicit").unwrap();
+    crate::claude_account::queue_next(&mut record, "beta").unwrap();
+    crate::write_session_record(&context, &record).unwrap();
+    crate::activity::activate_runtime(&context, &record).unwrap();
+    let tmux = startup_fixtures::live_resume_tmux(root, &root.join("tmux.log"));
+    let _guard = crate::acquire_session_record_lock(&context, id).unwrap();
+    crate::session_account::resume_after_switch_stop(&context, id, &tmux).unwrap();
+    let after = load_session_record(&context, id).unwrap();
+    assert_live(&after, &tmux);
+    assert_eq!(json!(after.provider_resume), json!(record.provider_resume));
+    let account = json!(crate::claude_account::view_for_record(&after));
+    assert_eq!(account["selected_account"], "beta");
+    assert!(account.get("next").is_none());
+    let log = fs::read_to_string(root.join("tmux.log")).unwrap();
+    assert!(log.contains(&format!(
+        "CLAUDE_CONFIG_DIR={}",
+        broker.config_dir("beta").display()
+    )));
+    let conversation = &record.provider_resume.as_ref().unwrap().session_id;
+    assert_eq!(
+        log.contains(&format!("--session-id {conversation}")),
+        !with_transcript
+    );
+    assert_eq!(
+        log.contains(&format!("--resume {conversation}")),
+        with_transcript
+    );
+}
+
+#[test]
+fn switch_before_first_turn_reuses_the_creation_id_on_the_new_account() {
+    switch_creation_id(false);
+}
+
+#[test]
+fn switch_resumes_a_transcript_in_the_previous_account_directory() {
+    switch_creation_id(true);
+}
