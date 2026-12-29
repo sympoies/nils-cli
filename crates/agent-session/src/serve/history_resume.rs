@@ -1,10 +1,7 @@
 //! The managed identity a history resume restores: the archived session id,
 //! title, account, parent, opener and role.
 
-use super::{
-    AgentLaunchProfile, AgentLaunchProfiles, history_resume_not_supported,
-    history_resume_profile_unavailable,
-};
+use super::{AgentLaunchProfile, AgentLaunchProfiles, history_resume_profile_unavailable};
 use serde_json::json;
 
 use crate::{CliContext, CliError, provider_history};
@@ -89,4 +86,78 @@ pub(super) fn resolve_profile<'a>(
         Ok(profile)
     })
     .transpose()
+}
+
+pub(super) fn history_resume_not_supported(message: &'static str) -> CliError {
+    CliError::data("history-resume-not-supported", message, None)
+}
+
+pub(super) fn start_agy(
+    context: &CliContext,
+    tmux: std::path::PathBuf,
+    history: provider_history::HistorySession,
+    restored: RestoredHistoryIdentity,
+) -> Result<(crate::StartView, bool), CliError> {
+    use crate::cli;
+    if history.agent_profile.is_some() || history.archived_at.is_none() {
+        return Err(history_resume_not_supported(
+            "agy History resume requires an archived conversation without a launch profile",
+        ));
+    }
+    let args = cli::StartArgs {
+        session_mode: None,
+        replaces: None,
+        agy_account: None,
+        resume: Some(history.provider_session_id),
+        move_id: None,
+        check_resume: false,
+        initial_resume_account_explicit: None,
+        workspace: None,
+        app_server_managed: true,
+        initial_codex_account: None,
+        initial_codex_account_source: None,
+        initial_title_state: restored.title_state,
+        initial_agent_profile: None,
+        initial_provider_config_dir: None,
+        initial_claude_account_dir: None,
+        initial_profile_auto_resume_supported: None,
+        initial_profile_graceful_shutdown: None,
+        initial_codex_usage_account: None,
+        initial_lineage: Some(restored.lineage),
+        agent: crate::AgentKind::Agy,
+        cwd: Some(history.cwd.into()),
+        title: history.title,
+        id: restored.id,
+        prompt: None,
+        prompt_file: None,
+        prompt_stdin: false,
+        notice: Default::default(),
+        tmux_bin: Some(tmux),
+        agent_bin: None,
+        agent_args: Vec::new(),
+        launch_env: Vec::new(),
+        coordination_mode: Default::default(),
+        paste_delay_ms: cli::DEFAULT_PASTE_DELAY_MS,
+        via_console: false,
+        console_operation: Default::default(),
+        machine: None,
+        account: None,
+        agent_profile: None,
+        no_parent: false,
+        parent: Default::default(),
+        forge_initiator: None,
+        attest_role: false,
+        role: None,
+        program: None,
+        issues: Vec::new(),
+        no_inherit_work: true,
+        format: crate::OutputFormat::Json,
+        title_mode: match restored.title_mode {
+            crate::display_metadata::TitleMode::Auto => "auto",
+            crate::display_metadata::TitleMode::Pinned => "pinned",
+        }
+        .into(),
+    };
+    crate::start_session(context, args, crate::StartFailureDisposition::ReturnError)
+        .map(|view| (view, true))
 }

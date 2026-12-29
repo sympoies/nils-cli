@@ -822,9 +822,14 @@ the runtime is replaced.
 Glance and capture read the metadata-only pane, with its bounded scrollback.
 [Serve history](serve-history-v1.md).
 
-Resume admits only a managed `agent-session resume` of a stopped
-interactive agy session; `start --agent agy --resume`, restart and
-automatic resume stay refused. In-place `clear` is admitted on runtimes
+A stopped interactive agy session can resume in place with
+`agent-session resume`. To start a new managed session for that conversation,
+use `agent-session start --agent agy --resume <provider-conversation-id>`
+or authenticated [serve resume](serve-session-create-v1.md). Archived
+conversations also support [History resume](serve-history-v1.md).
+Restart, resume-move and automatic resume stay refused.
+
+In-place `clear` is admitted on runtimes
 that publish the `agy_clear_v1` capability: the bridge starts the new
 conversation with a second `session/new` on the live connection, each
 attempt under its own request-id block, and a failed attempt's late frames
@@ -842,6 +847,21 @@ in service.
 Resume loads the conversation the prior launch published, and only after it proves that
 launch's bridge and provider stopped. Resume stays same-host, with exact
 IDs throughout.
+
+Fresh resume accepts a canonical, non-nil UUID. It checks all matching
+managed records under their source locks and the private archive for the
+same stable History ID. Archiving already requires verified termination.
+The original canonical cwd and launch home must agree across sources.
+The home must resolve to the current host home or the exact isolated
+nickname under the configured account root. A named launch repeats the
+access-only and usage checks. These checks establish the local launch
+binding. ACP does not attest a remote user identity.
+
+History opens only the bound transcript beneath that home. A bare UUID,
+a transcript alone or a caller-supplied account cannot authorize a load.
+The launcher stages the requested ID separately until it can publish the
+verified conversation and this launch's processes together. No resume
+sends a bootstrap prompt or falls back to `session/new`.
 
 The new bridge takes the
 [conversation lock](../../src/start_resume.rs) before it spawns the
@@ -913,5 +933,5 @@ with what the slice withholds because of them.
 | N5 Guarded send | 3, 5, 9 | Row 9 (writer lock not supported): the provider loses a second writer's turn, so the bridge loop is the only writer and a concurrent sender is refused busy. Row 5 (idle unknown): a turn opens only while the bridge proves idle. |
 | N6 Mailbox wake | 3, 5, 9, 10 | Row 10 (supported per call): each inbox read needs a fresh `allow_once` and there is no persistent allow over ACP. Rows 5 and 9: the wake defers while the recipient is busy or uncertain and rides the single-writer path. |
 | N7 Transcript read | 8 | Row 8 is supported for append-only persistence, row types, identity and offsets, but partial write and compaction are unobserved: projection that depends on them is withheld and incomplete tails stay outside the cursor. |
-| N8 Resume | 2, 6, 9 | Row 2 (load supported): admitted for a managed resume of a stopped session. Row 9 (writer lock not supported by agy): agent-session enforces a cross-process writer lock instead. Row 6 (mode not persisted): mode is re-applied after load. `start --agent agy --resume`, restart and automatic resume stay withheld; in-place clear is admitted separately under the `agy_clear_v1` capability. |
+| N8 Resume | 2, 6, 9 | Row 2 (load supported): admitted for a stopped managed session or its verified archive. Row 9 (writer lock not supported by agy): agent-session enforces a cross-process writer lock instead. Row 6 (mode not persisted): mode is re-applied after load. Restart, resume-move and automatic resume stay withheld; in-place clear is admitted separately under the `agy_clear_v1` capability. |
 | N9 write-capable permission handling | 3, 6, 10 | Row 6 (mode not persisted) and row 10 (no persistent allow over ACP) still hold: the mode stays `default`, and each write is approved once, per request, under the [write approval](#write-approvals) path rules. |

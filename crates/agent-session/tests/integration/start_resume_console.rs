@@ -623,6 +623,12 @@ fn history_resume_keeps_archived_claude_account() {
         record["claude_account_binding"]["config_dir"],
         json!(f.root)
     );
+    assert_eq!(record["provider_resume"]["provider"], "claude");
+    assert_eq!(
+        record["provider_resume"]["session_id"],
+        archive["provider_session_id"]
+    );
+    assert!(record["runtime"].get("agy_acp_home").is_none());
     let launch = fs::read_to_string(f.tmp.path().join("tmux.log")).unwrap();
     assert!(launch.contains(&format!("CLAUDE_CONFIG_DIR={}", f.root.display())));
 }
@@ -648,6 +654,12 @@ fn history_resume_restores_codex_binding_before_launch() {
         record["codex_account_binding"]["selected_account"],
         "original"
     );
+    assert_eq!(record["provider_resume"]["provider"], "codex");
+    assert_eq!(
+        record["provider_resume"]["session_id"],
+        archive["provider_session_id"]
+    );
+    assert!(record["runtime"].get("agy_acp_home").is_none());
     assert_eq!(record["codex_account_binding"]["state"], "pending");
 }
 

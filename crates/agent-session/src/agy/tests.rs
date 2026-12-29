@@ -12,7 +12,17 @@ pub(crate) struct Tmux(pub(crate) PathBuf);
 
 impl Drop for Tmux {
     fn drop(&mut self) {
-        let _ = Command::new(&self.0).arg("kill-server").output();
+        // Each fixture owns a private socket. Target only its remaining sessions.
+        if let Ok(output) = Command::new(&self.0)
+            .args(["list-sessions", "-F", "#{session_id}"])
+            .output()
+        {
+            for id in String::from_utf8_lossy(&output.stdout).lines() {
+                let _ = Command::new(&self.0)
+                    .args(["kill-session", "-t", id])
+                    .output();
+            }
+        }
     }
 }
 
@@ -44,7 +54,7 @@ fn admission_reason_for_noncanonical_recorded_cwd() {
 }
 
 #[test]
-fn admit_start_refuses_resume() {
+fn admit_start_refuses_a_bootstrap_prompt_on_resume() {
     let cli::Command::Start(args) = cli::Cli::try_parse_from([
         "agent-session",
         "start",
@@ -52,6 +62,8 @@ fn admit_start_refuses_resume() {
         "agy",
         "--resume",
         RESUME_ID,
+        "--prompt",
+        "unexpected",
     ])
     .unwrap()
     .command

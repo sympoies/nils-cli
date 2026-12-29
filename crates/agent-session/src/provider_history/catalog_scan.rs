@@ -94,7 +94,8 @@ pub(super) fn scan_catalog(
     // or the broad scan can spend the shared deadline on an older source.
     for mut session in preferred {
         if session.agy_session_id.is_some() {
-            overlay_saved_metadata(&mut session, &archives, &stars);
+            // A restored agy launch now owns the transcript and shell ledger.
+            session.starred_at = stars.get(&session.id).cloned();
             if seen.insert(session.id.clone()) {
                 sessions.push(session);
             }

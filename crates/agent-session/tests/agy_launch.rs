@@ -715,10 +715,10 @@ fn launch_refuses_enabled_credits_and_capability_keys_beside_defaults() {
 }
 
 #[test]
-fn launch_withholds_resume_and_provider_overrides() {
+fn launch_refuses_unknown_resume_and_provider_overrides() {
     let f = Scenario::new();
     for (extra, code) in [
-        (["--resume", RESUME_ID], "agy-resume-unsupported"),
+        (["--resume", RESUME_ID], "resume-history-missing"),
         (
             ["--agent-arg", "--add-dir"],
             "agy-launch-overrides-unsupported",
@@ -740,7 +740,7 @@ fn launch_withholds_resume_and_provider_overrides() {
 }
 
 #[test]
-fn launch_refuses_check_resume() {
+fn preflight_refuses_unknown_agy_conversation() {
     let f = Scenario::new();
     let output = f.command(&[
         "start",
@@ -752,7 +752,7 @@ fn launch_refuses_check_resume() {
         "--format",
         "json",
     ]);
-    assert_eq!(error_code(&output), "agy-resume-unsupported");
+    std::assert_eq!(error_code(&output), "resume-history-missing");
     assert!(!f.version_marker().exists());
 }
 
@@ -1042,7 +1042,7 @@ fn an_account_on_an_unsupported_start_is_refused_without_state() {
         (
             "agy",
             ["--check-resume", "--resume", RESUME_ID].as_slice(),
-            "agy-resume-unsupported",
+            "resume-history-missing",
         ),
         ("codex", [].as_slice(), "start-account-unsupported"),
     ] {

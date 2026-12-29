@@ -35,7 +35,7 @@ fn valid_binding(id: &str, home: &Path) -> bool {
             .is_ok_and(|uuid| !uuid.is_nil() && uuid.hyphenated().to_string() == id)
 }
 
-fn archived_home(archive: &ArchivedSession) -> Option<&Path> {
+pub(crate) fn archived_home(archive: &ArchivedSession) -> Option<&Path> {
     let home = archive.agy_acp_home.as_deref()?;
     let id = &archive.provider_session_id;
     (archive.provider == PROVIDER
@@ -49,10 +49,8 @@ fn archived_home(archive: &ArchivedSession) -> Option<&Path> {
 pub(super) fn archived_session(archive: &ArchivedSession) -> Option<HistorySession> {
     let home = archived_home(archive)?;
     let relative = transcript_path(&archive.provider_session_id);
-    if matches!(
-        open_transcript(home, &relative),
-        Err(HistoryError::NotFound)
-    ) {
+    let transcript = open_transcript(home, &relative);
+    if matches!(transcript, Err(HistoryError::NotFound)) {
         return None;
     }
     Some(HistorySession {
@@ -71,7 +69,7 @@ pub(super) fn archived_session(archive: &ArchivedSession) -> Option<HistorySessi
         updated_at: archive.updated_at.clone(),
         archived_at: Some(archive.archived_at.clone()),
         starred_at: None,
-        resumable: false,
+        resumable: archive.agent_profile.is_none() && transcript.is_ok(),
         archived_title_mode: archive.title_mode,
         archived_session_id: archive.session_id.clone(),
         archived_title_state: archive.title_state.clone(),
@@ -274,6 +272,10 @@ pub(super) fn latest_user_preview(
         offset += raw.len() as u64;
     }
     preview.map(|text| truncate_chars(&text, MAX_PREVIEW_CHARS))
+}
+
+pub(crate) fn verify_transcript(home: &Path, id: &str) -> Result<(), HistoryError> {
+    open_transcript(home, &transcript_path(id)).map(drop)
 }
 
 fn open_transcript(root: &Path, relative: &Path) -> Result<(fs::File, u64), HistoryError> {

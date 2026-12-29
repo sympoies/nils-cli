@@ -68,9 +68,10 @@ pub(crate) fn checked_response(
         || data["provider_session_id"] != request.resume
         || data["machine"].as_str().is_none_or(str::is_empty)
         || machine.is_some_and(|machine| data["machine"] != machine)
-        || data["account"].as_str().is_none_or(|account| {
-            !nils_common::provider_runtime::accounts::is_valid_account_nickname(account)
-        })
+        || !(request.agent == "agy" && data.get("account") == Some(&Value::Null)
+            || data["account"]
+                .as_str()
+                .is_some_and(nils_common::provider_runtime::accounts::is_valid_account_nickname))
         || request
             .account
             .as_ref()
@@ -114,6 +115,7 @@ pub(crate) fn forward_refusal(error: &Value) -> Option<CliError> {
             "resume-history-missing"
         }
         "resume-account-mismatch" => "resume-account-mismatch",
+        "agy-resume-writer-live" => "agy-resume-writer-live",
         "resume-source-live" => "resume-source-live",
         "resume-source-unknown" if error["details"]["reason"] == "codex-binding-unproven" => {
             return Some(crate::start_resume::unproven_codex_binding());

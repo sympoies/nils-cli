@@ -102,9 +102,20 @@ impl SessionRecord {
 
 #[derive(Debug, Default)]
 pub(crate) struct InitialProviderPlan {
+    pub(crate) agy_load: Option<crate::agy::resume::Load>,
     pub(crate) provider_resume: Option<ProviderResume>,
     pub(crate) launch_args: Vec<String>,
     pub(crate) move_lineage: Option<ResumeMoveLineage>,
+}
+
+impl From<ProviderResume> for InitialProviderPlan {
+    fn from(resume: ProviderResume) -> Self {
+        Self {
+            launch_args: resume.resume_args.clone(),
+            provider_resume: Some(resume),
+            ..Default::default()
+        }
+    }
 }
 
 pub(crate) fn initial_provider_resume_plan(
@@ -123,7 +134,7 @@ pub(crate) fn initial_provider_resume_plan(
                     extra: BTreeMap::new(),
                 }),
                 launch_args: vec!["--session-id".to_string(), session_id],
-                move_lineage: None,
+                ..Default::default()
             }
         }
         AgentKind::Codex | AgentKind::Agy | AgentKind::Dsh => InitialProviderPlan::default(),
