@@ -554,16 +554,23 @@ if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
 if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
 [ "$*" = "acp --stdio" ] || exit 10
 # Create the teardown backlog before the first sleep. Otherwise 99 sleep
-# launches must finish before the harness can see leak-writer-5000.
+# launches must finish before the harness can see leak-writer-5000. The
+# writer is hard-capped at 20,000 files and exits on the first failed write,
+# so a leaked writer cannot exhaust the host filesystem. The done marker
+# records a self-exit (cap reached or write failure) so the test can tell a
+# stopped writer from one that finished before teardown.
 (
     trap '' HUP
+    trap ': > leak-writer-done' EXIT
     i=0
     batch=5000
-    while :; do
+    limit=20000
+    while [ "$i" -lt "$limit" ]; do
         end=$((i + batch))
+        [ "$end" -gt "$limit" ] && end=$limit
         while [ "$i" -lt "$end" ]; do
             i=$((i + 1))
-            : > "leak-writer-$i"
+            : > "leak-writer-$i" || exit 1
         done
         # Keep writing during teardown without flooding the shared filesystem.
         batch=50
@@ -590,6 +597,13 @@ while IFS= read -r line; do :; done
     // the contract under test, and can outlast the shared 10 s wait on a
     // loaded host; give this one setup a longer bounded wait instead.
     h.wait_file_with_timeout("leak-writer-5000", Duration::from_secs(60));
+    // The writer has a hard cap: if it already finished (cap reached or a
+    // write failed) before teardown starts, dropping the harness proves
+    // nothing about the harness stop, so fail instead of passing by accident.
+    assert!(
+        !h.root.join("leak-writer-20000").exists() && !h.root.join("leak-writer-done").exists(),
+        "leak writer finished before teardown: the test cannot prove the harness stops a live writer"
+    );
     let root = h.root.clone();
     // A writer that outlives the harness makes the scoped tempdir drop panic;
     // surface that as a plain assertion so the failure names the contract.
