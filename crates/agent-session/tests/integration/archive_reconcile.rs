@@ -76,7 +76,7 @@ impl Host {
     }
 
     /// A row of live capture that waits in the spool.
-    fn spool(&self, id: &str, ts: &str, text: &str) {
+    pub(super) fn spool(&self, id: &str, ts: &str, text: &str) {
         let row = json!({
             "v": 1, "id": id, "ts": ts, "turn_id": "t", "role": "builder", "session_id": "s",
             "provider_session_id": "p", "provider_msg_id": null, "host": short_host(),
