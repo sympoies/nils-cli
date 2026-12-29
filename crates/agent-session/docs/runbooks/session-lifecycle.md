@@ -743,8 +743,9 @@ On Linux:
   window after freezing that cgroup, revalidates the pane membership and cgroup
   inode, conditionally kills the exact tmux identity, and invokes `cgroup.kill`
   while the boundary remains frozen.
-- Members present at either verified boundary cannot survive by changing
-  process session or by later cgroup migration.
+- The pane cgroup pins cover detached descendants and later cgroup migration.
+  A helper pinned only through the process session must still belong to that
+  session when signalled.
 - The cgroup identity also records the Linux boot id, so startup recovery never
   applies an old PID/start-time or cgroup identity to a different boot.
 - A durable ownership marker lets a delete retry or a restarted server thaw only
@@ -767,11 +768,13 @@ Cleanup and retry rules:
   retained and returns `runtime-identity-unavailable`, `retryable: false`, and
   `action: manual-runtime-verification-required`; an operator must verify its
   runtime manually before removing that state.
-- A live process-session member outside the pane's recorded cgroup returns
+- Plain deletion of a session with a live process-session member outside the
+  pane's recorded cgroup returns
   `runtime-identity-mismatch`, `check: process-session-member-cgroup`, and
-  `retryable: false`. This can occur with a pre-upgrade launcher whose helpers
-  share the pane's process session but occupy another cgroup. Termination is
-  refused before signaling; metadata remains available for owner inspection.
+  `retryable: false`. The refusal names the outside PID, command and cgroup,
+  even when the process lacks the runtime markers used for the process list.
+  This can happen when a wrapper starts a helper in a separate user scope.
+  Deletion refuses before signaling and retains the session metadata.
   Inspect the process tree and cgroup membership, then deliberately stop or
   relocate those processes, or use the explicit `delete --leave-processes`
   recovery below to remove only the verified tmux session and retain processes.
@@ -932,7 +935,12 @@ delivery. The locks stay held through ownership-checked teardown and removal.
   types within the last interval between the final client check and teardown.
 - Codex verifies the live primary thread. The proxy fences native provider
   requests such as turn starts, reviews, shell commands, and compaction.
-  Read-only inspection requests can pass through.
+  Read-only inspection requests can pass through. On Linux, once these checks
+  pass, `--if-idle` automatically uses the [split-scope recovery checks](#terminate-a-verified-split-scope-runtime-explicitly).
+  An MCP server in another user scope can be stopped if it still belongs to
+  the pane's verified process session. Sharing that extra scope alone never
+  selects a process for termination. The deleting command must run outside
+  the target process session.
 - agy requires recorded activity of the bound conversation in `waiting`. The
   bridge then holds its idle state until teardown, so no prompt, mail wake or
   clear can start. The hold is checked again immediately before teardown.
@@ -1010,18 +1018,24 @@ runtime after ordinary deletion refused the split cgroup boundary:
 agent-session delete <id> --recover-split-cgroup --format json
 ```
 
-This Linux-only path pins the pane's dedicated cgroup and every captured
-process-session member independently. It requires exact PID/start-time and
-session membership matches. It temporarily stops each external captured member
-by its pinned PID while it verifies that the complete process-session snapshot
-is unchanged. A refusal resumes only those exact members stopped by this
-attempt. With a stable snapshot, it terminates the pinned processes and verifies
-the tmux session, process session, and recorded cgroup are stopped before
-removing provider and session state. A changed or incomplete snapshot refuses
-before termination; a failed stop retains metadata for inspection or retry.
+This Linux-only path and verified Codex idle deletion keep outside helpers
+separate from the pane's cgroup evidence. Each helper is pinned by PID and
+start time. After writing the pause journal, deletion checks the start time
+and process session again immediately before SIGSTOP. It arms automatic
+resume only after sending the stop. SIGCONT and SIGKILL also require a fresh
+match. Retry and interrupted teardown check the retained identities before
+acting, including a helper recorded in both member lists.
+
+A changed or incomplete snapshot blocks termination and keeps the record for
+inspection. With a stable snapshot, deletion verifies that the tmux session,
+process session and recorded cgroup have stopped before removing state.
+The kernel does not combine a session check with signalling a pidfd. If a
+helper changes sessions between those operations, it can still receive the
+signal. A later mismatch blocks further signals to that helper, so a stopped
+helper may require manual recovery.
 
 This option does not relocate processes or signal a process group. It is
-mutually exclusive with `--if-stopped` and `--leave-processes`.
+mutually exclusive with `--if-idle`, `--if-stopped` and `--leave-processes`.
 Reason classes include `permission-denied`, `process-read-failed`,
 `argv-only-or-sip-redacted`, `process-changed`, `time-budget-exhausted`, and
 `entry-limit-reached`, and `process-list-output-limit`. Counts cover observed

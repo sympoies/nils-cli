@@ -7,7 +7,7 @@ crates/agent-out/src/lib.rs	impl	2211
 crates/agent-session/src/activity.rs	impl	4928
 crates/agent-session/src/codex_app_server.rs	impl	4512
 crates/agent-session/src/codex_app_server/tests/mod.rs	test	7911
-crates/agent-session/src/lib.rs	impl	11065
+crates/agent-session/src/lib.rs	impl	11053
 crates/agent-session/src/lib.rs	test	6115
 crates/agent-session/src/provider_history.rs	impl	2128
 crates/agent-session/src/retitle.rs	impl	3326

@@ -15,6 +15,10 @@ use tokio_tungstenite::tungstenite::Message;
 #[path = "delete_idle_claude.rs"]
 mod claude;
 
+#[cfg(target_os = "linux")]
+#[path = "delete_idle_split.rs"]
+mod split;
+
 const ID: &str = "guarded-delete";
 const THREAD: &str = "fixture-conversation";
 

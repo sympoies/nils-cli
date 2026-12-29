@@ -126,6 +126,9 @@ pub(super) fn terminate_captured_process_runtime(
         if process_session_id <= 1 || process_session_id == unsafe { libc::getsid(0) } {
             return Err(SessionTerminationFailure::RuntimeIdentityUnavailable);
         }
+        for process in &pinned_runtime.outside {
+            split_scope::verify_session_member(&process.identity, process_session_id)?;
+        }
         let thaw_after_kill = pinned_runtime
             .control_group
             .as_mut()
@@ -145,7 +148,7 @@ pub(super) fn terminate_captured_process_runtime(
                 }) => {}
             Err(reason) => return Err(reason),
         }
-        signal_pinned_process_runtime(pinned_runtime, libc::SIGKILL)?;
+        signal_pinned_process_runtime(pinned_runtime, process_session_id)?;
         if thaw_after_kill {
             let control_group = pinned_runtime
                 .control_group
@@ -154,7 +157,7 @@ pub(super) fn terminate_captured_process_runtime(
             if !thaw_pinned_control_group(control_group) {
                 return Err(SessionTerminationFailure::VerificationFailed);
             }
-            signal_pinned_process_runtime(pinned_runtime, libc::SIGKILL)?;
+            signal_pinned_process_runtime(pinned_runtime, process_session_id)?;
         }
         verify_stopped_pinned_process_runtime(pinned_runtime, verify_timeout)
     }
@@ -163,6 +166,26 @@ pub(super) fn terminate_captured_process_runtime(
         let _ = pinned_runtime;
         verify_stopped_process_runtime(identity, verify_timeout)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn signal_pinned_process_runtime(
+    pinned_runtime: &PinnedProcessRuntime,
+    session_id: libc::pid_t,
+) -> Result<(), SessionTerminationFailure> {
+    if pinned_runtime.processes.is_empty() {
+        return Err(SessionTerminationFailure::RuntimeIdentityUnavailable);
+    }
+    for process in &pinned_runtime.processes {
+        if process.identity.pid <= 1 {
+            return Err(SessionTerminationFailure::RuntimeIdentityUnavailable);
+        }
+        pidfd_send_signal(&process.pidfd, libc::SIGKILL, true)?;
+    }
+    for process in &pinned_runtime.outside {
+        split_scope::signal_session_member(process, session_id, libc::SIGKILL)?;
+    }
+    Ok(())
 }
 
 pub(super) fn tmux_kill_identity_with_timeout(
