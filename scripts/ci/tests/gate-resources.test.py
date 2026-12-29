@@ -358,6 +358,30 @@ class GateUnits(unittest.TestCase):
                 with patch.object(resources.time, 'time_ns', return_value=created + 120 * 10**9):
                     self.assertIn('age=120s', resources.GateSemaphore(root, 1).holders())
 
+    @also_on_a_slow_host
+    def test_stamp_recovers_from_empty_counter_with_live_waiter(self):
+        # An interrupted counter update must not restart stamps below a
+        # live waiter's stamp after a wall-clock rollback.
+        base = 1_700_000_000_000_000_000
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            live = root / f'queue-{base:020d}-live.lock'
+            (root / 'stamp-high-water').write_text('')  # interrupted update
+            with resources.lock_file(live) as predecessor:
+                resources.try_lock(predecessor)
+                def inspect_order(_):
+                    queued = [path for path, _ in resources.GateSemaphore(root, 1).queued()]
+                    later = next(path for path in queued if path != live)
+                    self.assertEqual(queued, [live, later],
+                                     'later caller overtook the earlier ticket')
+                    self.assertGreater(int(later.name.split('-')[1]), base,
+                                       'stamp fell below a live waiter after rollback')
+                    raise InterruptedError('cancel empty-counter fixture')
+                with patch.object(resources.time, 'time_ns', return_value=base - 60 * 10**9), \
+                     patch.object(resources.time, 'sleep', side_effect=inspect_order):
+                    with self.assertRaisesRegex(InterruptedError, 'cancel empty-counter fixture'):
+                        resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
+
     def test_legacy_ticket_order_follows_file_modification_time(self):
         # A previous-version ticket carries a process-local monotonic stamp
         # that says nothing about arrival, so queue order for legacy tickets

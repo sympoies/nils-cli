@@ -438,25 +438,46 @@ class GateSemaphore:
         self.progress = directory / f'gate-{uuid.uuid4().hex}.progress'
         self.quiescent = quiescent
 
+    def max_live_stamp(self):
+        # Caller holds admission.lock, so no ticket is mid-publication.
+        best = 0
+        for path in self.directory.glob('queue-*.lock'):
+            stamp = ticket_stamp(path)
+            if stamp is not None and stamp > best:
+                best = stamp
+        return best
+
     def next_stamp(self):
         # Caller holds admission.lock. Wall-clock readings can step backwards
         # or repeat, so a new ticket takes the larger of the wall clock and
         # the previous stamp plus one, persisted in stamp-high-water.
         # Publication is serialized, so stamps strictly increase in
-        # publication order; the counter is flushed and synced before the
-        # ticket appears, so a crash between the two writes can only skip a
-        # value, never reuse one.
+        # publication order. The replacement is written to a temporary file,
+        # synced and renamed over the counter, so an interrupted update
+        # leaves the previous value intact; a counter that cannot be read
+        # (missing, empty or corrupt) falls back to the largest stamp still
+        # live in the queue rather than restarting from zero.
         path = self.directory / 'stamp-high-water'
         try:
             with path.open() as counter:
                 last = int(counter.read().strip())
         except (OSError, ValueError):
-            last = 0
+            last = self.max_live_stamp()
         stamp = max(time.time_ns(), last + 1)
-        with path.open('w') as counter:
+        temporary = self.directory / f'.stamp-high-water.{os.getpid()}.{uuid.uuid4().hex}.tmp'
+        with temporary.open('w') as counter:
             counter.write(f'{stamp}\n')
             counter.flush()
             os.fsync(counter.fileno())
+        os.replace(temporary, path)
+        try:
+            directory_fd = os.open(self.directory, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            pass
         return stamp
 
     def queued(self):
