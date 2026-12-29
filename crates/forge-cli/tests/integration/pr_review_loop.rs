@@ -1339,6 +1339,7 @@ fn ceiling_extension_requires_fresh_exact_approval_and_preserves_history() {
         let mut extended = previous.unwrap();
         extended.budget.max_no_progress_rounds += 1;
         extended.extensions.push(review_state::ReviewLoopExtension {
+            grant: None,
             proposal_digest: proposal.clone(),
             approval_reference: "https://github.com/acme/widgets/pull/7#issuecomment-21".into(),
             budget_field: "max_no_progress_rounds".into(),

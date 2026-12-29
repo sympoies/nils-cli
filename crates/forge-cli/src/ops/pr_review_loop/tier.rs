@@ -10,6 +10,10 @@ pub(super) fn observation<R: BackendRunner>(
     args: &PrReviewLoopObserveArgs,
     input: Option<&ObservationInput>,
 ) -> Result<Option<TierEvidence>, ForgeError> {
+    // Acceptance verifies prior grants after its read-only retry check.
+    if !input.is_some_and(ObservationInput::is_acceptance) {
+        super::replay::verify(runner, ctx, repo, view)?;
+    }
     let is_receipt = input.is_some_and(ObservationInput::is_receipt);
     if is_receipt && args.raise_tier.is_some() {
         return Err(crate::ops::review_risk::invalid(
@@ -63,8 +67,8 @@ pub(super) fn observation<R: BackendRunner>(
             })
         })
         .transpose()?;
-    // Receipt replay requires the original review state. Only an ordinary
-    // observation establishes or raises the tier and resolves its budget.
+    // Preserve receipt replay state. An enrolled replacement also records
+    // its own comparison so the new stop cannot use the old approval tier.
     let Some(mut evidence) = crate::ops::review_risk::assess(
         runner,
         &resolved,
@@ -84,6 +88,7 @@ pub(super) fn observation<R: BackendRunner>(
         input.check_evidence(previous)?;
     }
     if is_receipt
+        && !(evidence.review_loop && input.is_some_and(ObservationInput::is_supersession))
         && view
             .chain
             .last_tier()

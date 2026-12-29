@@ -94,6 +94,9 @@ pub(super) fn with_policy(
     let mut cases = format!(
         "  \"api repos/acme/widgets/pulls/7 --jq .base.sha\") echo {BASE}; exit 0 ;;\n  \"api repos/acme/widgets/pulls/7 --jq .head.sha\") echo {head}; exit 0 ;;\n"
     );
+    cases.push_str(
+        "  \"api repos/acme/widgets/pulls/7 --jq .user.login\") echo contributor; exit 0 ;;\n",
+    );
     for (endpoint, value) in provider_data {
         cases.push_str(&format!(
             "  \"api repos/acme/widgets/{endpoint}\"|\"api repos/acme/widgets/{endpoint} \"*) cat <<'JSON'\n{value}\nJSON\n    exit 0 ;;\n"

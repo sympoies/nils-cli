@@ -155,13 +155,7 @@ pub(crate) fn observation_previous<'a>(
     };
     let prior = chain.last_tier().map(|evidence| evidence.effective);
     let max = if tier.review_loop || (chain.enrolled() && tier.effective > RiskTier::Low) {
-        let base = repair_limit(tier);
-        let extended = previous
-            .extensions
-            .iter()
-            .filter(|entry| entry.budget_field == "max_repair_rounds")
-            .fold(base, |cap, entry| cap.saturating_add(entry.increment));
-        previous.budget.max_repair_rounds.max(extended)
+        enrolled_limit(previous, tier)
     } else if tier.effective == RiskTier::Low && prior != Some(RiskTier::Low) {
         previous
             .extensions
@@ -185,10 +179,21 @@ pub(crate) fn observation_previous<'a>(
     Some(Cow::Owned(previous))
 }
 
-fn repair_limit(tier: &TierEvidence) -> u32 {
+pub(super) fn enrolled_limit(previous: &ReviewLoopState, tier: &TierEvidence) -> u32 {
+    let extended = previous
+        .extensions
+        .iter()
+        .filter(|entry| entry.budget_field == "max_repair_rounds")
+        .fold(repair_limit(tier), |cap, entry| {
+            cap.saturating_add(entry.increment)
+        });
+    previous.budget.max_repair_rounds.max(extended)
+}
+
+pub(super) fn repair_limit(tier: &TierEvidence) -> u32 {
     match tier.effective {
         RiskTier::Low => 1,
-        RiskTier::Medium if tier.review_loop => 1,
+        RiskTier::None | RiskTier::Medium if tier.review_loop => 1,
         RiskTier::High if tier.review_loop => 2,
         _ => ReviewLoopBudget::default().max_repair_rounds,
     }

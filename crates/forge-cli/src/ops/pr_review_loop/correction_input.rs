@@ -19,6 +19,14 @@ struct CorrectionEnvelope {
 }
 
 impl ObservationInput {
+    pub fn is_supersession(&self) -> bool {
+        self.supersession.is_some()
+    }
+
+    pub fn is_acceptance(&self) -> bool {
+        self.acceptance.is_some()
+    }
+
     pub fn is_receipt(&self) -> bool {
         self.acceptance.is_some()
             || self.correction.is_some()

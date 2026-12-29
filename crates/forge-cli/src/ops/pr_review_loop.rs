@@ -25,6 +25,7 @@ mod authority;
 mod correction_input;
 mod extension_head;
 mod rebase_input;
+mod replay;
 pub mod stats;
 mod supersession_input;
 mod tier;
@@ -72,7 +73,7 @@ pub struct CeilingProposal {
     pub approval_marker: String,
 }
 
-fn ceiling_proposal(
+pub(super) fn ceiling_proposal(
     state: &review_state::ReviewLoopState,
     tip: &str,
 ) -> Result<Option<CeilingProposal>, ForgeError> {
@@ -507,7 +508,9 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     ensure_expected_head(view.head_sha.as_deref(), &args.expected_head)?;
     let state_view =
         pr_review::read_review_loop_state_view(runner, &ctx, &repository, view.number)?;
-    super::pr_review_handoff::ensure_observation(&state_view.chain, &args.expected_head)?;
+    if !(state_view.chain.enrolled() && input.is_acceptance()) {
+        super::pr_review_handoff::ensure_observation(&state_view.chain, &args.expected_head)?;
+    }
     if let Some(observed) = preflight_tip.as_ref().filter(|_| args.auto_state)
         && observed.as_deref() != state_view.chain.tip_digest.as_deref()
     {
@@ -767,6 +770,7 @@ pub fn run_extend_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             None,
         )
     })?;
+    replay::verify(runner, &ctx, &repository, &state_view)?;
     let ledger_head =
         extension_head::bind(runner, &ctx, &repository, previous, &args.expected_head)?;
     if previous.hard_stop.is_none() {
@@ -807,7 +811,7 @@ pub fn run_extend_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             proposal.budget_field,
             proposal.increment,
         )?;
-        authority::authorize(runner, &ctx, &repository, &state_view.chain, &approval)?;
+        let grant = authority::authorize(runner, &ctx, &repository, &state_view.chain, &approval)?;
         let mut extended = previous.clone();
         extended.budget.max_no_progress_rounds = extended
             .budget
@@ -822,6 +826,7 @@ pub fn run_extend_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
                 )
             })?;
         extended.extensions.push(review_state::ReviewLoopExtension {
+            grant,
             proposal_digest: proposal.proposal_digest,
             approval_reference: approval.url,
             budget_field: proposal.budget_field.to_string(),
@@ -896,8 +901,8 @@ pub fn run_extend_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         &args.budget_field,
         args.increment,
     )?;
-    authority::authorize(runner, &ctx, &repository, &state_view.chain, &approval)?;
-    let extended = review_state::apply_review_loop_extension(
+    let grant = authority::authorize(runner, &ctx, &repository, &state_view.chain, &approval)?;
+    let mut extended = review_state::apply_review_loop_extension(
         previous,
         args.proposal_digest,
         approval.url,
@@ -905,6 +910,11 @@ pub fn run_extend_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         &args.budget_field,
         args.increment,
     )?;
+    extended
+        .extensions
+        .last_mut()
+        .expect("applied extension")
+        .grant = grant;
     let appended = pr_review::append_review_loop_state(
         runner,
         &ctx,
@@ -958,6 +968,7 @@ pub fn ensure_merge_ready<R: BackendRunner>(
         )
     })?;
     let state_view = pr_review::read_review_loop_state_view(runner, ctx, &repository, number)?;
+    replay::verify(runner, ctx, &repository, &state_view)?;
     super::pr_review_handoff::no_review::check_retained(
         runner,
         ctx,
@@ -1696,7 +1707,12 @@ fn evaluate_observe<R: BackendRunner>(
                             None
                         }
                     };
-                    if super::pr_review_handoff::is_assigned(&state_view.chain) {
+                    if super::pr_review_handoff::is_assigned(&state_view.chain)
+                        && !(state_view.chain.enrolled()
+                            && observations
+                                .as_ref()
+                                .is_some_and(ObservationInput::is_acceptance))
+                    {
                         verdicts.push(RuleVerdict::from_result(
                             "designated_review_writer",
                             super::pr_review_handoff::ensure_observation(
@@ -1923,6 +1939,7 @@ fn plan_state_comment(
         super::pr_review_handoff::latest(chain).map(|h| h.assignment_generation),
     )?;
     let record = record.with_tier(tier)?;
+    review_state::grant::validate_record(&chain.records, &record)?;
     let body = review_state::render_state_comment_body(&record, outcome_body)?;
     Ok(PlannedStateComment {
         visible_metadata: review_state::state_comment_visible_metadata(&record),

@@ -62,25 +62,46 @@ impl Approvers {
         Ok(config.review_loop)
     }
 
-    pub(crate) fn permits(&self, tier: RiskTier, author: &str) -> bool {
-        let mut selectors = self.high_approvers.iter().chain(
-            self.medium_approvers
-                .iter()
-                .filter(|_| tier != RiskTier::High),
-        );
+    pub(crate) fn selectors(&self, tier: RiskTier) -> impl Iterator<Item = &str> {
+        self.high_approvers
+            .iter()
+            .chain(
+                self.medium_approvers
+                    .iter()
+                    .filter(move |_| tier != RiskTier::High),
+            )
+            .map(String::as_str)
+    }
+
+    pub(crate) fn actor(
+        &self,
+        tier: RiskTier,
+        independent_login: Option<&str>,
+        reviewer: Option<&str>,
+    ) -> Option<(String, String)> {
         let binding = std::cell::OnceCell::new();
-        selectors.any(|s| {
-            if let Some(login) = s.strip_prefix("login:") {
-                return login.eq_ignore_ascii_case(author);
-            }
-            let Some(actor) = binding.get_or_init(|| session::current().ok()) else {
-                return false;
-            };
-            if let Some(role) = s.strip_prefix("role:") {
-                actor.attested_role.as_deref() == Some(role)
+        self.selectors(tier).find_map(|selector| {
+            let digest = if let Some(login) = selector.strip_prefix("login:") {
+                if !login.eq_ignore_ascii_case(independent_login?) {
+                    return None;
+                }
+                crate::ops::review_state::sha256_digest(login.to_ascii_lowercase().as_bytes())
             } else {
-                session_digest(&actor.session_id).is_ok_and(|digest| &digest == s)
-            }
+                let actor = binding.get_or_init(|| session::installed().ok()).as_ref()?;
+                let digest = session_digest(&actor.session_id).ok()?;
+                if reviewer == Some(&digest) {
+                    return None;
+                }
+                let matches = match selector.strip_prefix("role:") {
+                    Some(role) => actor.attested_role.as_deref() == Some(role),
+                    None => selector == digest,
+                };
+                if !matches {
+                    return None;
+                }
+                digest
+            };
+            Some((selector.into(), digest))
         })
     }
 }

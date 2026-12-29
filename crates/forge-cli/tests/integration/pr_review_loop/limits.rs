@@ -39,6 +39,7 @@ print(json.dumps(dict(data=dict(viewer=dict(login="forge-bot"),
 PYTHON
     exit 0 ;;
   "api repos/acme/widgets/issues/comments/21") cat "{approval}"; exit $? ;;
+  "api repos/acme/widgets/issues/comments/22") cat "{approval}.second"; exit $? ;;
   "api repos/acme/widgets/issues/7/comments")
     python3 -c 'import json, sys; print(json.dumps(next(s[5:] for s in sys.argv if s.startswith("body="))))' "$@" >> "{posted}"
     echo "https://github.com/acme/widgets/pull/7#issuecomment-9"
@@ -57,7 +58,7 @@ fn submit(
     extra: &[&str],
 ) -> super::super::support::CmdOutput {
     let findings = write_findings(stub, "review.json", input);
-    run_forge_cli(
+    grants::run(
         stub,
         &[
             COMMON,
@@ -258,33 +259,56 @@ fn stopped(policy: &str) -> (StubEnv, Value) {
 }
 
 fn approve(stub: &StubEnv, marker: &str, login: &str) {
+    approve_id(stub, marker, login, "21")
+}
+fn approve_id(stub: &StubEnv, marker: &str, login: &str, id: &str) {
     let approval = json!({
-        "html_url":"https://github.com/acme/widgets/pull/7#issuecomment-21",
+        "html_url":format!("https://github.com/acme/widgets/pull/7#issuecomment-{id}"),
         "issue_url":"https://api.github.com/repos/acme/widgets/issues/7",
         "user":{"login":login},"author_association":"MEMBER",
         "created_at":"2026-07-20T12:00:01Z","body":marker
     });
     fs::write(
-        stub.tempdir.path().join("approval.json"),
+        stub.tempdir.path().join(if id == "21" {
+            "approval.json"
+        } else {
+            "approval.json.second"
+        }),
         approval.to_string(),
     )
     .unwrap();
 }
 
 fn extend(stub: &StubEnv, data: &Value, login: &str) -> Value {
+    extend_at(stub, data, login, REPAIR)
+}
+fn extend_at(stub: &StubEnv, data: &Value, login: &str, head: &str) -> Value {
+    extend_id(stub, data, login, head, "21")
+}
+fn extend_id(stub: &StubEnv, data: &Value, login: &str, head: &str, id: &str) -> Value {
     let stop = data["state"]
         .get("hard_stop")
         .unwrap_or(&data["ceiling_proposal"]);
     let proposal = stop["proposal_digest"].as_str().unwrap();
     let field = stop["budget_field"].as_str().unwrap();
-    approve(
+    approve_id(
         stub,
         &format!(
             "<!-- forge-cli:review-loop-extension:v1 proposal={proposal} field={field} increment=1 -->"
         ),
         login,
+        id,
     );
-    let out = run_forge_cli(
+    run_extension(stub, data, head, id)
+}
+
+fn run_extension(stub: &StubEnv, data: &Value, head: &str, id: &str) -> Value {
+    let stop = data["state"]
+        .get("hard_stop")
+        .unwrap_or(&data["ceiling_proposal"]);
+    let proposal = stop["proposal_digest"].as_str().unwrap();
+    let field = stop["budget_field"].as_str().unwrap();
+    let out = grants::run(
         stub,
         &[
             COMMON,
@@ -292,7 +316,7 @@ fn extend(stub: &StubEnv, data: &Value, login: &str) -> Value {
                 "extend",
                 "7",
                 "--expected-head",
-                REPAIR,
+                head,
                 "--expected-state",
                 data["state_tip_digest"].as_str().unwrap(),
                 "--stop-code",
@@ -305,7 +329,7 @@ fn extend(stub: &StubEnv, data: &Value, login: &str) -> Value {
                 "--budget-field",
                 field,
                 "--approval-comment",
-                "21",
+                id,
             ],
         ]
         .concat(),
@@ -332,8 +356,17 @@ fn extensions_consult_current_policy_and_keep_increments_across_raises() {
             if policy == HIGH { "maintainer" } else { "lead" },
         );
         assert_eq!(allowed["ok"], true, "{allowed}");
+        let original = fs::read(stub.tempdir.path().join("approval.json")).unwrap();
         assert_ne!(extend(&stub, &data, "maintainer")["ok"], true);
+        fs::write(stub.tempdir.path().join("approval.json"), original).unwrap();
         provider(&stub, REPAIR, Some(HIGH), Some(ENABLED));
+        let current = fs::read_to_string(stub.tempdir.path().join("gh"))
+            .unwrap()
+            .replace(&"2".repeat(40), &"7".repeat(40));
+        stub.write_stub(
+            "gh",
+            &tier_retry::with_policy(&current, REPAIR, Some(policy), Some(&config)),
+        );
         let out = submit(&stub, REPAIR, BLOCKER, &["--auto-state"]);
         assert_eq!(out.code, 0, "{}", out.stdout);
         assert_eq!(inspect(&stub)["state"]["budget"]["max_repair_rounds"], 3);
@@ -342,29 +375,11 @@ fn extensions_consult_current_policy_and_keep_increments_across_raises() {
 
 #[test]
 fn accepting_risk_uses_the_same_authority_and_retains_the_receipt_on_retry() {
-    use forge_cli::ops::review_state::acceptance::{approval_marker, proposal_digest};
     for (policy, active) in [(MEDIUM, true), (HIGH, true), (HIGH, false)] {
         let (stub, data) = stopped(policy);
         let before = ledger(&stub);
-        let attempted: Value = serde_json::from_str(BLOCKER).unwrap();
-        let mut accepted = attempted.clone();
-        accepted[0]["status"] = "accepted".into();
         let tip = data["state_tip_digest"].as_str().unwrap();
-        let input = json!({"schema_version":"forge-cli.review-loop-acceptance.v1",
-            "acceptance":{"stopped_record":tip,"attempted_findings":attempted,"approval_comment":21},
-            "findings":accepted});
-        let plain = json!({"fingerprint":"correctness:limit:example","root_cause_fingerprint":null,"blocking":true,"status":"open","threads":[]});
-        let mut request = input["acceptance"].clone();
-        request["attempted_findings"] = json!([plain]);
-        let mut terminal = plain.clone();
-        terminal["status"] = "accepted".into();
-        let proposal = proposal_digest(
-            &serde_json::from_value(request).unwrap(),
-            REPAIR,
-            &[serde_json::from_value(terminal).unwrap()],
-        )
-        .unwrap();
-        let marker = approval_marker(&proposal);
+        let (input, marker) = acceptance_proposal(&data);
         approve(&stub, &marker, "member");
         if active {
             let out = submit(
@@ -573,7 +588,8 @@ fn broker_attestation_and_session_digest_require_a_current_binding() {
         let (stub, data) = stopped("docs = ['docs/**']");
         let config = ENABLED.replace("role:lead", selector);
         provider(&stub, REPAIR, Some("docs = ['docs/**']"), Some(&config));
-        let broker = stub.tempdir.path().join("broker");
+        grants::install(&stub);
+        let broker = stub.tempdir.path().join("agent-session");
         let stub = stub
             .env("AGENT_SESSION_ID", "review-session")
             .env("AGENT_SESSION_RUNTIME_ID", "current")
@@ -590,7 +606,7 @@ fn broker_attestation_and_session_digest_require_a_current_binding() {
                  "root":{"machine":"source","session_id":"review-session","session_created_at":"2026-07-20T10:00:00Z"},
                  "parent":null,"initiator":"operator","role":"lead","attested_role":attested.then_some("lead")}});
             stub.write_stub(
-                "broker",
+                "agent-session",
                 &format!("#!/bin/sh\ncat <<'JSON'\n{reply}\nJSON\n"),
             );
             let out = extend(&stub, &data, "member");
@@ -611,6 +627,7 @@ fn broker_attestation_and_session_digest_require_a_current_binding() {
 fn no_progress_ceiling_cannot_be_extended_by_a_lower_tier_approver() {
     let (stub, data) = stopped(HIGH);
     assert_eq!(extend(&stub, &data, "maintainer")["ok"], true);
+    let original = fs::read_to_string(stub.tempdir.path().join("approval.json")).unwrap();
     let out = submit(&stub, REPAIR, BLOCKER, &["--auto-state"]);
     assert_eq!(out.code, 0, "{}", out.stdout);
     let proposal = inspect(&stub);
@@ -625,15 +642,55 @@ fn no_progress_ceiling_cannot_be_extended_by_a_lower_tier_approver() {
         Some(MEDIUM),
         Some(&ENABLED.replace("role:lead", "login:lead")),
     );
-    let denied = extend(&stub, &proposal, "lead");
+    let denied = extend_id(&stub, &proposal, "lead", REPAIR, "22");
     assert_eq!(
         denied["error"]["code"], "review_tier_approval_required",
         "{denied}"
     );
     assert_eq!(ledger(&stub), before);
-    let extended = extend(&stub, &proposal, "maintainer");
+    let first: Value = serde_json::from_str(&original).unwrap();
+    let combined = format!(
+        "{}\n{}",
+        first["body"].as_str().unwrap(),
+        proposal["ceiling_proposal"]["approval_marker"]
+            .as_str()
+            .unwrap()
+    );
+    approve(&stub, &combined, "maintainer");
+    let reused = run_extension(&stub, &proposal, REPAIR, "21");
+    assert_eq!(reused["error"]["code"], "review_state_conflict", "{reused}");
+    assert_eq!(ledger(&stub), before);
+    fs::write(stub.tempdir.path().join("approval.json"), first.to_string()).unwrap();
+    let extended = extend_id(&stub, &proposal, "maintainer", REPAIR, "22");
     assert_eq!(
         extended["data"]["state"]["budget"]["max_no_progress_rounds"], 3,
         "{extended}"
     );
+}
+
+#[path = "limits/grants.rs"]
+mod grants;
+
+fn acceptance_proposal(data: &Value) -> (Value, String) {
+    use forge_cli::ops::review_state::acceptance::{approval_marker, proposal_digest};
+    let attempted: Value = serde_json::from_str(BLOCKER).unwrap();
+    let mut accepted = attempted.clone();
+    accepted[0]["status"] = "accepted".into();
+    let tip = data["state_tip_digest"].as_str().unwrap();
+    let input = json!({"schema_version":"forge-cli.review-loop-acceptance.v1",
+            "acceptance":{"stopped_record":tip,"attempted_findings":attempted,"approval_comment":21},
+            "findings":accepted});
+    let plain = json!({"fingerprint":"correctness:limit:example","root_cause_fingerprint":null,"blocking":true,"status":"open","threads":[]});
+    let mut request = input["acceptance"].clone();
+    request["attempted_findings"] = json!([plain]);
+    let mut terminal = plain.clone();
+    terminal["status"] = "accepted".into();
+    let proposal = proposal_digest(
+        &serde_json::from_value(request).unwrap(),
+        REPAIR,
+        &[serde_json::from_value(terminal).unwrap()],
+    )
+    .unwrap();
+    let marker = approval_marker(&proposal);
+    (input, marker)
 }

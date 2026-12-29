@@ -219,8 +219,9 @@ review_state_contract:
   schema: forge-cli.review-loop.v1
   tier_budgets:
     enrollment: "The first review records tier.review_loop when both the risk policy and the review_loop section exist at the same verified default commit."
-    limits: "Low and medium allow one repair, high allows two. The no-progress limit starts at two. Stops and receipts survive policy removal."
-    approvals: "Current high_approvers may approve all tiers. Current medium_approvers cover medium and low. Extension and terminal risk acceptance check the provider login or authenticated session digest or attested role."
+    limits: "Ordinary generated-only, low and medium reviews start at one repair. High allows two. Signed replacements retain the highest tier. The no-progress limit starts at two. Stops and receipts survive policy removal."
+    approvals: "Current high_approvers may approve all tiers. Current medium_approvers cover medium and low. Login approvals exclude the author and recorded reviewer. Only a role or digest verified by the installed broker can authorize a separate approval writer for the current assignment."
+    grants: "Enrolled extensions and acceptances bind selector, approver digest, tier and policy commit to the approval URL and proposal. Both merge routes recheck the provider comment and pinned policy after rollback."
     evidence: "Open blocking rows require nonblank input_or_state and wrong_result strings when active."
   storage: "append-only provider-visible PR issue comments authored by the current viewer or an OWNER/MEMBER/COLLABORATOR; marker-shaped comments from unprivileged actors are ignored"
   provider_marker_limit: "64 KiB per encoded state marker (review_state_record_too_large) and 64 KiB per complete rendered comment body (review_state_comment_too_large), both validated before provider mutation. The complete-body limit is the binding one, so the effective marker budget is reduced by the rendered wrapper; a chain whose next record would need the final wrapper-sized portion of the marker budget cannot be appended and has no pruning path, because the ledger is append-only"

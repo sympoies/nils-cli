@@ -15,6 +15,8 @@ pub struct AcceptanceRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AcceptanceReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<grant::Grant>,
     pub request: AcceptanceRequest,
     pub proposal_digest: String,
     pub original_stop: ReviewLoopHardStop,
@@ -156,7 +158,8 @@ pub fn apply(
             "acceptance proof does not match the stopped head and inventory",
         ));
     }
-    let receipt = AcceptanceReceipt {
+    let mut receipt = AcceptanceReceipt {
+        grant: None,
         request: AcceptanceRequest {
             attempted_findings: attempted.values().cloned().collect(),
             ..request.clone()
@@ -173,6 +176,9 @@ pub fn apply(
         .rev()
         .find(|r| record_state(r).is_some())
         .ok_or_else(|| invalid("acceptance requires an existing stopped state"))?;
+    if let ReviewStatePayload::ReviewLoopAcceptance { acceptance, .. } = &latest.payload {
+        receipt.grant = acceptance.grant.clone();
+    }
     if let ReviewStatePayload::ReviewLoopAcceptance { state, acceptance } = &latest.payload
         && acceptance == &receipt
         && latest.expected_head == head
@@ -264,7 +270,7 @@ pub(super) fn validate_record(
         tip_digest: record.previous_digest.clone(),
         ignored_stale_records: Vec::new(),
     };
-    let expected = apply(
+    let mut expected = apply(
         &chain,
         &record.expected_head,
         record.previous_digest.as_deref(),
@@ -272,6 +278,9 @@ pub(super) fn validate_record(
         &acceptance.findings,
         acceptance.approval_reference.clone(),
     )?;
+    if let Some(rebuilt) = &mut expected.acceptance {
+        rebuilt.grant = acceptance.grant.clone();
+    }
     if !expected.changed
         || expected.state != *state
         || expected.acceptance.as_ref() != Some(acceptance)

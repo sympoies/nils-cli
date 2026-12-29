@@ -88,6 +88,24 @@ impl SessionBinding {
 /// Each invocation authenticates the live broker incarnation. Never interpret
 /// an environment principal or a public board record as a session binding.
 pub fn current() -> Result<SessionBinding> {
+    let executable = std::env::var_os("FORGE_IDENTITY_AGENT_SESSION_BIN")
+        .unwrap_or_else(|| "agent-session".into());
+    query(Command::new(executable))
+}
+
+/// Approval authority is anchored in the installed toolchain. Neither the
+/// caller's PATH nor a probe override can select the executable.
+pub fn installed() -> Result<SessionBinding> {
+    let executable = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|_| Error::new("identity_session_binding_unavailable"))?;
+    query(Command::new(executable.with_file_name(format!(
+        "agent-session{}",
+        std::env::consts::EXE_SUFFIX
+    ))))
+}
+
+fn query(mut cmd: Command) -> Result<SessionBinding> {
     let session = std::env::var("AGENT_SESSION_ID")
         .map_err(|_| Error::new("identity_session_binding_missing"))?;
     let incarnation = std::env::var("AGENT_SESSION_RUNTIME_ID")
@@ -95,9 +113,6 @@ pub fn current() -> Result<SessionBinding> {
     if !policy::identifier(&session) || !policy::identifier(&incarnation) {
         return Err(Error::new("identity_session_binding_invalid"));
     }
-    let executable = std::env::var_os("FORGE_IDENTITY_AGENT_SESSION_BIN")
-        .unwrap_or_else(|| "agent-session".into());
-    let mut cmd = Command::new(executable);
     cmd.args([
         "broker",
         "identity",

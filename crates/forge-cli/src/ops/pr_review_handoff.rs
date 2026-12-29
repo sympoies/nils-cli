@@ -398,6 +398,10 @@ pub(crate) fn ensure_writer(chain: &review_state::ReviewStateChain) -> Result<()
     let Some(handoff) = surrender::require_reviewer(chain)? else {
         return Ok(());
     };
+    require_generation(handoff)
+}
+
+fn require_generation(handoff: &ReviewHandoff) -> Result<(), ForgeError> {
     let generation = std::env::var("AGENT_REVIEW_ASSIGNMENT_GENERATION")
         .ok()
         .and_then(|v| v.parse::<u64>().ok());
@@ -406,6 +410,38 @@ pub(crate) fn ensure_writer(chain: &review_state::ReviewStateChain) -> Result<()
             "review_assignment_generation_conflict",
             "designated append/publication requires AGENT_REVIEW_ASSIGNMENT_GENERATION from `forge-cli pr review-handoff inspect`",
         ));
+    }
+    Ok(())
+}
+
+/// A broker-authenticated approver may write only the authorized receipt.
+/// Keep the existing reviewer and its active assignment generation.
+pub(crate) fn ensure_grant_writer(
+    chain: &review_state::ReviewStateChain,
+    grant: Option<&review_state::grant::Grant>,
+    outcome: bool,
+) -> Result<(), ForgeError> {
+    let Some(grant) = grant.filter(|g| g.session()) else {
+        return ensure_writer(chain);
+    };
+    let conflict = || {
+        fail(
+            "review_writer_conflict",
+            "a session approver may only record the approved disposition for the active assignment",
+        )
+    };
+    if outcome {
+        return Err(conflict());
+    }
+    let binding = nils_common::forge_identity::session::installed().map_err(|_| conflict())?;
+    if session_digest(&binding.session_id)? != grant.approver_digest {
+        return Err(conflict());
+    }
+    if let Some(owner) = assigned(chain)? {
+        if owned_state(chain).is_none() || owner.reviewer_digest == grant.approver_digest {
+            return Err(conflict());
+        }
+        require_generation(owner)?;
     }
     Ok(())
 }

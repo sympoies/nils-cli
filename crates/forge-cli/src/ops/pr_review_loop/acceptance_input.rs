@@ -99,17 +99,35 @@ pub(super) fn transition<R: BackendRunner>(
         state_view.chain.tip_digest.as_deref(),
         chain.tip_digest.as_deref(),
     )?;
+    super::replay::verify(runner, ctx, repository, &state_view)?;
     validate_marker_approval(&approval, state_view.tip_created_at.as_deref(), &marker)
         .map_err(|error| map_approval_error(error, &marker))?;
-    authority::authorize(runner, ctx, repository, chain, &approval)?;
-    acceptance::apply(
+    let grant = authority::authorize(runner, ctx, repository, chain, &approval)?;
+    let mut transition = acceptance::apply(
         chain,
         &args.expected_head,
         args.expected_state.as_deref(),
         request,
         findings,
         approval.url,
-    )
+    )?;
+    if chain.enrolled() {
+        let receipt = transition
+            .acceptance
+            .as_mut()
+            .expect("acceptance transition");
+        receipt.grant = grant;
+        if receipt.grant.as_ref().is_some_and(|g| g.session()) {
+            super::super::pr_review_handoff::ensure_grant_writer(
+                chain,
+                receipt.grant.as_ref(),
+                args.body.is_some() || args.body_file.is_some(),
+            )?;
+        } else {
+            super::super::pr_review_handoff::ensure_observation(chain, &args.expected_head)?;
+        }
+    }
+    Ok(transition)
 }
 
 fn approval_error(message: String, marker: &str) -> ForgeError {

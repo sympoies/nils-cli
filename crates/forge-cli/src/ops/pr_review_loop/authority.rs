@@ -1,8 +1,11 @@
 //! The immutable marker selects the reviews in scope. Only the current
 //! default-branch policy can grant authority or turn enforcement off.
 use super::*;
-use crate::ops::{pr_review_handoff::test_integrity::inventory, review_risk};
-use review_state::tier::RiskTier;
+use crate::ops::{
+    pr_review_handoff::{self, test_integrity::inventory},
+    review_risk,
+};
+use review_state::{grant::Grant, tier::RiskTier};
 
 pub(super) fn role(tier: RiskTier) -> &'static str {
     if tier == RiskTier::High {
@@ -18,6 +21,21 @@ pub(super) fn current<R: BackendRunner>(
     repo: &str,
     chain: &review_state::ReviewStateChain,
 ) -> Result<Option<(RiskTier, review_risk::approvers::Approvers)>, ForgeError> {
+    Ok(policy(runner, ctx, repo, chain)?.and_then(|p| p.approvers.map(|a| (p.tier, a))))
+}
+
+struct Policy {
+    tier: RiskTier,
+    commit: String,
+    approvers: Option<review_risk::approvers::Approvers>,
+}
+
+fn policy<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repo: &str,
+    chain: &review_state::ReviewStateChain,
+) -> Result<Option<Policy>, ForgeError> {
     if !chain.enrolled() {
         return Ok(None);
     }
@@ -35,9 +53,31 @@ pub(super) fn current<R: BackendRunner>(
         .last_tier()
         .ok_or_else(inventory::unavailable)?
         .effective;
-    Ok(policy
-        .and_then(|p| p.approvers)
-        .map(|approvers| (tier, approvers)))
+    Ok(Some(Policy {
+        tier,
+        commit: tip,
+        approvers: policy.and_then(|p| p.approvers),
+    }))
+}
+
+/// An allowlisted account cannot establish independence if it also posts
+/// as the PR author or the designated reviewer.
+pub(super) fn independent<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repo: &str,
+    number: u64,
+    reviewer: Option<&str>,
+    login: &str,
+) -> Result<bool, ForgeError> {
+    let mut resolved = ctx.clone();
+    resolved.repo = Some(repo.into());
+    let _scope = crate::identity::api_read_scope(&resolved.host, repo)?;
+    let author = pr_review_handoff::provider_pull_field(runner, &resolved, number, ".user.login")?;
+    Ok(!author.trim().is_empty()
+        && author != "null"
+        && !author.eq_ignore_ascii_case(login)
+        && !reviewer.is_some_and(|name| name.eq_ignore_ascii_case(login)))
 }
 
 pub(super) fn authorize<R: BackendRunner>(
@@ -46,18 +86,55 @@ pub(super) fn authorize<R: BackendRunner>(
     repo: &str,
     chain: &review_state::ReviewStateChain,
     approval: &ApprovalComment,
-) -> Result<(), ForgeError> {
-    if let Some((tier, approvers)) = current(runner, ctx, repo, chain)?
-        && !approvers.permits(tier, &approval.author)
-    {
-        let tier_name = stats::tier_label(tier);
-        let required = role(tier);
-        return Err(ForgeError::validation_with_details(
-            schema_err(),
-            "review_tier_approval_required",
-            format!("the {tier_name} review tier requires a configured {required} approver"),
-            serde_json::json!({"tier":tier_name,"required_approver":required}),
-        ));
-    }
-    Ok(())
+) -> Result<Option<Grant>, ForgeError> {
+    let Some(Policy {
+        tier,
+        commit,
+        approvers,
+    }) = policy(runner, ctx, repo, chain)?
+    else {
+        return Ok(None);
+    };
+    let owner = pr_review_handoff::latest(chain);
+    let (selector, approver_digest) = if let Some(approvers) = approvers {
+        let login = approvers.selectors(tier).any(|s| {
+            s.strip_prefix("login:")
+                .is_some_and(|l| l.eq_ignore_ascii_case(&approval.author))
+        }) && independent(
+            runner,
+            ctx,
+            repo,
+            chain.records[0].pr,
+            owner.map(|o| o.review_author.as_str()),
+            &approval.author,
+        )?;
+        let Some((selector, digest)) = approvers.actor(
+            tier,
+            login.then_some(approval.author.as_str()),
+            owner.map(|o| o.reviewer_digest.as_str()),
+        ) else {
+            let tier_name = stats::tier_label(tier);
+            let required = role(tier);
+            return Err(ForgeError::validation_with_details(
+                schema_err(),
+                "review_tier_approval_required",
+                format!("the {tier_name} review tier requires a configured {required} approver"),
+                serde_json::json!({"tier":tier_name,"required_approver":required}),
+            ));
+        };
+        (Some(selector), digest)
+    } else {
+        // An already enrolled PR may be extended during rollback. Retain the
+        // commit proving that ordinary association rules applied at this time.
+        (
+            None,
+            review_state::sha256_digest(approval.author.to_ascii_lowercase().as_bytes()),
+        )
+    };
+    Ok(Some(Grant {
+        tier,
+        policy_commit: commit,
+        selector,
+        approver_digest,
+    }))
 }
