@@ -156,6 +156,18 @@ fn run_case_with_later_ledger(
             "  \"api repos/acme/widgets/pulls/7\") printf '%s\\n' '{HEAD}' ;;\n  \"api --paginate\""
         ),
     );
+    let metadata = if error == Some("review_risk_incomplete") {
+        r#"{"full_name":"acme/widgets","default_branch":"../forged"}"#
+    } else {
+        r#"{"full_name":"acme/widgets","default_branch":"main"}"#
+    };
+    let body=body.replace("  \"api --paginate\"", &format!(
+        r#"  "api repos/acme/widgets") echo '{metadata}' ;;
+  "api repos/acme/widgets/git/ref/heads/main") echo '{{"ref":"refs/heads/main","object":{{"sha":"{HEAD}"}}}}' ;;
+  "api repos/acme/widgets/git/commits/{HEAD}") echo '{{"sha":"{HEAD}","tree":{{"sha":"{HEAD}"}}}}' ;;
+  "api repos/acme/widgets/git/trees/{HEAD}?recursive=1") echo '{{"sha":"{HEAD}","truncated":false,"tree":[]}}' ;;
+  "api --paginate""#
+    ));
     let first = ledger_response(&marker);
     let state_reads = stub.tempdir.path().join("state-reads");
     let later_json = stub.tempdir.path().join("later-ledger.json");
@@ -451,6 +463,20 @@ fn explicit_false_refuses_observation_published_during_final_policy_read_direct(
         Some(assigned_observation_chain()),
         true,
     );
+}
+
+#[test]
+fn convergence_opt_out_cannot_bypass_unverified_review_policy_on_either_merge_route() {
+    for queue in [false, true] {
+        run_case(
+            &["--review-convergence=false"],
+            queue,
+            assignment_without_observation(),
+            HEAD,
+            65,
+            Some("review_risk_incomplete"),
+        );
+    }
 }
 
 #[test]

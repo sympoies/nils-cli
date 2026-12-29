@@ -8,7 +8,13 @@ pub(super) fn observation<R: BackendRunner>(
     repo: &str,
     view: &pr_review::ReviewLoopStateView,
     args: &PrReviewLoopObserveArgs,
+    is_receipt: bool,
 ) -> Result<Option<TierEvidence>, ForgeError> {
+    if is_receipt && args.raise_tier.is_some() {
+        return Err(crate::ops::review_risk::invalid(
+            "raise the tier in an ordinary observation",
+        ));
+    }
     let mut resolved = ctx.clone();
     resolved.repo = Some(repo.to_string());
     let requested = args
@@ -56,6 +62,8 @@ pub(super) fn observation<R: BackendRunner>(
             })
         })
         .transpose()?;
+    // Receipt replay requires the original review state. Only an ordinary
+    // observation establishes or raises the tier and resolves its budget.
     crate::ops::review_risk::assess(
         runner,
         &resolved,
@@ -64,6 +72,15 @@ pub(super) fn observation<R: BackendRunner>(
         view.chain.last_tier(),
         requested,
     )
+    .map(|tier| {
+        tier.filter(|evidence| {
+            !is_receipt
+                || view
+                    .chain
+                    .last_tier()
+                    .is_some_and(|previous| previous.effective == evidence.effective)
+        })
+    })
 }
 
 pub(super) fn changed(

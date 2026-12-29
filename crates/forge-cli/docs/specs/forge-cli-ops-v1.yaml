@@ -2571,6 +2571,7 @@ macros:
       - { name: --strict-labels,            type: bool,                         default: false }
       - { name: --timeout,                  type: duration,                     default: 30m }
       - { name: --no-merge,                 type: bool,                         default: false }
+      - { name: --no-review,                type: bool,                         default: false, conflicts_with: --allow-no-checks }
       - { name: --no-issue-closeout,        type: bool,                         default: false } # skip the post-merge deterministic linked-issue closeout
       - { name: --allow-non-default-base,   type: bool,                         default: false }
       - { name: --allow-unresolved-threads, type: bool,                         default: false } # requires --allow-unresolved-threads-reason

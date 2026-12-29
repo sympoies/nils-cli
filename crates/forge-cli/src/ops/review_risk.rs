@@ -10,7 +10,7 @@ use agent_workflow_primitives::review_risk::{
     CanonicalChange, ChangedPath, Classification, TierPolicy,
 };
 pub use assessment::assess;
-pub(crate) use assessment::{Replay, ensure_current, replay};
+pub(crate) use assessment::{Replay, ensure_current, excepted, replay};
 
 #[derive(Debug)]
 pub struct RiskSnapshot {
@@ -20,7 +20,7 @@ pub struct RiskSnapshot {
     pub base: String,
     pub merge_base: String,
     pub files: Vec<ChangedPath>,
-    policy: TierPolicy,
+    pub(super) policy: TierPolicy,
 }
 
 impl RiskSnapshot {
@@ -54,7 +54,7 @@ pub fn inspect<R: BackendRunner>(
     snapshot(runner, ctx, number, head, || Ok(base.to_owned()))
 }
 
-fn snapshot<R: BackendRunner>(
+pub(super) fn snapshot<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     number: u64,

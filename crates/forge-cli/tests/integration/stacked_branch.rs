@@ -97,7 +97,12 @@ fn merge_with_metadata(
             ),
         );
     }
-    script = script.replace("case \"$1 $2\" in", "case \"$1 $2\" in\n  \"api repos/acme/widgets\") printf '%s\\n' '{\"delete_branch_on_merge\":false}' ;;");
+    if !gitlab {
+        script = super::support::check_gate_fixture::adapt(&script).replace(
+            r#""default_branch":"main""#,
+            r#""default_branch":"main","delete_branch_on_merge":false"#,
+        );
+    }
     if auto_delete {
         script = script.replace(
             "delete_branch_on_merge\":false",
@@ -111,7 +116,7 @@ fn merge_with_metadata(
     let stub = if gitlab {
         stub.glab_stub(&script)
     } else {
-        stub.gh_gate_stub(&script)
+        stub.gh_stub(&script)
     };
     let mut args = vec![
         "--provider",

@@ -18,6 +18,13 @@ struct CorrectionEnvelope {
 }
 
 impl ObservationInput {
+    pub fn is_receipt(&self) -> bool {
+        self.acceptance.is_some()
+            || self.correction.is_some()
+            || self.supersession.is_some()
+            || self.rebase.is_some()
+    }
+
     pub fn read(path: &str) -> Result<Self, ForgeError> {
         Self::parse(&read_findings_value(path)?)
     }
@@ -120,6 +127,7 @@ impl ObservationInput {
         repository: &str,
         chain: &review_state::ReviewStateChain,
         args: &PrReviewLoopObserveArgs,
+        previous: Option<&review_state::ReviewLoopState>,
     ) -> Result<review_state::ReviewLoopTransition, ForgeError> {
         if let Some(request) = &self.acceptance {
             return super::acceptance_input::transition(
@@ -159,11 +167,9 @@ impl ObservationInput {
                 request,
                 &self.observations,
             ),
-            None => review_state::observe_review_loop(
-                review_state::latest_review_loop_state(chain),
-                &args.expected_head,
-                &self.observations,
-            ),
+            None => {
+                review_state::observe_review_loop(previous, &args.expected_head, &self.observations)
+            }
         }
     }
 }

@@ -191,6 +191,9 @@ pub fn run_with<R: BackendRunner, C: Clock>(
         ));
     }
 
+    if args.no_review {
+        crate::ops::pr_review_handoff::no_review::require_configured(runner, &ctx)?;
+    }
     execute_sequence(runner, clock, global, &ctx, &args, format, workdir)
 }
 
@@ -614,6 +617,28 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
                 &err,
                 format,
             );
+        }
+        if !args.no_merge || args.no_review {
+            let holds_config =
+                ForgeConfig::load_layered(workdir, find_git_toplevel(workdir).as_deref());
+            let evidence = crate::ops::pr_review_handoff::no_review::deliver(
+                runner,
+                ctx,
+                &current_view,
+                args.no_review,
+                &holds_config.resolve_hold_labels(),
+            );
+            if let Err(err) = evidence {
+                return emit_chain_failure(
+                    runner,
+                    steps,
+                    args,
+                    ctx,
+                    Some((pr_number, pr_url)),
+                    &err,
+                    format,
+                );
+            }
         }
         // Discover persisted ownership even after a restarted session loses its
         // assignment environment; keep unassigned delivery outcomes unchanged.
@@ -1416,6 +1441,7 @@ mod tests {
             test_first_evidence: None,
             timeout: std::time::Duration::from_secs(30 * 60),
             no_merge,
+            no_review: false,
             no_issue_closeout: false,
             allow_non_default_base: false,
             allow_unresolved_threads: false,

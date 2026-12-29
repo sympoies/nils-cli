@@ -215,7 +215,7 @@ fn delivery_backend(repo: &Path, adopt: bool, body: &str) -> StubEnv {
     } else {
         serde_json::json!([])
     };
-    let stub = StubEnv::new().gh_stub(r#"#!/bin/sh
+    let stub = StubEnv::new().gh_stub(&support::check_gate_fixture::without_review_policy(r#"#!/bin/sh
 set -eu
 printf '%s\n' "$1 $2" >> "$CALLS"
 case "$1 $2" in
@@ -244,7 +244,7 @@ case "$1 $2" in
     printf '%s\n' '{"total_count":0,"statuses":[]}' ;;
   *) echo "unexpected provider call: $*" >&2; exit 99 ;;
 esac
-"#);
+"#));
     let calls = stub.tempdir.path().join("calls");
     stub.env("CALLS", calls.to_string_lossy())
         .env("PR_VIEW", view.to_string())

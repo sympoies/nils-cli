@@ -345,6 +345,85 @@ fn stats_counts_a_merged_genesis_once_without_inventing_a_tier() {
 }
 
 #[test]
+fn configured_documentation_review_records_a_single_repair_budget_at_round_zero() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha1::{Digest, Sha1};
+    let head = "1".repeat(40);
+    let base = "2".repeat(40);
+    let tip = "a".repeat(40);
+    let blob = "c".repeat(40);
+    let policy = "docs = ['docs/**']";
+    let hash = format!(
+        "{:x}",
+        Sha1::digest(format!("blob {}\0{}", policy.len(), policy))
+    );
+    let stub = StubEnv::new();
+    let content = STANDARD.encode(policy);
+    let posted = stub.tempdir.path().join("posted-review-comment");
+    let script = gh_stub_with_head(&stub, &head).replace(
+        r#"esac
+echo "stub: unscripted gh args: $*" >&2"#,
+        &format!(
+            r#"  "api graphql")
+    python3 -c 'import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); nodes = [dict(author=dict(login="forge-bot"), authorAssociation="OWNER", body=p.read_text(), createdAt="2026-07-20T12:00:01Z")] if p.exists() else []; print(json.dumps(dict(data=dict(viewer=dict(login="forge-bot"), repository=dict(pullRequest=dict(comments=dict(nodes=nodes, pageInfo=dict(hasNextPage=False, endCursor=None))))))))' "{posted}"
+    exit 0 ;;
+  "api repos/acme/widgets/issues/7/comments")
+    for field in "$@"; do
+      case "$field" in body=*) printf '%s' "${{field#body=}}" > "{posted}" ;; esac
+    done
+    echo "https://github.com/acme/widgets/pull/7#issuecomment-9"
+    exit 0 ;;
+esac
+echo "stub: unscripted gh args: $*" >&2"#,
+            posted = posted.display()
+        ),
+    );
+    let configured=script.replace(r#""truncated":false,"tree":[]"#,&format!(r#""truncated":false,"tree":[{{"path":".forge-review-risk.toml","type":"blob","mode":"100644","sha":"{hash}"}}]"#));
+    assert!(configured.contains(&hash));
+    let script=configured.replace("  \"pr view\")",&format!(r#"  "api repos/acme/widgets/contents/.forge-review-risk.toml?ref={tip}") echo '{{"type":"file","size":{size},"sha":"{hash}"}}'; exit 0 ;;
+  "api repos/acme/widgets/git/blobs/{hash}") echo '{{"size":{size},"sha":"{hash}","encoding":"base64","content":"{content}"}}'; exit 0 ;;
+  "api repos/acme/widgets/pulls/7")
+      case "$*" in
+        *"changed_files"*) echo '{{"head":"{head}","base":"{base}","author":"contributor","body":"","changed_files":1}}' ;;
+        *".base.sha"*) echo '{base}' ;;
+        *".head.sha"*) echo '{head}' ;;
+        *) exit 99 ;;
+      esac; exit 0 ;;
+  "api repos/acme/widgets/pulls/7/files?per_page=100&page=1") echo '[{{"filename":"docs/rules.md","status":"added","sha":"{blob}","additions":3,"deletions":0}}]'; exit 0 ;;
+  "api repos/acme/widgets/compare/{base}...{head}") echo '{{"sha":"{base}"}}'; exit 0 ;;
+  "api repos/acme/widgets/git/commits/"*) id="$(basename "$2")"; echo '{{"sha":"'"$id"'","tree":{{"sha":"'"$id"'"}}}}'; exit 0 ;;
+  "api repos/acme/widgets/git/trees/{base}?recursive=1") echo '{{"sha":"{base}","truncated":false,"tree":[]}}'; exit 0 ;;
+  "api repos/acme/widgets/git/trees/{head}?recursive=1") echo '{{"sha":"{head}","truncated":false,"tree":[{{"path":"docs/rules.md","type":"blob","mode":"100644","sha":"{blob}"}}]}}'; exit 0 ;;
+  "pr view")"#,size=policy.len()));
+    let findings = write_findings(&stub, "quick.json", "[]");
+    let stub = stub.gh_stub(&script);
+    let out = run_forge_cli(
+        &stub,
+        &[
+            "--format",
+            "json",
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "pr",
+            "review-loop",
+            "observe",
+            "7",
+            "--expected-head",
+            &head,
+            "--findings-file",
+            &findings,
+        ],
+    );
+    assert_eq!(out.code, 0, "{} {}", out.stderr, out.stdout);
+    let data = &parse_envelope(&out.stdout)["data"];
+    assert_eq!(data["state"]["budget"]["max_repair_rounds"], 1);
+    assert_eq!(data["state"]["round"], 0);
+    assert_eq!(data["tier"]["effective"], "low");
+}
+
+#[test]
 fn stats_separates_absent_and_corrupt_chains_from_recorded_rounds() {
     use forge_cli::ops::review_state::*;
     let head = "1".repeat(40);
@@ -359,6 +438,7 @@ fn stats_separates_absent_and_corrupt_chains_from_recorded_rounds() {
         merge_base: head.clone(),
         production_lines: 0,
         reason: "docs_or_additive_tests".into(),
+        exemption: None,
         raised: Some(tier::TierRaise {
             role: tier::RaiseRole::Author,
             actor_digest: sha256_digest(b"contributor"),

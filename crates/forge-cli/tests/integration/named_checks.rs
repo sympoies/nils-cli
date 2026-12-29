@@ -1,4 +1,4 @@
-use super::super::support::run_forge_cli;
+use super::super::support::{check_gate_fixture::without_review_policy, run_forge_cli};
 use super::*;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
@@ -33,7 +33,7 @@ fn merge(config: &str, runs: Value, required: Value, expected: Option<&str>) {
     );
     let body = github_merge_stub_full(&stub, "", "", true, None, "[]", NO_MERGE_POLICY, &graphql)
         .replace(r#""api graphql")"#, &rest);
-    let stub = stub.gh_stub(&body);
+    let stub = stub.gh_stub(&without_review_policy(&body));
     let out = run_github_merge(&stub, &repo.path().join("repo"), &[]);
     let envelope = parse_envelope(&out.stdout);
     if let Some(code) = expected {
