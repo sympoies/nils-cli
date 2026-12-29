@@ -31,6 +31,7 @@ comma-separated route segments below are exact alternatives, not wildcards.
 | `GET /history/sessions` | Bearer | [History and archive](serve-history-v1.md) |
 | `GET /history/sessions/{history_id}/messages` | Bearer | [History and archive](serve-history-v1.md) |
 | `GET /history/sessions/{history_id}/images/{image_id}` | Bearer | [History images v1](history-images-v1.md) |
+| `GET /history/sessions/{history_id}/audio/{audio_id}` | Bearer | [User history audio](serve-history-v1.md#user-history-audio) from the owning session's attachments |
 | `POST /history/sessions/{history_id}/star` | Bearer | [History and archive](serve-history-v1.md) |
 | `POST /history/sessions/{history_id}/resume` | Bearer | [History and archive](serve-history-v1.md) |
 | `GET /codex/accounts` | Bearer | [Codex account broker](serve-accounts-v1.md#codex-account-broker) |

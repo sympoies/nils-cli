@@ -422,3 +422,54 @@ non-regular files and oversized files have no file part. Raster image handling
 is unchanged. Descriptors are recomputed on each history read and remain stable
 while the transcript and upload are retained. The usual parts count and byte
 limits apply.
+
+## User history audio
+
+User prompts can carry an optional `audio` array alongside `images`, with or
+without `parts=v1`. It is absent on assistant, tool, notice and injected
+context rows and when there are no candidates. The original text, message ID,
+paging and existing `file` parts stay unchanged. A quoted upload can produce
+both a file part and an audio descriptor.
+
+The daemon recognizes bare and shell-single-quoted absolute POSIX paths
+ending in `.ogg`, `.oga`, `.opus`, `.m4a`, `.mp3` or `.wav`, ignoring case.
+It keeps the first occurrence of each canonical path, up to 16 per row.
+Each descriptor carries an opaque `id` and a sanitized basename
+(`original_name`). Only playable files include `bytes` and `mime`. The ID
+uses the image selector grammar and fits in 96 ASCII bytes. It binds the
+history segment, physical row, source position and file identity, including
+the canonical path, size and high-resolution modification time.
+
+Upload the file with `POST /sessions/{id}/attachments` and include the returned
+path in the prompt. For example, a voice message can end with the path alone
+on a new line after the transcript and optional caption. The daemon requires
+the existing live or archived session binding for the history and opens only
+regular files in `<state>/sessions/<id>/attachments/` without following
+symlinks. A shared bridge directory, the working directory and prompt labels
+grant no access. Shared files remain listed without playback metadata.
+There is no additional root setting.
+
+`GET /history/sessions/{history_id}/audio/{audio_id}` takes the server bearer
+and the two opaque IDs. It rechecks the row, ownership and file on every
+request. The size limit is 16 MiB inclusive, checked before reading. Content
+determines the type. Ogg Opus and Vorbis use `audio/ogg`, MP3 uses
+`audio/mpeg`, audio-only ISO-BMFF uses `audio/mp4` and RIFF/WAVE uses
+`audio/wav`. Video tracks are refused.
+
+HTTP 200 returns the complete original bytes even for a `Range` request,
+with the detected `Content-Type`, exact `Content-Length`,
+`Content-Disposition: inline`, `X-Content-Type-Options: nosniff` and
+`Cache-Control: private, no-store`. The response carries
+`x-history-audio-role: user` once the user row resolves, including on
+refusals. Descriptors contain no paths. Refusal bodies contain neither
+paths nor filenames.
+
+| Status | `error.code` | Condition or `error.reason` |
+| --- | --- | --- |
+| 401 | Existing bearer error | Missing or invalid bearer |
+| 404 | `history-audio-not-found` | Malformed or unknown selector, including a changed row |
+| 404 | `history-audio-deleted` | The owned reference resolves but the file is gone |
+| 422 | `history-audio-unavailable` | `outside-allowed-roots` for unproven ownership, traversal, symlinks or non-regular files |
+| 422 | `history-audio-unavailable` | `unsupported-type` for unsupported or malformed content or a video track |
+| 422 | `history-audio-unavailable` | `too-large` for a file over the limit |
+| 422 | `history-audio-unavailable` | `source-changed` for a changed or replaced file |
