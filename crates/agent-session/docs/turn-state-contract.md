@@ -1107,6 +1107,11 @@ Limits:
   ([#3686](https://github.com/sympoies/nils-cli/issues/3686)).
 - Two open calls with the same tool and input are ambiguous by construction;
   the approval is not bound and a result for either call does not clear it.
+- A fresh, same-revision Claude busy observation after a single exact approval
+  projects `working` for display while retaining attention and send guards.
+  On continued main-thread tool progress, a primary transcript error result
+  matching the session, prompt and bound call clears that call and approval.
+  See [permission evidence](specs/session-runtime-v1.md#claude-permission-evidence-5218).
 - A result clears the approval when the tool runs after approval, including
   when the tool itself then fails.
 - A dropped hook delivery is invisible. If the `PreToolUse` of the call that

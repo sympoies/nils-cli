@@ -53,16 +53,27 @@ fn verify_captured_members_cgroup(
         if observed.as_ref() == Some(control_group) {
             continue;
         }
-        let outside = observed.is_some()
-            || linux_process_control_group_path(member.pid)?
-                .is_some_and(|path| path != Path::new(&control_group.path));
+        let outside = match observed {
+            Some(group) => PathBuf::from(group.path),
+            None => linux_process_control_group_path(member.pid)?
+                .filter(|path| path != Path::new(&control_group.path))
+                .ok_or(SessionTerminationFailure::VerificationFailed)?,
+        };
+        // Capture diagnostics before the final start-time check. An unmarked
+        // helper will not appear in the later environment scan.
+        let command = fs::read_to_string(format!("/proc/{}/comm", member.pid))
+            .map(|name| crate::delete_recovery::command_name(&name))
+            .unwrap_or_else(|_| "unknown".into());
         // None also describes a live process in the observer's original or an
         // unsupported cgroup. Only a still-live captured incarnation proves
         // the permanent mismatch; exit/reuse/uncertainty keeps the old retry.
         let live_captured_member = read_linux_process_identity(member.pid)?
             .is_some_and(|current| !current.zombie && current.start_time == member.start_time);
-        return Err(if outside && live_captured_member {
-            SessionTerminationFailure::ProcessSessionMemberCgroupMismatch
+        return Err(if live_captured_member {
+            SessionTerminationFailure::ProcessSessionMemberCgroupMismatch(format!(
+                "pid {}, command {command}, cgroup {outside:?}",
+                member.pid
+            ))
         } else {
             SessionTerminationFailure::VerificationFailed
         });

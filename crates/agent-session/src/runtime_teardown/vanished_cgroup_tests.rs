@@ -80,6 +80,7 @@ impl ScopedPane {
         };
         let full_path = linux_control_group_full_path(Path::new(&control_group.path)).unwrap();
         let runtime = PinnedProcessRuntime {
+            outside: Vec::new(),
             processes: vec![pin_linux_control_group_process(pid, &control_group).unwrap()],
             control_group: Some(
                 open_pinned_linux_control_group(&control_group, &full_path).unwrap(),

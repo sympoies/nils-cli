@@ -240,3 +240,139 @@ fn codex_captured_wrap_requires_matching_layout_and_logical_cursor_path() {
 
 #[path = "claude_trailing.rs"]
 mod claude_trailing;
+
+// Synthetic Codex 0.180.0 rows and final cursor from #5421. The model
+// supplies the home and penultimate positions for the existing cursor proof.
+fn codex_0180() -> Value {
+    serde_json::from_str(include_str!("codex-0180.json")).unwrap()
+}
+
+fn submit_0180(snapshot: &Value, guards: &[&str]) {
+    let fixture = Fixture::new("codex");
+    save(&fixture, snapshot);
+    fs::write(
+        fixture.root().join("pane-width"),
+        snapshot["width"].to_string(),
+    )
+    .unwrap();
+    let text = snapshot["input"].as_str().unwrap();
+    let output = fixture.send_text(Some(text), guards);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["data"]["submission"]["enter_presses"],
+        1
+    );
+    assert_eq!(
+        submissions(&fixture),
+        [serde_json::to_string(text).unwrap()]
+    );
+    assert_eq!(composer(&fixture), "");
+}
+
+#[test]
+fn codex_0180_ruled_wrap_with_explicit_empty_admission() {
+    submit_0180(
+        &codex_0180(),
+        &["--require-idle", "--require-empty-composer"],
+    );
+}
+
+#[test]
+fn codex_0180_idle_wrap_submits_once() {
+    submit_0180(&codex_0180(), &["--require-idle"]);
+}
+
+#[test]
+fn codex_idle_wrap_at_different_widths_and_lengths() {
+    for (width, length) in [(80, 90), (80, 600), (200, 301)] {
+        let rule = "─".repeat(width);
+        let mut rows = vec!["a".repeat(width - 4); length / (width - 3)];
+        let tail = length % (width - 3);
+        rows.push("b".repeat(tail));
+        let pane = format!("{rule}\n› {}\n{rule}\n  status", rows.join("\n  "));
+        let snapshot = json!({
+            "width": width, "input": rows.join(" "), "pane": pane, "start": [2, 1],
+            "before_end": [1 + tail, rows.len()], "prefix_end": [2 + tail, rows.len()]
+        });
+        submit_0180(&snapshot, &["--require-idle"]);
+    }
+}
+
+#[test]
+fn codex_idle_wrap_preserves_human_draft_before_paste() {
+    let fixture = Fixture::new("codex");
+    fs::write(fixture.root().join("composer"), "owner draft").unwrap();
+    let output = fixture.send_text(codex_0180()["input"].as_str(), &["--require-idle"]);
+    fixture.refused(&output, "send-composer-not-empty");
+    fixture.no_delivery();
+    assert_eq!(composer(&fixture), "owner draft");
+}
+
+#[test]
+fn codex_idle_wrap_sends_no_key_for_edited_or_unreadable_rows() {
+    for edited in [true, false] {
+        let fixture = Fixture::new("codex");
+        let mut snapshot = codex_0180();
+        let text = snapshot["input"].as_str().unwrap().to_owned();
+        let pane = snapshot["pane"].as_str().unwrap();
+        let actual = if edited {
+            snapshot["pane"] = pane.replace("purpose", "purpose edited").into();
+            format!("{text} edited")
+        } else {
+            snapshot["pane"] = pane.replace("\n  this", "\n this").into();
+            text.clone()
+        };
+        snapshot["input"] = json!(actual);
+        save(&fixture, &snapshot);
+        fs::write(fixture.root().join("paste-replacement"), &actual).unwrap();
+        let output = fixture.send_text(Some(&text), &["--require-idle"]);
+        let codes: &[&str] = if edited {
+            &["send-composer-mismatch", "send-composer-unobservable"]
+        } else {
+            &[
+                "send-composer-mismatch",
+                "send-composer-unobservable",
+                "send-guard-observation-timeout",
+            ]
+        };
+        let receipt = details_any(&output, codes);
+        assert_eq!(receipt["stage"], "submit");
+        assert_eq!(receipt["pasted"], true);
+        assert_eq!(receipt["submitted"], false);
+        assert_eq!(receipt["cleared"], false);
+        assert_eq!(receipt["paste_removed"], false);
+        assert_eq!(composer(&fixture), actual);
+        assert!(fixture.calls().iter().all(|call| call[0] != "send-keys"));
+    }
+}
+
+#[test]
+fn codex_idle_wrap_without_opening_rule_does_not_authorize_cleanup_keys() {
+    let fixture = Fixture::new("codex");
+    let mut snapshot = codex_0180();
+    // Joining these rows would reproduce the paste exactly, but there
+    // is no proof that the visible block is the active composer.
+    snapshot["pane"] = snapshot["pane"]
+        .as_str()
+        .unwrap()
+        .replacen(&"─".repeat(80), "", 1)
+        .replace("\n  this", "\n   this")
+        .into();
+    save(&fixture, &snapshot);
+    let text = snapshot["input"].as_str().unwrap();
+    let output = fixture.send_text(Some(text), &["--require-idle"]);
+    let receipt = details_any(
+        &output,
+        &[
+            "send-composer-unobservable",
+            "send-guard-observation-timeout",
+        ],
+    );
+    assert_eq!(receipt["stage"], "submit");
+    assert_eq!(receipt["pasted"], true);
+    assert_eq!(receipt["submitted"], false);
+    assert_eq!(receipt["cleared"], false);
+    assert_eq!(receipt["paste_removed"], false);
+    assert_eq!(composer(&fixture), text);
+    assert!(fixture.calls().iter().all(|call| call[0] != "send-keys"));
+}

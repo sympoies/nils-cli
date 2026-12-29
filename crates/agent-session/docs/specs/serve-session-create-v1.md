@@ -176,7 +176,22 @@ before sending notice metadata; the preceding release ignores those fields.
 `POST /sessions`, including Console-originated creates and history imports, uses
 [host-local admission](../runbooks/session-lifecycle.md#active-session-admission)
 at the same atomic persistence boundary as CLI starts. The request cannot
-override `admission.json` or evict a session. A full state root returns HTTP `409`:
+override `admission.json` or evict a session.
+
+The optional top-level `replaces` string names the exact session ID on the
+destination. Omit it for ordinary creation. A non-string (including `null`),
+empty string or invalid ID returns HTTP `400` with `invalid-session-id`.
+There is no prefix lookup or replacement host selector. An unknown, stopped
+or nonlocal ID uses the ordinary limit.
+
+At exactly a positive limit, a create naming an occupied slot can use one
+extra slot shared across the state root. Both sessions count until one exits.
+The caller owns cutover and closure. The target checks occupancy only.
+Console checks the caller's access to the named session.
+
+A capacity refusal returns HTTP `409`. The counts include any extra slot,
+so `active_sessions` can exceed `max_active_sessions`. The example below
+shows an ordinary refusal at the configured limit.
 
 ```json
 {

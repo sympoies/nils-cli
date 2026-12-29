@@ -153,6 +153,7 @@ pub(crate) fn wrapped_paste_is_prefix(agent: &str, pane: &str, pasted: &str) -> 
 
 pub(crate) struct WrappedLayout {
     pub(crate) input: String,
+    pub(crate) ruled: bool,
     pub(crate) end: (usize, usize),
     /// Byte offsets just after the first visible character of continuation rows.
     pub(crate) checkpoints: Vec<(usize, (usize, usize))>,
@@ -295,6 +296,12 @@ fn match_layout(agent: &str, pane: &str, pasted: &str, check_wrap_spaces: bool) 
         .map(|input| match result {
             Some((_, end)) => Match::Complete(WrappedLayout {
                 input,
+                // Codex 0.180.0 draws matching rules immediately around its
+                // composer. A transcript prompt can have the same glyph.
+                ruled: start > 0
+                    && lines[start - 1].starts_with("──────────")
+                    && lines[start - 1].chars().all(|ch| ch == '─')
+                    && lines.get(start + region.len()) == Some(&lines[start - 1]),
                 end,
                 checkpoints,
             }),

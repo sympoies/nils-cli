@@ -1,4 +1,3 @@
-use nils_common::fs as shared_fs;
 use nils_test_support::bin;
 use nils_test_support::cmd::{self, CmdOptions, CmdOutput};
 use pretty_assertions::assert_eq;
@@ -86,8 +85,8 @@ fn write_auth_and_secret(dir: &tempfile::TempDir) -> (PathBuf, PathBuf, PathBuf)
 fn write_prompt_segment_cache_kv(cache_root: &Path, key: &str, kv: &str) -> PathBuf {
     let dir = cache_root.join("codex").join("prompt-segment-rate-limits");
     fs::create_dir_all(&dir).expect("cache dir");
-    let path = dir.join(format!("{key}.kv"));
-    fs::write(&path, kv).expect("write kv");
+    let path = dir.join(format!("{key}.kv2"));
+    fs::write(&path, super::usage_cache::bound("acct_001", kv)).expect("write kv");
     path
 }
 
@@ -470,9 +469,7 @@ fn prompt_segment_invalid_auth_suppresses_stale_cache_output() {
 
     let auth_file = dir.path().join("auth.json");
     fs::write(&auth_file, "{not-json").expect("write invalid auth");
-    let hash = shared_fs::sha256_file(&auth_file)
-        .expect("hash invalid auth")
-        .to_lowercase();
+    let hash = super::usage_cache::sha256_hex(auth_file.as_os_str().as_encoded_bytes());
     write_prompt_segment_cache_kv(
         &cache_root,
         &format!("auth_{hash}"),

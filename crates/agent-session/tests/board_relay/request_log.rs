@@ -21,6 +21,22 @@ fn lines(stderr: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The serve's periodic tmp sweep logs one success line per pass. Its first
+/// pass runs on an immediate tick, so the line can land before, during, or
+/// after a capture; it is not request traffic and must not fail an
+/// exact-output comparison. Match only the success line's exact shape,
+/// `session-tmp-sweep: removed=<usize> retained=<usize>`; look-alikes such
+/// as `warning: session-tmp-sweep-failed` are left for the comparison.
+fn is_tmp_sweep_line(line: &str) -> bool {
+    let Some((removed, retained)) = line
+        .strip_prefix("session-tmp-sweep: removed=")
+        .and_then(|rest| rest.split_once(" retained="))
+    else {
+        return false;
+    };
+    removed.parse::<usize>().is_ok() && retained.parse::<usize>().is_ok()
+}
+
 fn check(line: &str, expected: &str) {
     let (fields, duration) = line.split_once(" duration_ms=").unwrap();
     assert_eq!(fields, expected);
@@ -186,6 +202,10 @@ fn concurrent_requests_keep_prompt_receipt_errors_and_request_lines_intact() {
     assert!(output.ends_with('\n'));
     let mut actual = Vec::new();
     for line in output.lines() {
+        if is_tmp_sweep_line(line) {
+            // Periodic maintenance, not request or receipt traffic.
+            continue;
+        }
         if line.starts_with("method=") {
             let (fields, duration) = line.split_once(" duration_ms=").unwrap();
             assert!(duration.parse::<u64>().is_ok(), "{line}");
@@ -197,4 +217,26 @@ fn concurrent_requests_keep_prompt_receipt_errors_and_request_lines_intact() {
     actual.sort_unstable();
     expected.sort_unstable();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn tmp_sweep_line_match_is_exact() {
+    for line in [
+        "session-tmp-sweep: removed=0 retained=0",
+        "session-tmp-sweep: removed=3 retained=12",
+    ] {
+        assert!(is_tmp_sweep_line(line), "{line}");
+    }
+    for line in [
+        "warning: session-tmp-sweep-failed",
+        "session-tmp-sweep: removed=0",
+        "session-tmp-sweep: retained=0 removed=0",
+        "session-tmp-sweep: removed=-1 retained=0",
+        "session-tmp-sweep: removed=0 retained=0 extra",
+        "xsession-tmp-sweep: removed=0 retained=0",
+        "method=GET route=/healthz status=200 bytes=350 duration_ms=1",
+        "prompt-receipt request=empty-input-0 status=400 code=empty-prompt",
+    ] {
+        assert!(!is_tmp_sweep_line(line), "{line}");
+    }
 }

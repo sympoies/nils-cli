@@ -1308,9 +1308,9 @@ fn read_tail_window_with_start(path: &Path, max_bytes: usize) -> io::Result<(Vec
     Ok((buffer, start))
 }
 
-/// Read only the last bounded primary Claude transcript window for actual model
-/// evidence. Never trust a hook's transcript_path or scan unrelated sessions.
-pub(crate) fn latest_claude_model(record: &SessionRecord) -> Option<Option<String>> {
+/// Read the bounded primary Claude transcript. Never trust a hook's
+/// transcript_path or scan unrelated sessions.
+fn claude_tail(record: &SessionRecord) -> Option<(Vec<u8>, u64, String)> {
     let source = resolve_provider_prompt_source(record)?;
     if source.provider != ProviderKind::Claude || !source_still_matches(&source) {
         return None;
@@ -1320,7 +1320,57 @@ pub(crate) fn latest_claude_model(record: &SessionRecord) -> Option<Option<Strin
     if !source_still_matches(&source) {
         return None;
     }
-    latest_claude_model_from_tail(&buffer, start != 0, &source.session_id)
+    Some((buffer, start, source.session_id))
+}
+
+pub(crate) fn latest_claude_model(record: &SessionRecord) -> Option<Option<String>> {
+    let (buffer, start, session) = claude_tail(record)?;
+    latest_claude_model_from_tail(&buffer, start != 0, &session)
+}
+
+/// Claude Code 2.1.354 records a denial with feedback as an error result
+/// even though the call emits no result hook. Only return projected ids.
+pub(crate) fn claude_error_results(record: &SessionRecord, turn: &str) -> Option<Vec<String>> {
+    let (bytes, start, session) = claude_tail(record)?;
+    let runtime = &record.runtime.as_ref()?.launch_id;
+    let project = |field: &str, id: &str| {
+        crate::activity::projected_provider_identifier(runtime, AgentKind::Claude, field, id).ok()
+    };
+    let mut calls = Vec::new();
+    for line in bytes
+        .split_inclusive(|b| *b == b'\n')
+        .skip(usize::from(start != 0))
+    {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if !line.ends_with(b"\n")
+            || row["type"] != "user"
+            || row["sessionId"] != session
+            || row["isSidechain"] != false
+            || row["message"]["role"] != "user"
+            || row["promptId"]
+                .as_str()
+                .and_then(|id| project("turn", id))
+                .as_deref()
+                != Some(turn)
+        {
+            continue;
+        }
+        if let Some(parts) = row["message"]["content"].as_array() {
+            for part in parts {
+                if part["type"] == "tool_result"
+                    && part["is_error"] == true
+                    && let Some(id) = part["tool_use_id"]
+                        .as_str()
+                        .and_then(|id| project("tool-call", id))
+                {
+                    calls.push(id);
+                }
+            }
+        }
+    }
+    Some(calls)
 }
 
 fn latest_claude_model_from_tail(

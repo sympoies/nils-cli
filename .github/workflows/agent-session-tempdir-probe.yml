@@ -115,7 +115,7 @@ jobs:
 
       - name: Install Linux test dependencies
         if: steps.changes.outputs.run_probe == 'true'
-        run: bash scripts/ci/apt-install-retry.sh zsh xvfb xauth ripgrep tmux bubblewrap
+        run: bash scripts/ci/apt-install-retry.sh zsh xvfb xauth ripgrep tmux bubblewrap strace
 
       - name: Install cargo-nextest
         if: steps.changes.outputs.run_probe == 'true'

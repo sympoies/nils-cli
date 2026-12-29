@@ -43,8 +43,7 @@ pub(super) fn late_claude_attention_for_closed_turn(
 // is bound to the call it belongs to by turn, tool name and input digest, and
 // only when exactly one open call of the turn matches. A bound request is then
 // cleared by that call's own `PostToolUse`, `PostToolUseFailure` or
-// `PermissionDenied`. Anything else stays on the conservative latch that only a
-// same-turn Stop or Interrupt, a new turn or a completion clears.
+// `PermissionDenied`, or its exact primary error result during continued work.
 
 const MAX_OPEN_TOOL_CALLS: usize = 64;
 const TOOL_CALL_TRACKING_INCOMPLETE: &str = "tool_call_tracking_incomplete";
@@ -74,6 +73,8 @@ struct OpenToolCall {
     turn_id: String,
     call_id: String,
     input_digest: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    subagent: bool,
     /// The pending approval bound to this call, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approval_id: Option<String>,
@@ -92,8 +93,9 @@ fn evidence(event: &TurnEvent) -> Option<(&ToolCallEvidence, &String)> {
 pub(super) fn semantic_discriminator(event: &TurnEvent) -> String {
     event.tool_call.as_ref().map_or_else(String::new, |call| {
         format!(
-            "{:?}\0{}\0{}",
+            "{:?}\0{}\0{}\0{}",
             call.phase,
+            call.subagent,
             call.call_id.as_deref().unwrap_or(""),
             call.input_digest.as_deref().unwrap_or("")
         )
@@ -116,7 +118,7 @@ pub(super) fn observe_tool_progress(document: &mut ActivityDocument, event: &Tur
             calls.retain(|open| {
                 let same_turn = &open.turn_id == turn;
                 tracking_incomplete |= !same_turn;
-                same_turn && &open.call_id != call_id
+                same_turn && (&open.call_id != call_id || open.subagent != call.subagent)
             });
             let evicted = if calls.len() >= MAX_OPEN_TOOL_CALLS {
                 tracking_incomplete = true;
@@ -136,6 +138,7 @@ pub(super) fn observe_tool_progress(document: &mut ActivityDocument, event: &Tur
                 turn_id: turn.clone(),
                 call_id: call_id.clone(),
                 input_digest: input_digest.clone(),
+                subagent: call.subagent,
                 approval_id: None,
             });
             // An evicted call can no longer deliver the result that clears its
@@ -152,10 +155,9 @@ pub(super) fn observe_tool_progress(document: &mut ActivityDocument, event: &Tur
         }
         (ToolCallPhase::Finished, Some(call_id), _) => {
             let calls = &mut document.open_tool_calls.0;
-            let Some(position) = calls
-                .iter()
-                .position(|open| &open.turn_id == turn && &open.call_id == call_id)
-            else {
+            let Some(position) = calls.iter().position(|open| {
+                &open.turn_id == turn && &open.call_id == call_id && open.subagent == call.subagent
+            }) else {
                 return;
             };
             if let Some(approval_id) = calls.remove(position).approval_id {
@@ -167,6 +169,48 @@ pub(super) fn observe_tool_progress(document: &mut ActivityDocument, event: &Tur
         }
         _ => {}
     }
+}
+
+/// A later main-thread hook is an opportunity to check for a denial, never
+/// proof of one. The transcript can lag the next PreToolUse.
+pub(super) fn reconcile_denials(
+    record: &SessionRecord,
+    document: &mut ActivityDocument,
+    event: &TurnEvent,
+) {
+    let Some((call, turn)) = evidence(event) else {
+        return;
+    };
+    let pending = |open: &OpenToolCall| {
+        !open.subagent
+            && &open.turn_id == turn
+            && open.approval_id.is_some()
+            && call.call_id.as_ref() != Some(&open.call_id)
+    };
+    if event.kind != TurnEventKind::Progress
+        || call.subagent
+        || !document.open_tool_calls.0.iter().any(pending)
+        || provider_session_for_runtime(record, &document.runtime_id)
+            .ok()
+            .flatten()
+            != document.provider_session_id
+    {
+        return;
+    }
+    let Some(results) = crate::provider_prompt::claude_error_results(record, turn) else {
+        return;
+    };
+    document.open_tool_calls.0.retain(|open| {
+        if pending(open)
+            && results.contains(&open.call_id)
+            && let Some(id) = &open.approval_id
+        {
+            document.pending_attention.retain(|p| &p.id != id);
+            return false;
+        }
+        true
+    });
+    refresh_attention(document);
 }
 
 /// Name the tool on the pending approval this event just recorded and, when it
@@ -197,7 +241,9 @@ pub(super) fn observe_permission(document: &mut ActivityDocument, event: &TurnEv
     let mut candidates = document.open_tool_calls.0.iter_mut().filter(|open| {
         &open.turn_id == turn && &open.input_digest == digest && open.approval_id.is_none()
     });
-    if let (Some(open), None) = (candidates.next(), candidates.next()) {
+    if let (Some(open), None) = (candidates.next(), candidates.next())
+        && open.subagent == call.subagent
+    {
         open.approval_id = Some(attention_id.clone());
         pending.certainty = AttentionCertainty::Exact;
     }

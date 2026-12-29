@@ -72,7 +72,12 @@ class QueueDetectionTests(unittest.TestCase):
                                 lambda m: repr(outputs.get(m[1], '')), expression)
             for key, value in context.items():
                 expression = expression.replace(key, repr(value))
-            return eval(expression.replace('always()', 'True').replace('&&', 'and').replace('||', 'or'),
+            expression = expression.strip()
+            if expression.startswith('${{') and expression.endswith('}}'):
+                expression = expression[3:-2].strip()
+            # The modelled queue entry was not cancelled.
+            return eval(expression.replace('!cancelled()', 'True').replace('always()', 'True')
+                        .replace('&&', 'and').replace('||', 'or'),
                         {'__builtins__': {}}, {})
 
         self.assertTrue(evaluate(condition), 'shared macOS workflow must run the exact-commit gate on every merge group')

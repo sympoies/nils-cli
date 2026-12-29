@@ -296,6 +296,7 @@ fn inventory(
 
     let mut owners = Owners::default();
     let mut roots = Vec::new();
+    let private = context.state_dir.join("local-claude");
     let mut root = |harness, path: Option<PathBuf>| {
         if let Some(root) = path.map(|path| Root { harness, path })
             && !roots.contains(&root)
@@ -307,7 +308,12 @@ fn inventory(
         let Some(harness) = harness(&session.agent) else {
             continue;
         };
-        root(harness, session.root);
+        // Only the validated directory scan below admits private roots. A
+        // stale record or deletion note may now point through a symlink.
+        root(
+            harness,
+            session.root.filter(|path| !path.starts_with(&private)),
+        );
         let owner = Owner {
             role: session.role,
             session_id: session.id,
@@ -345,6 +351,14 @@ fn inventory(
     root(
         Harness::Agy,
         home.map(|home| agy::conversations_root(&home)),
+    );
+    roots.extend(
+        crate::session_config_dir::local_claude::project_roots(&context.state_dir).map(|path| {
+            Root {
+                harness: Harness::Claude,
+                path,
+            }
+        }),
     );
     (owners, roots)
 }

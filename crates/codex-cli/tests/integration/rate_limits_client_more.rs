@@ -18,9 +18,9 @@ fn rate_limits_client_read_tokens_supports_root_account_id() {
         &dir,
         r#"{"tokens":{"access_token":"tok"},"account_id":"acct"}"#,
     );
-    let (token, account) = read_tokens(&target).expect("tokens");
-    assert_eq!(token, "tok");
-    assert_eq!(account.as_deref(), Some("acct"));
+    let tokens = read_tokens(&target).expect("tokens");
+    assert!(tokens.access_token == "tok");
+    assert_eq!(tokens.account_id.as_deref(), Some("acct"));
 }
 
 #[test]

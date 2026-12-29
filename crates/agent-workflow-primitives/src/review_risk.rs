@@ -157,14 +157,14 @@ impl TierPolicy {
                 } = signals;
                 let class = if high {
                     RiskTier::High
+                } else if medium {
+                    RiskTier::Medium
                 } else if test {
                     if file.deletions == 0 && file.new_mode.is_some() && file.additions > 0 {
                         RiskTier::Low
                     } else {
                         RiskTier::Medium
                     }
-                } else if medium {
-                    RiskTier::Medium
                 } else if docs {
                     RiskTier::Low
                 } else {
@@ -233,105 +233,76 @@ fn high_path(path: &str) -> bool {
     let Some((name, file)) = path.strip_prefix("crates/").and_then(|p| p.split_once('/')) else {
         return false;
     };
-    if file == "Cargo.toml" {
-        return true;
-    }
-    let Some(source) = file.strip_prefix("src/") else {
-        return false;
-    };
-    if source.split('/').any(|dir| dir == "tests")
-        || source.ends_with("_tests.rs")
-        || source.ends_with("_test.rs")
-        || source.ends_with("/tests.rs")
-        || source == "tests.rs"
-    {
-        return false;
-    }
-
-    // Match source modules and their children. A path containing the word
-    // "review" or "account" does not by itself implement a sensitive action.
-    let module = source.trim_end_matches(".rs");
-    let named = |prefixes: &[&str]| {
-        prefixes.iter().any(|prefix| {
-            module
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '_']))
+    let mut words = file.split(['/', '.', '-', '_']);
+    if file == "Cargo.toml"
+        || words.clone().any(|part| {
+            matches!(
+                part,
+                "credential"
+                    | "credentials"
+                    | "account"
+                    | "accounts"
+                    | "auth"
+                    | "identity"
+                    | "token"
+                    | "secrets"
+                    | "password"
+                    | "keychain"
+                    | "oauth"
+                    | "login"
+                    | "logout"
+                    | "release"
+            )
         })
-    };
-    if module.split(['/', '_', '-']).any(|name| {
-        matches!(
-            name,
-            "credential"
-                | "credentials"
-                | "token"
-                | "tokens"
-                | "password"
-                | "secrets"
-                | "keychain"
-                | "oauth"
-                | "auth"
-                | "account"
-                | "accounts"
-                | "login"
-                | "logout"
-                | "release"
-        )
-    }) {
+    {
         return true;
     }
     match name {
-        "secrets" | "github-app-cli" => true,
-        "codex-cli" | "claude-cli" | "agy-cli" => named(&["remote"]),
-        "nils-common" => named(&["forge_identity", "provider_runtime"]),
-        "forge-cli" => named(&[
-            "identity",
-            "github_permission",
-            "validations",
-            "macros",
-            "write_queue",
-            "ops/pr_merge",
-            "ops/merge",
-            "ops/pr_review",
-            "ops/review",
-            "ops/required_check_gate",
-            "ops/release",
-            "ops/repo_bootstrap",
-            "ops/repo_settings",
-            "ops/repo_freeze",
-            "ops/repo_push",
-            "ops/org_hook",
-            "ops/repo_hook",
-            "ops/webhook",
-            "ops/security",
-            "ops/pr_hold",
-            "ops/pr_deliver",
-            "ops/pr_handoff",
-            "ops/pr_checks",
-            "ops/pr_wait_checks",
-            "ops/pr_pending_review",
-            "ops/pr_reviews",
-        ]),
-        "agent-session" => {
-            named(&[
-                "coordination",
-                "admission",
-                "send_guard",
-                "delete",
-                "deletion",
-                "runtime_teardown",
-                "session_record",
-                "lineage",
-                "metadata",
-                "lifecycle/writer",
-                "cli/delete",
-                "send/claude_notice/store",
-                "serve/prompt_receipts/store",
-                "forge_identity",
-            ]) || module == "lifecycle"
-                || module
-                    .split('/')
-                    .any(|component| component.ends_with("_admission"))
-        }
+        "forge-cli" => words.any(|part| {
+            matches!(
+                part,
+                "merge"
+                    | "hold"
+                    | "freeze"
+                    | "review"
+                    | "reviews"
+                    | "settings"
+                    | "handoff"
+                    | "deliver"
+                    | "integrity"
+                    | "convergence"
+                    | "policy"
+                    | "config"
+                    | "gate"
+                    | "checks"
+                    | "evidence"
+                    | "permission"
+            )
+        }),
+        "agent-session" => words.any(|part| {
+            matches!(
+                part,
+                "coordination"
+                    | "admission"
+                    | "send"
+                    | "delete"
+                    | "deletion"
+                    | "teardown"
+                    | "record"
+                    | "records"
+                    | "metadata"
+                    | "lifecycle"
+                    | "lineage"
+                    | "contention"
+                    | "mailbox"
+                    | "lock"
+                    | "lease"
+                    | "registry"
+                    | "guard"
+                    | "storage"
+                    | "store"
+            )
+        }),
         _ => false,
     }
 }

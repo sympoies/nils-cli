@@ -51,6 +51,32 @@ CLI exits and daemon restarts. Stopped/deleted sessions and failed or cancelled
 creates without a live runtime release capacity. An uncertain runtime remains
 counted until it is verified stopped; admission never kills another session.
 
+For a handover, use `agent-session start --replaces ID` with the full ID of
+the session to retire. Check that the new session works, move traffic, then
+close the old session yourself. If startup fails, the old session stays in
+place. The flag changes only admission. It grants no extra load, memory or
+quota allowance.
+
+At exactly the positive limit, one create may exceed it by one if that ID
+occupies a slot in the destination state root. The same occupancy rules apply
+to both participants, including uncertain liveness. Below the limit the create
+uses ordinary capacity. A prefix, an unknown ID, a stopped session or an ID
+only present elsewhere gives no extra capacity.
+
+Both slots count. While both participants occupy slots, an unrelated exit or
+a daemon restart cannot grant another exception. Ordinary starts still need
+occupancy below the limit. Under `session-admission.lock`, the creator records
+the pair in the private `coordination/session-replacement.json` before releasing
+the lock. Once either slot is released, a later grant can overwrite the stale
+pair. A creator that dies before writing its first record releases its lifecycle
+lock, so its empty directory no longer counts. No timer is required.
+
+While the host is over the limit, an in-place restart returns
+`session-capacity-exceeded` before asking the provider to exit. A queued
+Claude account switch stays queued, and authentication failover leaves the
+running session in place. Retry the restart once occupancy returns to the
+limit. A stopped session still needs a free slot to resume.
+
 Read the effective policy and current occupancy with:
 
 ```sh
@@ -65,7 +91,7 @@ values. This read-only snapshot does not create a state root, normalize registry
 state, change session records, or launch a provider; it may probe tmux liveness.
 Occupancy can change immediately after the snapshot.
 
-At capacity, CLI commands exit `1` with `error.code` set to
+On a capacity refusal, CLI commands exit `1` with `error.code` set to
 `session-capacity-exceeded`. The refusal's `error.details` contains
 `max_active_sessions`, `active_sessions`, `unknown_sessions` (the number
 counted because liveness could not be determined), `retryable: true`,
@@ -743,8 +769,9 @@ On Linux:
   window after freezing that cgroup, revalidates the pane membership and cgroup
   inode, conditionally kills the exact tmux identity, and invokes `cgroup.kill`
   while the boundary remains frozen.
-- Members present at either verified boundary cannot survive by changing
-  process session or by later cgroup migration.
+- The pane cgroup pins cover detached descendants and later cgroup migration.
+  A helper pinned only through the process session must still belong to that
+  session when signalled.
 - The cgroup identity also records the Linux boot id, so startup recovery never
   applies an old PID/start-time or cgroup identity to a different boot.
 - A durable ownership marker lets a delete retry or a restarted server thaw only
@@ -767,11 +794,13 @@ Cleanup and retry rules:
   retained and returns `runtime-identity-unavailable`, `retryable: false`, and
   `action: manual-runtime-verification-required`; an operator must verify its
   runtime manually before removing that state.
-- A live process-session member outside the pane's recorded cgroup returns
+- Plain deletion of a session with a live process-session member outside the
+  pane's recorded cgroup returns
   `runtime-identity-mismatch`, `check: process-session-member-cgroup`, and
-  `retryable: false`. This can occur with a pre-upgrade launcher whose helpers
-  share the pane's process session but occupy another cgroup. Termination is
-  refused before signaling; metadata remains available for owner inspection.
+  `retryable: false`. The refusal names the outside PID, command and cgroup,
+  even when the process lacks the runtime markers used for the process list.
+  This can happen when a wrapper starts a helper in a separate user scope.
+  Deletion refuses before signaling and retains the session metadata.
   Inspect the process tree and cgroup membership, then deliberately stop or
   relocate those processes, or use the explicit `delete --leave-processes`
   recovery below to remove only the verified tmux session and retain processes.
@@ -932,7 +961,12 @@ delivery. The locks stay held through ownership-checked teardown and removal.
   types within the last interval between the final client check and teardown.
 - Codex verifies the live primary thread. The proxy fences native provider
   requests such as turn starts, reviews, shell commands, and compaction.
-  Read-only inspection requests can pass through.
+  Read-only inspection requests can pass through. On Linux, once these checks
+  pass, `--if-idle` automatically uses the [split-scope recovery checks](#terminate-a-verified-split-scope-runtime-explicitly).
+  An MCP server in another user scope can be stopped if it still belongs to
+  the pane's verified process session. Sharing that extra scope alone never
+  selects a process for termination. The deleting command must run outside
+  the target process session.
 - agy requires recorded activity of the bound conversation in `waiting`. The
   bridge then holds its idle state until teardown, so no prompt, mail wake or
   clear can start. The hold is checked again immediately before teardown.
@@ -1010,18 +1044,24 @@ runtime after ordinary deletion refused the split cgroup boundary:
 agent-session delete <id> --recover-split-cgroup --format json
 ```
 
-This Linux-only path pins the pane's dedicated cgroup and every captured
-process-session member independently. It requires exact PID/start-time and
-session membership matches. It temporarily stops each external captured member
-by its pinned PID while it verifies that the complete process-session snapshot
-is unchanged. A refusal resumes only those exact members stopped by this
-attempt. With a stable snapshot, it terminates the pinned processes and verifies
-the tmux session, process session, and recorded cgroup are stopped before
-removing provider and session state. A changed or incomplete snapshot refuses
-before termination; a failed stop retains metadata for inspection or retry.
+This Linux-only path and verified Codex idle deletion keep outside helpers
+separate from the pane's cgroup evidence. Each helper is pinned by PID and
+start time. After writing the pause journal, deletion checks the start time
+and process session again immediately before SIGSTOP. It arms automatic
+resume only after sending the stop. SIGCONT and SIGKILL also require a fresh
+match. Retry and interrupted teardown check the retained identities before
+acting, including a helper recorded in both member lists.
+
+A changed or incomplete snapshot blocks termination and keeps the record for
+inspection. With a stable snapshot, deletion verifies that the tmux session,
+process session and recorded cgroup have stopped before removing state.
+The kernel does not combine a session check with signalling a pidfd. If a
+helper changes sessions between those operations, it can still receive the
+signal. A later mismatch blocks further signals to that helper, so a stopped
+helper may require manual recovery.
 
 This option does not relocate processes or signal a process group. It is
-mutually exclusive with `--if-stopped` and `--leave-processes`.
+mutually exclusive with `--if-idle`, `--if-stopped` and `--leave-processes`.
 Reason classes include `permission-denied`, `process-read-failed`,
 `argv-only-or-sip-redacted`, `process-changed`, `time-budget-exhausted`, and
 `entry-limit-reached`, and `process-list-output-limit`. Counts cover observed
@@ -1099,9 +1139,22 @@ isolation continue running in their original location. Start a new session
 to use a custom endpoint if the original record has no private directory.
 The launcher does not move existing conversations or repair shared preferences.
 
-Claude keeps conversation history under this directory. Session deletion and
-temporary-directory cleanup leave it in place. Remove it manually only after
-retiring the session and deciding its history is no longer needed.
+Claude keeps conversation history under this directory. History discovers
+new private directories on catalog refresh. History and archive scans keep
+finding transcripts after session deletion while the private directory
+remains. They skip linked, foreign-owned or non-private configuration
+directories. History cannot restore the private launch settings, so it
+marks these conversations read-only and refuses resume with
+`history-resume-not-supported`. Use in-place resume while the session exists.
+
+If a shared and a private Claude transcript have the same provider UUID,
+History hides the ambiguous ID and refuses reads, change watches and resume.
+An open private watch stops if the parent or session directory is no longer
+an owned, private directory.
+
+Session deletion and temporary-directory cleanup leave the directory in
+place. Remove it manually only after retiring the session and deciding its
+history is no longer needed.
 
 ## Per-session temporary directory
 

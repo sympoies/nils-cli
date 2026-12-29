@@ -59,7 +59,7 @@ class WorkflowDispatchTests(unittest.TestCase):
 
     def test_pr_and_queue_dispatch_plan_consumption(self):
         for event in ('pull_request', 'merge_group'):
-            self.assertIn('--ci-merge-plan', self.dispatch('test', event))
+            self.assertIn('--ci-merge-plan', self.dispatch('test_suite', event))
 
     def test_scoped_checks_cannot_claim_full_release_provenance(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()

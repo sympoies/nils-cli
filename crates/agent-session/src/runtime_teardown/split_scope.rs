@@ -180,6 +180,8 @@ fn terminate_tmux_process_boundary(
                         return Err(SessionTerminationFailure::RuntimeIdentityMismatch);
                     }
                     if persisted.same_process_identity(&identity) {
+                        #[cfg(target_os = "linux")]
+                        verify_retained_members(&persisted)?;
                         identity.merge_process_evidence_from(&persisted);
                     } else if !prior_identities
                         .iter()
@@ -365,12 +367,13 @@ pub(crate) fn prepare_process_runtime(
             false,
             DELETE_TERMINATION_VERIFY_TIMEOUT,
         )?;
+        let mut outside = Vec::new();
         if recover_split_cgroup {
             for captured in &identity.process_session_members {
                 if contains_identity(&processes, captured) {
                     continue;
                 }
-                processes.push(pin_process_in_session(captured, process_session_id)?);
+                outside.push(pin_process_in_session(captured, process_session_id)?);
             }
             crate::verify_captured_linux_process_session(
                 process_session_id,
@@ -378,7 +381,7 @@ pub(crate) fn prepare_process_runtime(
             )?;
         }
         for captured in &identity.control_group_members {
-            if contains_identity(&processes, captured) {
+            if contains_identity(&processes, captured) || contains_identity(&outside, captured) {
                 continue;
             }
             if let Some(process) = crate::pin_matching_linux_process(captured)? {
@@ -387,6 +390,7 @@ pub(crate) fn prepare_process_runtime(
         }
         Ok(PinnedProcessRuntime {
             processes,
+            outside,
             control_group: Some(control_group),
         })
     }
@@ -456,19 +460,15 @@ pub(crate) fn freeze_and_pin_process_runtime(
             DELETE_TERMINATION_VERIFY_TIMEOUT,
         )?;
         for process in frozen_processes {
-            if !contains_identity(&pinned_runtime.processes, &process.identity) {
+            if !contains_identity(&pinned_runtime.processes, &process.identity)
+                && !contains_identity(&pinned_runtime.outside, &process.identity)
+            {
                 pinned_runtime.processes.push(process);
             }
         }
         if recover_split_cgroup {
-            for captured in &identity.process_session_members {
-                if contains_identity(&pinned_runtime.processes, captured) {
-                    continue;
-                }
-                pinned_runtime
-                    .processes
-                    .push(pin_process_in_session(captured, process_session_id)?);
-            }
+            // The complete snapshot was pinned before freezing. Keep the two
+            // sources of authority distinct even when the scope changed.
             crate::verify_captured_linux_process_session(
                 process_session_id,
                 &identity.process_session_members,
@@ -481,6 +481,118 @@ pub(crate) fn freeze_and_pin_process_runtime(
         let _ = (identity, pinned_runtime, recover_split_cgroup);
         Ok(())
     }
+}
+
+// A pidfd survives setsid(). A missing or zombie process needs no further
+// kill or resume, but cannot satisfy a request to stop a live member.
+#[cfg(target_os = "linux")]
+pub(super) fn verify_session_member(
+    member: &TmuxProcessIdentity,
+    session_id: libc::pid_t,
+) -> Result<bool, SessionTerminationFailure> {
+    let Some(current) = crate::read_linux_process_identity(member.pid)? else {
+        return Ok(false);
+    };
+    if current.zombie {
+        return Ok(false);
+    }
+    if current.start_time != member.start_time || current.session_id != session_id {
+        return Err(SessionTerminationFailure::VerificationFailed);
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn signal_session_member(
+    process: &PinnedLinuxProcess,
+    session_id: libc::pid_t,
+    signal: libc::c_int,
+) -> Result<(), SessionTerminationFailure> {
+    if verify_session_member(&process.identity, session_id)? {
+        crate::pidfd_send_signal(&process.pidfd, signal, signal != libc::SIGSTOP)
+    } else if signal == libc::SIGSTOP {
+        Err(SessionTerminationFailure::VerificationFailed)
+    } else {
+        Ok(())
+    }
+}
+
+// Validate the saved snapshot before a fresh capture can erase evidence
+// that a still-live helper has left the process session.
+#[cfg(target_os = "linux")]
+fn verify_retained_members(
+    identity: &TmuxRuntimeIdentity,
+) -> Result<(), SessionTerminationFailure> {
+    if identity.process_session_members.is_empty() {
+        return Ok(());
+    }
+    let sid = identity
+        .process_session_id
+        .filter(|sid| *sid > 1 && *sid != unsafe { libc::getsid(0) })
+        .ok_or(SessionTerminationFailure::RuntimeIdentityUnavailable)?;
+    for member in &identity.process_session_members {
+        verify_session_member(member, sid)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn prepare_replay(
+    record: &SessionRecord,
+    identity: &mut TmuxRuntimeIdentity,
+    state: TmuxTerminationState,
+) -> Result<bool, SessionTerminationFailure> {
+    let mut split = persisted_recovery_mode(record)?;
+    if matches!(state, TmuxTerminationState::FreezePending { .. })
+        || (!split && !matches!(state, TmuxTerminationState::KillConfirmed { .. }))
+    {
+        return Ok(split);
+    }
+    if let Some(group) = &identity.control_group {
+        if group.boot_id.as_deref() != Some(crate::linux_boot_id()?.as_str()) {
+            return Ok(split);
+        }
+        // The same identity can occur in both lists even without a split
+        // marker. An overlap outside the pane must go through SID recovery.
+        for member in &identity.control_group_members {
+            if identity.process_session_members.contains(member)
+                && crate::linux_process_control_group_path(member.pid)?
+                    .is_some_and(|path| path != Path::new(&group.path))
+            {
+                split = true;
+                break;
+            }
+        }
+    }
+    verify_retained_members(identity)?;
+    if split {
+        let sid = identity
+            .process_session_id
+            .ok_or(SessionTerminationFailure::RuntimeIdentityUnavailable)?;
+        let captured = &identity.process_session_members;
+        if captured.is_empty()
+            || crate::linux_process_session_members(sid)?
+                .iter()
+                .any(|current| {
+                    !captured.iter().any(|member| {
+                        member.pid == current.pid && member.start_time == current.start_time
+                    })
+                })
+        {
+            return Err(SessionTerminationFailure::VerificationFailed);
+        }
+    }
+    // Keep the shared-daemon fence for identities removed from the cgroup
+    // signal list. The pane scope itself remains covered by cgroup.kill.
+    if identity.process_session_members.iter().any(|member| {
+        crate::delete_recovery::codex_daemons::proven_pid(member.pid, Some(member.start_time))
+    }) {
+        return Err(SessionTerminationFailure::RuntimeIdentityUnavailable);
+    }
+    identity
+        .control_group_members
+        .retain(|member| !identity.process_session_members.contains(member));
+    Ok(split)
 }
 
 #[cfg(target_os = "linux")]
@@ -573,7 +685,7 @@ pub(crate) fn terminate_persisted_split_members(
         &live_identity.process_session_members,
     )?;
     for process in &pinned {
-        crate::pidfd_send_signal(&process.pidfd, libc::SIGKILL, true)?;
+        signal_session_member(process, process_session_id, libc::SIGKILL)?;
     }
     verify_process_session_stopped(process_session_id, timeout)
 }
@@ -589,7 +701,7 @@ pub(crate) fn stop_split_scope_members(
         context,
         record,
         identity,
-        &pinned_runtime.processes,
+        &pinned_runtime.outside,
         &identity.process_session_members,
     )
 }
@@ -597,14 +709,15 @@ pub(crate) fn stop_split_scope_members(
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 pub(crate) struct SplitScopeStopGuard {
-    stopped_members: Vec<OwnedFd>,
+    session_id: libc::pid_t,
+    stopped_members: Vec<PinnedLinuxProcess>,
 }
 
 #[cfg(target_os = "linux")]
 impl Drop for SplitScopeStopGuard {
     fn drop(&mut self) {
-        for pidfd in &self.stopped_members {
-            let _ = crate::pidfd_send_signal(pidfd, libc::SIGCONT, true);
+        for process in &self.stopped_members {
+            let _ = signal_session_member(process, self.session_id, libc::SIGCONT);
         }
     }
 }
@@ -623,31 +736,27 @@ fn stop_pinned_session_members(
         .ok_or(SessionTerminationFailure::RuntimeIdentityUnavailable)?;
     let control_group = identity.control_group.as_ref();
     let mut guard = SplitScopeStopGuard {
+        session_id: process_session_id,
         stopped_members: Vec::new(),
     };
     let stop_result = (|| {
         let control_group =
             control_group.ok_or(SessionTerminationFailure::RuntimeIdentityUnavailable)?;
         for captured in expected_members {
+            let current_cgroup_path = crate::linux_process_control_group_path(captured.pid)?
+                .ok_or(SessionTerminationFailure::VerificationFailed)?;
+            if current_cgroup_path.as_path() == Path::new(&control_group.path) {
+                continue;
+            }
             let Some(process) = pinned.iter().find(|process| {
                 process.identity.pid == captured.pid
                     && process.identity.start_time == captured.start_time
             }) else {
                 return Err(SessionTerminationFailure::VerificationFailed);
             };
-            let current_cgroup_path = crate::linux_process_control_group_path(captured.pid)?
-                .ok_or(SessionTerminationFailure::VerificationFailed)?;
-            if current_cgroup_path.as_path() == Path::new(&control_group.path) {
-                continue;
+            if !verify_session_member(captured, process_session_id)? {
+                return Err(SessionTerminationFailure::VerificationFailed);
             }
-            let _current = crate::read_linux_process_identity(captured.pid)?
-                .filter(|current| {
-                    current.pid == captured.pid
-                        && current.session_id == process_session_id
-                        && current.start_time == captured.start_time
-                        && !current.zombie
-                })
-                .ok_or(SessionTerminationFailure::VerificationFailed)?;
             if linux_process_is_stopped(captured.pid)? {
                 continue;
             }
@@ -657,9 +766,31 @@ fn stop_pinned_session_members(
                 return Err(SessionTerminationFailure::VerificationFailed);
             }
             let pidfd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
-            guard.stopped_members.push(pidfd);
-            persist_paused_split_scope_members(context, record, std::slice::from_ref(captured))?;
-            crate::pidfd_send_signal(guard.stopped_members.last().unwrap(), libc::SIGSTOP, false)?;
+            let member = PinnedLinuxProcess {
+                identity: captured.clone(),
+                pidfd,
+            };
+            // On failure, resume only pauses owned before this journal entry.
+            // The intent alone cannot authorize CONT for somebody else's stop.
+            let prior = record
+                .extra
+                .get(DELETE_TMUX_TERMINATION_STATE_KEY)
+                .cloned()
+                .ok_or(SessionTerminationFailure::RuntimeIdentityUnavailable)?;
+            let stop =
+                persist_paused_split_scope_members(context, record, std::slice::from_ref(captured))
+                    .and_then(|()| {
+                        #[cfg(test)]
+                        signal_tests::after_journal()?;
+                        signal_session_member(&member, process_session_id, libc::SIGSTOP)
+                    });
+            if let Err(reason) = stop {
+                record
+                    .extra
+                    .insert(DELETE_TMUX_TERMINATION_STATE_KEY.to_owned(), prior);
+                return Err(reason);
+            }
+            guard.stopped_members.push(member);
             wait_for_process_stop(captured, process_session_id)?;
         }
         crate::verify_captured_linux_process_session(process_session_id, expected_members)
@@ -775,7 +906,8 @@ fn resume_persisted_paused_members(
                     continue;
                 }
             };
-            if let Err(reason) = crate::pidfd_send_signal(&process.pidfd, libc::SIGCONT, false) {
+            if let Err(reason) = signal_session_member(&process, process_session_id, libc::SIGCONT)
+            {
                 first_failure.get_or_insert(reason);
                 unresolved.push(paused_member);
             }
@@ -812,15 +944,9 @@ fn wait_for_process_stop(
 ) -> Result<(), SessionTerminationFailure> {
     let started_at = Instant::now();
     loop {
-        let current = crate::read_linux_process_identity(captured.pid)?
-            .filter(|current| {
-                current.pid == captured.pid
-                    && current.start_time == captured.start_time
-                    && current.session_id == process_session_id
-                    && !current.zombie
-            })
-            .ok_or(SessionTerminationFailure::VerificationFailed)?;
-        let _ = current;
+        if !verify_session_member(captured, process_session_id)? {
+            return Err(SessionTerminationFailure::VerificationFailed);
+        }
         if linux_process_is_stopped(captured.pid)? {
             return Ok(());
         }
@@ -903,23 +1029,17 @@ pub(crate) fn pin_process_in_session(
     if captured.pid <= 1 || captured.pid == unsafe { libc::getpid() } || captured.start_time == 0 {
         return Err(SessionTerminationFailure::RuntimeIdentityUnavailable);
     }
-    let validate = || -> Result<_, SessionTerminationFailure> {
-        Ok(
-            crate::read_linux_process_identity(captured.pid)?.filter(|identity| {
-                identity.pid == captured.pid
-                    && identity.session_id == process_session_id
-                    && identity.start_time == captured.start_time
-                    && !identity.zombie
-            }),
-        )
-    };
-    validate()?.ok_or(SessionTerminationFailure::VerificationFailed)?;
+    if !verify_session_member(captured, process_session_id)? {
+        return Err(SessionTerminationFailure::VerificationFailed);
+    }
     let raw_fd = unsafe { libc::syscall(libc::SYS_pidfd_open, captured.pid, 0) };
     if raw_fd < 0 {
         return Err(SessionTerminationFailure::VerificationFailed);
     }
     let pidfd = unsafe { OwnedFd::from_raw_fd(raw_fd as libc::c_int) };
-    validate()?.ok_or(SessionTerminationFailure::VerificationFailed)?;
+    if !verify_session_member(captured, process_session_id)? {
+        return Err(SessionTerminationFailure::VerificationFailed);
+    }
     crate::pidfd_send_signal(&pidfd, 0, false)?;
     Ok(PinnedLinuxProcess {
         identity: captured.clone(),
@@ -1254,3 +1374,6 @@ mod tests {
         resume_persisted_paused_members(&context, &mut record, &identity).unwrap();
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod signal_tests;
