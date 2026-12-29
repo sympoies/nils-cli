@@ -183,26 +183,26 @@ def try_lock(file):
         return False
 
 
-def steady_ns():
-    """Reading from the host-shared steady clock.
+def gate_clock_ns():
+    """Host-shared clock for ticket stamps and queue age.
 
-    time.monotonic_ns() has a per-interpreter origin on macOS (Python 3.9
-    starts near zero), but CLOCK_MONOTONIC is shared by every process on the
-    host, so elapsed time measured against a recorded reading survives both
-    interpreter changes and wall-clock steps. Fall back to monotonic_ns()
-    where CLOCK_MONOTONIC is unavailable.
+    CLOCK_UPTIME_RAW on macOS is the timeline current interpreters already
+    report through monotonic_ns(), so new tickets interleave with tickets
+    written by previous versions. Where it does not exist (Linux) the steady
+    CLOCK_MONOTONIC is the shared timeline. monotonic_ns() itself is never
+    used: on macOS Python 3.9 it starts near zero in every process, which
+    would let a later caller sort ahead of an earlier one.
     """
-    try:
-        return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
-    except (AttributeError, ValueError, OSError):
-        return time.monotonic_ns()
+    if hasattr(time, 'CLOCK_UPTIME_RAW'):
+        return time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
 
 
 def write_owner(file, slice_name=None, priority='normal', **details):
     file.seek(0)
     file.truncate()
-    json.dump({**details, 'pid': os.getpid(), 'slice': slice_name, 'priority': priority, 'steady_ns': steady_ns(),
-               'since': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}, file)
+    json.dump({**details, 'pid': os.getpid(), 'slice': slice_name, 'priority': priority, 'since': datetime.datetime.now(
+        datetime.timezone.utc).isoformat(timespec='seconds')}, file)
     file.flush()
 
 
@@ -375,58 +375,12 @@ def ticket_stamp(path):
         return None
 
 
-def ticket_arrival_ns(path):
-    """Arrival-order key shared by current and previous-version tickets.
-
-    Current stamps come from a strictly increasing high-water mark allocated
-    under admission.lock, so they order by publication. A stamp below 10**18
-    nanoseconds cannot be a wall-clock stamp for a live ticket (it predates
-    2001), so it came from a previous version, which stamped tickets with the
-    process-local monotonic clock; such stamps carry no order, but the ticket
-    file's modification time does, because every writer creates its ticket
-    while holding admission.lock and nothing modifies it afterwards. The
-    stamp is the fallback when the file cannot be stat'ed.
-    """
-    stamp = ticket_stamp(path)
-    if stamp is not None and stamp >= 10**18:
-        return stamp
-    try:
-        return path.stat().st_mtime_ns
-    except OSError:
-        return stamp or 0
-
-
 def ticket_age_seconds(path, owner):
-    """Waiting time for a ticket, from the host-shared steady clock.
-
-    Tickets record a CLOCK_MONOTONIC reading in their owner record when they
-    are created, so age survives wall-clock steps. Tickets without that field
-    (written by a previous version, or fabricated) fall back to the shared
-    wall clock: their stamp when it is a wall-clock stamp, otherwise the
-    ticket file's modification time, which every writer records under
-    admission.lock. An owner record's ISO arrival time is the last resort for
-    a file whose metadata cannot be read.
-    """
-    steady = owner.get('steady_ns') if isinstance(owner, dict) else None
-    if isinstance(steady, int):
-        return max(0, (steady_ns() - steady) // 10**9)
+    """Waiting time for a ticket: gate-clock reading minus its stamp."""
     stamp = ticket_stamp(path)
-    if stamp is not None and stamp >= 10**18:
-        return max(0, (time.time_ns() - stamp) // 10**9)
-    try:
-        arrival = path.stat().st_mtime_ns
-    except OSError:
-        arrival = None
-    if arrival is not None:
-        return max(0, (time.time_ns() - arrival) // 10**9)
-    since = owner.get('since') if isinstance(owner, dict) else None
-    if isinstance(since, str):
-        try:
-            return max(0, int((datetime.datetime.now(datetime.timezone.utc) -
-                               datetime.datetime.fromisoformat(since)).total_seconds()))
-        except ValueError:
-            pass
-    return 0
+    if stamp is None:
+        return 0
+    return max(0, (gate_clock_ns() - stamp) // 10**9)
 
 
 class GateSemaphore:
@@ -437,48 +391,6 @@ class GateSemaphore:
         self.slot = None
         self.progress = directory / f'gate-{uuid.uuid4().hex}.progress'
         self.quiescent = quiescent
-
-    def max_live_stamp(self):
-        # Caller holds admission.lock, so no ticket is mid-publication.
-        best = 0
-        for path in self.directory.glob('queue-*.lock'):
-            stamp = ticket_stamp(path)
-            if stamp is not None and stamp > best:
-                best = stamp
-        return best
-
-    def next_stamp(self):
-        # Caller holds admission.lock. Wall-clock readings can step backwards
-        # or repeat, so a new ticket takes the larger of the wall clock and
-        # the previous stamp plus one, persisted in stamp-high-water.
-        # Publication is serialized, so stamps strictly increase in
-        # publication order. The replacement is written to a temporary file,
-        # synced and renamed over the counter, so an interrupted update
-        # leaves the previous value intact; a counter that cannot be read
-        # (missing, empty or corrupt) falls back to the largest stamp still
-        # live in the queue rather than restarting from zero.
-        path = self.directory / 'stamp-high-water'
-        try:
-            with path.open() as counter:
-                last = int(counter.read().strip())
-        except (OSError, ValueError):
-            last = self.max_live_stamp()
-        stamp = max(time.time_ns(), last + 1)
-        temporary = self.directory / f'.stamp-high-water.{os.getpid()}.{uuid.uuid4().hex}.tmp'
-        with temporary.open('w') as counter:
-            counter.write(f'{stamp}\n')
-            counter.flush()
-            os.fsync(counter.fileno())
-        os.replace(temporary, path)
-        try:
-            directory_fd = os.open(self.directory, os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
-        except OSError:
-            pass
-        return stamp
 
     def queued(self):
         # Caller holds admission.lock, fencing ticket publication and scans.
@@ -496,8 +408,7 @@ class GateSemaphore:
                     owner = {}
                 tickets.append((path, owner))
         return sorted(tickets, key=lambda item: (
-            item[1].get('priority') != 'urgent', ticket_arrival_ns(item[0]),
-            item[0].name))
+            item[1].get('priority') != 'urgent', item[0].name))
 
     def holders(self):
         holders = []
@@ -535,14 +446,15 @@ class GateSemaphore:
             fcntl.flock(admission, fcntl.LOCK_EX)
             # '-' sorts before digits: previous lexical scanners also put
             # queue-0-<timestamp> urgent tickets before queue-<timestamp>.
-            # Stamp from the shared wall clock (available since Python 3.7,
-            # so Python 3.9 and newer interpreters stamp one timeline), via
-            # the strictly increasing high-water mark in next_stamp().
-            # monotonic_ns() has a per-interpreter origin on macOS and the
-            # raw wall clock can step, either of which would let a later
-            # caller sort ahead of an earlier one.
+            # Scan first (removing dead tickets), then stamp above both the
+            # shared gate clock and every queued stamp, so equal readings
+            # keep publication order and old and new scanners, which both
+            # sort by file name, always pick the same ticket.
             prefix = 'queue-0' if priority == 'urgent' else 'queue'
-            ticket_path = self.directory / f'{prefix}-{self.next_stamp():020d}-{uuid.uuid4().hex}.lock'
+            stamps = [stamp for path, _ in self.queued()
+                      if (stamp := ticket_stamp(path)) is not None]
+            stamp = max(gate_clock_ns(), max(stamps, default=0) + 1)
+            ticket_path = self.directory / f'{prefix}-{stamp:020d}-{uuid.uuid4().hex}.lock'
             ticket = lock_file(ticket_path)
             fcntl.flock(ticket, fcntl.LOCK_EX)
             write_owner(ticket, priority=priority)

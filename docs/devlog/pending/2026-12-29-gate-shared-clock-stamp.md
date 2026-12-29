@@ -3,14 +3,13 @@
 
 ### Result
 
-- Gate tickets are stamped from the shared wall clock through a strictly
-  increasing high-water mark allocated under admission.lock, instead of the
+- Gate tickets are stamped and aged on one host-shared clock
+  (CLOCK_UPTIME_RAW on macOS, CLOCK_MONOTONIC elsewhere) instead of the
   per-interpreter monotonic_ns(), so same-priority waiters are served in
-  arrival order across Python versions and wall-clock steps. Previous-version
-  tickets order by their file's modification time, which every writer records
-  under admission.lock, and queue age is measured on CLOCK_MONOTONIC recorded
-  in the owner record when the ticket is created, with file modification time
-  as the fallback for previous-version tickets.
+  arrival order across Python versions and wall-clock steps. Under
+  admission.lock, acquire scans the queue first and stamps above both the
+  gate clock and every queued stamp, keeping the file-name queue order, so
+  old and new scanners always pick the same ticket.
 
 ### Why / context
 
