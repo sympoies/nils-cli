@@ -155,7 +155,7 @@ esac
     let args = args.as_slice();
     let root = repo.path().join("repo");
     let out = run_in_repo(&stub, &root, args);
-    if out.code == 0 {
+    if out.code == 0 && matches!(scenario, Scenario::Generated) {
         let first = fs::read(&receipt).expect("successful delivery records an exemption");
         let retry = run_in_repo(&stub, &root, args);
         assert_eq!(retry.code, 0, "{} {}", retry.stdout, retry.stderr);

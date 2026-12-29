@@ -1285,6 +1285,81 @@ fn review_specialists_scope_requires_production_breadth_and_a_protected_path() {
 }
 
 #[test]
+fn review_specialists_scope_uses_target_remote_policy() {
+    use agent_workflow_primitives::review_risk::POLICY_PATH;
+
+    let target = tempfile::TempDir::new().unwrap();
+    let fork = tempfile::TempDir::new().unwrap();
+    let repo = target.path();
+    init_git_fixture(repo);
+    git(repo, &["branch", "-M", "main"]);
+    fs::write(repo.join(POLICY_PATH), "docs = ['docs/**']\n").unwrap();
+    git(repo, &["add", POLICY_PATH]);
+    git(repo, &["commit", "-m", "target review policy"]);
+
+    init_git_fixture(fork.path());
+    fs::write(fork.path().join(POLICY_PATH), "docs = ['**']\n").unwrap();
+    git(fork.path(), &["add", POLICY_PATH]);
+    git(fork.path(), &["commit", "-m", "fork review policy"]);
+
+    git(repo, &["remote", "add", "origin", &path_arg(fork.path())]);
+    git(repo, &["fetch", "origin"]);
+    git(repo, &["remote", "add", "upstream", "."]);
+    git(repo, &["fetch", "upstream"]);
+    fs::write(repo.join("src/work.rs"), "production\n".repeat(201)).unwrap();
+    git(repo, &["add", "src/work.rs"]);
+
+    let scope = |base| {
+        run(
+            "review-specialists",
+            repo,
+            &["scope", "--base", base, "--format", "json"],
+        )
+    };
+    let output = scope("upstream/main");
+    assert_eq!(output.code, 0, "{}", output.stderr_text());
+    let data = &output.stdout_json()["data"];
+    assert_eq!(data["production_lines"], 201);
+    assert_eq!(data["red_team"]["required"], true);
+    let full_ref = scope("refs/remotes/upstream/main").stdout_json();
+    assert_eq!(full_ref["data"]["production_lines"], 201);
+    assert_eq!(full_ref["data"]["red_team"]["required"], true);
+    assert_eq!(
+        scope("HEAD").stdout_json()["error"]["code"],
+        "scope-evidence-incomplete"
+    );
+}
+
+#[test]
+fn review_specialists_scope_counts_production_under_diff_attributes() {
+    use agent_workflow_primitives::review_risk::POLICY_PATH;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo = tmp.path();
+    init_git_fixture(repo);
+    fs::write(repo.join(POLICY_PATH), "docs = ['docs/**']\n").unwrap();
+    git(repo, &["add", POLICY_PATH]);
+    git(repo, &["commit", "-m", "review policy"]);
+    git(repo, &["remote", "add", "origin", "."]);
+
+    fs::write(repo.join(".gitattributes"), "*.rs -diff\n").unwrap();
+    fs::write(repo.join("src/work.rs"), "production\n".repeat(201)).unwrap();
+    git(repo, &["add", ".gitattributes", "src/work.rs"]);
+    let output = run(
+        "review-specialists",
+        repo,
+        &["scope", "--base", "HEAD", "--format", "json"],
+    );
+    let value = output.stdout_json();
+    if output.code == 0 {
+        assert_eq!(value["data"]["production_lines"], 202);
+        assert_eq!(value["data"]["red_team"]["required"], true);
+    } else {
+        assert_eq!(value["error"]["code"], "scope-evidence-incomplete");
+    }
+}
+
+#[test]
 fn review_specialists_scope_preserves_the_total_line_rule_without_policy() {
     let tmp = tempfile::TempDir::new().unwrap();
     init_git_fixture(tmp.path());

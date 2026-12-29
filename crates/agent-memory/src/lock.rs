@@ -38,10 +38,19 @@ impl Lock {
     }
 
     pub(crate) fn on(file: File, wait: Duration) -> io::Result<Self> {
+        Self::flock(file, libc::LOCK_EX, wait)
+    }
+
+    /// Holders of a shared lock exclude only `on`, not each other.
+    pub(crate) fn shared(file: File, wait: Duration) -> io::Result<Self> {
+        Self::flock(file, libc::LOCK_SH, wait)
+    }
+
+    fn flock(file: File, kind: libc::c_int, wait: Duration) -> io::Result<Self> {
         let started = Instant::now();
         loop {
             // SAFETY: the descriptor stays valid for the life of `file`.
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            let rc = unsafe { libc::flock(file.as_raw_fd(), kind | libc::LOCK_NB) };
             if rc == 0 {
                 return Ok(Self { _file: file });
             }

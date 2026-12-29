@@ -516,7 +516,7 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     )?;
     let tier = tier::observation(runner, &ctx, &repository, &state_view, &args)?;
     let previous = review_state::latest_review_loop_state(&state_view.chain);
-    let mut transition = match input
+    let transition = match input
         .transition(runner, &ctx, &repository, &state_view.chain, &args)
         .and_then(|transition| {
             review_state::tier::apply_budget(&state_view.chain, tier.as_ref(), transition)
@@ -579,10 +579,12 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         Err(error) => return Err(error),
     };
 
-    transition.changed |= super::pr_review_handoff::latest(&state_view.chain).is_some()
-        && super::pr_review_handoff::owned_state(&state_view.chain).is_none();
-    transition.changed |= tier::changed(&state_view.chain, tier.as_ref(), &args.expected_head);
-    if !transition.changed {
+    if !observation_should_append(
+        &transition,
+        &state_view.chain,
+        tier.as_ref(),
+        &args.expected_head,
+    ) {
         // The ledger is already current, so there is nothing to append and no
         // comment to carry an outcome. Posting the outcome on its own here would
         // reintroduce exactly the duplicate an identical retry must not create.
@@ -630,6 +632,24 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         SCHEMA_OBSERVE,
         format,
     )
+}
+
+fn observation_should_append(
+    transition: &review_state::ReviewLoopTransition,
+    chain: &review_state::ReviewStateChain,
+    risk: Option<&review_state::tier::TierEvidence>,
+    head: &str,
+) -> bool {
+    transition.changed
+        // A receipt is single-use. Only an ordinary observation can append
+        // solely to refresh tier evidence or establish a new review interval.
+        || (transition.acceptance.is_none()
+            && transition.supersession.is_none()
+            && transition.correction.is_none()
+            && transition.rebase.is_none()
+            && ((super::pr_review_handoff::latest(chain).is_some()
+                && super::pr_review_handoff::owned_state(chain).is_none())
+                || tier::changed(chain, risk, head)))
 }
 
 /// Reads and validates the optional visible delivery outcome body.
@@ -1662,25 +1682,19 @@ fn evaluate_observe<R: BackendRunner>(
                             // unconditional verdict would wrongly fail the
                             // preflight of a legitimate no-op observation.
                             match transition {
-                                Ok(mut transition) => {
-                                    transition.changed |=
-                                        super::pr_review_handoff::latest(&state_view.chain)
-                                            .is_some()
-                                            && super::pr_review_handoff::owned_state(
-                                                &state_view.chain,
-                                            )
-                                            .is_none();
-                                    transition.changed |= tier::changed(
+                                Ok(transition) => {
+                                    let should_append = observation_should_append(
+                                        &transition,
                                         &state_view.chain,
                                         risk.as_ref(),
                                         &args.expected_head,
                                     );
-                                    would_append = Some(transition.changed);
+                                    would_append = Some(should_append);
                                     verdicts.push(RuleVerdict::from_result(
                                         "observation_transition",
                                         Ok(()),
                                     ));
-                                    if transition.changed {
+                                    if should_append {
                                         match plan_state_comment(
                                             &repository,
                                             view.number,

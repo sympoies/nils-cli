@@ -409,6 +409,92 @@ A removal has three effects that the person who runs it must handle:
 A reconcile run with `--changed` skips transcripts that did not change, also when
 their rows were removed. After the repair, run it once without that option.
 
+## Removal
+
+`agent-session archive remove --role <role>` removes the rows of sessions or of a
+speaker under one role, and keeps them out. Without `--execute` it only counts.
+It works on the months and the spool of the host that runs it.
+
+| Selection | Removed rows | Kept out |
+| --- | --- | --- |
+| `--session <id>` | every row with this `session_id` | the same, also rows that are not stored yet, under every role |
+| `--speaker <who>` | the user rows whose `who` is exactly this, and the `final` rows of the turns of its `human` rows | these rows, by their `id` |
+
+The caller names the sessions. The command does not know which person used one.
+
+**A speaker matches only rows that state one.** `who` is `null` for a prompt that
+was typed in a terminal, came through the Console or was sent without
+`--sender`, and for every prompt that import or reconcile added. The result
+counts these prompts of the role, and does not guess their sender. A later
+message of the speaker is stored again. To remove these too, select the
+session. A label is not a proof of identity.
+
+If two people wrote in one turn, the answer of the turn is removed with the
+message of either, and the message of the other stays.
+
+Only a valid row is matched. Every other line and spool file keeps its bytes.
+
+### Marks
+
+The marks are in `<archive dir>.removed` (mode `0700`, files `0600`). They hold no
+message text.
+
+- `<session id>.json` has the session id, the time and the conversations that the
+  session ran. Import and reconcile name the first session that ran a
+  conversation, which can be another one than live capture named. So they store no
+  turn of these conversations, whoever owns them now.
+- `rows/<id>` is an empty file for each row of a speaker, and for each answer that
+  can still arrive.
+
+All marks are written and synced before any row is removed, also those for the
+conversations that only a row names. If the removal stops, no row can come back,
+and a repeat with the same selection removes the rest. For a speaker, the answers
+are removed before the messages, because only the message shows whose answer is
+left. When the marks cannot be written, no month and no spooled row changes.
+
+Every writer checks the marks two times:
+
+- Live capture checks them before it saves a row in the spool. From the check
+  until the row is saved it holds a shared `flock` on the archive directory. A
+  removal takes the exclusive lock once after it has marked, and then reads the
+  spool.
+- Every writer checks them again under the lock of the month, before it creates
+  the file of the month. A removal lists the months after it has marked. A month
+  that has only a lock file counts, so the first row of a month is found too.
+
+A writer that finds a mark for a row in the spool does not store the row and
+leaves its spool file. This file can be all that leads a repeated removal to a
+conversation or an answer. Only a removal under the role of the row deletes it,
+and until then the text stays in the spool.
+
+When a writer cannot read them, it stores nothing: a live row waits in the spool,
+and an import or a reconcile run fails.
+
+A mark stays until an operator deletes its file. After that, run reconcile once
+without `--changed` to add the turns again. Move the marks together with the
+archive directory.
+
+A prompt whose provider gave no turn id has another `id` in the transcript. A
+speaker mark cannot hold it back, so the result counts these prompts. A session
+mark does.
+
+### Copies
+
+The result lists each copy of the rows as covered or not covered:
+
+- **Covered:** the months and the spool of this host.
+- **Not covered, with a count:** the rows that the same selection would remove
+  under other roles, months that another host name wrote into this directory, and
+  temporary files that a stopped writer left.
+- **Not covered:** other hosts, the central copy, backups, provider transcripts,
+  and the session records, prompts and mail in the state directory.
+
+Run the command with the same arguments on every host that archives the role. A
+conversation that moved to another host has another session id there. Replace the
+listed months on the central host, because a sync that only appends keeps the
+removed rows. An archived `peer` row of a removed session in the archive of its
+recipient has the session id in `who`, so `--speaker <session id>` selects it.
+
 ## Roles
 
 Only a session whose `role` is on the configured list is archived. A session
@@ -483,7 +569,9 @@ stored by then have no role any more.
   `stop_reason: "cancelled"` whose `text` is the payload's
   `last_assistant_message` when present and the empty string otherwise.
   Nothing is made up. Model, effort and account come from the payload, else the
-  session record.
+  session record. A prompt that starts with
+  [machine markup](#human-rows-in-the-transcript) writes no `human` row, because
+  Claude Code sends its task notifications through the same hook.
 - **Codex:** the prompt (hook `prompt`, else each notify `input-messages`
   element) writes a `human` row; the final answer (Stop `last_assistant_message`,
   else notify `last-assistant-message`) writes a `final` row. Hook and notify

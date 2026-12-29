@@ -19,7 +19,7 @@ Every leaf command has its own CLI envelope identity, for example
 
 ```text
 agent-session work-context status
-agent-session work-context set [--if-absent] [--summary TEXT] [--intent NAME] [--tier direct|issue|program|program/dispatch] [--repository OWNER/REPO] [--path PATH]... [--issue N]... [--pr N]...
+agent-session work-context set [--if-absent] [--summary TEXT] [--intent NAME] [--tier direct|issue|program|program/dispatch] [--repository REPOSITORY] [--path PATH]... [--issue N]... [--pr N]...
 agent-session work-context clear
 agent-session work-context advise [--targets-file JSON]
 agent-session work-context acknowledge [--for DURATION]

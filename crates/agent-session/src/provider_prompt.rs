@@ -5,6 +5,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use agent_memory::transcript_import::is_machine_prompt;
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -44,17 +45,6 @@ const CLAUDE_FALLBACK_DELAY: Duration = Duration::from_millis(750);
 /// Later polls consume only appended bytes through `ProviderPromptTail`.
 pub(crate) const MAX_LAST_PROMPT_RECOVERY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_LAST_PROMPT_INCREMENTAL_POLLS: usize = 16;
-/// Leading markup of Claude queued commands that a task, peer, hook, or local
-/// command produced rather than the user.
-const CLAUDE_MACHINE_PROMPT_PREFIXES: &[&str] = &[
-    "<task-notification",
-    "<cross-session-message",
-    "<agent-message",
-    "<system-reminder",
-    "<bash-",
-    "<local-command-",
-    "<command-",
-];
 /// Claude Code writes this `user` record when a turn is interrupted.
 const CLAUDE_INTERRUPT_MARKER_PREFIX: &str = "[Request interrupted by user";
 
@@ -1021,9 +1011,7 @@ fn parse_claude_history_prompt(line: &str, session_id: &str) -> Option<ParsedPro
     let head = prompt.prompt.trim_start();
     (!crate::coordination::is_mailbox_reminder_prompt(&prompt.prompt)
         && !head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX)
-        && !CLAUDE_MACHINE_PROMPT_PREFIXES
-            .iter()
-            .any(|prefix| head.starts_with(prefix)))
+        && !is_machine_prompt(head))
     .then_some(prompt)
 }
 
@@ -1153,11 +1141,7 @@ pub(crate) fn claude_queued_prompt_text(value: &Value) -> Option<Cow<'_, str>> {
             Cow::Owned(text)
         }
     };
-    let head = prompt.trim_start();
-    (!CLAUDE_MACHINE_PROMPT_PREFIXES
-        .iter()
-        .any(|prefix| head.starts_with(prefix)))
-    .then_some(prompt)
+    (!is_machine_prompt(&prompt)).then_some(prompt)
 }
 
 fn provider_timestamp(value: &Value) -> Option<String> {

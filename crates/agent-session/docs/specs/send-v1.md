@@ -308,7 +308,9 @@ payload is bounded to 4096 UTF-8 bytes. Other OSC commands, malformed escapes
 and screen-mutating controls remain unobservable. Extra composer rows are not
 collapsed into empty input. Codex whitespace-only drafts remain nonempty;
 hyperlink metadata never substitutes for dim proof or hides visible caption
-text.
+text. Only [stale draft admission](stale-drafts-v1.md) uses the Codex cursor
+to separate trailing blanks from typed spaces. Ordinary paste comparisons
+still require the captured bytes.
 
 A Claude input row on the first row of the capture has no opening rule in view.
 When its one closing rule is directly below it, that box is read as usual, so a

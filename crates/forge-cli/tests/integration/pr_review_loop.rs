@@ -37,6 +37,9 @@ mod fixed_retry;
 #[path = "pr_review_loop/rebase.rs"]
 mod rebase;
 
+#[path = "pr_review_loop/tier_retry.rs"]
+mod tier_retry;
+
 /// A `gh` stub that answers `pr view` with a fixed head and records every
 /// invocation, so a test can prove no mutation was attempted.
 fn gh_stub_with_head(stub: &StubEnv, head: &str) -> String {
@@ -252,8 +255,8 @@ fn ledger_comment_for_empty_findings(head: &str) -> (String, String) {
 fn review_tier_is_bound_by_the_immutable_record_digest() {
     use forge_cli::ops::review_state::*;
     let head = "1111111111111111111111111111111111111111";
-    let (legacy, digest) = empty_findings_ledger_comment(head, None);
-    let original = parse_state_marker(&legacy).unwrap().unwrap();
+    let (untiered, digest) = empty_findings_ledger_comment(head, None);
+    let original = parse_state_marker(&untiered).unwrap().unwrap();
     assert_eq!(original.compute_digest().unwrap(), digest);
     let mut value = serde_json::to_value(original).unwrap();
     assert!(value.get("tier").is_none());
@@ -344,7 +347,6 @@ fn stats_counts_a_merged_genesis_once_without_inventing_a_tier() {
 #[test]
 fn configured_documentation_review_records_a_single_repair_budget_at_round_zero() {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use forge_cli::ops::review_state::*;
     use sha1::{Digest, Sha1};
     let head = "1".repeat(40);
     let base = "2".repeat(40);
@@ -355,35 +357,27 @@ fn configured_documentation_review_records_a_single_repair_budget_at_round_zero(
         "{:x}",
         Sha1::digest(format!("blob {}\0{}", policy.len(), policy))
     );
-    let mut state = observe_review_loop(None, &head, &[]).unwrap().state;
-    state.budget.max_repair_rounds = 1;
-    let evidence = tier::TierEvidence {
-        calculated: tier::RiskTier::Low,
-        effective: tier::RiskTier::Low,
-        policy_commit: tip.clone(),
-        policy_digest: sha256_digest(policy.as_bytes()),
-        base: base.clone(),
-        merge_base: base.clone(),
-        production_lines: 0,
-        reason: "docs_or_additive_tests".into(),
-        raised: None,
-        exemption: None,
-    };
-    let record = ReviewStateRecord::new(
-        "acme/widgets",
-        7,
-        &head,
-        0,
-        None,
-        ReviewStatePayload::ReviewLoop { state },
-    )
-    .unwrap()
-    .with_tier(Some(evidence))
-    .unwrap();
-    let comment = render_state_comment_body(&record, None).unwrap();
     let stub = StubEnv::new();
     let content = STANDARD.encode(policy);
-    let script = gh_stub_that_accepts_one_append(&stub, &head, &comment);
+    let posted = stub.tempdir.path().join("posted-review-comment");
+    let script = gh_stub_with_head(&stub, &head).replace(
+        r#"esac
+echo "stub: unscripted gh args: $*" >&2"#,
+        &format!(
+            r#"  "api graphql")
+    python3 -c 'import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); nodes = [dict(author=dict(login="forge-bot"), authorAssociation="OWNER", body=p.read_text(), createdAt="2026-07-20T12:00:01Z")] if p.exists() else []; print(json.dumps(dict(data=dict(viewer=dict(login="forge-bot"), repository=dict(pullRequest=dict(comments=dict(nodes=nodes, pageInfo=dict(hasNextPage=False, endCursor=None))))))))' "{posted}"
+    exit 0 ;;
+  "api repos/acme/widgets/issues/7/comments")
+    for field in "$@"; do
+      case "$field" in body=*) printf '%s' "${{field#body=}}" > "{posted}" ;; esac
+    done
+    echo "https://github.com/acme/widgets/pull/7#issuecomment-9"
+    exit 0 ;;
+esac
+echo "stub: unscripted gh args: $*" >&2"#,
+            posted = posted.display()
+        ),
+    );
     let configured=script.replace(r#""truncated":false,"tree":[]"#,&format!(r#""truncated":false,"tree":[{{"path":".forge-review-risk.toml","type":"blob","mode":"100644","sha":"{hash}"}}]"#));
     assert!(configured.contains(&hash));
     let script=configured.replace("  \"pr view\")",&format!(r#"  "api repos/acme/widgets/contents/.forge-review-risk.toml?ref={tip}") echo '{{"type":"file","size":{size},"sha":"{hash}"}}'; exit 0 ;;
@@ -433,8 +427,8 @@ fn configured_documentation_review_records_a_single_repair_budget_at_round_zero(
 fn stats_separates_absent_and_corrupt_chains_from_recorded_rounds() {
     use forge_cli::ops::review_state::*;
     let head = "1".repeat(40);
-    let (legacy, _) = empty_findings_ledger_comment(&head, None);
-    let old = parse_state_marker(&legacy).unwrap().unwrap();
+    let (untiered, _) = empty_findings_ledger_comment(&head, None);
+    let old = parse_state_marker(&untiered).unwrap().unwrap();
     let evidence = tier::TierEvidence {
         calculated: tier::RiskTier::Low,
         effective: tier::RiskTier::High,
@@ -454,7 +448,7 @@ fn stats_separates_absent_and_corrupt_chains_from_recorded_rounds() {
     let marked = old.with_tier(Some(evidence)).unwrap().marker().unwrap();
     for (bodies, source) in [
         (vec![], "missing_ledger"),
-        (vec![legacy, marked.clone()], "unavailable"),
+        (vec![untiered, marked.clone()], "unavailable"),
         (vec![marked.clone(), marked], "recorded"),
     ] {
         let stub = StubEnv::new();

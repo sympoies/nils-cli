@@ -129,6 +129,20 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ':id -- The `batch` of the run, from its result or from one of its rows:_default' \
 && ret=0
 ;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+'--role=[The role that the rows are stored under]:ROLE:_default' \
+'*--session=[Every row of this session. Its later rows are kept out as well. Can be repeated]:ID:_default' \
+'--speaker=[The messages whose \`who\` is exactly this, and the answers to them. It does not match a message without a sender, such as one typed in a terminal]:WHO:_default' \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
+'--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
+'--execute[Remove the rows and keep them out. Without this option they are only counted]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
 (close-month)
 _arguments "${_arguments_options[@]}" : \
 '--format=[]:FORMAT:((text\:"Human-readable text output (default)"
@@ -203,8 +217,8 @@ off\:"Disable agent-session collision warnings and admission"))' \
 '--role=[Configurable launch role; stored once and never inherited. A coordinator requires a root]:ROLE:_default' \
 '--title-mode=[Auto mode may replace a supplied title with a generated topic. Use --title-mode pinned to keep it (default\: auto)]:TITLE_MODE:(auto pinned)' \
 '(--via-console)--forge-initiator=[Operator-only configured initiator for forge identity binding. Managed children inherit it]:ID:_default' \
-'--program=[Work-mode program tracker issue this session belongs to, as OWNER/REPO#N. Replaces the inherited program]:OWNER/REPO#N:_default' \
-'*--issue=[Issue this session works on, as OWNER/REPO#N. Repeatable, at most 4; replaces the inherited issues]:OWNER/REPO#N:_default' \
+'--program=[Work-mode program tracker issue this session belongs to, as OWNER/REPO#N or gitlab\:GROUP\[/SUBGROUP...\]/PROJECT#N. Replaces the inherited program]:REF:_default' \
+'*--issue=[Issue this session works on, as OWNER/REPO#N or gitlab\:GROUP\[/SUBGROUP...\]/PROJECT#N. Repeatable, at most 4; replaces the inherited issues]:REF:_default' \
 '--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
@@ -1040,7 +1054,7 @@ _arguments "${_arguments_options[@]}" : \
 '--summary=[Short public description of the current work]:TEXT:_default' \
 '--intent=[Work intent label]:INTENT:_default' \
 '--tier=[Tracking work mode\: direct, issue, program, or program/dispatch]:TIER:_default' \
-'--repository=[Canonical owner/repository. Defaults to the current checkout'\''s origin]:OWNER/REPO:_default' \
+'--repository=[Full repository path including any subgroups. Defaults to the current checkout'\''s origin]:REPOSITORY:_default' \
 '*--path=[Repository-relative exact or prefix path to declare. Repeatable]:PATH:_default' \
 '*--issue=[Issue number in the inferred repository. Repeatable]:NUMBER:_default' \
 '*--pr=[Pull/merge request number in the inferred repository. Repeatable]:NUMBER:_default' \
@@ -1482,6 +1496,20 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(defer-wake)
+_arguments "${_arguments_options[@]}" : \
+'--session=[Exact local session id]:SESSION:_default' \
+'--incarnation=[Expected runtime launch id]:INCARNATION:_default' \
+'--ttl-secs=[Acquire an independent hold for 1 to 3600 seconds]:TTL_SECS:_default' \
+'--release=[Release only the holder returned by acquisition]:HOLDER:_default' \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
+'--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
 (send)
 _arguments "${_arguments_options[@]}" : \
 '--from=[Authenticated managed session id sending the message]:FROM_SESSION:_default' \
@@ -1867,8 +1895,8 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (set)
 _arguments "${_arguments_options[@]}" : \
-'(--clear-program)--program=[Program tracker issue as OWNER/REPO#N]:OWNER/REPO#N:_default' \
-'(--clear-issues)*--issue=[Issue as OWNER/REPO#N. Repeatable, at most 4; replaces the issues]:OWNER/REPO#N:_default' \
+'(--clear-program)--program=[Program tracker issue as OWNER/REPO#N or gitlab\:GROUP\[/SUBGROUP...\]/PROJECT#N]:REF:_default' \
+'(--clear-issues)*--issue=[Issue as OWNER/REPO#N or gitlab\:GROUP\[/SUBGROUP...\]/PROJECT#N. Repeatable, at most 4; replaces the issues]:REF:_default' \
 '--if-revision=[Expected current work revision (0 when the session has no work)]:IF_REVISION:_default' \
 '--capability-file=[Private capability file; defaults to AGENT_SESSION_CAPABILITY_FILE]:PATH:_files' \
 '--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
@@ -2117,6 +2145,7 @@ _agent-session__subcmd__archive_commands() {
 'import:Add the prompts and final answers of existing provider transcripts' \
 'reconcile:Add the turns and spooled rows that live capture has not stored' \
 'remove-batch:Remove the rows that one import or reconcile run added' \
+'remove:Remove the rows of sessions or of a speaker, and keep them out' \
 'close-month:Compress each month that ended at least seven days ago' \
     )
     _describe -t commands 'agent-session archive commands' commands "$@"
@@ -2135,6 +2164,11 @@ _agent-session__subcmd__archive__subcmd__import_commands() {
 _agent-session__subcmd__archive__subcmd__reconcile_commands() {
     local commands; commands=()
     _describe -t commands 'agent-session archive reconcile commands' commands "$@"
+}
+(( $+functions[_agent-session__subcmd__archive__subcmd__remove_commands] )) ||
+_agent-session__subcmd__archive__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'agent-session archive remove commands' commands "$@"
 }
 (( $+functions[_agent-session__subcmd__archive__subcmd__remove-batch_commands] )) ||
 _agent-session__subcmd__archive__subcmd__remove-batch_commands() {
@@ -2368,6 +2402,7 @@ _agent-session__subcmd__message_commands() {
 'audit:Audit owner mailbox metadata across inbox incarnations and source deliveries' \
 'peers:Discover authorized remote mailbox recipients through the local daemon' \
 'delivery:Inspect the delivery state of a local or federated message' \
+'defer-wake:Hold mailbox wakes for a bounded interval or release one hold (operator only)' \
 'send:Send one bounded private message and schedule an eventual fixed notification' \
 'send-companion:Submit one message to the companion inbox through the daemon' \
 'forward:Forward one received message without reading or acknowledging its source' \
@@ -2394,6 +2429,11 @@ _agent-session__subcmd__message__subcmd__ack_commands() {
 _agent-session__subcmd__message__subcmd__audit_commands() {
     local commands; commands=()
     _describe -t commands 'agent-session message audit commands' commands "$@"
+}
+(( $+functions[_agent-session__subcmd__message__subcmd__defer-wake_commands] )) ||
+_agent-session__subcmd__message__subcmd__defer-wake_commands() {
+    local commands; commands=()
+    _describe -t commands 'agent-session message defer-wake commands' commands "$@"
 }
 (( $+functions[_agent-session__subcmd__message__subcmd__delivery_commands] )) ||
 _agent-session__subcmd__message__subcmd__delivery_commands() {

@@ -295,3 +295,28 @@ fn an_expired_deferral_is_dropped_by_the_next_clear() {
         1
     );
 }
+
+#[test]
+fn wake_regression_discovers_one_generation_after_stale_mirror_release() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let now = now_epoch();
+    let guard = Guard::acquire(&context, SESSION, INCARNATION, now + 600).unwrap();
+    let mut locked = lock_registry(&context).unwrap();
+    receive(&mut locked.registry, "m1", now - 2);
+    receive(&mut locked.registry, "m2", now - 1);
+    locked.save().unwrap();
+    // Prevent the release from refreshing the mirror.
+    drop(guard);
+    drop(locked);
+    assert_eq!(
+        stored_registry(&context)["wake_deferrals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let pending = super::super::notification::pending(&context).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].generation, 2);
+}
