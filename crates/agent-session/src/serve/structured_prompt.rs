@@ -207,7 +207,10 @@ pub(super) async fn submit_structured_prompt_locked(
                     &fence.candidate.target_session_id,
                     &fence.candidate.target_incarnation,
                 )?;
-                if eligible && let Some(condition) = quiescence.notification_block(false) {
+                if eligible
+                    && let Some(condition) =
+                        quiescence.codex_notification_block(&lock_context, false)
+                {
                     return Err(CliError::unavailable(
                         crate::coordination::NOTIFICATION_NOT_QUIESCENT_CODE,
                         "the recipient is not quiescent for a notification",

@@ -42,7 +42,7 @@ fn fixture() -> Fixture {
         &tmux,
         crate::tmux_probe_fixture::Status::Running,
     );
-    let mut record = record_with_runtime("tui-switch", &tmp.path().join("server.sock"));
+    let mut record = record_with_runtime("beta", &tmp.path().join("server.sock"));
     record.provider_resume = bound_to(&record, OLD);
     fs::create_dir_all(crate::session_dir(&context, &record.id)).unwrap();
     crate::write_session_record(&context, &record).unwrap();

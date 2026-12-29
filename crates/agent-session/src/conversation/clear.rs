@@ -22,6 +22,10 @@ pub(crate) fn input_fenced(dir: &Path) -> bool {
     fenced(dir, INPUT_LOCK)
 }
 
+pub(crate) fn resume_input_fenced(dir: &Path) -> bool {
+    fenced(dir, RESUME_INPUT_LOCK)
+}
+
 fn fenced(dir: &Path, name: &str) -> bool {
     match input_file(dir, name, false) {
         Ok(file) => !lock_input(&file, libc::LOCK_SH),
@@ -55,7 +59,7 @@ pub(crate) fn ensure_input_available(
             record,
         ));
     }
-    if record.agent == "codex" && fenced(&dir, RESUME_INPUT_LOCK) {
+    if record.agent == "codex" && resume_input_fenced(&dir) {
         return Err(error(
             "conversation-resume-in-progress",
             "Codex resume is awaiting confirmation. Check the active conversation before sending.",

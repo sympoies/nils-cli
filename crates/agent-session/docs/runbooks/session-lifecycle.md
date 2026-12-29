@@ -429,6 +429,8 @@ sends.
 `--text`/`--text-stdin` followed by exactly `--key enter` is a prompt
 submission. For a Codex read-only conflict or an app-server `/resume <id>`,
 see [Codex conversation switches](../specs/send-v1.md#codex-conversation-switches).
+Automatic mailbox wakes wait while the sender confirms the switch. They
+resume against the active binding on success, timeout or sender exit.
 Otherwise, `send` reads the pane back and reports
 `data.submission = { outcome, enter_presses }`:
 

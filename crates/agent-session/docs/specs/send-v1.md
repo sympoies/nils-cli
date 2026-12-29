@@ -20,6 +20,12 @@ conversation, competing sends fail before pasting or pressing keys with
 confirmation finishes, times out or the sender exits. Check which conversation
 is active before sending again.
 
+Automatic app-server mailbox wakes also wait during confirmation. A queued
+wake keeps its attempted and notified generations. If the controller already
+claimed the wake, a refusal before the native write lets the same generation
+retry against the current binding. A missing acknowledgement after a possible
+write leaves the attempt unconfirmed and prevents automatic replay.
+
 If the switch cannot be confirmed, the result is
 `send-submit-unconfirmed` (exit 1), with `outcome: "unverified"`,
 `enter_presses: 1` and `retryable: false`. Check the active conversation before

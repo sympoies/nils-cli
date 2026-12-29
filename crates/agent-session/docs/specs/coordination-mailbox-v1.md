@@ -672,7 +672,18 @@ Both paths count only the matching acknowledged turn id and require the same exa
 authoritative broker, no active or uncertain operation, no auth quarantine, and no restart fence before
 their generation CAS. The in-turn `turn/steer` path additionally requires no active claim. An idle
 recipient that holds only its own claim, such as the issue-tier claim a dispatched author sets, is woken:
-a claim says what the recipient works on, not that it is busy. Terminal-backed Codex uses a
+a claim says what the recipient works on, not that it is busy.
+
+During confirmation of a terminal Codex app-server `/resume <id>`, the controller
+checks the input lock before claiming a wake and again at the native write.
+A blocked claim stays queued with `recipient-coordination-not-quiescent` and
+detail `resume-fenced`. A claimed start or steer refused before dispatch, including
+a change of conversation, returns to the queue with `provider-not-ready` and
+`notice-attempt-not-admitted`. The same generation can retry on the current
+binding after the lock is released. A possible write without confirmation
+remains `attempt_unknown`.
+
+Terminal-backed Codex uses a
 controller-owned private-buffer paste plus a separate Enter. Claude uses its authenticated native
 notice receiver. Both require exact-incarnation, authoritative-idle, detached, live-runtime,
 authoritative-broker, and no-operation checks.

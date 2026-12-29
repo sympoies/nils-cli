@@ -1,7 +1,10 @@
 use super::*;
 use crate::SpecialKey;
 use crate::send::{send_to_session, unguarded_args};
+use crate::serve::tests::terminal_mailbox::fixture::Wake;
 use pretty_assertions::assert_eq;
+
+mod wake;
 
 impl Fixture {
     fn send_args(&self, text: &str, pane: &str) -> crate::cli::SendArgs {
@@ -11,9 +14,9 @@ impl Fixture {
             r#"#!/bin/sh
 case "$1" in
   show-environment)
-    echo AGENT_SESSION_ID=tui-switch
+    echo AGENT_SESSION_ID=beta
     echo "AGENT_SESSION_STATE_DIR=${0%/*}/state"
-    echo AGENT_SESSION_RUNTIME_ID=runtime-tui-switch ;;
+    echo AGENT_SESSION_RUNTIME_ID=runtime-beta ;;
   capture-pane) cat "$0.pane" ;;
   paste-buffer) echo pasted >> "$0.pasted" ;;
   send-keys)
@@ -30,6 +33,20 @@ esac
             false,
             tmux,
         )
+    }
+
+    async fn start_resume(
+        &self,
+    ) -> tokio::task::JoinHandle<Result<crate::send::SendResult, CliError>> {
+        let args = self.send_args("/resume other-thread", "› /resume other-thread\n");
+        let context = self.context.clone();
+        let send = tokio::task::spawn_blocking(move || send_to_session(&context, args));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.keys().exists() && !send.is_finished() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(self.keys().exists());
+        send
     }
 
     fn keys(&self) -> std::path::PathBuf {
@@ -109,13 +126,10 @@ async fn guarded_send_recognizes_the_styled_conflict_during_admission() {
 async fn resume_waits_for_the_proxy_to_bind_before_reporting_success() {
     let mut session = fixture();
     let _capability = begin_proxy_capability(&session.context, &session.record).unwrap();
-    let args = session.send_args("/resume other-thread", "› /resume other-thread\n");
-    let context = session.context.clone();
-    let send = tokio::task::spawn_blocking(move || send_to_session(&context, args));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !session.keys().exists() && !send.is_finished() && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let _writers =
+        nils_test_support::EnvGuard::set(&session._lock, crate::notice::WRITERS_ENV, "1");
+    let mut wake = Wake::queue(&session.context).await;
+    let send = session.start_resume().await;
     // The proxy must acquire the record lock before it can forward the
     // response. Until then the TUI still displays the original command.
     assert!(session.keys().exists());
@@ -137,6 +151,8 @@ async fn resume_waits_for_the_proxy_to_bind_before_reporting_success() {
         "conversation-resume-in-progress"
     );
     assert!(!send.is_finished());
+    wake.assert_blocked().await;
+    assert!(!send.is_finished());
     session.resume(1, json!({"id": OTHER})).await;
     session.assert_bound(OTHER);
     let result = send.await.unwrap();
@@ -146,6 +162,7 @@ async fn resume_waits_for_the_proxy_to_bind_before_reporting_success() {
     assert_eq!(report.outcome, crate::send_submit::SubmitOutcome::Submitted);
     assert_eq!(report.enter_presses, 1);
     assert_eq!(fs::read_to_string(session.keys()).unwrap(), "enter\n");
+    wake.assert_delivered(OTHER).await;
     session.assert_input_released();
 }
 
@@ -153,8 +170,12 @@ async fn resume_waits_for_the_proxy_to_bind_before_reporting_success() {
 async fn resume_without_a_switch_does_not_replay_or_claim_delivery() {
     let session = fixture();
     let _capability = begin_proxy_capability(&session.context, &session.record).unwrap();
-    let args = session.send_args("/resume other-thread", "› /resume other-thread\n");
-    let error = send_to_session(&session.context, args).unwrap_err();
+    let _writers =
+        nils_test_support::EnvGuard::set(&session._lock, crate::notice::WRITERS_ENV, "1");
+    let mut wake = Wake::queue(&session.context).await;
+    let send = session.start_resume().await;
+    wake.assert_blocked().await;
+    let error = send.await.unwrap().unwrap_err();
     assert_eq!(error.code(), "send-submit-unconfirmed");
     assert_eq!(fs::read_to_string(session.keys()).unwrap(), "enter\n");
     let details = error.details().unwrap();
@@ -163,6 +184,7 @@ async fn resume_without_a_switch_does_not_replay_or_claim_delivery() {
     assert_eq!(details["recovery"]["safe_to_retry"], false);
     assert!(!details.to_string().contains(OTHER));
     session.assert_bound(OLD);
+    wake.assert_delivered(OLD).await;
     session.assert_input_released();
 }
 
@@ -170,21 +192,37 @@ async fn resume_without_a_switch_does_not_replay_or_claim_delivery() {
 async fn sender_exit_releases_resume_input_without_cleanup() {
     const CHILD_DIR: &str = "NILS_TEST_RESUME_FENCE_DIR";
     if let Some(dir) = std::env::var_os(CHILD_DIR) {
-        let _input = crate::conversation::fence_resume_input(std::path::Path::new(&dir)).unwrap();
+        let dir = std::path::Path::new(&dir);
+        let _input = crate::conversation::fence_resume_input(dir).unwrap();
+        fs::write(dir.join("fenced"), "").unwrap();
+        // The parent closes the pipe after checking the blocked wake.
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new()).unwrap();
         // Skip destructors and distinguish this path from running zero tests.
         std::process::exit(42);
     }
 
     let session = fixture();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+    let _writers =
+        nils_test_support::EnvGuard::set(&session._lock, crate::notice::WRITERS_ENV, "1");
+    let mut wake = Wake::queue(&session.context).await;
+    let dir = crate::session_dir(&session.context, &session.record.id);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "codex_app_server::resume_switch::tests::send::sender_exit_releases_resume_input_without_cleanup",
         ])
-        .env(CHILD_DIR, crate::session_dir(&session.context, &session.record.id))
-        .status()
+        .env(CHILD_DIR, &dir)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
-    assert_eq!(status.code(), Some(42));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !dir.join("fenced").exists() {
+        assert!(child.try_wait().unwrap().is_none() && Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    wake.assert_blocked().await;
+    assert_eq!(child.wait().unwrap().code(), Some(42));
+    wake.assert_delivered(OLD).await;
     let mut args = session.send_args("next draft", "› \n");
     args.keys.clear();
     send_to_session(&session.context, args).unwrap();
