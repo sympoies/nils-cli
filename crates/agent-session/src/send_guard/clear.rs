@@ -300,17 +300,20 @@ impl Admission<'_> {
         // This also verifies spaces omitted by the word-wrapped rendering.
         // The text alone does not tell where an earlier attempt left the cursor.
         let moved = progress.moved.get();
+        let recheck = if terminal_proven || moved {
+            None
+        } else {
+            capture("cleanup")
+                .and_then(|pane| send_submit::exact_composer_input(&self.record.agent, &pane))
+        };
         let ready_to_delete = terminal_proven
-            || !moved
-                && capture("cleanup")
-                    .and_then(|pane| send_submit::exact_composer_input(&self.record.agent, &pane))
-                    .is_some_and(|current| {
-                        if exact_draft {
-                            current == input
-                        } else {
-                            send_submit::composer_holds(&self.record.agent, &current, text)
-                        }
-                    });
+            || recheck.as_ref().is_some_and(|current| {
+                if exact_draft {
+                    *current == input
+                } else {
+                    send_submit::composer_holds(&self.record.agent, current, text)
+                }
+            });
         // Recheck the rendered row before moving the caret. Count the
         // saved characters even when the rendered row has extra cells.
         if exact_draft && (!ready_to_delete || send_submit::cleanup_cursor_cells(text).is_none()) {
@@ -320,8 +323,9 @@ impl Admission<'_> {
             || !ready_to_delete
                 && self.record.agent == "claude"
                 && send_submit::cleanup_cursor_cells(&input).is_some();
-        if moved && !ready_to_delete && !forward {
-            return Some((input, false));
+        // An unchanged cursor does not prove the paste survived the recheck.
+        if !ready_to_delete && !forward && (moved || self.record.agent == "claude") {
+            return Some((recheck.unwrap_or(input), false));
         }
         if forward {
             let mut home = std::process::Command::new(self.tmux_bin);
