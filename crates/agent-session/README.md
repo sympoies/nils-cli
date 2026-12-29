@@ -244,7 +244,7 @@ another. See the
 Live capture writes the prompts and final answers of managed sessions to the
 [conversation archive](../agent-memory/README.md). It stores only sessions whose
 role is on the [list of roles](../agent-memory/docs/specs/conversation-archive-v1.md#roles),
-which is empty by default. Four commands maintain the archive on the host that
+which is empty by default. Five commands maintain the archive on the host that
 runs them:
 
 ```bash
@@ -253,6 +253,7 @@ agent-session archive import --since 2026-12-01 --format json
 agent-session archive reconcile --format json
 agent-session archive reconcile --session <session-id> --format json
 agent-session archive remove-batch <batch-id>
+agent-session archive remove --role <role> --session <session-id>
 agent-session archive close-month --format json
 ```
 
@@ -331,6 +332,31 @@ The result of that run has the id as `batch`, and so has each of its rows.
 - Read the [three effects](../agent-memory/docs/specs/conversation-archive-v1.md#batches)
   of a removal first: the central copy keeps the rows, reconcile can add them
   again, and the removed row can be the only copy.
+
+`archive remove` removes the rows of sessions, or of a speaker, under one role.
+Live capture, import and reconcile do not store them again.
+
+```bash
+agent-session archive remove --role <role> --session <id> --session <id>
+agent-session archive remove --role <role> --speaker <who> --execute
+```
+
+- Without `--execute` it changes nothing and prints the number of rows.
+- `--session` also keeps out the later rows of the session. A session without
+  rows is accepted, because its rows can still arrive. `related_sessions` names
+  the other sessions that ran one of its conversations. Their rows stay.
+- `--speaker` matches only messages that state a sender, and the answers to them.
+  A typed prompt and an imported one state none. `prompts_without_speaker` counts
+  them.
+- `copies` lists what the command covers and what it does not, such as the other
+  hosts, the central copy, backups and provider transcripts.
+- If a month or the spool fails, the others are done, and the command exits 1 with
+  `archive-remove-incomplete`. Run it again to finish. With
+  `archive-remove-failed` no row was removed.
+- `removed` in the result of an import or reconcile run counts the rows that it
+  held back.
+- Read the [removal rules](../agent-memory/docs/specs/conversation-archive-v1.md#removal)
+  first.
 
 `archive reconcile` stores what live capture could not store. It first moves
 all spooled rows into the archive, and then adds missing turns from the
