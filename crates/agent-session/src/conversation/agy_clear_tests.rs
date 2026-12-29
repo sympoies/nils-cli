@@ -210,6 +210,17 @@ fn retry_receives_late_answer_provider() -> String {
         )
 }
 
+fn close_targets(h: &Harness) -> Vec<String> {
+    fs::read_to_string(h.root.join("closes"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            let close: serde_json::Value = serde_json::from_str(line).unwrap();
+            close["params"]["sessionId"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
 fn clear(h: &Harness, id: &str, options: ClearOptions) -> Result<ResultView, CliError> {
     operation(
         &h.context,
@@ -341,6 +352,54 @@ fn a_late_clear_answer_cannot_break_the_next_attempt() {
     )
     .expect("the bridge serves the prompt after the late answer");
     assert_eq!(confirmation.as_str(), "provider_work");
+    // The retry took over the very conversation the late answer named.
+    assert_eq!(close_targets(&h), [SID]);
+}
+
+#[test]
+fn a_late_error_or_live_conversation_does_not_trigger_a_close() {
+    // Hold the first answer until the retry is selecting its mode. Both
+    // the served conversation and the retry's new one are live then.
+    for (field, answer) in [
+        ("error", json!({"code":-32603,"message":"synthetic"})),
+        ("result", json!({"sessionId":SID})),
+        ("result", json!({"sessionId":SID2})),
+    ] {
+        let provider = CLEAR_PROVIDER
+            .replace(
+                r#"      printf '%s\n' "$SID2" > current-sid"#,
+                r#"      if [ -z "$held" ]; then held=$id; continue; fi
+      printf '%s\n' "$SID2" > current-sid"#,
+            )
+            .replace(
+                r#"    *'"method":"session/set_mode"'*)"#,
+                &format!(
+                    r#"    *'"method":"session/set_mode"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"{field}":{answer}}}\n' "$held""#
+                ),
+            );
+        let h = harness_with(&provider);
+        let id = "agy-late-live";
+        h.start_idle(id);
+        let refused = clear(&h, id, ClearOptions::default()).unwrap_err();
+        assert_eq!(refused.code(), "agy-clear-unavailable");
+        assert!(!h.root.join("closes").exists());
+        h.touch("finish");
+        let prompt = h.root.join("initial-prompt.txt");
+        fs::write(&prompt, "synthetic prompt\n").unwrap();
+        let result = clear(
+            &h,
+            id,
+            ClearOptions {
+                initial_prompt_file: Some(prompt),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.new_provider_session_id, SID2);
+        // The only close is the ordinary one after switching away from SID.
+        assert_eq!(close_targets(&h), [SID], "{answer}");
+    }
 }
 
 #[test]
@@ -372,10 +431,11 @@ fn a_refused_clears_late_usage_update_leaves_the_session_usable() {
     )
     .expect("the recorded conversation still serves the prompt");
     assert_eq!(confirmation.as_str(), "provider_work");
+    // Only the late conversation was closed. The provider refused it.
+    assert_eq!(close_targets(&h), [SID2]);
     // The confirmation lands on the first provider work, while the turn's
     // completion is still settling in the activity projection. The retried
     // clear waits out that projection instead of racing it.
-    assert!(!h.root.join("closes").exists());
     let result = clear(
         &h,
         "agy-clear-late-update",
@@ -643,6 +703,7 @@ fn an_update_before_the_late_answer_is_dropped_while_it_is_outstanding() {
     // confirms the fresh binding.
     let provider = update_before_late_answer_provider();
     let h = harness_with(&provider);
+    h.touch("ignore-close");
     h.start_idle("agy-clear-update-first");
     let err = clear(&h, "agy-clear-update-first", ClearOptions::default()).unwrap_err();
     assert_eq!(err.code(), "agy-clear-unavailable");
@@ -663,6 +724,7 @@ fn an_update_before_the_late_answer_is_dropped_while_it_is_outstanding() {
     )
     .expect("the recorded conversation still serves the prompt");
     assert_eq!(confirmation.as_str(), "provider_work");
+    assert_eq!(close_targets(&h), [SID2]);
     let snapshot = crate::agy::usage::read_snapshot(&h.context, "agy-clear-update-first")
         .expect("captured usage");
     assert_eq!(
@@ -720,6 +782,9 @@ fn a_retry_records_the_conversation_of_the_late_answer_it_receives() {
     )
     .expect("the bridge serves the prompt after the late frames");
     assert_eq!(confirmation.as_str(), "provider_work");
+    let mut targets = close_targets(&h);
+    targets.sort();
+    assert_eq!(targets, [SID2, SID]);
     let snapshot = crate::agy::usage::read_snapshot(&h.context, "agy-clear-retry-late")
         .expect("captured usage");
     assert_eq!(

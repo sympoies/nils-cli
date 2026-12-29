@@ -1,4 +1,5 @@
 use super::*;
+use crate::agy::turn::FIRST_PROMPT_REQUEST;
 use pretty_assertions::assert_eq;
 use tokio::io::BufReader;
 use tokio::sync::{mpsc, oneshot};
@@ -604,6 +605,8 @@ fn startup_reports_the_frame_reason_and_size_without_provider_text() {
     );
 }
 
+const ABANDONED: &str = "3e2f7a41-9c05-4d68-b2a1-8f04c6d92e13";
+
 // A refused clear left session/new unanswered. The idle select consumed
 // only the beginning of its reply before the next command arrived.
 async fn split_late_answer() -> (
@@ -616,7 +619,7 @@ async fn split_late_answer() -> (
     state.note_unanswered_session_new();
     let (mut provider, output) = tokio::io::duplex(1024);
     let mut frames = FrameReader::new(BufReader::new(output));
-    let answer = json!({"jsonrpc":"2.0","id":CLEAR_REQUEST,"result":{"sessionId":"abandoned"}});
+    let answer = json!({"jsonrpc":"2.0","id":CLEAR_REQUEST,"result":{"sessionId":ABANDONED}});
     let line = format!("{answer}\n");
     let (start, rest) = line.as_bytes().split_at(16);
     provider.write_all(start).await.unwrap();
@@ -677,7 +680,7 @@ async fn clear_retry_records_a_split_late_answer_before_starting() {
             "sessionId":id,"update":{"sessionUpdate":"usage_update","used":5,"size":100}
         }})
     };
-    assert!(state.abandons(&update("abandoned"), &[fresh]));
+    assert!(state.abandons(&update(ABANDONED), &[fresh]));
     let unknown = update("unknown");
     let mut turns = idle_turns(fresh);
     if !state.abandons(&unknown, &[fresh]) {
@@ -736,9 +739,13 @@ async fn login_reload_records_a_split_late_answer_and_accepts_the_prompt() {
     assert_eq!(state.unanswered_session_news, 0);
     assert_eq!(state.take_attempt().unwrap()[0], CLEAR_REQUEST);
     turns.prompt(&mut input, "served", "next").await.unwrap();
-    let methods: Vec<_> = serde_json::Deserializer::from_slice(&input)
+    let requests: Vec<_> = serde_json::Deserializer::from_slice(&input)
         .into_iter::<Value>()
-        .map(|frame| frame.unwrap()["method"].clone())
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let methods: Vec<_> = requests
+        .iter()
+        .map(|frame| frame["method"].clone())
         .collect();
     assert_eq!(
         methods,
@@ -746,7 +753,12 @@ async fn login_reload_records_a_split_late_answer_and_accepts_the_prompt() {
             "session/close",
             "session/load",
             "session/set_mode",
+            "session/close",
             "session/prompt"
         ]
     );
+    assert_eq!(requests[0]["params"]["sessionId"], "served");
+    assert_eq!(requests[3]["params"]["sessionId"], ABANDONED);
+    assert_eq!(requests[3]["id"], FIRST_PROMPT_REQUEST);
+    assert_eq!(requests[4]["id"], FIRST_PROMPT_REQUEST + 1);
 }

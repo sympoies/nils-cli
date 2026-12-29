@@ -106,7 +106,11 @@ while IFS= read -r line; do
         # A clear's session/new whose answer the test withholds: a background
         # holder delivers it once released, naming the fresh conversation the
         # abandoned attempt would have created (#4934).
+        served_worker=$worker
         start_idle_worker
+        old_worker=$worker
+        old_sid=1d1add9f-bb28-4eca-8400-77337751c5f1
+        worker=$served_worker
         (
           tries=400
           while [ ! -e clear-answer-release ] && [ "$tries" -gt 0 ]; do
@@ -115,7 +119,7 @@ while IFS= read -r line; do
           done
           [ -e clear-answer-release ] || exit 14
           printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s",%s}}\n' \
-            "$id" "1d1add9f-bb28-4eca-8400-77337751c5f1" "$modes"
+            "$id" "$old_sid" "$modes"
           : > clear-answer-sent
         ) &
       else
@@ -144,6 +148,7 @@ while IFS= read -r line; do
             kill "$old_worker"
             wait "$old_worker" 2>/dev/null || :
             old_worker=
+            if [ -e clear-gated ]; then : > late-closed; fi
             response ''
             continue ;;
         esac
@@ -1015,6 +1020,7 @@ fn a_refused_clears_late_answer_during_the_renewal_wait_does_not_close_the_bridg
     // it, and keeps waiting.
     h.touch("clear-answer-release");
     std::thread::sleep(Duration::from_millis(600));
+    assert!(h.root.join("late-closed").exists());
     assert_eq!(
         readiness(&h.context, &record(&h)),
         Readiness::Busy,
@@ -1038,8 +1044,8 @@ fn a_refused_clears_late_answer_during_the_renewal_wait_does_not_close_the_bridg
         seen.iter()
             .filter(|method| *method == "session/close")
             .count(),
-        1,
-        "only the renewal's reload closed the old worker"
+        2,
+        "one abandoned worker and one renewal reload"
     );
     assert_eq!(
         terminal_events(&h),
@@ -1074,6 +1080,15 @@ fn a_send_whose_reload_receives_a_refused_clears_answer(during: &str) {
     assert_eq!(sent.err().map(|error| error.code().to_owned()), None);
     let frames = prompt_frames_after_turn(&h);
     assert_eq!(frames.len(), 2, "the launch and the send");
+    assert!(h.root.join("late-closed").exists());
+    assert_eq!(
+        methods(&h)
+            .iter()
+            .filter(|method| *method == "session/close")
+            .count(),
+        2,
+        "one abandoned worker and one reload"
+    );
     assert_eq!(
         frames[1]["params"]["sessionId"],
         frames[0]["params"]["sessionId"]
