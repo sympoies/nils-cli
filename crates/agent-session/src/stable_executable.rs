@@ -29,6 +29,15 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
+/// The provider selector requires the pinned executable and hook to resolve
+/// into the same directory. Only probe an owner-controlled hook.
+pub(crate) fn sibling_hook(current: &Path) -> Option<PathBuf> {
+    let hook = fs::canonicalize(current.with_file_name("agent-hook")).ok()?;
+    (hook.parent() == fs::canonicalize(current).ok()?.parent()
+        && nils_common::session_binary::is_owner_controlled_executable(&hook))
+    .then_some(hook)
+}
+
 /// Why a launch path was chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LaunchBasis {

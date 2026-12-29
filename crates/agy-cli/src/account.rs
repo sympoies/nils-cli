@@ -73,7 +73,7 @@ fn login_email() -> Option<String> {
 
 /// The saved profile the live login belongs to, trying identical bytes first
 /// and the account email only when those differ.
-fn find_match(dir: &std::path::Path, live: &Login) -> Option<(String, MatchMode, Option<String>)> {
+fn find_match(dir: &std::path::Path, live: &Login) -> Option<(String, MatchMode, Profile)> {
     store::match_live(dir, live, None).or_else(|| {
         let email = login_email()?;
         store::match_live(dir, live, Some(&email))
@@ -195,14 +195,14 @@ pub fn save(target: &str, yes: bool, output_json: bool) -> Result<i32> {
 fn sync_back(dir: &std::path::Path, live: &Login, identity: Option<&str>) -> bool {
     match store::match_live(dir, live, identity) {
         Some((_, MatchMode::Exact, _)) => true,
-        Some((file, MatchMode::Identity, email)) => store::write_profile(
-            &dir.join(file),
-            &Profile {
-                login: live.clone(),
-                email,
-            },
-        )
-        .is_ok(),
+        Some((file, MatchMode::Identity, mut saved)) => {
+            // A replica can confirm the identity but cannot renew the saved login.
+            if saved.login.can_renew() && !live.can_renew() {
+                return true;
+            }
+            saved.login = live.clone();
+            store::write_profile(&dir.join(file), &saved).is_ok()
+        }
         None => false,
     }
 }
@@ -383,7 +383,7 @@ pub fn current(output_json: bool) -> Result<i32> {
         Err(error) => return store_fail(&out, error),
     };
     let label = store::live_label();
-    let Some((name, mode, email)) = find_match(&dir, &live) else {
+    let Some((name, mode, saved)) = find_match(&dir, &live) else {
         return if output_json {
             out.fail(
                 "secret-not-matched",
@@ -408,7 +408,7 @@ pub fn current(output_json: bool) -> Result<i32> {
                 matched: true,
                 matched_secret: Some(name),
                 match_mode: Some(match_mode.to_string()),
-                email,
+                email: saved.email,
             },
         )?;
     } else if mode == MatchMode::Exact {

@@ -66,6 +66,30 @@ serve's order without its flag. The disabled-board guarantee above covers the
 board projection and the coordination allowlist; it does not remove this
 label.
 
+### Local list bundle
+
+In `cli.agent-session.list.v1`, each row of `agent-session list --format json`
+has a `nils_cli_bundle` field alongside the existing `id` and `status`.
+For a running session with a verified bundle, the field is an object with
+two strings. `version` is the nils-cli release reported by the selected
+`agent-hook --version`, and `agent_hook` is its absolute, resolved file path.
+
+```json
+{"version":"1.2.3","agent_hook":"/opt/example/releases/1.2.3/bin/agent-hook"}
+```
+
+The launcher records the hook beside the pinned session executable for
+each new runtime, including restarts and resumes. The list reader checks
+the launch ID and resolves the pin again to verify the same hook file.
+It neither executes a recorded path nor reads a provider's environment.
+
+A `null` value means unknown. This includes stopped sessions, launches
+without a record, failed probes and links that now select a different
+hook. The row remains in the list. A policy preflight must treat a running
+session with `null` as unverified. The reader's own version says nothing
+about that session. The field is local to CLI list output and does not
+appear in board records or HTTP session views.
+
 ## Enablement
 
 The daemon enables board routes with `agent-session serve --board` or
@@ -713,7 +737,7 @@ bearer is HTTP 401 or 403.
   "since_capped": false,
   "machines": [
     {"machine": "host-a", "available": true, "last_seen_at": "2030-01-01T00:04:55Z"},
-    {"machine": "host-b", "available": false, "last_seen_at": "2029-12-31T22:10:00Z"}
+    {"machine": "host-b", "available": false, "last_seen_at": "2029-12-31T22:10:00Z", "failure": {"class": "http-status", "status": 401, "since": "2029-12-31T22:11:00Z"}}
   ],
   "records": [],
   "truncated": false
@@ -721,9 +745,32 @@ bearer is HTTP 401 or 403.
 ```
 
 - `machines` lists every configured machine, sorted by `machine`, whether or
-  not the `machine` filter matches it. The unavailable-machine projection is
-  exactly `machine`, `available: false`, and `last_seen_at` (null if never
-  seen).
+  not the `machine` filter matches it. An unavailable-machine projection is
+  `machine`, `available: false`, and `last_seen_at` (null if never seen),
+  plus the optional `failure` member below. An available-machine projection
+  is `machine`, `available: true`, and `last_seen_at`, with no `failure`.
+- `failure` is present only while the last read attempt of that machine
+  failed, and only with `available: false`. A good read removes it. A failed
+  attempt already makes a machine unavailable at once; that rule does not
+  change. A machine that is unavailable only because its last success is too
+  old has no `failure`.
+  `failure` has `class`, `since`, and, only for `http-status`, `status`:
+  - `class` is one of `http-status`, `timeout`, `connection`,
+    `response-too-large`, or `invalid-body`.
+  - `status` is the HTTP status of the failed read. It is present only when
+    `class` is `http-status`.
+  - `since` is the time when the current run of failures began. Another
+    `class` or `status` starts a new run. A restart of the aggregator does
+    not.
+  `failure` carries no raw error text, URL, or address: only the class, the
+  optional status, and the run start.
+- Readers ignore unknown members of a machine entry, including an unknown
+  `class` value in `failure`. They judge a machine by the named members
+  above and never reject an entry for an extra member.
+- `last_seen_at` remains the time of the last successful snapshot, also when
+  `failure` is present. A failed attempt must not advance it: the
+  review-handoff check relies on it to tell a fresh machine from a stale
+  one.
 - An unavailable machine contributes no `live` or `stopped` rows, because they
   cannot be verified. Its already ingested `closed` rows remain.
 - `records` are sorted by state (`live`, then `stopped`, then `closed`), then

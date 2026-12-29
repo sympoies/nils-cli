@@ -88,7 +88,7 @@ validations_catalog:
     error_kind: draft_merge_refused
     exit: DATA
   required_checks_green:
-    rule: "every required check is success at merge time, and at least one check was reported"
+    rule: "provider requirements and GitHub base [checks].required names must pass on the merge head, with at least one reported check unless absence is allowed"
     error_kind: checks_pending     # exit DATA when pending
     failed_error_kind: checks_failed  # exit RUNTIME when failed
     absent_error_kind: checks_not_registered  # exit DATA when no required checks AND no visible rows; bypass with --allow-no-checks (+ --allow-no-checks-reason) or repo [checks] none = true (+ none_reason)
@@ -434,10 +434,11 @@ operations:
 
   - id: run.cancel
     schema_version: cli.forge-cli.run.cancel.v1
-    summary: Cancel one superseded (or, with --current-head, queued or waiting current-head) GitHub workflow run fenced by the PR and its current head.
+    summary: Cancel one superseded (or, with --current-head, queued or waiting current-head) GitHub PR run or a superseded merge group.
     inputs:
       - { name: run-id, type: positive-integer, required: true }
-      - { name: --pr, type: positive-integer, required: true }
+      - { name: --pr, type: positive-integer, notes: "exactly one of --pr and --merge-group" }
+      - { name: --merge-group, type: bool, optional: true, notes: "Requires a merge_group event and expected group commit. No PR options." }
       - { name: --expected-head, type: full-sha, required: true }
       - { name: --current-head, type: bool, optional: true, requires: --reason }
       - { name: --reason, type: string, optional: true, requires: --current-head }
@@ -446,9 +447,9 @@ operations:
     validations: []
     backends:
       github:
-        - { program: gh, argv: [api, "repos/<repo>/actions/runs/<run-id>/cancel", --method, POST], notes: "Reads the run then the PR, then fences the PR current head, run ownership (branch, repository, association), and that the run is superseded (or, with --current-head, at the expected head and queued or waiting; in_progress needs --force-running). Only /cancel is used, never /force-cancel. One cancel write, never replayed; with --current-head a confirmed cancel is followed by one PR comment POST to repos/<repo>/issues/<pr>/comments with the reason, and a failed or skipped comment is reported in the receipt; a completed run is a no-op; bounded receipt reads never replay it and a failed receipt read never fails the command." }
+        - { program: gh, argv: [api, "repos/<repo>/actions/runs/<run-id>/cancel", --method, POST], notes: "For --merge-group read the run then the complete base queue and refuse any live match or incomplete read. Otherwise read the run then the PR, then fences the PR current head, run ownership (branch, repository, association), and that the run is superseded (or, with --current-head, at the expected head and queued or waiting; in_progress needs --force-running). Only /cancel is used, never /force-cancel. One cancel write, never replayed; with --current-head a confirmed cancel is followed by one PR comment POST to repos/<repo>/issues/<pr>/comments with the reason, and a failed or skipped comment is reported in the receipt; a completed run is a no-op; bounded receipt reads never replay it and a failed receipt read never fails the command." }
     output:
-      data: { provider: github, repository: string, run_id: integer, pr: integer, run_head_sha: string, current_head: string, prior_status: string, status: string, conclusion: nullable<string>, outcome: "enum<cancelled|completed|pending|already_completed>", cancel_requested: bool, receipt_error: nullable<string>, url: string, reason: "optional<string>", comment_url: "optional<string>", comment_error: "optional<string>" }
+      data: { provider: github, repository: string, run_id: integer, pr: "optional<integer>", run_head_sha: string, current_head: "optional<string>", prior_status: string, status: string, conclusion: nullable<string>, outcome: "enum<cancelled|completed|pending|already_completed>", cancel_requested: bool, receipt_error: nullable<string>, url: string, reason: "optional<string>", comment_url: "optional<string>", comment_error: "optional<string>" }
 
   - id: run.start-job
     schema_version: cli.forge-cli.run.start-job.v1

@@ -2970,3 +2970,6 @@ fi"#,
     assert!(!enqueued.exists());
 }
 include!("pr_merge_native_observation.rs");
+
+#[path = "named_checks.rs"]
+mod named_checks;

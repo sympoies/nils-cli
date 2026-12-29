@@ -1071,6 +1071,13 @@ mode `0600` and starts with only the managed hooks from the configured
 The launcher passes the original inline settings, hooks, model and effort
 to Claude. It copies no credentials or settings from a login.
 
+The private directory also links `CLAUDE.md` and `rules/` from
+`$HOME/.claude`, so the session gets the user's global instructions and later
+edits reach it. Every start, resume and restart adds a missing link after the
+directory passes validation. A missing source adds nothing. An existing entry
+in the private directory is never replaced, and nothing else is linked or
+copied from `$HOME/.claude`.
+
 The private `.claude.json` starts with onboarding and the auto-mode notice
 marked complete. The launcher copies a positive trust decision from
 `$HOME/.claude.json` only for the canonical working directory or its verified
@@ -1092,9 +1099,22 @@ isolation continue running in their original location. Start a new session
 to use a custom endpoint if the original record has no private directory.
 The launcher does not move existing conversations or repair shared preferences.
 
-Claude keeps conversation history under this directory. Session deletion and
-temporary-directory cleanup leave it in place. Remove it manually only after
-retiring the session and deciding its history is no longer needed.
+Claude keeps conversation history under this directory. History discovers
+new private directories on catalog refresh. History and archive scans keep
+finding transcripts after session deletion while the private directory
+remains. They skip linked, foreign-owned or non-private configuration
+directories. History cannot restore the private launch settings, so it
+marks these conversations read-only and refuses resume with
+`history-resume-not-supported`. Use in-place resume while the session exists.
+
+If a shared and a private Claude transcript have the same provider UUID,
+History hides the ambiguous ID and refuses reads, change watches and resume.
+An open private watch stops if the parent or session directory is no longer
+an owned, private directory.
+
+Session deletion and temporary-directory cleanup leave the directory in
+place. Remove it manually only after retiring the session and deciding its
+history is no longer needed.
 
 ## Per-session temporary directory
 

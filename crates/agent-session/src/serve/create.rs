@@ -246,6 +246,7 @@ pub(super) async fn create_handler_inner(
             ));
         }
         let args = ProviderResumeImportArgs {
+            history_account: None,
             ordinary_start: None,
             launch_env: body.launch_env,
             title_mode: body.title_mode,
