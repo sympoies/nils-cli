@@ -60,8 +60,11 @@ pub(super) fn confirm(
     target: &str,
     manual_input: ManualInputSection,
 ) -> Result<send_submit::SubmitReport, CliError> {
-    // The proxy binds the resumed thread under this same lock before
-    // forwarding the response. The old composer can stay visible until then.
+    // The proxy needs the record lock to bind the new thread. Keep other
+    // senders out of the old composer across that handoff. Enter was already
+    // sent, so failure to secure the handoff also leaves the outcome unknown.
+    let _input = crate::conversation::fence_resume_input(&session_dir(context, &record.id))
+        .ok_or_else(unconfirmed)?;
     drop(manual_input);
     let deadline = Instant::now() + send_submit::HOLD_BUDGET;
     while !provider_session_matches(record, target) && Instant::now() < deadline {
@@ -79,7 +82,11 @@ pub(super) fn confirm(
         }
         thread::sleep(Duration::from_millis(100));
     }
-    Err(CliError::runtime(
+    Err(unconfirmed())
+}
+
+fn unconfirmed() -> CliError {
+    CliError::runtime(
         "send-submit-unconfirmed",
         "Codex /resume outcome is unknown. Check the active conversation before retrying.",
         Some(json!({
@@ -87,5 +94,5 @@ pub(super) fn confirm(
             "retryable": false, "next_action": "inspect_session",
             "recovery": {"safe_to_retry": false, "action": "inspect_session"}
         })),
-    ))
+    )
 }

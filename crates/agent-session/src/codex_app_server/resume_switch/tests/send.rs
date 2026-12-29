@@ -35,6 +35,17 @@ esac
     fn keys(&self) -> std::path::PathBuf {
         self._tmp.path().join("tmux.keys")
     }
+
+    fn assert_input_released(&self) {
+        fs::write(self._tmp.path().join("tmux.after"), "› \n").unwrap();
+        let args = self.send_args("next prompt", "› next prompt\n");
+        let result = send_to_session(&self.context, args).unwrap();
+        assert_eq!(
+            result.submission.unwrap().outcome,
+            crate::send_submit::SubmitOutcome::Submitted
+        );
+        assert_eq!(fs::read_to_string(self.keys()).unwrap(), "enter\nenter\n");
+    }
 }
 
 async fn refuses_conflict(app_server: bool) {
@@ -107,6 +118,25 @@ async fn resume_waits_for_the_proxy_to_bind_before_reporting_success() {
     }
     // The proxy must acquire the record lock before it can forward the
     // response. Until then the TUI still displays the original command.
+    assert!(session.keys().exists());
+    let competing = unguarded_args(
+        session.record.id.clone(),
+        Some("competing prompt".into()),
+        vec![SpecialKey::Enter],
+        false,
+        session._tmp.path().join("tmux"),
+    );
+    let result = send_to_session(&session.context, competing);
+    assert_eq!(
+        fs::read_to_string(session._tmp.path().join("tmux.pasted")).unwrap(),
+        "pasted\n"
+    );
+    assert_eq!(fs::read_to_string(session.keys()).unwrap(), "enter\n");
+    assert_eq!(
+        result.unwrap_err().code(),
+        "conversation-resume-in-progress"
+    );
+    assert!(!send.is_finished());
     session.resume(1, json!({"id": OTHER})).await;
     session.assert_bound(OTHER);
     let result = send.await.unwrap();
@@ -116,6 +146,7 @@ async fn resume_waits_for_the_proxy_to_bind_before_reporting_success() {
     assert_eq!(report.outcome, crate::send_submit::SubmitOutcome::Submitted);
     assert_eq!(report.enter_presses, 1);
     assert_eq!(fs::read_to_string(session.keys()).unwrap(), "enter\n");
+    session.assert_input_released();
 }
 
 #[tokio::test]
@@ -132,6 +163,32 @@ async fn resume_without_a_switch_does_not_replay_or_claim_delivery() {
     assert_eq!(details["recovery"]["safe_to_retry"], false);
     assert!(!details.to_string().contains(OTHER));
     session.assert_bound(OLD);
+    session.assert_input_released();
+}
+
+#[tokio::test]
+async fn sender_exit_releases_resume_input_without_cleanup() {
+    const CHILD_DIR: &str = "NILS_TEST_RESUME_FENCE_DIR";
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let _input = crate::conversation::fence_resume_input(std::path::Path::new(&dir)).unwrap();
+        // Skip destructors and distinguish this path from running zero tests.
+        std::process::exit(42);
+    }
+
+    let session = fixture();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "codex_app_server::resume_switch::tests::send::sender_exit_releases_resume_input_without_cleanup",
+        ])
+        .env(CHILD_DIR, crate::session_dir(&session.context, &session.record.id))
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(42));
+    let mut args = session.send_args("next draft", "› \n");
+    args.keys.clear();
+    send_to_session(&session.context, args).unwrap();
+    assert!(session._tmp.path().join("tmux.pasted").exists());
 }
 
 #[tokio::test]

@@ -14,7 +14,13 @@ before input with `session-terminal-input-read-only` (exit 1). The error reports
 
 For a terminal send of `/resume <id>` with one Enter to Codex app-server,
 `submitted` requires a change to the requested conversation on the same runtime.
-The command gets one Enter. If the switch cannot be confirmed, the result is
+The command gets one Enter. While the sender waits for the proxy to bind the
+conversation, competing sends fail before pasting or pressing keys with
+`conversation-resume-in-progress` (exit 1). Input becomes available again when
+confirmation finishes, times out or the sender exits. Check which conversation
+is active before sending again.
+
+If the switch cannot be confirmed, the result is
 `send-submit-unconfirmed` (exit 1), with `outcome: "unverified"`,
 `enter_presses: 1` and `retryable: false`. Check the active conversation before
 retrying. The previous binding or a cleared composer alone cannot prove a switch.

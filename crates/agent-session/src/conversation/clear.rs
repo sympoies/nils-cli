@@ -3,8 +3,9 @@ use super::*;
 use std::path::{Path, PathBuf};
 
 const INPUT_LOCK: &str = "conversation-clear-input.lock";
+const RESUME_INPUT_LOCK: &str = "conversation-resume-input.lock";
 
-fn input_file(dir: &Path, create: bool) -> std::io::Result<fs::File> {
+fn input_file(dir: &Path, name: &str, create: bool) -> std::io::Result<fs::File> {
     fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -12,33 +13,52 @@ fn input_file(dir: &Path, create: bool) -> std::io::Result<fs::File> {
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(dir.join(INPUT_LOCK))
+        .open(dir.join(name))
 }
 
 /// Quiescence already holds the registry lock. Clear takes the same lock
 /// before claiming input, so a wake cannot pass between the check and the fence.
 pub(crate) fn input_fenced(dir: &Path) -> bool {
-    match input_file(dir, false) {
+    fenced(dir, INPUT_LOCK)
+}
+
+fn fenced(dir: &Path, name: &str) -> bool {
+    match input_file(dir, name, false) {
         Ok(file) => !lock_input(&file, libc::LOCK_SH),
         Err(err) => err.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
-/// Probes take a shared lock so concurrent probes coexist; only the clear's
+/// Probes take a shared lock so concurrent probes coexist; only an
 /// exclusive hold reports the input as fenced.
 fn lock_input(file: &fs::File, operation: libc::c_int) -> bool {
     // SAFETY: flock borrows the valid descriptor owned by file.
     unsafe { libc::flock(file.as_raw_fd(), operation | libc::LOCK_NB) == 0 }
 }
 
+/// Acquired under the record lock. Only the open descriptor owns input,
+/// so an interrupted sender cannot leave a stale reservation.
+pub(crate) fn fence_resume_input(dir: &Path) -> Option<fs::File> {
+    let file = input_file(dir, RESUME_INPUT_LOCK, true).ok()?;
+    lock_input(&file, libc::LOCK_EX).then_some(file)
+}
+
 pub(crate) fn ensure_input_available(
     context: &CliContext,
     record: &SessionRecord,
 ) -> Result<(), CliError> {
-    if input_fenced(&session_dir(context, &record.id)) {
+    let dir = session_dir(context, &record.id);
+    if input_fenced(&dir) {
         return Err(error(
             "conversation-clear-in-progress",
             "the conversation clear owns session input",
+            record,
+        ));
+    }
+    if record.agent == "codex" && fenced(&dir, RESUME_INPUT_LOCK) {
+        return Err(error(
+            "conversation-resume-in-progress",
+            "Codex resume is awaiting confirmation. Check the active conversation before sending.",
             record,
         ));
     }
@@ -227,13 +247,14 @@ impl Attempt {
             &record.id,
             &self.receipt.session_incarnation,
         )?;
-        let file = input_file(&session_dir(context, &record.id), true).map_err(|_| {
-            error(
-                "conversation-operation-unavailable",
-                "conversation input fence is unavailable",
-                record,
-            )
-        })?;
+        let file =
+            input_file(&session_dir(context, &record.id), INPUT_LOCK, true).map_err(|_| {
+                error(
+                    "conversation-operation-unavailable",
+                    "conversation input fence is unavailable",
+                    record,
+                )
+            })?;
         if !lock_input(&file, libc::LOCK_EX) {
             return Err(error(
                 "conversation-operation-busy",

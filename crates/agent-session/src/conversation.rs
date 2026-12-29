@@ -4,7 +4,7 @@ mod clear;
 pub(crate) mod clear_card;
 mod native_clear;
 pub(crate) mod unfollowed;
-pub(crate) use clear::{ensure_input_available, input_fenced};
+pub(crate) use clear::{ensure_input_available, fence_resume_input, input_fenced};
 pub(crate) use native_clear::{
     Switch, follow, observe_clear_hook, observe_codex_start, observe_refused_resume,
     observe_resume_hook,
