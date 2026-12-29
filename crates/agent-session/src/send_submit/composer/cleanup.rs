@@ -95,6 +95,42 @@ fn observed_input(agent: &str, pane: &str) -> Option<String> {
     exact_composer_input(agent, &flattened)
 }
 
+// Codex CLI 0.180.0 draws matching rules around its composer.
+fn matching_rules(lines: &[&str], start: usize, rows: usize) -> bool {
+    start > 0
+        && lines[start - 1].starts_with("──────────")
+        && lines[start - 1].chars().all(|ch| ch == '─')
+        && lines.get(start + rows) == Some(&lines[start - 1])
+}
+
+/// A shorter draft in the ruled composer can retain cells from a longer
+/// hint. The caret gives a candidate end within the blank suffix. Counted
+/// navigation after saving must still prove it is the logical end.
+pub(crate) fn codex_draft_text<'a>(
+    input: &'a str,
+    pane: &str,
+    (x, y): (usize, usize),
+) -> Option<&'a str> {
+    if exact_composer_input("codex", pane)? != input {
+        return None;
+    }
+    let (plain, _) = styled_text(pane)?;
+    let lines: Vec<_> = plain.lines().collect();
+    let (region, _) = codex_composer(&lines)?;
+    if !lines
+        .get(y)
+        .is_some_and(|row| std::ptr::eq(*row, region[0]))
+    {
+        return None;
+    }
+    if !matching_rules(&lines, y, 1) {
+        return Some(input);
+    }
+    let visible = input.trim_end_matches(' ');
+    let spaces = x.checked_sub(2 + cursor_cells(visible)?)?;
+    input.get(..visible.len().checked_add(spaces)?)
+}
+
 /// C-a must land at the beginning of the first composer row. This guards
 /// against hidden hard newlines and unsupported/customized navigation keys.
 pub(crate) fn cursor_at_start(agent: &str, pane: &str, x: usize, y: usize) -> bool {
@@ -153,6 +189,7 @@ pub(crate) fn wrapped_paste_is_prefix(agent: &str, pane: &str, pasted: &str) -> 
 
 pub(crate) struct WrappedLayout {
     pub(crate) input: String,
+    pub(crate) ruled: bool,
     pub(crate) end: (usize, usize),
     /// Byte offsets just after the first visible character of continuation rows.
     pub(crate) checkpoints: Vec<(usize, (usize, usize))>,
@@ -295,6 +332,7 @@ fn match_layout(agent: &str, pane: &str, pasted: &str, check_wrap_spaces: bool) 
         .map(|input| match result {
             Some((_, end)) => Match::Complete(WrappedLayout {
                 input,
+                ruled: matching_rules(&lines, start, region.len()),
                 end,
                 checkpoints,
             }),

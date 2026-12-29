@@ -12,6 +12,7 @@ use super::{
 
 mod declaration;
 mod image_batch;
+pub(crate) mod inventory;
 mod ordinary;
 pub(super) mod residual;
 pub(super) use declaration::parse;
@@ -84,7 +85,7 @@ struct Tree {
     truncated: bool,
     tree: Vec<Entry>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Entry {
     path: String,
     sha: String,
@@ -99,34 +100,52 @@ fn upstream<R: BackendRunner>(
     d: &Declaration,
 ) -> Result<BTreeMap<String, Entry>, ForgeError> {
     let _scope = crate::identity::api_read_scope(&ctx.host, &d.repository)?;
+    commit_tree(
+        runner,
+        ctx,
+        &d.repository,
+        &d.commit,
+        upstream_incomplete,
+        mismatch,
+    )
+}
+
+fn commit_tree<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repository: &str,
+    sha: &str,
+    unavailable: fn() -> ForgeError,
+    inconsistent: fn() -> ForgeError,
+) -> Result<BTreeMap<String, Entry>, ForgeError> {
     let commit: Commit = read(
         runner,
         ctx,
-        format!("repos/{}/git/commits/{}", d.repository, d.commit),
-        upstream_incomplete,
+        format!("repos/{repository}/git/commits/{sha}"),
+        unavailable,
     )?;
-    if commit.sha != d.commit || !valid_sha(&commit.tree.sha) {
-        return Err(mismatch());
+    if commit.sha != sha || !valid_sha(&commit.tree.sha) {
+        return Err(inconsistent());
     }
     let tree: Tree = read(
         runner,
         ctx,
         format!(
             "repos/{}/git/trees/{}?recursive=1",
-            d.repository, commit.tree.sha
+            repository, commit.tree.sha
         ),
-        upstream_incomplete,
+        unavailable,
     )?;
     if tree.truncated {
-        return Err(upstream_incomplete());
+        return Err(unavailable());
     }
     if tree.sha != commit.tree.sha {
-        return Err(mismatch());
+        return Err(inconsistent());
     }
     let mut entries = BTreeMap::new();
     for entry in tree.tree {
         if !valid_sha(&entry.sha) || entries.insert(entry.path.clone(), entry).is_some() {
-            return Err(upstream_incomplete());
+            return Err(unavailable());
         }
     }
     Ok(entries)
@@ -151,6 +170,7 @@ pub(super) fn files<R: BackendRunner>(
     let repo = ctx.repo.as_deref().ok_or_else(incomplete)?;
     let mut files = Vec::new();
     let mut paths = BTreeSet::new();
+    let mut rename_sources = BTreeSet::new();
     for page in 1..=count.div_ceil(100) {
         let extra = if metadata_only {
             &["--jq", "map(del(.patch))"][..]
@@ -180,6 +200,10 @@ pub(super) fn files<R: BackendRunner>(
                 ));
             }
             if !paths.insert(file.filename.clone())
+                || file
+                    .previous_filename
+                    .as_ref()
+                    .is_some_and(|old| old == &file.filename || !rename_sources.insert(old.clone()))
                 || !valid_sha(&file.sha)
                 || !matches!(
                     file.status.as_str(),

@@ -473,3 +473,38 @@ async fn console_resume_route_requires_a_resume_before_any_start_activity() {
 
 #[path = "resume_codex_tests.rs"]
 mod codex;
+
+#[tokio::test]
+async fn serve_agy_model_rejects_conflicting_or_unsupported_selectors() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let st = crate::serve::tests::state(&state, Some(TOKEN), PathBuf::from("/unavailable/tmux"));
+    let (status, body) = post(
+        router(st.clone()),
+        "/sessions/resume/v1",
+        Some(TOKEN),
+        json!({"agent":"agy","model":"sample","resume":ID}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], "agy-model-unsupported");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for (request, code) in [
+        (
+            json!({"agent":"agy","model":"sample","launch_env":{"AGENT_SESSION_AGY_MODEL":"sample"}}),
+            "launch-env-key-duplicate",
+        ),
+        (
+            json!({"agent":"agy","model":"sample","provider_resume_id":"id"}),
+            "agy-model-unsupported",
+        ),
+        (
+            json!({"agent":"claude","model":"sample"}),
+            "agy-model-unsupported",
+        ),
+    ] {
+        let (status, body) = post(router(st.clone()), "/sessions", Some(TOKEN), request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], code);
+    }
+    assert!(!state.exists());
+}

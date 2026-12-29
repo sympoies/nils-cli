@@ -86,10 +86,12 @@ unified profile leaves original profiles intact, even with matching identities.
 JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 
 - `auth save <name> [--yes]` stores the live login; an existing profile needs `--yes`.
-- `auth use <name|name.json|email|local-part>` first writes a refreshed live
-  login back to its profile, keeps the previous login as
-  `.previous-login.json` and replaces the target file atomically. When changing
-  layouts it writes the destination first, then commits selection by creating
+- `auth use <name|name.json|email|local-part>` writes a renewed live login
+  back to its matching profile. If the live login is access-only and its saved
+  profile can renew, the saved file stays byte-for-byte intact.
+  The switch keeps the previous live login as `.previous-login.json` and
+  replaces the target file atomically. When changing layouts it writes the
+  destination first, then commits selection by creating
   or removing the marker. An interruption leaves either the previous login or
   the complete destination selected. agy ignores the inactive file.
   A profile in the old v1 format, which could hold a
@@ -99,9 +101,10 @@ JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 - `auth remove <name> [--yes]` deletes a profile; non-interactive use needs `--yes`.
 - `auth current` matches within the selected layout: `exact` for identical bytes, `identity` when agy refreshed the login and the email matches.
 
-`auth use` warns on stderr if it could not match or update the previous
-profile. The switch still succeeds. If the provider cannot confirm the
-identity after renewal, run `agy-cli auth save <name> --yes` with the renewed
+Preserving a renewable profile during a replica switch needs no manual save.
+If `auth use` cannot match or update the previous profile, it warns on stderr
+and completes the switch. If the provider cannot confirm the identity after
+renewal, run `agy-cli auth save <name> --yes` with the renewed
 login active before switching away.
 
 Exit codes: 0 success, 1 runtime error, 2 ambiguous or unmatched, 64 invalid name

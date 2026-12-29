@@ -133,6 +133,30 @@ fn github(repository: &str, number: u64) -> Value {
 }
 
 #[test]
+fn gitlab_nested_work_is_stored_inherited_and_updated() {
+    let fixture = Fixture::new();
+    let issue = json!({"provider":"gitlab","repository":"group/sub/widget","number":7});
+    let output = fixture.start("root", &["--issue", "gitlab:group/sub/widget#7"], None);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    let record = fixture.record("root");
+    assert_eq!(record["work"]["issues"], json!([issue]));
+    let launch = record["runtime"]["launch_id"].as_str().unwrap();
+    let child = fixture.started("child", &[], Some(("root", launch)));
+    assert_eq!(child["work"]["issues"], json!([issue]));
+    let update = fixture.operator(&[
+        "work",
+        "set",
+        "child",
+        "--program",
+        "gitlab:group/sub/widget#7",
+        "--if-revision",
+        "1",
+    ]);
+    assert_eq!(update.code, 0, "{}", update.stdout_text());
+    assert_eq!(fixture.record("child")["work"]["program"], issue);
+}
+
+#[test]
 fn start_records_the_calling_session_as_parent_and_inherits_its_work() {
     let fixture = Fixture::new();
     let root_view = fixture.started(

@@ -4,6 +4,9 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod apple_git;
+
 impl LoadedPolicy {
     pub(super) fn authorize_https(
         &self,
@@ -30,10 +33,10 @@ impl LoadedPolicy {
                 .with_details(serde_json::json!({"retryable":false,"next_action":"repair_https_credential"})),
             "identity_credential_missing" => Error::with_detail(error.code,
                 "configure a forge credential helper for the selected HTTPS remote and authenticate the expected account".into()),
-            "identity_credential_helper_untrusted" => Error::with_detail(error.code,
-                "configure the HTTPS credential helper at system/global scope; repository/worktree credential helper entries are not trusted".into()),
-            "identity_credential_helper_unavailable" => Error::with_detail(error.code,
-                "cannot inspect credential helper scopes; repair Git configuration before retrying".into()),
+            "identity_credential_helper_untrusted" => scope_hint(error,
+                "configure the HTTPS credential helper at system/global scope; repository/worktree credential helper entries are not trusted"),
+            "identity_credential_helper_unavailable" => scope_hint(error,
+                "cannot inspect credential helper scopes; repair Git configuration before retrying"),
             _ => error,
         });
         match &result {
@@ -119,8 +122,16 @@ pub(super) fn reject_local_transport(cwd: Option<&Path>) -> Result<()> {
         } else {
             "cannot inspect HTTP proxy and CA configuration scopes; repair Git configuration before retrying"
         };
-        Error::with_detail(error.code, detail.into())
+        scope_hint(error, detail)
     })
+}
+
+fn scope_hint(mut error: Error, hint: &str) -> Error {
+    error.detail = Some(match error.detail {
+        Some(detail) => format!("{detail}; {hint}"),
+        None => hint.into(),
+    });
+    error
 }
 
 fn reject_local_config(
@@ -138,6 +149,8 @@ fn reject_local_config(
         "--includes",
         "--null",
         "--show-scope",
+        "--show-origin",
+        "--name-only",
         "--get-regexp",
         pattern,
     ]);
@@ -148,23 +161,45 @@ fn reject_local_config(
         Some(0) => {}
         _ => return Err(Error::new(unavailable)),
     }
-    // With --null, Git emits alternating scope and key/value records. Values
-    // may contain newlines, so never interpret a value as another scope.
-    let mut fields = output.stdout.split(|byte| *byte == 0);
+    #[cfg(target_os = "macos")]
+    let bundled = apple_git::active_config(Path::new("/"));
+    #[cfg(not(target_os = "macos"))]
+    let bundled = |_: &[u8]| false;
+    check_scopes(&output.stdout, untrusted, unavailable, bundled)
+}
+
+fn check_scopes(
+    output: &[u8],
+    untrusted: &'static str,
+    unavailable: &'static str,
+    bundled: impl Fn(&[u8]) -> bool,
+) -> Result<()> {
+    // --name-only keeps values (including multiline helper scripts) out of the probe.
+    let records = output.strip_suffix(&[0]).ok_or(Error::new(unavailable))?;
+    let mut fields = records.split(|byte| *byte == 0);
     while let Some(scope) = fields.next() {
-        if scope.is_empty() && fields.next().is_none() {
-            break;
-        }
-        if fields.next().is_none() {
-            return Err(Error::new(unavailable));
-        }
-        match scope {
-            b"local" | b"worktree" => {
-                return Err(Error::new(untrusted));
-            }
-            b"global" | b"system" => {}
-            _ => return Err(Error::new(unavailable)),
-        }
+        let origin = fields.next().ok_or(Error::new(unavailable))?;
+        let key = fields.next().ok_or(Error::new(unavailable))?;
+        let code = match scope {
+            b"global" | b"system" => continue,
+            b"unknown" if origin.strip_prefix(b"file:").is_some_and(&bundled) => continue,
+            b"local" | b"worktree" => untrusted,
+            _ => unavailable,
+        };
+        // A URL or remote subsection can itself contain sensitive text.
+        let key = String::from_utf8_lossy(key);
+        let name = if let Some((section, rest)) = key.split_once('.')
+            && let Some((_, setting)) = rest.rsplit_once('.')
+        {
+            format!("{section}.<redacted>.{setting}")
+        } else {
+            key.into_owned()
+        };
+        let scope = String::from_utf8_lossy(scope);
+        return Err(Error::with_detail(
+            code,
+            format!("refused {name} in {scope} scope"),
+        ));
     }
     Ok(())
 }
@@ -181,3 +216,6 @@ pub(super) fn protect(command: &mut Command) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

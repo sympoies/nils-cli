@@ -330,3 +330,32 @@ fn console_attestation_reconciles_a_verified_first_refusal_without_redispatch() 
     assert_eq!(result["reconciliation"]["state"], "ambiguous");
     assert_eq!(relay.seen().len(), 6);
 }
+
+#[test]
+fn claude_policy_attested_refusal_replays_account_guidance() {
+    let fixture = Fixture::new();
+    let relay = Aggregator::start();
+    let serve = fixture.serve(&[], Some(&relay));
+    relay.reply_json(200, &capability(MACHINE));
+    relay.reply_json(
+        422,
+        &json!({"ok":false,"error":{
+            "code":"claude-account-required","message":"untrusted-sentinel",
+            "details":{"session_created":false,"safe_to_retry":false}
+        }}),
+    );
+    let body = request().to_string();
+    for _ in 0..2 {
+        let (status, result) = submit(&serve, &body);
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{result}");
+        assert_eq!(result["error"]["code"], "claude-account-required");
+        assert!(
+            result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("--account")
+        );
+        assert_eq!(result["error"]["details"]["session_created"], false);
+    }
+    assert_eq!(relay.seen().len(), 2);
+}

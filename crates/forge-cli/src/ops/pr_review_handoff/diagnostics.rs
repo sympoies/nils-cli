@@ -56,8 +56,20 @@ pub(super) fn board_incomplete() -> ForgeError {
         "session_board_incomplete",
         true,
         "refresh_session_evidence",
-        "the session board snapshot is truncated or older than 60 seconds; retry for a complete, \
-         fresh board",
+        "the session board snapshot is older than 60 seconds or lacks valid freshness or \
+         completeness metadata; retry for a complete, fresh board",
+    )
+}
+
+pub(super) fn board_over_cap(view: &'static str) -> ForgeError {
+    unproven(
+        "session_board_over_cap",
+        false,
+        "request_smaller_board_view",
+        format!(
+            "{view} exceeds the session board cap of 1024 records; ask the session-board operator \
+             to investigate the query scope"
+        ),
     )
 }
 
@@ -67,8 +79,8 @@ pub(super) fn coordinator_not_on_board(recorded_coordinator_digest: &str) -> For
         false,
         "attest_board_row_aged_out",
         format!(
-            "the recorded coordinator {recorded_coordinator_digest} has no row on the session \
-             board (`agent-session board --state all --format json`), so its retirement cannot be \
+            "the session board lookup (`agent-session board --state all --format json`) found no \
+             row for the recorded coordinator {recorded_coordinator_digest}, so its retirement cannot be \
              proven; if its row aged out, a repository-configured \
              supervisor may recover with `--coordinator-session <recorded session id>@<machine> \
              --board-row-aged-out`, which is audited in the ledger"

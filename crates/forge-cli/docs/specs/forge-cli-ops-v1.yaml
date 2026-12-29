@@ -88,7 +88,7 @@ validations_catalog:
     error_kind: draft_merge_refused
     exit: DATA
   required_checks_green:
-    rule: "every required check is success at merge time, and at least one check was reported"
+    rule: "provider requirements and GitHub base [checks].required names must pass on the merge head, with at least one reported check unless absence is allowed"
     error_kind: checks_pending     # exit DATA when pending
     failed_error_kind: checks_failed  # exit RUNTIME when failed
     absent_error_kind: checks_not_registered  # exit DATA when no required checks AND no visible rows; bypass with --allow-no-checks (+ --allow-no-checks-reason) or repo [checks] none = true (+ none_reason)
@@ -434,10 +434,11 @@ operations:
 
   - id: run.cancel
     schema_version: cli.forge-cli.run.cancel.v1
-    summary: Cancel one superseded (or, with --current-head, queued or waiting current-head) GitHub workflow run fenced by the PR and its current head.
+    summary: Cancel one superseded (or, with --current-head, queued or waiting current-head) GitHub PR run or a superseded merge group.
     inputs:
       - { name: run-id, type: positive-integer, required: true }
-      - { name: --pr, type: positive-integer, required: true }
+      - { name: --pr, type: positive-integer, notes: "exactly one of --pr and --merge-group" }
+      - { name: --merge-group, type: bool, optional: true, notes: "Requires a merge_group event and expected group commit. No PR options." }
       - { name: --expected-head, type: full-sha, required: true }
       - { name: --current-head, type: bool, optional: true, requires: --reason }
       - { name: --reason, type: string, optional: true, requires: --current-head }
@@ -446,9 +447,9 @@ operations:
     validations: []
     backends:
       github:
-        - { program: gh, argv: [api, "repos/<repo>/actions/runs/<run-id>/cancel", --method, POST], notes: "Reads the run then the PR, then fences the PR current head, run ownership (branch, repository, association), and that the run is superseded (or, with --current-head, at the expected head and queued or waiting; in_progress needs --force-running). Only /cancel is used, never /force-cancel. One cancel write, never replayed; with --current-head a confirmed cancel is followed by one PR comment POST to repos/<repo>/issues/<pr>/comments with the reason, and a failed or skipped comment is reported in the receipt; a completed run is a no-op; bounded receipt reads never replay it and a failed receipt read never fails the command." }
+        - { program: gh, argv: [api, "repos/<repo>/actions/runs/<run-id>/cancel", --method, POST], notes: "For --merge-group read the run then the complete base queue and refuse any live match or incomplete read. Otherwise read the run then the PR, then fences the PR current head, run ownership (branch, repository, association), and that the run is superseded (or, with --current-head, at the expected head and queued or waiting; in_progress needs --force-running). Only /cancel is used, never /force-cancel. One cancel write, never replayed; with --current-head a confirmed cancel is followed by one PR comment POST to repos/<repo>/issues/<pr>/comments with the reason, and a failed or skipped comment is reported in the receipt; a completed run is a no-op; bounded receipt reads never replay it and a failed receipt read never fails the command." }
     output:
-      data: { provider: github, repository: string, run_id: integer, pr: integer, run_head_sha: string, current_head: string, prior_status: string, status: string, conclusion: nullable<string>, outcome: "enum<cancelled|completed|pending|already_completed>", cancel_requested: bool, receipt_error: nullable<string>, url: string, reason: "optional<string>", comment_url: "optional<string>", comment_error: "optional<string>" }
+      data: { provider: github, repository: string, run_id: integer, pr: "optional<integer>", run_head_sha: string, current_head: "optional<string>", prior_status: string, status: string, conclusion: nullable<string>, outcome: "enum<cancelled|completed|pending|already_completed>", cancel_requested: bool, receipt_error: nullable<string>, url: string, reason: "optional<string>", comment_url: "optional<string>", comment_error: "optional<string>" }
 
   - id: run.start-job
     schema_version: cli.forge-cli.run.start-job.v1
@@ -1298,7 +1299,8 @@ operations:
         # Publisher records are ordered by the validated chain and carry
         # record_digest, comment_id, publisher, installation_id (null),
         # installation_status (unavailable) and, when authorized,
-        # actor_id, app_id, installation_basis and optional actor_type.
+        # actor_id and optional actor_type. App-attributed publishers also
+        # include app_id and installation_basis. Direct users have actor_type User.
         ignored_stale_records: array<string> # omitted when empty
         sync_carry_over: object<{review_url,reviewed_head,head,base_commit,merge_tree}> # check/inspect only; omitted when absent
         approval_policy: enum<source-pass|final-approval>
@@ -1360,6 +1362,25 @@ operations:
         dismissed_at: string # when forge-cli observed the provider confirmation
     notes: "Automated means a provider App (Bot) account whose login is listed in the user-global [[review_convergence.bots]]; repository config never grants dismissal authority and a login spelling alone never qualifies. The PR head must equal --expected-head; the review commit must equal it or, with --stale-head, be a provider-confirmed ancestor. The review must be CHANGES_REQUESTED and submitted before the designated PASS admitted at that head by the review-handoff check gate, the designated reviewer's own review is refused, and a valid AGENT_SESSION_ID must show the actor is neither the designated reviewer session nor the designated review account. Reason, head and actor are recorded in the provider dismissal message; no review-loop ledger record is appended."
 
+  - id: pr.review-loop.stats
+    schema_version: cli.forge-cli.pr.review-loop.stats.v1
+    summary: Count validated review rounds and stops for merged pull requests.
+    inputs:
+      - { name: --limit, type: integer, required: conditional, conflicts_with: --pr, notes: "latest 1 to 100 merged PRs" }
+      - { name: --pr, type: string, required: conditional, conflicts_with: --limit, notes: "up to 100 comma-separated or repeated numbers" }
+      - { name: --replay, type: bool, default: false }
+    backends:
+      github:
+        - { program: gh, argv: [pr, list, --state, merged, --limit, "{limit}", --json, "number,..."] }
+        - { program: gh, argv: [pr, view, "{id}", --json, "number,url,...,headRefOid"] }
+        - { program: gh, argv: [api, graphql, -f, "query=<complete privileged review-state comments>"] }
+        - { program: gh, argv: [api, "repos/{repo}/pulls/{id}/files?per_page=100&page={page}"] }
+      gitlab: unsupported
+      local: unsupported
+    output:
+      data: object<{selected,recorded,replayed,untiered,missing_ledger,unavailable,by_tier,rows}>
+    notes: "Read only. A missing or invalid chain provides no repair count. Replay is a separate measurement on the provider comparison and grants no admission."
+
   - id: pr.review-loop.inspect
     schema_version: cli.forge-cli.pr.review-loop.inspect.v1
     summary: Inspect the validated provider-visible review-loop chain and latest typed round state.
@@ -1372,7 +1393,7 @@ operations:
       gitlab: unsupported
       local: unsupported
     output:
-      data: object<{provider,number,url,state_tip_digest?,generation?,state?,appended:false,outcome_posted:false,accepted_risks?,ceiling_proposal?}>
+      data: object<{provider,number,url,state_tip_digest?,generation?,state?,tier?,appended:false,outcome_posted:false,accepted_risks?,ceiling_proposal?}>
     notes: "The append-only forge-cli.review-loop.v1 chain is completely paginated, hash-validated, and fork-checked. ReviewRunReceipt and ReviewLoop records share one chain; no second provider store is created."
 
   - id: pr.review-loop.observe
@@ -1382,6 +1403,7 @@ operations:
       - { name: <id>, type: integer, required: true }
       - { name: --expected-head, type: string, required: true }
       - { name: --findings-file, type: path, required: true }
+      - { name: --raise-tier, type: string, required: false, notes: "low, medium or high, above the current floor" }
       - { name: --expected-state, type: string, required: conditional }
       - { name: --auto-state, type: bool, default: false, conflicts_with: --expected-state, notes: "read the current tip and CAS against it; cannot detect a tip that moved before the call" }
       - { name: --preflight, type: bool, default: false, notes: "run the --dry-run verdict sweep before the live append; no effect under --dry-run" }
@@ -2549,6 +2571,7 @@ macros:
       - { name: --strict-labels,            type: bool,                         default: false }
       - { name: --timeout,                  type: duration,                     default: 30m }
       - { name: --no-merge,                 type: bool,                         default: false }
+      - { name: --no-review,                type: bool,                         default: false, conflicts_with: --allow-no-checks }
       - { name: --no-issue-closeout,        type: bool,                         default: false } # skip the post-merge deterministic linked-issue closeout
       - { name: --allow-non-default-base,   type: bool,                         default: false }
       - { name: --allow-unresolved-threads, type: bool,                         default: false } # requires --allow-unresolved-threads-reason

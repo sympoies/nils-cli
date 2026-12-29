@@ -17,6 +17,7 @@ const GITHUB_REVIEW_STATE_COMMENTS_QUERY: &str = "query($owner: String!, $name: 
 
 #[derive(Debug, Clone)]
 pub(crate) struct ReviewLoopStateView {
+    pub(crate) viewer_login: String,
     pub chain: review_state::ReviewStateChain,
     pub publisher_provenance: Option<PublisherProvenance>,
     pub tip_created_at: Option<String>,
@@ -94,6 +95,7 @@ fn review_loop_state_view<R: BackendRunner>(
         .map(|comment| comment.body.clone())
         .collect();
     Ok(ReviewLoopStateView {
+        viewer_login: snapshot.viewer_login,
         chain: snapshot.chain,
         publisher_provenance: snapshot.publisher_provenance,
         tip_created_at,
@@ -388,6 +390,28 @@ pub(super) fn parse_review_state_page(
                 .unwrap_or_default()
                 .to_string(),
         };
+        // Non-member markers are candidates for provider-backed handoff
+        // recovery only. Do not parse ordinary candidate text as a trusted
+        // exemption or let it deny service to a legitimate observation.
+        if body.contains(review_state::STATE_MARKER_OPEN)
+            && let Ok(Some(row)) = review_state::parse_state_marker(body)
+            && let Some(proof) = row.tier.as_ref().and_then(|tier| tier.exemption.as_ref())
+            && (!comment.unedited
+                || author.is_none_or(|login| {
+                    review_state::sha256_digest(login.to_ascii_lowercase().as_bytes())
+                        != proof.owner_digest
+                }))
+        {
+            if !trusted {
+                continue;
+            }
+            return Err(ForgeError::validation(
+                schema_err(),
+                "review_exception_writer_mismatch",
+                "an exemption must be an unedited observation by the recorded owner",
+                None,
+            ));
+        }
         if trusted {
             trusted_comments.push(comment);
         } else {

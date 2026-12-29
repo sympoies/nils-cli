@@ -125,11 +125,11 @@ This selects `DEVLOG_LAYOUT=fragments` for devlog writers. Install released
 7. Run full CI parity or coverage locally only for release-quality evidence,
    coverage maintenance, CI debugging, or an explicit request. GitHub required
    checks `test`, `test_containment`, and `cargo-deny (advisories + bans)`
-   remain the Linux merge gate. Code merge groups require both instrumented
-   macOS partitions, with affected-package Clippy in partition 1. Prose-only
-   groups skip macOS. Full Linux/macOS tests and coverage gate releases. See
-   [Delivery and releases](docs/runbooks/delivery-and-releases.md).
-   See the [delivery and release flow](docs/runbooks/delivery-and-releases.md).
+   remain the Linux merge gate. Code merge groups require both macOS
+   partitions, with affected-package Clippy in partition 1; only release
+   candidates run them instrumented for coverage. Prose-only groups skip macOS.
+   Full Linux/macOS tests and coverage gate releases. See the
+   [delivery and release flow](docs/runbooks/delivery-and-releases.md).
 
 For an approved batch of low-risk changes, follow the
 [`next` integration procedure](docs/runbooks/workspace-maintenance-reference.md#integration-batches-on-next).

@@ -82,7 +82,11 @@ printf '%s\n' '{"schema_version":"agent-session.codex-auth-broker.v1","account":
         )
         .await;
         send_json(&mut socket, json!({"id":"refresh","method":"account/chatgptAuthTokens/refresh","params":{"reason":"unauthorized"}})).await.unwrap();
-        let message = tokio::time::timeout(Duration::from_secs(3), socket.next())
+        // Bound the wait by the production refresh receipt deadline
+        // (DEADLINE_MS, 9 s in auth_refresh.rs): a scheduling or durability
+        // stall under host load must not fail a refresh the handler would
+        // still answer within its own deadline.
+        let message = tokio::time::timeout(Duration::from_secs(9), socket.next())
             .await
             .unwrap();
         assert!(
@@ -98,7 +102,7 @@ printf '%s\n' '{"schema_version":"agent-session.codex-auth-broker.v1","account":
         // EOF ends the real control connection, including all error returns.
         drop(socket);
         drop(handle);
-        let _ = tokio::time::timeout(Duration::from_secs(3), control)
+        let _ = tokio::time::timeout(Duration::from_secs(9), control)
             .await
             .unwrap()
             .unwrap();

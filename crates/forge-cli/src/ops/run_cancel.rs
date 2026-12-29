@@ -1,4 +1,5 @@
-//! One non-replayed GitHub workflow-run cancel, fenced by the PR and current head.
+//! One non-replayed GitHub workflow-run cancel, fenced by the PR or merge queue.
+mod merge_group;
 use super::github_write::{self as write, invalid};
 use crate::backend::{BackendRunner, DryRunPayload};
 use crate::cli::{BINARY, GlobalFlags, RunCancelArgs};
@@ -17,6 +18,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(15);
 struct Run {
     id: u64,
     head_sha: String,
+    event: Option<String>,
     // A deleted fork nulls the run head fields; the fence refuses them as an
     // ownership mismatch, not as an invalid response.
     head_branch: Option<String>,
@@ -39,9 +41,11 @@ struct Receipt {
     provider: &'static str,
     repository: String,
     run_id: u64,
-    pr: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pr: Option<u64>,
     run_head_sha: String,
-    current_head: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_head: Option<String>,
     prior_status: String,
     status: String,
     conclusion: Option<String>,
@@ -65,7 +69,8 @@ pub fn run(
 ) -> Result<i32, ForgeError> {
     let ctx = write::target(global, OP)?;
     if args.run_id == 0
-        || args.pr == 0
+        || args.pr == Some(0)
+        || args.pr.is_none() != args.merge_group
         || !matches!(args.expected_head.len(), 40 | 64)
         || !args.expected_head.bytes().all(|b| b.is_ascii_hexdigit())
     {
@@ -80,17 +85,26 @@ pub fn run(
     let run_path = format!("repos/{repo}/actions/runs/{}", args.run_id);
     let schema = schema_version_for(BINARY, OP, 1);
     let before: Run = super::run_rerun::read(&runner, &ctx, &run_path, READ_TIMEOUT, OP)?;
-    // Read the PR after the run and immediately before the write. The fence
-    // is not atomic with the cancel request; see the spec for the race note.
-    let pr: Value = super::run_rerun::read(
-        &runner,
-        &ctx,
-        &format!("repos/{repo}/pulls/{}", args.pr),
-        READ_TIMEOUT,
-        OP,
-    )?;
-    let reason = validated_reason(&args)?;
-    fence(&before, &pr, &args)?;
+    // The last read before the write fences the PR or the entire queue.
+    // Neither read is atomic with the cancel request.
+    let (current_head, reason) = if let Some(number) = args.pr {
+        let pr: Value = super::run_rerun::read(
+            &runner,
+            &ctx,
+            &format!("repos/{repo}/pulls/{number}"),
+            READ_TIMEOUT,
+            OP,
+        )?;
+        let reason = validated_reason(&args)?;
+        fence(&before, &pr, &args, number)?;
+        (
+            Some(pr["head"]["sha"].as_str().unwrap_or_default().to_owned()),
+            reason,
+        )
+    } else {
+        merge_group::fence(&runner, &ctx, repo, &before, &args)?;
+        (None, None)
+    };
     if args.current_head && before.status != "completed" {
         refuse_uncancellable_status(&before.status, args.force_running)?;
     }
@@ -102,6 +116,9 @@ pub fn run(
             p.status,
             p.conclusion.as_deref().unwrap_or("none")
         );
+        if p.pr.is_none() {
+            println!("group commit {}", p.run_head_sha);
+        }
         println!("{}", p.url);
     };
     if before.status == "completed" {
@@ -113,7 +130,7 @@ pub fn run(
             run_id: args.run_id,
             pr: args.pr,
             run_head_sha: before.head_sha,
-            current_head: pr["head"]["sha"].as_str().unwrap_or("").to_owned(),
+            current_head,
             prior_status: before.status.clone(),
             status: before.status,
             conclusion: before.conclusion,
@@ -145,7 +162,7 @@ pub fn run(
         run_id: args.run_id,
         pr: args.pr,
         run_head_sha: before.head_sha,
-        current_head: pr["head"]["sha"].as_str().unwrap_or("").to_owned(),
+        current_head,
         prior_status: before.status.clone(),
         status: before.status,
         conclusion: before.conclusion,
@@ -158,12 +175,12 @@ pub fn run(
         comment_error: None,
     };
     observe(&runner, &ctx, &run_path, &args, &mut receipt);
-    if let Some(reason) = &reason {
+    if let (Some(reason), Some(number)) = (&reason, args.pr) {
         // The cancel already happened; a failed or skipped comment is reported
         // in the receipt and never replays the cancel. Only a confirmed cancel
         // is announced to the PR.
         match receipt.outcome {
-            "cancelled" => match post_comment(&runner, &ctx, repo, args.pr, reason) {
+            "cancelled" => match post_comment(&runner, &ctx, repo, number, reason) {
                 Ok(url) => receipt.comment_url = Some(url),
                 Err(error) => receipt.comment_error = Some(error.kind().to_owned()),
             },
@@ -174,12 +191,11 @@ pub fn run(
     Ok(emit_success(schema, receipt, format, text))
 }
 
-fn fence(run: &Run, pr: &Value, args: &RunCancelArgs) -> Result<(), ForgeError> {
+fn fence(run: &Run, pr: &Value, args: &RunCancelArgs, number: u64) -> Result<(), ForgeError> {
     let pr_head = pr["head"]["sha"].as_str().unwrap_or("");
     let pr_repo = pr["head"]["repo"]["full_name"].as_str().unwrap_or("");
     let pr_ref = pr["head"]["ref"].as_str().unwrap_or("");
-    if pr["number"].as_u64() != Some(args.pr) || !pr_head.eq_ignore_ascii_case(&args.expected_head)
-    {
+    if pr["number"].as_u64() != Some(number) || !pr_head.eq_ignore_ascii_case(&args.expected_head) {
         return Err(invalid(
             OP,
             "pr_head_mismatch",
@@ -187,13 +203,14 @@ fn fence(run: &Run, pr: &Value, args: &RunCancelArgs) -> Result<(), ForgeError> 
         ));
     }
     if run.id != args.run_id
+        || run.event.as_deref() == Some("merge_group")
         || pr_repo.is_empty()
         || !run
             .head_repository
             .as_ref()
             .is_some_and(|repo| repo.full_name.eq_ignore_ascii_case(pr_repo))
         || run.head_branch.as_deref() != Some(pr_ref)
-        || (!run.pull_requests.is_empty() && !run.pull_requests.iter().any(|p| p.number == args.pr))
+        || (!run.pull_requests.is_empty() && !run.pull_requests.iter().any(|p| p.number == number))
     {
         return Err(invalid(
             OP,
@@ -330,7 +347,9 @@ fn observe_once(
             .min(READ_TIMEOUT)
     };
     let after: Run = super::run_rerun::read(runner, ctx, path, remaining(), OP)?;
-    if after.id != receipt.run_id {
+    if after.id != receipt.run_id
+        || (receipt.pr.is_none() && !after.head_sha.eq_ignore_ascii_case(&receipt.run_head_sha))
+    {
         return Err(invalid(
             OP,
             "cancel_receipt_mismatch",

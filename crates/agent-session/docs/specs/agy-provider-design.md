@@ -148,13 +148,14 @@ reports the first refusal as `agy_create_refusal`.
 
 The launch uses fixed `acp --stdio` arguments in the canonical caller cwd and
 the provider home. A fresh `account` selects an isolated access-only home on
-the destination. The launcher checks its usage before ACP and refuses any
-exhausted window or incomplete result. Omission uses the launcher's `HOME`. The launcher canonicalizes and verifies that directory and pins
-it for the bridge and its child.
+the destination. Before ACP the launcher verifies complete usage and checks
+[the applicable quota windows](serve-session-create-v1.md#session-creation).
+Omitting the account uses the launcher's `HOME`. The launcher canonicalizes and
+verifies that directory and pins it for the bridge and its child.
 
-The launcher checks `AGENT_SESSION_AGY_MODEL` against the installed models.
-An explicit launch switch with that name takes precedence over the launcher
-environment. The bridge requires a confirmed family echo for the selected
+The launcher checks the selected model against the installed models.
+`--model` or the `AGENT_SESSION_AGY_MODEL` launch switch takes precedence over
+the launcher environment. The bridge requires a confirmed family echo for the selected
 model and verifies `default` mode. The pane
 reports the verified mode. A mode change in either ACP update shape fences
 bridge control. The bridge selects the provider's reject option on every
@@ -420,14 +421,21 @@ The error details of the backend select the warning text:
 | `QUOTA_EXHAUSTED`, message not user-facing | `You have exhausted your quota on this model.` |
 
 The server messages seen in worker logs differ in their sentence but end with
-`Resets in <duration>.` Which row the production backend selects was not
-captured, so the bridge accepts all three. It uses the code, agy's own fixed
-sentence or the reset at the end, never the server's sentence.
+`Resets in <duration>.` A production capture (agy 1.6.4, 2026-12-25) shows
+the second row: one `agent_message_chunk` 0.2 to 0.4 seconds after the prompt,
+then the response with `stopReason: end_turn` at most 1 ms later, with no
+error field in either frame. The text after `⚠` is the server message, with
+no status code, and ends with `Resets in <duration>.` The bridge accepts all
+three rows. It uses the code, agy's own fixed sentence or the reset at the
+end, never the server's sentence.
 
 The order is the same after a completed command and with a command that still
 runs in the background. In the second case the command is an open tool call
 when `end_turn` arrives. When the command ends, agy sends its terminal tool
-update and then a second warning, both outside any prompt.
+update and then a second warning, both outside any prompt. The background
+case was measured only against the loopback backend; no production capture
+covers a quota error while a background command is still open, so that part
+remains an assumption for production.
 
 A 429 that agy does not classify as quota is retried for about 140 s without
 any ACP output. The turn then ends in the same order, without a reset time.
@@ -829,8 +837,14 @@ After confirming the switch, the bridge sends `session/close` for the
 previous conversation. It keeps the transcript and does not wait for a
 reply. A refused or unanswered close leaves the new conversation usable,
 but the old worker may remain and prevent proof of worker exit during a
-later login replacement. A refused clear leaves the original conversation
-in service.
+later login replacement.
+
+A refused clear leaves the original conversation in service. If a timed-out
+`session/new` later succeeds, the bridge asks agy to close the abandoned
+conversation once, without waiting for a reply. An in-progress retry can
+claim that conversation before the close goes out. The bridge never closes
+the served conversation or the retry's conversation in response to a late
+answer. An error reply creates no conversation to close.
 
 Resume loads the conversation the prior launch published, and only after it proves that
 launch's bridge and provider stopped. Resume stays same-host, with exact

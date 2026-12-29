@@ -27,13 +27,13 @@ out of scope for this governance inventory; flag it as a follow-up.
 | --- | --- | --- | --- | --- |
 | (workflow) | `concurrency` | workflow-local expression | keep | Groups `pull_request` runs by PR number and cancels a superseded run; `merge_group` runs get a unique `run_id` group. Main pushes use the `main-push` group and run only the lightweight `main_push` status job. Scheduled nightly and manual runs execute the full validation on main, serialized as `nightly-main`. |
 | `changes` | `Detect change set` | `scripts/ci/detect-docs-only.sh` plus exact-base `scripts/ci/detect-release-only.sh` policy | keep | Emits `base_sha`, `docs_only`, `head_sha`, `release_branch`, and `release_candidate`. Release policy is loaded from the exact base SHA; missing or invalid policy emits `release_candidate=false`. |
-| `changes` | `Finalize fail-closed CI lane` | workflow-local boolean | keep | Emits `release_only=true` only when the exact-base detector proved a canonical release bump (`release_candidate=true`); every other state emits false. No full base-CI receipt is required. Release PRs keep the reduced preparation lane; release-candidate merge groups run shared full validation on the combined candidate, and required Linux `test` waits for its success. Ordinary scoped PR/queue checks alone supply no reusable full-validation evidence. |
-| `test` | Linux affected checks | `scripts/ci/nils-cli-checks-entrypoint.sh --ci-merge-plan` | keep | PR and combined merge-group candidate; accepted-base plan, strict binding and full Linux fallback. Docs/release PR shortcuts retain their proven audits. |
-| `test` | change-detection failure guard | workflow-local result check | keep | Runs with `always()` so failed change detection produces a failed required test rather than an accepted skip. |
+| `changes` | `Finalize fail-closed CI lane` | workflow-local boolean | keep | Emits `release_only=true` only when the exact-base detector proved a canonical release bump (`release_candidate=true`); every other state emits false. No full base-CI receipt is required. Release PRs keep the reduced preparation lane; release-candidate merge groups run shared full validation on the combined candidate, and `test_suite` waits for its success. Ordinary scoped PR/queue checks alone supply no reusable full-validation evidence. |
+| `test_suite` | Linux affected checks | `scripts/ci/nils-cli-checks-entrypoint.sh --ci-merge-plan` | keep | PR and combined merge-group candidate; accepted-base plan, strict binding and full Linux fallback. Docs/release PR shortcuts retain their proven audits. |
+| `test` | required Linux verdict | workflow-local result check | keep | 5 minutes, no tests. Runs with `always()` and passes only when `changes` and `test_suite` both succeeded, so a failed, cancelled or skipped need fails the required check rather than becoming an accepted skip. |
 | `test_containment` | Linux cgroup canary | workflow-local test command and systemd setup | keep | Required alongside `test`; steps skip on docs-only/proven release-only PRs. |
 | `cargo_deny` | dependency policy | `scripts/ci/cargo-deny-audit.sh` | keep | Required name is `cargo-deny (advisories + bans)`. |
-| `full_validation` | exact-candidate merge queue and full nightly/manual validation | `.github/workflows/full-validation.yml` | keep | Runs on every merge group and nightly or on dispatch on main. Release groups and nightly/manual runs use the full suite. Ordinary code groups require the plain macOS partitions and Clippy, and exact-base prose-only groups skip macOS. In a merge group, required Linux `test` polls the final `gate` job until its wait budget ends. It accepts only one completed, successful gate from the same run ID, run attempt and commit. |
-| `nightly_report` | failure tracking and recovery | `.github/scripts/nightly-tracker.cjs` | keep | Serialized bot-owned issue, failed SHA and last green scheduled range; closes on full recovery, reopens on later failure. Records success only when the final `gate` job passes the same run, attempt and commit check; otherwise it records a failure. |
+| `full_validation` | exact-candidate merge queue and full nightly/manual validation | `.github/workflows/full-validation.yml` | keep | Runs on every merge group and nightly or on dispatch on main. Release groups and nightly/manual runs use the full suite. Ordinary code groups require the plain macOS partitions and Clippy, and exact-base prose-only groups skip macOS. In a merge group, `test_suite` polls the final `gate` job until its wait budget ends. It accepts only one completed, successful gate from the same run ID, run attempt and commit. |
+| `nightly_report` | failure tracking and recovery | `.github/scripts/nightly-tracker.cjs` | keep | Serialized bot-owned issue, failed SHA and last green scheduled range; closes on full recovery, reopens on later failure. Records success only when the final `gate` job passes the same run, attempt and commit check; otherwise it records a failure. Skipped when the whole run is cancelled. |
 | `main_push` | lightweight main status | workflow-local summary | keep | Main pushes do not repeat the test matrix. |
 | `coverage_badge` | badge generation/publish | `scripts/ci/coverage-badge.sh` | keep | Successful nightly/manual full validation supplies LCOV. Without a final `gate` job that passes the same run, attempt and commit check, the badge steps are skipped. |
 
@@ -50,13 +50,13 @@ out of scope for this governance inventory; flag it as a follow-up.
 | `macos_retry_plan_p1`, `test_macos_partition_retry_p1` (and `_p2`; plus `…2` and `…3` waves, merge group only), `macos_check` | transient-failure retry and strict macOS verdict | `.github/scripts/macos-runner-capacity.cjs` | keep | One retry wave on `main` and stable release tags (three in a merge group, with a 2-minute backoff before waves 2 and 3) for proven transient-only failures on the same commit, planned per partition without waiting for the other one: unacquired capacity misses, and set-up failures whose only failed step is the runner set-up step (`Set up job`, or `Set up runner` on a self-hosted seat), no user step ran, and whose failure annotations full-match an allowlisted set-up error: a provider manifest error, or a self-hosted admission-floor refusal (exit 78). Coverage and the final gate depend on the successful verdict. |
 | `test_macos` | merge partition LCOV, enforce floor | `scripts/ci/merge-lcov.py` | keep | 15 minutes, ubuntu; 85% workspace floor on merged line data. LCOV artifact retained; HTML report only for nightly and manual runs. |
 | `coverage` | LCOV and summary | `scripts/ci/coverage-summary.sh` | keep | 10 minutes, requires nonempty merged macOS report. |
-| `gate` | exact-commit all-lane guard | `.github/scripts/full-validation-gate.cjs` | keep | 5 minutes, `always()` requires success from every required lane. Ordinary merge groups require only `macos_check`; release merge groups and nightly, manual and release-tag runs require every other lane too. It requires `isolation_guard` only when enabled; a skipped, cancelled, or missing required lane fails. |
+| `gate` | exact-commit all-lane guard | `.github/scripts/full-validation-gate.cjs` | keep | 5 minutes. Runs with `!cancelled()`, so only a cancelled run skips it, and requires success from every required lane. Ordinary merge groups require only `macos_check`; release merge groups and nightly, manual and release-tag runs require every other lane too. It requires `isolation_guard` only when enabled; a skipped, cancelled, or missing required lane fails. |
 
 ### `.github/workflows/release.yml`
 
 | Job | Step | Canonical owner | Decision | Notes |
 | --- | --- | --- | --- | --- |
-| `verify_ci` | authorize release invocation and find reusable full validation | `.github/scripts/validate-release-invocation.sh` + `.github/scripts/release-validation-reuse.cjs` | keep | Authorizes the stable tag and trusted invocation/rerun first, then looks for successful same-repository `ci.yml` merge-group evidence at the exact release commit or a commit whose tree is verified identical through the commit API. Reuse requires exactly one completed successful `full_validation /` job for each of `test`, `test_macos`, `coverage`, `test_containment`, `cargo-deny (advisories + bans)`, and `gate`, plus successful full-validation markers in `test`, `test_macos`, and `coverage`; PR leaf checks or names alone are insufficient. |
+| `verify_ci` | authorize release invocation and find reusable full validation | `.github/scripts/validate-release-invocation.sh` + `.github/scripts/release-validation-reuse.cjs` | keep | Authorizes the stable tag and trusted invocation/rerun first, then looks for successful same-repository `ci.yml` merge-group evidence at the exact release commit or a commit whose tree is verified identical through the commit API. Reuse requires exactly one completed successful `full_validation /` job for each of `test`, `test_macos`, `coverage`, `test_containment`, `cargo-deny (advisories + bans)`, `macos_check`, and `gate`, plus successful full-validation markers in `test`, `test_macos`, and `coverage`; PR leaf checks or names alone are insufficient. |
 | `full_validation` | fallback full tagged-commit tests | `.github/workflows/full-validation.yml` | keep | After authorization, runs on the immutable tag SHA unless complete reusable evidence was verified. Missing, failed, incomplete, unverifiable, or unavailable evidence falls back to full tag validation. |
 | `validation_gate` | require authorized full validation | `.github/scripts/release-validation-reuse.cjs` `requireReleaseValidation` | keep | Runs with `always()` and requires successful authorization plus either verified reuse with the fallback skipped, or a successful full tag fallback. When a recovered macOS retry leaves the fallback result non-success, it reads the final `full_validation / gate` job of the exact run attempt and commit (`actions: read`). Builds depend on this gate. |
 | `build` | ripgrep bootstrap | inline OS bootstrap shell | keep | Platform package manager differences remain workflow-local. |
@@ -130,7 +130,7 @@ records the keep/delete decision plus the active caller evidence.
 | `scripts/ci/fold-devlog.sh` | keep | `docs/runbooks/workspace-maintenance-reference.md` post-release fold procedure |
 | `scripts/ci/forge-cli-fixture-lint.sh` | keep | `docs/runbooks/workspace-maintenance-reference.md` full checks list + `nils-cli-verification.sh` step |
 | `scripts/ci/markdownlint-audit.sh` | keep | `docs/runbooks/workspace-maintenance-reference.md` full checks list + `nils-cli-verification.sh` docs-only and full passes |
-| `scripts/ci/nils-cli-checks-entrypoint.sh` | keep | `.github/workflows/ci.yml` Linux `test` job and shared full-validation jobs + `docs/runbooks/workspace-maintenance-reference.md` local-fast and CI/full commands |
+| `scripts/ci/nils-cli-checks-entrypoint.sh` | keep | `.github/workflows/ci.yml` Linux `test_suite` job and shared full-validation jobs + `docs/runbooks/workspace-maintenance-reference.md` local-fast and CI/full commands |
 | `scripts/ci/nils-cli-local-fast.sh` | keep | `scripts/ci/nils-cli-checks-entrypoint.sh --local-fast` delegates changed-scope planning/execution here |
 | `scripts/ci/nils-cli-scoped-checks.sh` | keep | `scripts/ci/nils-cli-merge-plan-checks.py` invokes the scoped package gate |
 | `scripts/ci/nils-cli-verification.sh` | keep | `scripts/ci/nils-cli-checks-entrypoint.sh` and `scripts/ci/nils-cli-local-fast.sh` delegate verification here |
@@ -138,7 +138,7 @@ records the keep/delete decision plus the active caller evidence.
 | `scripts/ci/prune-corrupt-profraw.sh` | keep | `scripts/ci/nils-cli-verification.sh` instrumented partition run + `scripts/ci/tests/prune-corrupt-profraw.test.sh` |
 | `scripts/ci/publish-order-audit.sh` | keep | `docs/runbooks/workspace-maintenance-reference.md` full checks list + `nils-cli-verification.sh` step + `scripts/ci/tests/publish-order-audit.test.sh` |
 | `scripts/ci/release-tarball-third-party-audit.sh` | keep | `.github/workflows/release.yml` `build` job |
-| `scripts/ci/release-only-checks.sh` | keep | exact-base reduced PR lane in `.github/workflows/ci.yml` Linux `test` job + `scripts/ci/tests/release-workflow-contract.test.sh` |
+| `scripts/ci/release-only-checks.sh` | keep | exact-base reduced PR lane in `.github/workflows/ci.yml` Linux `test_suite` job + `scripts/ci/tests/release-workflow-contract.test.sh` |
 | `scripts/ci/prepare-release-bump.sh` | keep | `.github/workflows/prepare-private-release.yml` canonical release transform + `scripts/ci/tests/prepare-release-bump.test.sh` |
 | `scripts/ci/sccache-warmup.sh` | keep | `scripts/ci/nils-cli-local-fast.sh` warms the cache for local checks |
 | `scripts/ci/tempdir-leak-audit.sh` | keep | `scripts/ci/nils-cli-local-fast.sh` unconditional static leak gate + `docs/specs/test-temp-directory-policy.md` |
@@ -154,12 +154,45 @@ records the keep/delete decision plus the active caller evidence.
 
 ## Auxiliary Wrapper / Tooling Decisions
 
+This section lists wrappers and the other CI helpers that a workflow or another script calls:
+`.github/scripts/*`, `scripts/ci/*.py` and `scripts/ci/lib/*`. Helpers that the workflow tables
+above already name need no row here. Tests and data files (baselines, allowlists, policies and
+schemas) are out of scope.
+
 | Path | Decision | Active caller evidence |
 | --- | --- | --- |
+| `.github/scripts/claude-release-check.cjs` | keep | `.github/workflows/claude-release-check.yml` `plan`, `check` and `publish` jobs |
+| `.github/scripts/devlog-fold-admission.cjs` | keep | `.github/workflows/devlog-fold.yml` `fold` job |
+| `.github/scripts/devlog-fold-pr.cjs` | keep | `.github/workflows/devlog-fold.yml` `fold` job |
+| `.github/scripts/devlog-fold-release.cjs` | keep | `.github/workflows/devlog-fold.yml` `fold` job |
 | `.github/scripts/release-macos-retry.cjs` | keep | `.github/workflows/release.yml` hosted Mac retry and summary + `scripts/ci/tests/release-macos-retry.test.cjs` |
 | `.github/scripts/release-validation-reuse.cjs` | keep | `.github/workflows/release.yml` authorization/reuse and final validation gate + `scripts/ci/tests/release-ci-gate.test.cjs` |
+| `.github/scripts/verify-release-notes.cjs` | keep | `.github/workflows/release.yml` `release` job |
+| `scripts/ci/assert-import-audit.py` | keep | `scripts/ci/nils-cli-verification.sh` + `scripts/ci/nils-cli-local-fast.sh` + `scripts/ci/nils-cli-scoped-checks.sh` |
+| `scripts/ci/check-release-glibc.py` | keep | `.github/workflows/release.yml` `build` job |
+| `scripts/ci/devlog-check.py` | keep | `.github/workflows/ci.yml` `changes` job + `scripts/ci/nils-cli-verification.sh` + `scripts/ci/nils-cli-local-fast.sh` |
+| `scripts/ci/fixture-isolation-audit.py` | keep | `scripts/ci/nils-cli-checks-entrypoint.sh` |
+| `scripts/ci/gate-reports.py` | keep | `.github/workflows/full-validation.yml` `test` job + `scripts/ci/test-env.sh` + `scripts/ci/tempdir-leak-probe.sh` + `scripts/ci/scoped-coverage-ratchet.py` |
+| `scripts/ci/gate-resources.py` | keep | `scripts/ci/nils-cli-checks-entrypoint.sh` + `scripts/ci/nils-cli-verification.sh` + `scripts/ci/nils-cli-local-fast.sh` run themselves through it |
 | `scripts/ci/lib/cargo-target-dir.sh` | keep | sourced by `scripts/ci/completion-freshness-audit.sh` + `scripts/ci/completion-flag-parity-audit.sh` to locate binaries under `CARGO_TARGET_DIR` / `cargo metadata` `target_directory` |
+| `scripts/ci/lib/ci-build-guard.sh` | keep | sourced by `scripts/ci/nils-cli-verification.sh` + `scripts/ci/nils-cli-scoped-checks.sh` |
 | `scripts/ci/lib/doc_classify.py` | keep | imported by `scripts/ci/nils-cli-local-fast.sh` planner + `scripts/ci/detect-docs-only.sh` |
+| `scripts/ci/lib/markdown_prose.py` | keep | `scripts/ci/docs-prose-audit.sh` |
+| `scripts/ci/lib/merge_plan.py` | keep | imported by `scripts/ci/nils-cli-merge-plan.py` |
+| `scripts/ci/lib/node-scope.sh` | keep | sourced by `scripts/ci/nils-cli-verification.sh` + `scripts/ci/markdownlint-audit.sh` |
+| `scripts/ci/lib/rust_file_size.py` | keep | `scripts/ci/file-size-audit.sh` + imported by `scripts/ci/assert-import-audit.py` + `scripts/ci/fixture-isolation-audit.py` |
+| `scripts/ci/lib/sibling_bins.py` | keep | imported by `scripts/ci/nils-cli-local-fast.sh` + `scripts/ci/nils-cli-scoped-checks.sh` |
+| `scripts/ci/lib/target_guard.py` | keep | `scripts/ci/nils-cli-local-fast.sh` |
+| `scripts/ci/macos-seat-cache.py` | keep | `.github/workflows/full-validation.yml` `test_macos_partition_p1` and `test_macos_partition_p2` jobs, and all their `test_macos_partition_retry*` jobs |
+| `scripts/ci/merge-queue-docs-only.py` | keep | `.github/workflows/ci.yml` `changes` job, loaded from the exact base |
+| `scripts/ci/nils-cli-merge-plan-checks.py` | keep | `scripts/ci/nils-cli-checks-entrypoint.sh` + `scripts/ci/nils-cli-macos-clippy.py` |
+| `scripts/ci/nils-cli-merge-plan.py` | keep | `scripts/ci/nils-cli-merge-plan-checks.py` |
+| `scripts/ci/public-boundary-audit.py` | keep | `scripts/ci/nils-cli-verification.sh` + `scripts/ci/nils-cli-local-fast.sh` + `scripts/ci/nils-cli-scoped-checks.sh` |
+| `scripts/ci/scoped-coverage-ratchet.py` | keep | `scripts/ci/nils-cli-scoped-checks.sh` |
+| `scripts/ci/slow-test-ratchet.py` | keep | `.github/workflows/ci.yml` `test_suite` job, advisory: names new slow tests and never fails the job + `scripts/ci/nils-cli-verification.sh` baseline check |
+| `scripts/ci/tempdir-leak-report.py` | keep | `scripts/ci/tempdir-leak-probe.sh` |
+| `scripts/ci/test-shell-portability-audit.py` | keep | `scripts/ci/nils-cli-checks-entrypoint.sh` |
+| `scripts/ci/toolchain-pin-audit.py` | keep | `scripts/ci/nils-cli-verification.sh` + `scripts/ci/nils-cli-local-fast.sh` + `scripts/ci/nils-cli-scoped-checks.sh` |
 | `wrappers/git-cli` | keep | `README.md` wrapper contributor flow + `git-cli` wrapper behavior |
 
 ## Validation Commands

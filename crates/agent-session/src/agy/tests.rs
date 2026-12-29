@@ -12,7 +12,17 @@ pub(crate) struct Tmux(pub(crate) PathBuf);
 
 impl Drop for Tmux {
     fn drop(&mut self) {
-        let _ = Command::new(&self.0).arg("kill-server").output();
+        // Only target sessions on this fixture's private socket.
+        if let Ok(list) = Command::new(&self.0)
+            .args(["list-sessions", "-F", "#{session_id}"])
+            .output()
+        {
+            for id in String::from_utf8_lossy(&list.stdout).lines() {
+                let _ = Command::new(&self.0)
+                    .args(["kill-session", "-t", id])
+                    .output();
+            }
+        }
     }
 }
 
@@ -370,7 +380,9 @@ exec cat
             view["tmux_session"].as_str().expect("tmux session")
         )
     );
-    assert_eq!(view["resumable"], false);
+    // Resumable is a metadata property; consumers gate the action on
+    // the session being stopped, not on this flag alone.
+    assert_eq!(view["resumable"], true);
     assert_eq!(
         view["provider_resume"]["session_id"],
         "f9bff36a-8b35-4a34-8be3-706623580c78"

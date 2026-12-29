@@ -491,7 +491,7 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
         ));
     }
 
-    pr_hold::ensure_clear(runner, ctx, args.id, &pr.base, settings.hold_labels)?;
+    let named_checks = pr_hold::ensure_clear(runner, ctx, args.id, &pr.base, settings.hold_labels)?;
 
     // Rule 6 — default branch protection (unless explicitly overridden).
     let repo = fetch_repo_view(runner, ctx)?;
@@ -520,13 +520,26 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
 
     // Rule 8 — TTL-zero required-check re-check. An empty gating set fails
     // closed here: absence of checks is not evidence the head passed any.
-    ensure_required_checks_green(
-        runner,
-        global,
-        ctx,
-        &args.id.to_string(),
-        CheckPresence::from_allow_no_checks(no_checks.allowed),
-    )?;
+    if named_checks.is_empty() {
+        ensure_required_checks_green(
+            runner,
+            global,
+            ctx,
+            &args.id.to_string(),
+            CheckPresence::from_allow_no_checks(no_checks.allowed),
+        )?;
+    } else {
+        super::required_check_gate::ensure_named_checks_green(
+            runner,
+            ctx,
+            args.id,
+            super::pr_checks::github_gate::MergeChecks {
+                names: &named_checks,
+                sha: pr.head_sha.as_deref(),
+                base: &pr.base,
+            },
+        )?;
+    }
 
     // Durable review-loop gate. Existing ledgers are never bypassed by the
     // independent quiet-convergence flag. Enforced convergence additionally
@@ -536,6 +549,18 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
     // deliver` seeds it with the comparison its delivery gate already
     // admitted, so the merge does not run the comparison a second time.
     let mut admitted = carried;
+    if ctx.provider == Provider::GitHub && pr.head_sha.is_none() && !settings.review_policy.require
+    {
+        let repo = super::pr_comments::github_repo_slug_from_url(&pr.url)
+            .ok_or_else(|| super::review_risk::invalid("repository missing in review admission"))?;
+        let mut scoped = ctx.clone();
+        scoped.repo = Some(repo.clone());
+        if super::pr_review_handoff::no_review::is_active(runner, &scoped, &repo)? {
+            return Err(super::review_risk::invalid(
+                "tier admission needs an exact provider head",
+            ));
+        }
+    }
     let mut review_loop = if ctx.provider == Provider::GitHub
         && (pr.head_sha.is_some() || settings.review_policy.require)
     {
@@ -636,7 +661,15 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
 
     // Fresh, complete label read after the other gates, shared by direct merge
     // and queue enqueue. A new head never clears a provider hold.
-    pr_hold::ensure_clear(runner, ctx, args.id, &pr.base, settings.hold_labels)?;
+    let fresh_checks = pr_hold::ensure_clear(runner, ctx, args.id, &pr.base, settings.hold_labels)?;
+    if fresh_checks != named_checks {
+        return Err(ForgeError::validation(
+            schema_err(),
+            "checks_snapshot_incomplete",
+            "base check requirements changed during merge, retry with the current policy",
+            None,
+        ));
+    }
 
     let target_repository = format!("{}/{}", repo.owner, repo.name);
     let github_auto_delete = ctx.provider == Provider::GitHub

@@ -24,6 +24,7 @@ pub mod correction;
 pub mod rebase;
 mod stopped_attempt;
 pub mod supersession;
+pub mod tier;
 
 #[cfg(test)]
 #[path = "review_state/observation_regressions.rs"]
@@ -279,6 +280,8 @@ pub struct ReviewStateRecord {
     pub payload: ReviewStatePayload,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignment_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<tier::TierEvidence>,
     pub record_digest: String,
 }
 
@@ -293,6 +296,8 @@ struct ReviewStatePreimage<'a> {
     payload: &'a ReviewStatePayload,
     #[serde(skip_serializing_if = "Option::is_none")]
     assignment_generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tier: Option<&'a tier::TierEvidence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,6 +329,7 @@ impl ReviewStateRecord {
             previous_digest,
             payload,
             assignment_generation,
+            tier: None,
             record_digest: String::new(),
         };
         record.record_digest = record.compute_digest()?;
@@ -349,6 +355,7 @@ impl ReviewStateRecord {
             previous_digest: &self.previous_digest,
             payload: &self.payload,
             assignment_generation: self.assignment_generation,
+            tier: self.tier.as_ref(),
         };
         let bytes = serde_json::to_vec(&preimage).map_err(|error| {
             ForgeError::software(
@@ -773,6 +780,7 @@ pub fn parse_chain<'a>(
         ));
     }
 
+    let mut prior_tier = None;
     let mut ordered = Vec::with_capacity(records.len());
     let mut ignored_stale_records = BTreeSet::new();
     let mut current = roots.iter().next().cloned();
@@ -863,6 +871,7 @@ pub fn parse_chain<'a>(
             }
             _ => (),
         }
+        prior_tier = tier::validate_record(prior_tier, record)?;
         correction::validate_record(&ordered, record)?;
         supersession::validate_record(&ordered, record)?;
         rebase::validate_record(&ordered, record)?;
@@ -1080,10 +1089,13 @@ pub fn observe_review_loop(
             ));
         }
     }
-    if !head_changed && observation_matches_state(previous, &current) {
+    if !head_changed
+        && previous.round <= previous.budget.max_repair_rounds
+        && observation_matches_state(previous, &current)
+    {
         return Ok(ReviewLoopTransition {
             state: previous.clone(),
-            changed: false,
+            changed: resumed_previous.is_some(),
             correction: None,
             supersession: None,
             acceptance: None,
@@ -1233,7 +1245,7 @@ pub fn observe_review_loop(
         hard_stop: None,
     };
     Ok(ReviewLoopTransition {
-        changed: state != *previous,
+        changed: resumed_previous.is_some() || state != *previous,
         state,
         correction: None,
         supersession: None,

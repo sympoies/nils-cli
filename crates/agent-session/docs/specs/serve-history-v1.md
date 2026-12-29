@@ -156,6 +156,38 @@ user requests, assistant replies and tool names. The final completed planner rep
 of the turn. Every page excludes incomplete lines. File offsets distinguish rows with repeated step indices.
 A replaced or truncated transcript invalidates its old cursors.
 
+Bound agy sessions are found only from managed agy sessions whose conversation
+id was captured at the ACP handshake; the daemon never scans the agy data
+directory for them. A bound session whose transcript path is unsafe (a
+symlink, a hard link or not a regular file) stays in the list, while its
+messages route returns the generic 500 `history-read-failed` with no path or
+reason. A missing transcript is not listed unless shell command rows exist.
+
+Pages report oversized rows and incomplete tails as follows:
+
+| Case | Forward | Latest and older |
+| --- | --- | --- |
+| Complete row of 1 MiB or more | Skipped with no placeholder; paging continues after it | Skipped with no placeholder |
+| Row longer than 16 MiB | Rows before it are returned. The page that starts at that row fails with HTTP 500 `history-read-failed`, and a retry fails the same way. A row that only crosses the end of one window is not affected: the next page starts at its beginning and handles it normally | The row is not shown. A page blocked by such a row returns HTTP 200 with no messages and the same `older_cursor` it was asked for, so paging repeats the same empty page. Only a window that holds no line boundary, such as a latest read whose unfinished tail is longer than 16 MiB, returns an empty page with no `older_cursor`, which looks like the start of the history |
+| Last row without a newline | Not returned. `next_cursor` stays at the start of that row, and the row appears once its newline is written | Not returned. A later latest read shows it once it is complete |
+
+Client polling for forward pages:
+
+- An empty forward page with a `next_cursor` is not the end and not an error.
+  It can mean an unfinished last row, or a scan that reached its line or time
+  limit without a visible row.
+- Poll again with the newest cursor after a delay, not in a tight loop. The
+  cursor also covers the file length, so its text can change while its
+  position does not. Do not compare cursors to detect progress.
+- `next_cursor: null` means that every byte was read. There is no cursor to
+  poll from; use `direction=latest` for later rows.
+
+The older-page case above 16 MiB is a known limitation: a window holding no
+line boundary returns an empty page with no `older_cursor`, so clients cannot
+tell it from the start of the history, and a page blocked by a complete row
+longer than 16 MiB returns the same `older_cursor` it was asked for, so
+paging repeats the same empty page.
+
 With `parts=v1`, agy planner calls include bounded summaries of structured
 arguments. Missing input has an empty `input_summary`. The transcript has no
 native call ID, so the planner's History ID and call position identify each
@@ -284,11 +316,29 @@ allocated id. When a live managed record already owns the conversation, resume
 launches nothing and returns `history-session-live` with that session's `id` in
 the error details, so one conversation never runs under two session ids.
 
+For Claude and Codex, archive records the binding in `archived.account` as
+`{"named":"<account name>"}` or `"default"` for the host login. It stores no
+credentials, tokens or account directories. A broker-selected default with a
+name is a named binding. Resume checks that name with the local broker before
+launch and uses the same account even if the broker default has changed.
+If the account is unavailable, the daemon returns HTTP 503
+`history-resume-account-unavailable` without starting a session.
+
+A successful resume returns `data.original_account_known` alongside
+`data.session`. It is `true` for a named binding or a recorded host login.
+When the archive has no account field or the conversation has no archive,
+resume normally uses the host login and returns `false` so the client can
+warn that the original account is unknown. If the destination
+[requires a Claude account](../runbooks/session-lifecycle.md#requiring-a-claude-account),
+Claude resume rejects both an unknown account and a recorded host login
+before checking the launch profile.
+
 The history-resume boundary uses this bounded status mapping: 404
 `history-session-not-found`; 409 `provider-session-already-running` or
 `history-session-live`; 422
-`history-resume-not-supported` or `history-resume-identity-mismatch`; 503
-`history-resume-profile-unavailable`; and 500
+`history-resume-not-supported`, `history-resume-identity-mismatch` or
+`claude-account-required`; 503
+`history-resume-profile-unavailable` or `history-resume-account-unavailable`; and 500
 `history-read-failed`. Errors raised after trusted launch admission retain the
 existing managed-session startup error contract.
 
@@ -299,6 +349,11 @@ be stored is reported as unstarred rather than failing the completed archive. It
 mode-0600 Console metadata for the captured provider session and then runs the existing verified session
 deletion path. A changed incarnation returns a conflict. If verified deletion fails, the new archive
 metadata is rolled back and the live record remains retryable.
+
+Only an absent Claude or Codex binding records the host login. If a stored
+binding is invalid, archive returns HTTP 422 `claude-account-binding-invalid`
+or `codex-account-binding-invalid` before writing archive metadata or removing
+the managed session record.
 
 Archive never deletes or rewrites the provider transcript. Existing `DELETE /sessions/{id}` remains the
 distinct permanent Console-record removal operation and likewise does not delete provider history.

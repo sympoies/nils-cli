@@ -70,7 +70,7 @@ pub(crate) enum MaintenanceActionId {
 }
 
 impl MaintenanceActionId {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::RetryResume => "retry_resume",
             Self::RetryDelete => "retry_delete",
@@ -92,7 +92,7 @@ impl MaintenanceActionId {
         )
     }
 
-    fn mutates_session_state(self) -> bool {
+    pub(crate) fn mutates_session_state(self) -> bool {
         !matches!(self, Self::RetryAttach | Self::Inspect)
     }
 
@@ -797,6 +797,7 @@ fn execute_inner(
         request.action,
         MaintenanceActionId::RetryResume | MaintenanceActionId::TerminateRuntimeThenResume
     ) {
+        crate::admission::check_relaunch(context, &record)?;
         resume_guard(&record)?;
     }
 
@@ -1018,8 +1019,9 @@ fn maintenance_failure_error(
         SessionTerminationFailure::ProcessStillRunning
         | SessionTerminationFailure::ObservedProcessRunning(_) => "process_boundary_live",
         SessionTerminationFailure::RuntimeIdentityChanged
-        | SessionTerminationFailure::RuntimeIdentityMismatch
-        | SessionTerminationFailure::ProcessSessionMemberCgroupMismatch => {
+        | SessionTerminationFailure::RuntimeIdentityMismatch => "runtime_identity_changed",
+        #[cfg(target_os = "linux")]
+        SessionTerminationFailure::ProcessSessionMemberCgroupMismatch(_) => {
             "runtime_identity_changed"
         }
         SessionTerminationFailure::RuntimeIdentityUnavailable
@@ -1086,6 +1088,8 @@ fn sanitize_maintenance_error(
             | "session-maintenance-failed"
             | "coordination-notification-submission-in-progress"
             | "agent-profile-unavailable"
+            | "claude-account-required"
+            | "session-admission-config-invalid"
             | "worker-quarantined"
     ) {
         return error;

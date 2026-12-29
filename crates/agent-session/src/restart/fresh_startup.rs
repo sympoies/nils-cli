@@ -34,14 +34,21 @@ pub(crate) fn conversation_guards(
     Ok((Some(conversation), sources))
 }
 
-/// Refuse while the relaunch could not open the bound conversation, so that a
-/// caller never stops a provider that it cannot start again. The relaunch
-/// takes the same guards itself.
+/// Check capacity and conversation ownership before asking the provider to
+/// exit. The relaunch takes the same guards again after the stop.
 pub(crate) fn ensure_relaunchable(
     context: &CliContext,
     record: &SessionRecord,
     tmux: &Path,
 ) -> Result<(), CliError> {
+    crate::admission::check_relaunch(context, record)?;
+    // A replacement may already fill the limit even without this session.
+    // Never hold the host admission lock across provider exit or teardown.
+    drop(crate::admission::reserve(
+        context,
+        Some(tmux),
+        Some(&record.id),
+    )?);
     let (Some(agent), Some(resume)) =
         (AgentKind::from_name(&record.agent), &record.provider_resume)
     else {
@@ -69,6 +76,7 @@ pub(crate) fn launch_plan(
     }
     crate::session_config_dir::local_claude::validate(&context.state_dir, record)?;
     let (resume, agent) = crate::validate_resume_metadata(record)?;
+    crate::admission::check_relaunch(context, record)?;
     Ok(LaunchPlan {
         agent,
         args: resume.resume_args.clone(),

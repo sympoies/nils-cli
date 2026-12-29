@@ -1025,3 +1025,6 @@ mod role_supervisor;
 
 #[path = "retired_coordinator/aged_out.rs"]
 mod aged_out;
+
+#[path = "retired_coordinator/board_cap.rs"]
+mod board_cap;

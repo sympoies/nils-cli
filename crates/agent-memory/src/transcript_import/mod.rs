@@ -20,6 +20,7 @@ use std::path::PathBuf;
 
 use crate::{Cls, Row, SessionContext};
 pub use agy::user_request;
+pub use claude::is_machine_prompt;
 pub use claude_versions::{SkippedPrompts, VersionCounts, VersionRange};
 pub use discover::{Owners, Root};
 pub use store::{Counts, ImportOptions, Incomplete, Report, import, import_roots};

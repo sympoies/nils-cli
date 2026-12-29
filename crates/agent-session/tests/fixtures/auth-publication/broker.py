@@ -1,13 +1,17 @@
-"""Offline synthetic publisher/broker. Only the supplied disposable root is used."""
+"""Synthetic publisher/broker. Only the supplied disposable root is used."""
 
 import argparse
 import json
+import os
+import sys
+import tempfile
 from pathlib import Path
 
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--root", type=Path, required=True)
-parser.add_argument("verb", choices=["stage", "publish", "list", "materialize", "credential-state"])
+parser.add_argument("--live", action="store_true")
+parser.add_argument("verb", choices=["history-root", "stage", "publish", "list", "materialize", "credential-state"])
 parser.add_argument("--generation", type=int)
 parser.add_argument("--provider", choices=["claude"], default="claude")
 parser.add_argument("--account", choices=["alpha", "beta"], default="alpha")
@@ -17,12 +21,29 @@ root = args.root.resolve(strict=True)
 config = root / args.account
 state_file = root / f"publication-{args.account}.json"
 time = "2030-01-01T00:00:00Z"
+if args.live:
+    import datetime
+    import fcntl
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from claude_auth_inference import marker
+
+    if (not __debug__ or root != Path.home() or root.stat().st_mode & 0o777 != 0o700
+            or root.stat().st_uid != os.getuid() or not (root / ".synthetic-broker").is_file()):
+        sys.exit("invalid disposable root")
+    assert not config.is_symlink() and not state_file.is_symlink()
+    lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    for name in ("settings.json", ".credentials.json", "config.json"):
+        assert not (config / name).is_symlink()
+    assert (root / "projects").resolve(strict=True) == root / "projects"
+    time = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 schema = "agent-session.account-broker.v2"
 
 
 def write(path, value):
-    path.write_text(json.dumps(value))
-    path.chmod(0o600)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
+        json.dump(value, f)
+    os.replace(f.name, path)
 
 
 def store_value(generation):
@@ -35,8 +56,22 @@ if args.verb in ("stage", "publish"):
     if args.verb == "stage":
         previous = json.loads(state_file.read_text()) if state_file.exists() else None
         config.mkdir(mode=0o700, exist_ok=True)
-        for name in (".credentials.json", "config.json"):
-            write(config / name, store_value(n))
+        if args.live:
+            if previous is None:
+                assert n == 1 and not list(config.iterdir())
+                (config / "projects").symlink_to(root / "projects")
+                write(config / ".claude.json", {
+                    "hasCompletedOnboarding": True,
+                    "projects": {str(root / "work"): {
+                        "hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True,
+                    }},
+                })
+                settings = {"env": {"NODE_EXTRA_CA_CERTS": str(root / "ca.crt")}}
+            else:
+                prior = previous["state"]["publication"]
+                assert prior["status"] == "published" and n > int(prior["target"]["generation"])
+                settings = json.loads((config / "settings.json").read_text())
+            settings["env"]["ANTHROPIC_AUTH_TOKEN"] = marker(args.account, n)
         version = {
             "authority_id": "10000000-0000-4000-8000-000000000001",
             "authority_epoch": "20000000-0000-4000-8000-000000000001",
@@ -69,6 +104,12 @@ if args.verb in ("stage", "publish"):
                 }, "refresh": None, "authority_contact": {"state": "unknown"},
             },
         }
+        # Invalidate completion before changing any of the verified stores.
+        write(state_file, state)
+        for name in (".credentials.json", "config.json"):
+            write(config / name, store_value(n))
+        if args.live:
+            write(config / "settings.json", settings)
     else:
         state = json.loads(state_file.read_text())
         publication = state["state"]["publication"]
@@ -78,15 +119,26 @@ if args.verb in ("stage", "publish"):
         for name in (".credentials.json", "config.json"):
             assert json.loads((config / name).read_text()) == store_value(n)
             assert (config / name).stat().st_mode & 0o777 == 0o600
+        if args.live:
+            path = config / "settings.json"
+            assert path.stat().st_mode & 0o777 == 0o600
+            env = json.loads(path.read_text())["env"]
+            assert env["ANTHROPIC_AUTH_TOKEN"] == marker(args.account, n)
+            assert env["NODE_EXTRA_CA_CERTS"] == str(root / "ca.crt")
+            assert (config / "projects").resolve(strict=True) == root / "projects"
         for store in publication["stores"]:
             if store["required"]:
                 store.update(status="verified", verified_at=time)
-        publication.update(status="published", published_at=time, last_published={
+        publication.update(status="published", updated_at=time, published_at=time, last_published={
             "version": publication["target"], "snapshot_id": publication["snapshot_id"],
             "policy_revision": "1", "published_at": time,
         })
-    write(state_file, state)
+        write(state_file, state)
     result = {"synthetic": True, "phase": args.verb, "generation": str(n)}
+elif args.verb == "history-root":
+    assert args.live and (config / "projects").resolve(strict=True) == root / "projects"
+    result = {"schema_version": schema, "provider": "claude", "account": args.account,
+              "config_dir": str(config), "history_scope": "shared"}
 else:
     with (root / "broker.log").open("a") as log:
         log.write(args.verb + "\n")

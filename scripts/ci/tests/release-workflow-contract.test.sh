@@ -301,7 +301,7 @@ workflow_job() {
   awk -v job="$2" '$0 == "  " job ":" { inside = 1; print; next }
     inside && /^  [a-z_]+:$/ { exit } inside { print }' "$1"
 }
-linux_job="$(workflow_job .github/workflows/ci.yml test)"
+linux_job="$(workflow_job .github/workflows/ci.yml test_suite)"
 assert_contains <(printf '%s\n' "$linux_job") \
   'git show "${{ needs.changes.outputs.base_sha }}:scripts/ci/detect-release-only.sh"' \
   "Linux reduced validation loads the exact-base detector"

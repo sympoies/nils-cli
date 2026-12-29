@@ -4,9 +4,44 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import uuid
+
+
+def run_with_progress(command, environment, progress):
+    # Publish only counter changes, never arbitrary test output. A long test
+    # can follow any result, so even the last result in a burst matters.
+    environment['NEXTEST_SHOW_PROGRESS'] = 'counter'
+    environment['NEXTEST_STATUS_LEVEL'] = 'pass'
+    previous = None
+    with subprocess.Popen(command, env=environment, stderr=subprocess.PIPE) as runner:
+        for line in runner.stderr:
+            sys.stderr.buffer.write(line)
+            sys.stderr.buffer.flush()
+            if not progress:
+                continue
+            # A forced color setting survives redirection to a pipe.
+            line = re.sub(rb'\x1b\[[0-9;]*m', b'', line)
+            start = re.match(rb'\s*Starting (\d+) tests? across ', line)
+            result = re.match(rb'\s*[A-Z0-9 ]+\[\s*[\d.]+s\]\s+\(\s*(\d+)/(\d+)\)', line)
+            if start:
+                done, total = 0, int(start[1])
+            elif result:
+                done, total = int(result[1]), int(result[2])
+            else:
+                continue
+            if previous == (done, total):
+                continue
+            try:
+                temporary = Path(progress + '.tmp')
+                temporary.write_text(f'nextest {done} {total} {runner.pid}\n')
+                temporary.replace(progress)
+                previous = done, total
+            except OSError:
+                progress = None
+        return runner.wait()
 
 
 def run(arguments):
@@ -33,6 +68,9 @@ def run(arguments):
     separator = arguments.index('--') if '--' in arguments else len(arguments)
     command = [*arguments[:separator], '--tool-config-file', f'nils-gate:{config}',
                *arguments[separator:]]
+    progress = environment.pop('NILS_CLI_GATE_PROGRESS', None)
+    if progress and '--no-run' not in arguments:
+        return run_with_progress(command, environment, progress)
     return subprocess.call(command, env=environment)
 
 

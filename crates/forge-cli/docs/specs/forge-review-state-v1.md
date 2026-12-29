@@ -7,6 +7,49 @@ parity, naming, [lock-down rules](forge-cli-spec-v1.md#lock-down-policy),
 The [operation catalog](forge-cli-ops-v1.yaml) owns backend mappings,
 validation rules, and output schema versions.
 
+## Review risk inputs
+
+The read-only GitHub risk reader pins the repository default branch and
+reads `.forge-review-risk.toml` at that commit. A complete tree that omits
+the file means the repository has no risk policy. A truncated tree, invalid
+blob, malformed policy or moving tip stops classification. A configured
+snapshot includes the policy commit and content digest, PR head, target
+commit and merge base. Delivery and merge require the latest observation to match the live subject
+and the verified policy. The switch for native review convergence controls
+only native polling. Removing the policy disables new exemptions and retains
+existing assignments, receipts, blockers and repair history.
+
+Path lists contain repository-relative globs. The optional `generated_check`
+string names the required CI job that rebuilds and compares each allowlisted
+output against the proposed tree.
+`*` and `?` match within a segment and `**` matches whole segments.
+At least one pattern is required. Unknown keys and parent traversal fail.
+
+| Key | Effect |
+| --- | --- |
+| `high` | Raise matching paths to high. |
+| `medium` | Include ordinary implementation paths, for example `crates/*/src/**`, `completions/**` or `wrappers/**`. |
+| `tests` | Low for additions with zero deletions, medium otherwise. |
+| `docs` | Low for ordinary documentation, including specifications. |
+| `generated` | None for outputs that CI regenerates and compares. |
+| `devlog_fold`, `release_bump` | None only with an independently verified canonical change and a matching allowlist for every path. |
+
+For ordinary changes the table order breaks ties and unmatched paths are
+high. Built-in high floors cover the policy, forge configuration, workflows,
+release and CI gates, credential handling, forge review and merge controls,
+and session coordination and storage. Every path under `scripts/`, `.config/`
+or `.cargo/` and every `build.rs` has a high floor even under a lower glob.
+An explicit medium list lets maintainers review each new source subtree before
+reducing its tier. A rename, mode change, executable,
+symlink or submodule requires at least medium. The higher rename endpoint
+wins. Production additions and deletions count once per row if either
+endpoint falls outside docs, tests and generated files.
+
+The reader checks paginated file metadata against the complete trees at the
+merge base and head. It reads the PR metadata again before returning the
+comparison. Incomplete pages, conflicting rename sources, mismatched blob
+identities and unsupported modes invalidate the comparison.
+
 ## Operations
 
 Find the contract by task:
@@ -46,7 +89,7 @@ Find the contract by task:
   body comparison and digesting. State reads retain comments authored by the
   authenticated viewer or a provider-classified `OWNER`, `MEMBER`, or
   `COLLABORATOR`. Before parsing the chain, the reader also retains otherwise
-  untrusted state comments with a verified [publisher pair](#publisher-provenance-in-inspection-json)
+  untrusted state comments with a verified [publisher binding](#publisher-provenance-in-inspection-json)
   for the repository node ID. This applies to inspection, incremental reads and
   the merge gate. For the self-author comparison only, a terminal GitHub App
   `[bot]` suffix on the authenticated viewer is canonicalized to the comment
@@ -417,11 +460,10 @@ gate, and commands outside this budget keep their existing behaviour.
   [--coordinator-session <recorded-session-id>[@machine]] --base-sha <current-base>
   --expected-head <current-head> --expected-state <exact-tip>`. The selector
   when supplied must hash to the recorded coordinator; otherwise the selector
-  is resolved from the stored coordinator digest in a fresh, complete
-  `agent-session board --state all --format json` read. Only a repository
-  configured handoff supervisor may take over, as listed by `sha256:` session
-  digest or `role:<attested-role>` in `[review_handoff].supervisors` at the exact
-  provider base. The selected
+  is resolved from the stored coordinator digest in fresh, complete
+  session-board evidence. Only a repository-configured handoff supervisor may
+  take over, as listed by `sha256:` session digest or `role:<attested-role>`
+  in `[review_handoff].supervisors` at the exact provider base. The selected
   remote must match provider host/repository and its base-tracking ref must
   resolve to that base SHA, or the base must be the merge-base of the cached
   branch tip and exact PR head; invalid explicit `stale_after` refuses takeover.
@@ -431,7 +473,7 @@ gate, and commands outside this budget keep their existing behaviour.
   coordinator row is stopped or deleted on one available host and that its
   `last_terminal_activity_at` is older than `[review_handoff].stale_after`
   (default `2h`). A live coordinator is refused with
-  `review_coordinator_live`; absent, recent, unknown, vanished, truncated,
+  `review_coordinator_live`; absent, recent, unknown, vanished, incomplete,
   unavailable, malformed, or failed evidence is refused with
   `review_coordinator_unproven`. The supervisor identity, reason, host digest,
   terminal status, activity time, and prior coordinator digest are retained in
@@ -439,6 +481,20 @@ gate, and commands outside this budget keep their existing behaviour.
   The opaque source digest binds the final proof read without publishing its
   machine name. Source configuration remains owned by `agent-session`;
   `FORGE_CLI_AGENT_SESSION_BIN` selects its executable (including test adapters).
+- Each retirement proof starts with `agent-session board --state all --format json`.
+  If the ordinary view is truncated at 1024 rows, the proof reads
+  `--state all --machine <machine>` once per listed machine. The machine views
+  supply the ordinary rows, and the initial unfiltered view supplies any
+  authenticated `retained_for_review` rows. The proof reads `--state live`
+  across all machines last. All views must be at most 60 seconds old, agree on
+  the visible machines and their availability, and each machine view must
+  contain only rows from that machine. All follow-up views must be complete.
+- A listed unavailable machine may still contribute closed rows. The matched
+  coordinator source must be available and fresh. Any matching live or running
+  row on any machine vetoes recovery, including when an explicit source was
+  supplied or the supervisor attested that the row aged out. The proof repeats
+  from the beginning before append. Each read is limited to 15 seconds and
+  2 MiB per output stream, with 30 seconds total for each proof.
 - A `role:` supervisor entry matches only `attested_role` from a fresh
   authenticated `agent-session broker identity` binding. The broker verifies
   the caller capability and current runtime incarnation; the consumer requires
@@ -474,12 +530,14 @@ gate, and commands outside this budget keep their existing behaviour.
   records `retirement_evidence.session_status` `board-row-aged-out` with the
   attestation time and the supervisor digest, re-verified at append.
 - Lifecycle prerequisites: `session_board_unavailable`, `session_board_incomplete`,
+  `session_board_over_cap` (a machine view or the final live view exceeded 1024
+  rows, with `retryable: false`),
   `coordinator_not_on_board`, `coordinator_source_ambiguous`,
   `coordinator_source_selector_mismatch` (correct or omit the `@machine`
   selector), `lifecycle_source_unavailable`, `coordinator_not_terminal`,
-  `terminal_activity_missing` and `coordinator_not_stale`. A retained row
-  without `last_terminal_activity_at` is never repaired from other timestamps or
-  caller input; only the session-board operator can supply that evidence.
+  `terminal_activity_missing` and `coordinator_not_stale`.
+- Only the session-board operator can supply a retained row's missing
+  `last_terminal_activity_at`. Recovery requires that timestamp from the board.
   A coordinator deleted or archived by the current `agent-session` retains
   observed terminal activity, or its close time when no exit was observed, as
   `last_terminal_activity_at`. A configured supervisor can take over once
@@ -616,8 +674,14 @@ A publisher can see its own comments even when its association is `NONE` or
 `CONTRIBUTOR`. To verify these records from a different identity, configure
 [`review_handoff_publishers`](../../../nils-common/docs/specs/forge-identity-policy-v1.md#github-review-handoff-publishers)
 in the reader's installed policy for the exact host and repository. Pin the
-repository node ID and allow each publishing actor ID and App ID pair.
-The reader's App ID alone cannot identify a publisher.
+repository node ID. When the reader cannot see an author's trusted association,
+list the verified direct user's numeric ID in `user_actor_ids`. For comments
+published through an App, configure the exact actor and App ID pair in `allow`.
+These bindings require no organization Members permission or collaborator
+lookup. The reader's App ID alone cannot identify a publisher. Adding or
+removing a `user_actor_ids` entry follows the
+[rollout order rule](../../../nils-common/docs/specs/forge-identity-policy-v1.md#github-review-handoff-publishers)
+in the publisher section of the identity policy.
 
 Check `ok` before reading `data.status`. A complete read with no handoff
 returns `unassigned`. Both of these errors exit 69 with `ok: false` and no
@@ -642,15 +706,19 @@ The reader matches the selected comment by numeric ID, creation time and
 unedited body against the GitHub REST list of comments on that same pull
 request. The first selected copy supplies each retained digest's evidence.
 A later copy cannot replace it. Scope must agree across the ledger pages.
-The REST `user.id` and `performed_via_github_app.id` must match one pair
-in the installed repository allowlist, with the repository node ID matching
-that rule. A login, author association or the viewing identity cannot
-authorize a publisher. Unavailable rows omit `actor_id`, `app_id` and
-`installation_basis`.
+The repository node ID must match the installed repository policy. A login,
+author association or the viewing identity cannot establish publisher
+provenance. Unavailable rows omit `actor_id`, `app_id` and `installation_basis`.
 
-Available rows expose `actor_id`, `app_id`, an optional `actor_type` for
-GitHub's `Bot` or `User` types, and an `installation_basis`
-object with `kind: app_id_and_repository_owner`, `app_id` and
+For direct user publication, REST must return `user.type` of `User`, a
+`user.id` in `user_actor_ids` and explicit null `performed_via_github_app`.
+Available user rows expose `actor_id` and `actor_type` of `User` and omit
+`app_id` and `installation_basis`.
+
+For App publication, REST `user.id` and `performed_via_github_app.id` must
+match one allowed pair. Available App rows expose `actor_id`, `app_id`, an
+optional `actor_type` for GitHub's `Bot` or `User` types, and an
+`installation_basis` object with `kind: app_id_and_repository_owner`, `app_id` and
 `repository_owner_id` (the owner node ID). GitHub scopes an App installation
 to an account even when several repositories are granted access. The basis
 describes that scope using the observed owner. The publishing installation's
@@ -675,7 +743,68 @@ reader returns `review_publisher_unavailable` (exit 69) for an unverifiable
 retained record.
 [Forge identity policy](../../../nils-common/docs/specs/forge-identity-policy-v1.md#github-review-handoff-publishers)
 
+### Delivery exceptions and quick review
+
+A low observation records one quick review at round zero. An actual repair
+head consumes its one repair. A retry on the same head costs nothing. A
+verified content-neutral rebase keeps the round, the effective risk floor
+and existing stop receipts. Unresolved blockers still prevent merge. The
+existing approved extension can add one repair. A raise to medium or high
+restores the ordinary budget and keeps approved increments before counting the
+repair. A new budget stop records the resolved cap. Rebase, supersession,
+acceptance and correction receipts preserve their source budget. An ordinary
+observation establishes or raises the tier. The no-progress limit stays at two.
+
+`pr deliver --no-review` requests an explicit, owner-attributed observation.
+It requires an authenticated same-repository PR author with write permission,
+an empty validated history, an exact head on the trusted default base, and
+a nonempty set of successful required checks. Each path must be a regular
+file covered by the trusted policy. Renames and mode changes fail admission.
+Generated output needs the named required comparison job. Release bumps
+and devlog folds need exact reproduction by the base detector. See
+[merge admission](forge-merge-v1.md#review-exceptions).
+
+The observation digest binds the authenticated writer digest, category, policy,
+base, merge base and head. An identical retry reuses its receipt. The reader
+requires an unedited provider comment by the recorded principal. Delivery
+and both provider merge routes verify the comparison and required checks again.
+The explicit request grants no authority over holds, assignments or findings.
+
+An ordinary review of generated output uses the same review gates as other
+reviewed changes. An unchanged policy digest and verified comparison preserve
+the tier when the default branch advances. An independently verified, recorded
+base-sync carry-over can bind the tier to a new head. An explicit exemption
+remains bound to the exact default commit, base and head recorded for it.
+Ordinary `pr deliver --no-merge` can return after green checks before a new
+review observation exists.
+
 ### `pr review-loop inspect` / `observe` / `extend` / `validate`
+
+On a configured repository, `observe` binds the comparison and trusted default
+branch policy to the immutable record. The optional `tier` object contains the
+calculated and effective tiers, reason, production-line count, policy commit and
+digest, base and merge base. The highest effective tier persists across repairs,
+reassignment and recovery. The author or active designated reviewer can use
+`--raise-tier low|medium|high` above that floor. The record binds the actor digest
+and role. An identical retry consumes no round. `inspect` reports the latest
+evidence. Policy-free observations omit the field from both the marker and its
+digest input. Existing repair and no-progress budgets apply.
+
+#### Merged PR statistics
+
+`pr review-loop stats --limit 100` reads recent merged PRs. For a fixed cohort,
+supply `--pr 7,9` instead. Each PR contributes once. Repair rounds come from
+durable state and each distinct stop proposal counts once. Missing chains have
+unknown rounds, while a validated genesis has zero. Failed reads and invalid
+chains appear as unavailable.
+
+Use `--format json` for per-PR rows and coverage.
+`--replay` measures untiered comparisons against a built-in sample rubric.
+It records the rubric digest in the report and applies no admission exceptions.
+Replay uses the provider comparison available at measurement time. It never
+writes back or replaces a recorded tier.
+
+#### Review observations and extensions
 
 - These GitHub-only commands make the repair/re-review loop resumable from the
   append-only `forge-cli.review-loop.v1` chain. `inspect <id>` validates the

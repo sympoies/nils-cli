@@ -75,18 +75,28 @@ impl Admission<'_> {
         }
         // Only a send admitted against an empty composer owns the known paste.
         // Cleanup's general joined-row fallback is not submit evidence.
-        if !self.args.require_empty_composer {
+        if !self.args.require_empty_composer && !self.args.codex_idle_prompt {
             return None;
         }
         let text = pasted?;
         let agent = self.record.agent.as_str();
-        if let Some(layout) = send_submit::wrapped_layout(agent, pane, text, stage == "recovery") {
+        if let Some(layout) = self.paste_layout(pane, text, stage) {
             return self.prove_layout(text, stage, layout, false, &Cell::default());
         }
         if agent != "claude" || self.args.notice_envelope {
             return None;
         }
         self.prove_terminal_wrap(pane, text, stage, &Cell::default())
+    }
+
+    fn paste_layout(
+        &self,
+        pane: &str,
+        text: &str,
+        stage: &str,
+    ) -> Option<send_submit::WrappedLayout> {
+        send_submit::wrapped_layout(&self.record.agent, pane, text, stage == "recovery")
+            .filter(|layout| !self.args.codex_idle_prompt || layout.ruled)
     }
 
     /// `timed_out` reports a tmux call that used up its own timeout.
@@ -108,6 +118,7 @@ impl Admission<'_> {
             send_submit::WrappedLayout {
                 input,
                 end: layout.end,
+                ruled: false,
                 checkpoints: Vec::new(),
             },
             true,
@@ -152,6 +163,7 @@ impl Admission<'_> {
             input,
             end,
             checkpoints,
+            ..
         } = layout;
         if !send_submit::composer_holds(agent, &input, text) {
             // The wrapped composer is readable, but does not contain only our
@@ -220,8 +232,9 @@ impl Admission<'_> {
                     if self.note_read(&pane, text) {
                         return None;
                     }
-                    let value = send_submit::wrapped_composer_layout(agent, &pane, text)
-                        .map(|(input, _)| input);
+                    let value = self
+                        .paste_layout(&pane, text, stage)
+                        .map(|layout| layout.input);
                     (value, pane, cursor)
                 };
                 match classify_wrapped_proof(&input, observed) {

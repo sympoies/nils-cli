@@ -9,7 +9,7 @@ pub(super) async fn create_handler(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    let (body, attestation) = if attested::selected(&headers) {
+    let (mut body, attestation) = if attested::selected(&headers) {
         match attested::admit(&state, &headers, request).await {
             Ok((body, verified)) => (body, Some(verified)),
             Err(response) => return response,
@@ -22,6 +22,22 @@ pub(super) async fn create_handler(
     };
     if let Some(response) = deny_unauthorized(&state, &headers) {
         return response;
+    }
+    if let Some(model) = body.model.take() {
+        if body.agent != "agy" || body.resume.is_some() || body.provider_resume_id.is_some() {
+            return envelope_err(crate::agy::model_unsupported());
+        }
+        if body
+            .launch_env
+            .insert(crate::agy::MODEL_ENV.into(), model)
+            .is_some()
+        {
+            return envelope_err(CliError::usage(
+                "launch-env-key-duplicate",
+                "select the agy model only once",
+                None,
+            ));
+        }
     }
     if body.resume.is_some() || body.resume_account_explicit.is_some() {
         return envelope_err(crate::start_resume::refusal("resume-unsupported"));
@@ -66,13 +82,14 @@ pub(super) async fn create_handler(
     };
     let context = state.context.clone();
     let before = load_session_record(&context, &id).ok();
+    let caller = lifecycle_request::authenticated(&state, &headers);
     let is_attested = attestation.is_some();
     let mut response =
         create_handler_inner(State(state), headers, Json(body), origin, attestation).await;
     if is_attested && response.status() == StatusCode::OK {
         *response.status_mut() = StatusCode::CREATED;
     }
-    crate::lifecycle::response(&context, &id, operation, before, response).await
+    crate::lifecycle::response(caller, &context, &id, operation, before, response).await
 }
 
 pub(super) async fn create_handler_inner(
@@ -85,6 +102,15 @@ pub(super) async fn create_handler_inner(
     if let Some(resp) = deny_unauthorized(&state, &headers) {
         return resp;
     }
+    let replaces = match body
+        .replaces
+        .as_ref()
+        .map(crate::admission::replacement_id)
+        .transpose()
+    {
+        Ok(id) => id.map(str::to_owned),
+        Err(error) => return envelope_err(error),
+    };
     let Some(agent) = AgentKind::from_name(&body.agent) else {
         return envelope_err(CliError::usage(
             "invalid-agent",
@@ -164,6 +190,11 @@ pub(super) async fn create_handler_inner(
                 ));
             }
             let profile = profile.clone();
+            // Profiles cannot select broker accounts. Readiness can run the provider.
+            if let Err(error) = crate::admission::check_claude_account(&state.context, agent, false)
+            {
+                return envelope_err(error);
+            }
             let readiness_profile = profile.clone();
             let ready =
                 match tokio::task::spawn_blocking(move || readiness_profile.is_ready()).await {
@@ -246,7 +277,9 @@ pub(super) async fn create_handler_inner(
             ));
         }
         let args = ProviderResumeImportArgs {
+            history_account: None,
             ordinary_start: None,
+            replaces,
             launch_env: body.launch_env,
             title_mode: body.title_mode,
             agent,
@@ -360,7 +393,9 @@ pub(super) async fn create_handler_inner(
     let prompt = body.prompt;
     let deferred_prompt = selected_account.as_ref().and_then(|_| prompt.clone());
     let args = cli::StartArgs {
+        replaces,
         agy_account,
+        model: None,
         resume: body.resume,
         move_id: None,
         check_resume: false,

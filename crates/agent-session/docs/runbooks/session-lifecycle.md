@@ -20,6 +20,39 @@ It is read on each create, so it takes effect without restarting the daemon.
 Existing sessions keep their mode. The values, the refusals and the creates that
 ignore the setting are in [session modes](../specs/serve-session-modes-v1.md).
 
+## Requiring a Claude account
+
+To require a bound account for managed Claude launches, set this boolean in
+`admission.json` under the destination's `--state-dir` or
+`AGENT_SESSION_STATE_DIR`. It can share the file with `max_active_sessions`.
+
+```json
+{"require_claude_account": true}
+```
+
+The destination reads the file on each admission. A missing file, omitted key
+or `false` leaves account selection unchanged. A non-boolean value, including
+`null`, gives `session-admission-config-invalid`.
+
+An unbound launch returns `claude-account-required` (exit 65, HTTP 422) before
+creating a session or starting tmux or the provider. For a fresh start, use
+`agent-session start --agent claude --via-console --account ACCOUNT` or select
+an account in the [create request](../specs/serve-session-create-v1.md).
+A broker-selected `current_default` also counts. Fresh direct starts and
+one-shot runs have no account selector. A launch profile, a custom endpoint
+or a configuration directory alone cannot supply a binding.
+
+Conversation resume can reuse a verified original account. Stopped sessions
+keep their saved account and queued switch rules. Without a binding, restart
+refuses before stopping the runtime, and history import cannot substitute a
+broker default. A named archived account counts as bound once the destination
+broker verifies it. An unavailable name returns HTTP 503
+`history-resume-account-unavailable` without falling back to another account.
+An unknown account or a recorded host login returns HTTP 422
+`claude-account-required` before profile readiness when the policy is enabled.
+Resuming an already-running session remains a no-op.
+Other providers and the standalone `claude` command are unaffected.
+
 ## Active-session admission
 
 To limit concurrent sessions sharing a local state root, put `admission.json`
@@ -51,6 +84,32 @@ CLI exits and daemon restarts. Stopped/deleted sessions and failed or cancelled
 creates without a live runtime release capacity. An uncertain runtime remains
 counted until it is verified stopped; admission never kills another session.
 
+For a handover, use `agent-session start --replaces ID` with the full ID of
+the session to retire. Check that the new session works, move traffic, then
+close the old session yourself. If startup fails, the old session stays in
+place. The flag changes only admission. It grants no extra load, memory or
+quota allowance.
+
+At exactly the positive limit, one create may exceed it by one if that ID
+occupies a slot in the destination state root. The same occupancy rules apply
+to both participants, including uncertain liveness. Below the limit the create
+uses ordinary capacity. A prefix, an unknown ID, a stopped session or an ID
+only present elsewhere gives no extra capacity.
+
+Both slots count. While both participants occupy slots, an unrelated exit or
+a daemon restart cannot grant another exception. Ordinary starts still need
+occupancy below the limit. Under `session-admission.lock`, the creator records
+the pair in the private `coordination/session-replacement.json` before releasing
+the lock. Once either slot is released, a later grant can overwrite the stale
+pair. A creator that dies before writing its first record releases its lifecycle
+lock, so its empty directory no longer counts. No timer is required.
+
+While the host is over the limit, an in-place restart returns
+`session-capacity-exceeded` before asking the provider to exit. A queued
+Claude account switch stays queued, and authentication failover leaves the
+running session in place. Retry the restart once occupancy returns to the
+limit. A stopped session still needs a free slot to resume.
+
 Read the effective policy and current occupancy with:
 
 ```sh
@@ -65,7 +124,7 @@ values. This read-only snapshot does not create a state root, normalize registry
 state, change session records, or launch a provider; it may probe tmux liveness.
 Occupancy can change immediately after the snapshot.
 
-At capacity, CLI commands exit `1` with `error.code` set to
+On a capacity refusal, CLI commands exit `1` with `error.code` set to
 `session-capacity-exceeded`. The refusal's `error.details` contains
 `max_active_sessions`, `active_sessions`, `unknown_sessions` (the number
 counted because liveness could not be determined), `retryable: true`,
@@ -671,7 +730,10 @@ agent-session restart <id> --force --stop-timeout 30 --ready-timeout 60
   cannot be proven stale is waited out for a bounded time.
 - The relaunch resumes the exact provider resume metadata, then waits up to
   `--ready-timeout` seconds, every observation included, for the provider to
-  report an idle prompt.
+  report an idle prompt. In plain tmux mode, Codex can show an empty composer
+  before the first turn hook. Restart waits for the resume indicator to clear
+  and the replacement to show an empty composer with a status footer. It
+  sends no prompt and leaves turn state unchanged.
 - A failed Codex startup without provider resume metadata can instead restart
   fresh when an explicit replacement account is queued and activity remains
   `starting` without a current turn or attached identity. A running startup
@@ -743,8 +805,9 @@ On Linux:
   window after freezing that cgroup, revalidates the pane membership and cgroup
   inode, conditionally kills the exact tmux identity, and invokes `cgroup.kill`
   while the boundary remains frozen.
-- Members present at either verified boundary cannot survive by changing
-  process session or by later cgroup migration.
+- The pane cgroup pins cover detached descendants and later cgroup migration.
+  A helper pinned only through the process session must still belong to that
+  session when signalled.
 - The cgroup identity also records the Linux boot id, so startup recovery never
   applies an old PID/start-time or cgroup identity to a different boot.
 - A durable ownership marker lets a delete retry or a restarted server thaw only
@@ -767,11 +830,13 @@ Cleanup and retry rules:
   retained and returns `runtime-identity-unavailable`, `retryable: false`, and
   `action: manual-runtime-verification-required`; an operator must verify its
   runtime manually before removing that state.
-- A live process-session member outside the pane's recorded cgroup returns
+- Plain deletion of a session with a live process-session member outside the
+  pane's recorded cgroup returns
   `runtime-identity-mismatch`, `check: process-session-member-cgroup`, and
-  `retryable: false`. This can occur with a pre-upgrade launcher whose helpers
-  share the pane's process session but occupy another cgroup. Termination is
-  refused before signaling; metadata remains available for owner inspection.
+  `retryable: false`. The refusal names the outside PID, command and cgroup,
+  even when the process lacks the runtime markers used for the process list.
+  This can happen when a wrapper starts a helper in a separate user scope.
+  Deletion refuses before signaling and retains the session metadata.
   Inspect the process tree and cgroup membership, then deliberately stop or
   relocate those processes, or use the explicit `delete --leave-processes`
   recovery below to remove only the verified tmux session and retain processes.
@@ -932,7 +997,12 @@ delivery. The locks stay held through ownership-checked teardown and removal.
   types within the last interval between the final client check and teardown.
 - Codex verifies the live primary thread. The proxy fences native provider
   requests such as turn starts, reviews, shell commands, and compaction.
-  Read-only inspection requests can pass through.
+  Read-only inspection requests can pass through. On Linux, once these checks
+  pass, `--if-idle` automatically uses the [split-scope recovery checks](#terminate-a-verified-split-scope-runtime-explicitly).
+  An MCP server in another user scope can be stopped if it still belongs to
+  the pane's verified process session. Sharing that extra scope alone never
+  selects a process for termination. The deleting command must run outside
+  the target process session.
 - agy requires recorded activity of the bound conversation in `waiting`. The
   bridge then holds its idle state until teardown, so no prompt, mail wake or
   clear can start. The hold is checked again immediately before teardown.
@@ -1010,18 +1080,24 @@ runtime after ordinary deletion refused the split cgroup boundary:
 agent-session delete <id> --recover-split-cgroup --format json
 ```
 
-This Linux-only path pins the pane's dedicated cgroup and every captured
-process-session member independently. It requires exact PID/start-time and
-session membership matches. It temporarily stops each external captured member
-by its pinned PID while it verifies that the complete process-session snapshot
-is unchanged. A refusal resumes only those exact members stopped by this
-attempt. With a stable snapshot, it terminates the pinned processes and verifies
-the tmux session, process session, and recorded cgroup are stopped before
-removing provider and session state. A changed or incomplete snapshot refuses
-before termination; a failed stop retains metadata for inspection or retry.
+This Linux-only path and verified Codex idle deletion keep outside helpers
+separate from the pane's cgroup evidence. Each helper is pinned by PID and
+start time. After writing the pause journal, deletion checks the start time
+and process session again immediately before SIGSTOP. It arms automatic
+resume only after sending the stop. SIGCONT and SIGKILL also require a fresh
+match. Retry and interrupted teardown check the retained identities before
+acting, including a helper recorded in both member lists.
+
+A changed or incomplete snapshot blocks termination and keeps the record for
+inspection. With a stable snapshot, deletion verifies that the tmux session,
+process session and recorded cgroup have stopped before removing state.
+The kernel does not combine a session check with signalling a pidfd. If a
+helper changes sessions between those operations, it can still receive the
+signal. A later mismatch blocks further signals to that helper, so a stopped
+helper may require manual recovery.
 
 This option does not relocate processes or signal a process group. It is
-mutually exclusive with `--if-stopped` and `--leave-processes`.
+mutually exclusive with `--if-idle`, `--if-stopped` and `--leave-processes`.
 Reason classes include `permission-denied`, `process-read-failed`,
 `argv-only-or-sip-redacted`, `process-changed`, `time-budget-exhausted`, and
 `entry-limit-reached`, and `process-list-output-limit`. Counts cover observed
@@ -1071,6 +1147,13 @@ mode `0600` and starts with only the managed hooks from the configured
 The launcher passes the original inline settings, hooks, model and effort
 to Claude. It copies no credentials or settings from a login.
 
+The private directory also links `CLAUDE.md` and `rules/` from
+`$HOME/.claude`, so the session gets the user's global instructions and later
+edits reach it. Every start, resume and restart adds a missing link after the
+directory passes validation. A missing source adds nothing. An existing entry
+in the private directory is never replaced, and nothing else is linked or
+copied from `$HOME/.claude`.
+
 The private `.claude.json` starts with onboarding and the auto-mode notice
 marked complete. The launcher copies a positive trust decision from
 `$HOME/.claude.json` only for the canonical working directory or its verified
@@ -1092,9 +1175,22 @@ isolation continue running in their original location. Start a new session
 to use a custom endpoint if the original record has no private directory.
 The launcher does not move existing conversations or repair shared preferences.
 
-Claude keeps conversation history under this directory. Session deletion and
-temporary-directory cleanup leave it in place. Remove it manually only after
-retiring the session and deciding its history is no longer needed.
+Claude keeps conversation history under this directory. History discovers
+new private directories on catalog refresh. History and archive scans keep
+finding transcripts after session deletion while the private directory
+remains. They skip linked, foreign-owned or non-private configuration
+directories. History cannot restore the private launch settings, so it
+marks these conversations read-only and refuses resume with
+`history-resume-not-supported`. Use in-place resume while the session exists.
+
+If a shared and a private Claude transcript have the same provider UUID,
+History hides the ambiguous ID and refuses reads, change watches and resume.
+An open private watch stops if the parent or session directory is no longer
+an owned, private directory.
+
+Session deletion and temporary-directory cleanup leave the directory in
+place. Remove it manually only after retiring the session and deciding its
+history is no longer needed.
 
 ## Per-session temporary directory
 
@@ -1282,9 +1378,10 @@ Use `start --agent agy --account NAME` locally or with `--via-console`. Install
 the access-only home on the destination before starting. The destination checks
 [account and usage admission](../specs/serve-session-create-v1.md#session-creation).
 
-An agy Console start carries `AGENT_SESSION_AGY_MODEL` from the caller unless
-an explicit `--env AGENT_SESSION_AGY_MODEL=MODEL` selects it. The destination
-checks the model against its local agy installation and applies it through ACP.
+For a fresh agy start, use `--model ID` locally or with `--via-console`, with or without
+`--account`. It overrides the caller's `AGENT_SESSION_AGY_MODEL`. Combining it with
+`--env AGENT_SESSION_AGY_MODEL=ID` returns `launch-env-key-duplicate`. Console forwards
+the effective switch. The destination verifies the listed model and its ACP confirmation.
 
 The daemon pins `PATH`, `CODEX_AUTH_PROFILE_NAMES`, `AGENT_SESSION_BIN`, and
 `AGENT_RUNTIME_TRUSTED_CLI_ROOT` into each new or resumed pane so a long-lived

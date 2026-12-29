@@ -1,0 +1,123 @@
+//! Journal the HTTP result even when authentication fails before dispatch.
+use super::*;
+use crate::lifecycle::Caller;
+
+pub(super) async fn run(
+    state: &ServeState,
+    headers: &HeaderMap,
+    id: &str,
+    operation: &'static str,
+    dispatch: impl Future<Output = Response> + Send + 'static,
+) -> Response {
+    if let Some(response) = deny_unauthorized(state, headers) {
+        if let Some(error) = response.extensions().get::<CliError>() {
+            state.refusals.submit(
+                &state.context,
+                refused_id(state, headers, id),
+                operation,
+                error,
+            );
+        }
+        return response;
+    }
+    let context = state.context.clone();
+    let caller = authenticated(state, headers);
+    let id = id.to_owned();
+    // Dropping the HTTP future detaches this task. The operation and its
+    // journal write must have the same lifetime, even during blocking work.
+    tokio::spawn(async move {
+        let before = load_session_record(&context, &id).ok();
+        let response = dispatch.await;
+        crate::lifecycle::response(caller, &context, &id, operation, before, response).await
+    })
+    .await
+    .unwrap_or_else(|_| join_err())
+}
+
+fn refused_id<'a>(state: &ServeState, headers: &HeaderMap, id: &'a str) -> &'a str {
+    let bearer = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    if id.len() > 128
+        || crate::validate_id(id).is_err()
+        || Some(id) == bearer
+        || Some(id) == state.token.as_deref()
+        || Some(id) == state.attested_create_token.as_deref()
+    {
+        "redacted"
+    } else {
+        id
+    }
+}
+
+// Only the authenticated machine operator can attest these audit labels.
+// They never confer authority or replace the authenticated principal.
+pub(super) fn authenticated(state: &ServeState, headers: &HeaderMap) -> Caller<'static> {
+    let label = |name: &str| {
+        let mut values = headers.get_all(name).iter();
+        let value = values.next()?.to_str().ok()?;
+        (values.next().is_none()
+            && !value.is_empty()
+            && value.len() <= 64
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            && Some(value) != state.token.as_deref()
+            && Some(value) != state.attested_create_token.as_deref())
+        .then(|| value.to_owned())
+    };
+    Caller::Serve {
+        edge: label("x-agent-session-edge-principal"),
+        end: label("x-agent-session-end-principal"),
+    }
+}
+
+pub(super) async fn archive_handler(
+    State(state): State<Arc<ServeState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    body: Result<Json<ArchiveBody>, JsonRejection>,
+) -> Response {
+    run(
+        &state,
+        &headers,
+        &id,
+        "archive",
+        archive_handler_inner(State(state.clone()), AxPath(id.clone()), body),
+    )
+    .await
+}
+
+pub(super) async fn maintenance_action_handler(
+    State(state): State<Arc<ServeState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    body: Result<Json<MaintenanceActionRequest>, JsonRejection>,
+) -> Response {
+    match body {
+        Ok(Json(request)) if request.action.mutates_session_state() => {
+            run(
+                &state,
+                &headers,
+                &id,
+                request.action.as_str(),
+                execute_maintenance_action(state.clone(), id.clone(), request),
+            )
+            .await
+        }
+        other => {
+            if let Some(resp) = deny_unauthorized(&state, &headers) {
+                return resp;
+            }
+            match other {
+                Ok(Json(request)) => execute_maintenance_action(state, id, request).await,
+                Err(_) => envelope_err(CliError::usage(
+                    "invalid-maintenance-action-request",
+                    "maintenance action body does not match the versioned contract",
+                    None,
+                )),
+            }
+        }
+    }
+}

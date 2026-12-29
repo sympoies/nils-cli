@@ -228,6 +228,10 @@ impl Admission<'_> {
                 return Some((self.codex_notice_input(text, stage)?, false));
             }
             let pane = capture(stage)?;
+            if self.args.codex_idle_prompt {
+                // Joining unproven rows must not authorize Backspace.
+                return Some((send_submit::exact_composer_input("codex", &pane)?, false));
+            }
             if let Some(input) =
                 send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
             {
@@ -263,7 +267,15 @@ impl Admission<'_> {
             }
         }
         let exact = if exact_draft {
-            input == text
+            // Keep the complete rendered row for every comparison after Home.
+            // Only the persisted logical text determines the navigation count.
+            super::composer::draft_text(
+                &self.record.agent,
+                &input,
+                self.tmux_bin,
+                &target,
+                self.timeout("cleanup").ok()?,
+            )? == text
         } else {
             send_submit::composer_holds(&self.record.agent, &input, text)
         };
@@ -294,14 +306,14 @@ impl Admission<'_> {
                     .and_then(|pane| send_submit::exact_composer_input(&self.record.agent, &pane))
                     .is_some_and(|current| {
                         if exact_draft {
-                            current == text
+                            current == input
                         } else {
                             send_submit::composer_holds(&self.record.agent, &current, text)
                         }
                     });
-        // An owner draft can have its caret anywhere. Use the same counted
-        // cleanup navigation for saved drafts, including single-row Codex.
-        if exact_draft && send_submit::cleanup_cursor_cells(&input).is_none() {
+        // Recheck the rendered row before moving the caret. Count the
+        // saved characters even when the rendered row has extra cells.
+        if exact_draft && (!ready_to_delete || send_submit::cleanup_cursor_cells(text).is_none()) {
             return Some((input, false));
         }
         let forward = exact_draft

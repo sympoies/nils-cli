@@ -23,6 +23,7 @@ pub(super) struct CreateBody {
     #[serde(default)]
     pub(super) launch_env: crate::launch_env::LaunchEnv,
     pub(super) agent: String,
+    pub(super) model: Option<String>,
     #[serde(default)]
     pub(super) title_mode: crate::display_metadata::TitleMode,
     #[serde(default)]
@@ -36,6 +37,8 @@ pub(super) struct CreateBody {
     pub(super) title: CreateTitleInput,
     pub(super) title_state: Option<SessionTitleStateInput>,
     pub(super) id: Option<String>,
+    #[serde(default, deserialize_with = "supplied_replacement")]
+    pub(super) replaces: Option<Value>,
     pub(super) prompt: Option<String>,
     #[serde(flatten)]
     pub(super) notice: crate::notice::StartNoticeArgs,
@@ -89,6 +92,13 @@ impl<'de> Deserialize<'de> for CheckedCreateBody {
             .map(Self)
             .map_err(serde::de::Error::custom)
     }
+}
+
+// Keep explicit null distinct from omission for a typed handler refusal.
+fn supplied_replacement<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 fn default_origin() -> Value {

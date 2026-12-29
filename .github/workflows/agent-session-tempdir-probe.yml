@@ -43,62 +43,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           echo "Checking PR head $HEAD_SHA against base $BASE_SHA"
-          # Keep the check visible on unrelated PRs. Cargo's workspace-only
-          # metadata includes path dependencies without resolving the registry.
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import subprocess
-
-          metadata = json.loads(subprocess.check_output([
-              "cargo", "metadata", "--format-version", "1", "--no-deps", "--offline", "--locked",
-          ]))
-          workspace = Path(metadata["workspace_root"])
-          members = {
-              Path(package["manifest_path"]).parent: package["dependencies"]
-              for package in metadata["packages"]
-          }
-          roots = set()
-          pending = [workspace / "crates/agent-session"]
-          while pending:
-              directory = pending.pop()
-              if directory in roots:
-                  continue
-              roots.add(directory)
-              for dependency in members[directory]:
-                  dependency_path = dependency.get("path")
-                  if dependency_path and Path(dependency_path) in members:
-                      pending.append(Path(dependency_path))
-          roots = {directory.relative_to(workspace) for directory in roots}
-
-          inputs = {
-              Path(".config/nextest.toml"),
-              Path(".github/workflows/agent-session-tempdir-probe.yml"),
-              Path("Cargo.lock"),
-              Path("Cargo.toml"),
-              Path("scripts/ci/gate-reports.py"),
-              Path("scripts/ci/tempdir-leak-probe.sh"),
-              Path("scripts/ci/tempdir-leak-report.py"),
-              Path("scripts/ci/tempdir-leak-wrapper.sh"),
-          }
-          diff = subprocess.check_output([
-              "git", "diff", "--name-only", "--no-renames", "-z",
-              f'{os.environ["BASE_SHA"]}...{os.environ["HEAD_SHA"]}', "--",
-          ])
-          changed = [Path(os.fsdecode(name)) for name in diff.split(b"\0") if name]
-          matched = sorted(path for path in changed if path in inputs or roots.intersection(path.parents))
-
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"run_probe={str(bool(matched)).lower()}", file=output)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              if matched:
-                  print("Qualifying paths:\n", file=summary)
-                  for path in matched:
-                      print(f"    {json.dumps(path.as_posix())}", file=summary)
-              else:
-                  print("No qualifying change.", file=summary)
-          PY
+          python3 scripts/ci/agent-session-probe-inputs.py
 
       - name: Restore Linux Cargo cache
         if: steps.changes.outputs.run_probe == 'true'
@@ -115,7 +60,7 @@ jobs:
 
       - name: Install Linux test dependencies
         if: steps.changes.outputs.run_probe == 'true'
-        run: bash scripts/ci/apt-install-retry.sh zsh xvfb xauth ripgrep tmux bubblewrap
+        run: bash scripts/ci/apt-install-retry.sh zsh xvfb xauth ripgrep tmux bubblewrap strace
 
       - name: Install cargo-nextest
         if: steps.changes.outputs.run_probe == 'true'

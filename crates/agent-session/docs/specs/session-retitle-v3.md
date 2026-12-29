@@ -364,7 +364,9 @@ The marker contains:
   reference. The rendered title uses `#N` for the current repository and
   `repo #N` for another repository. A nearby prose word does not qualify a
   bare `#N` as cross-repository; the compact form requires a repository-shaped
-  token with punctuation, or an explicit GitHub issue or pull URL;
+  token with punctuation. Explicit GitHub issue and pull URLs and GitLab
+  `https://<host>/<group path>/<project>/-/issues/<N>` URLs also qualify.
+  GitLab merge request URLs contribute no issue reference;
 - a sanitized, bounded current request: the latest substantive human
   follow-up that did not change the objective. A routine acknowledgement
   leaves it unchanged, and a new origin or objective pivot clears it. `#N` work

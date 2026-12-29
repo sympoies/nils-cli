@@ -47,6 +47,9 @@ fn finished(receipt: &IdempotencyReceipt, messages: &HashMap<&str, &str>, now: i
     if receipt.expires_at_epoch <= now {
         return true;
     }
+    if receipt.operation == super::remote_exclusion::OPERATION {
+        return false;
+    }
     let Some(message_id) = receipt.outcome.get("message_id").and_then(Value::as_str) else {
         return false;
     };
@@ -120,7 +123,9 @@ pub(super) fn make_room(
         return;
     }
     for key in &plan {
-        registry.receipts.remove(key);
+        if let Some(receipt) = registry.receipts.remove(key) {
+            super::remote_exclusion::note_eviction(registry, &receipt, now);
+        }
     }
     let cutoff = now.saturating_sub(RECEIPT_TTL_SECS);
     registry

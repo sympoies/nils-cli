@@ -16,6 +16,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "admission/claude.rs"]
+mod claude;
+#[path = "admission/replacement.rs"]
+mod replacement;
+
 struct Fixture {
     dir: tempfile::TempDir,
     tmux: PathBuf,
@@ -270,10 +275,13 @@ fn envelope(output: &std::process::Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
 }
 fn refused(value: &Value) {
+    refused_at(value, 1, 1);
+}
+fn refused_at(value: &Value, active: usize, max: usize) {
     assert_eq!(value["ok"], false, "{value}");
     assert_eq!(value["error"]["code"], "session-capacity-exceeded");
-    assert_eq!(value["error"]["details"]["max_active_sessions"], 1);
-    assert_eq!(value["error"]["details"]["active_sessions"], 1);
+    assert_eq!(value["error"]["details"]["max_active_sessions"], max);
+    assert_eq!(value["error"]["details"]["active_sessions"], active);
     assert_eq!(value["error"]["details"]["retryable"], true);
     assert_eq!(
         value["error"]["details"]["next_action"],
@@ -666,9 +674,27 @@ fn admission_stopped_sessions_release_capacity() {
 }
 #[test]
 fn admission_failed_and_cancelled_creates_release_capacity() {
+    failed_and_cancelled(false);
+}
+
+#[test]
+fn replacement_failed_and_cancelled_creates_release_the_grant() {
+    failed_and_cancelled(true);
+}
+
+fn failed_and_cancelled(replacing: bool) {
     let f = Fixture::new(Some(1));
-    let failed = f
-        .start("failed")
+    let start = |id: &str| {
+        let mut command = f.start(id);
+        if replacing {
+            command.args(["--replaces", "old"]);
+        }
+        command
+    };
+    if replacing {
+        assert!(f.start("old").output().unwrap().status.success());
+    }
+    let failed = start("failed")
         .env("AGENT_SESSION_FAKE_TMUX_FAIL", "new-session")
         .env("AGENT_SESSION_FAKE_TMUX_ABSENT_BEFORE_LAUNCH", "1")
         .output()
@@ -710,7 +736,7 @@ exec {} "$@"
             let _ = self.0.wait();
         }
     }
-    let mut command = f.start("cancelled");
+    let mut command = start("cancelled");
     command
         .env("AGENT_SESSION_TMUX_BIN", &wrapper)
         .env("ADMISSION_BARRIER", &barrier)
@@ -731,13 +757,13 @@ exec {} "$@"
             .is_file()
     );
     let attempts = f.starts();
-    let blocked = f.start("blocked").output().unwrap();
-    refused(&envelope(&blocked));
+    let blocked = start("blocked").output().unwrap();
+    refused_at(&envelope(&blocked), 1 + usize::from(replacing), 1);
     assert_eq!(f.starts(), attempts, "refusal must precede runtime launch");
     assert!(!f.dir.path().join("state/sessions/blocked").exists());
     drop(cancelled);
-    assert_eq!(f.capacity()["active_sessions"], 0);
-    let output = f.start("replacement").output().unwrap();
+    assert_eq!(f.capacity()["active_sessions"], usize::from(replacing));
+    let output = start("replacement").output().unwrap();
     assert!(output.status.success(), "{output:?}");
 }
 

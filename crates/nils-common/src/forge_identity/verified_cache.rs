@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 const TTL: Duration = Duration::from_secs(10 * 60);
 const DISK_TTL: Duration = Duration::from_secs(5 * 60);
-/// Longest a process waits for another process that is verifying the same host.
+/// Longest a process waits for another process that is verifying the same identity.
 const FLIGHT_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(super) type Key = [u8; 32];
@@ -82,9 +82,12 @@ static VERIFYING: Mutex<()> = Mutex::new(());
 
 /// Take the single-flight for a missing verification. The cross-process lock is
 /// best effort: when it cannot be taken in time the caller probes unguarded.
-pub(super) fn single_flight() -> Flight {
+/// Different identities rarely wait for each other: the key's first byte picks one
+/// of 256 locks. A lock per key would leave a file behind for every expired token.
+pub(super) fn single_flight(auth: &Authorization) -> Flight {
     let local = VERIFYING.lock().unwrap_or_else(|e| e.into_inner());
-    let disk = Store::open(true).and_then(|store| store.lock("verify", FLIGHT_TIMEOUT).ok());
+    let name = format!("verify-{}", disk_cache::hex(&key(auth)[..1]));
+    let disk = Store::open(true).and_then(|store| store.lock(&name, FLIGHT_TIMEOUT).ok());
     Flight {
         _local: local,
         _disk: disk,

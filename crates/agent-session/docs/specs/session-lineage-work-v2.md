@@ -401,12 +401,14 @@ revision keeps fencing later updates.
 
 ### References
 
-A reference is `[provider:]owner/repo#N` on the command line and
-`{"provider", "repository", "number"}` in JSON:
+Use `[github:]owner/repo#N` or `gitlab:group[/subgroup...]/project#N`.
+JSON uses the same fields in `{"provider", "repository", "number"}`.
 
 - `provider` is `github` (the default) or `gitlab`.
-- `repository` is a canonical lowercase `owner/name` (exactly two
-  components).
+- GitHub requires exactly two repository components. GitLab allows two or
+  more, up to 512 characters including separators. Each component contains
+  1–100 ASCII letters, digits, dots, underscores or hyphens. Storage
+  lowercases the full path.
 - `number` is a positive decimal integer.
 
 Only public references are accepted. Free text, whitespace, a missing number,
@@ -415,8 +417,8 @@ on serve) before anything is created.
 
 ### Start flags and inheritance
 
-- `--program <owner/repo#N>`: at most one.
-- `--issue <owner/repo#N>`: repeatable, at most 4.
+- `--program <REF>`: at most one.
+- `--issue <REF>`: repeatable, at most 4.
 - `--no-inherit-work`: take nothing from the parent.
 
 By default a child copies its parent's `program` and `issues`. An explicit

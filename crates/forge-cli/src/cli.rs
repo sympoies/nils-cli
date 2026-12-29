@@ -51,7 +51,11 @@ mod review_threads;
 pub use review_threads::*;
 
 mod review_loop;
-pub use review_loop::{PrReviewCommand, PrReviewEditArgs, PrReviewLoopObserveArgs};
+pub use review_loop::{
+    PrReviewCommand, PrReviewEditArgs, PrReviewLoopArgs, PrReviewLoopCommand,
+    PrReviewLoopExtendArgs, PrReviewLoopInspectArgs, PrReviewLoopObserveArgs,
+    PrReviewLoopStatsArgs, PrReviewLoopValidateArgs,
+};
 
 mod search;
 pub use search::{
@@ -792,78 +796,6 @@ mod review_handoff;
 pub use review_dismiss::PrReviewDismissArgs;
 pub use review_handoff::*;
 
-/// Durable provider-visible review-loop ledger operations.
-#[derive(Args, Debug, Clone)]
-pub struct PrReviewLoopArgs {
-    #[command(subcommand)]
-    pub command: PrReviewLoopCommand,
-}
-
-#[derive(Subcommand, Debug, Clone)]
-pub enum PrReviewLoopCommand {
-    /// Inspect the validated ledger tip and current round state.
-    Inspect(PrReviewLoopInspectArgs),
-    /// Observe one reviewed head and append the resulting state transition.
-    Observe(PrReviewLoopObserveArgs),
-    /// Consume an exact provider-visible approval to extend one budget.
-    Extend(PrReviewLoopExtendArgs),
-    /// Validate a findings payload offline, before it reaches the provider.
-    Validate(PrReviewLoopValidateArgs),
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct PrReviewLoopInspectArgs {
-    pub id: u64,
-}
-
-#[derive(Args, Debug, Clone)]
-#[command(after_help = "\
-      Mirrors `pr review validate`: checks the payload `observe` would consume, \
-      without a pull request, a provider call, or any network access. Use it \
-      while authoring a findings file.\n\n\
-      SCOPE\n  \
-      Everything `observe` decides offline is decided here, by calling the same \
-      canonicalization the append calls: lifecycle fingerprint form, identity \
-      collisions, and blocking normalization for terminal dispositions. Only \
-      head and state-tip compare-and-swap, the transition against stored state, \
-      and the rendered comment need the provider, and those stay with `observe \
-      --dry-run`, which remains the full preflight. Failing here proves an \
-      append cannot succeed; passing means the payload itself is acceptable.\n  \
-      Because it resolves no provider context, --provider, --repo, --host and \
-      --dry-run have NO effect on this subcommand. That is deliberate, not an \
-      oversight: the point is to check a file before any repository is in \
-      scope.\n\n\
-      DISPOSITIONS\n  \
-      open | fixed | accepted | preference | follow-up. A finding that reappears \
-      is submitted as `open` — the state machine decides whether that is a \
-      reopen, and `reopened` is NOT an accepted input.")]
-pub struct PrReviewLoopValidateArgs {
-    /// Merge envelope, observation array, or chain-bound correction envelope.
-    #[arg(long = "findings-file", value_name = "PATH")]
-    pub findings_file: String,
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct PrReviewLoopExtendArgs {
-    pub id: u64,
-    /// Exact provider head SHA bound to the extension.
-    #[arg(long = "expected-head", value_name = "SHA", value_parser = clap::builder::NonEmptyStringValueParser::new())]
-    pub expected_head: String,
-    #[arg(long = "expected-state", value_name = "DIGEST", value_parser = clap::builder::NonEmptyStringValueParser::new())]
-    pub expected_state: String,
-    #[arg(long = "stop-code", value_name = "CODE", value_parser = clap::builder::NonEmptyStringValueParser::new())]
-    pub stop_code: String,
-    #[arg(long = "budget-field", value_name = "FIELD", value_parser = ["max_repair_rounds", "max_no_progress_rounds", "max_auto_reopens_per_fingerprint"])]
-    pub budget_field: String,
-    #[arg(long, default_value_t = 1)]
-    pub increment: u32,
-    #[arg(long = "proposal-digest", value_name = "DIGEST", value_parser = clap::builder::NonEmptyStringValueParser::new())]
-    pub proposal_digest: String,
-    /// Numeric GitHub issue-comment id carrying the exact approval marker.
-    #[arg(long = "approval-comment", value_name = "COMMENT_ID")]
-    pub approval_comment: u64,
-}
-
 /// Authenticated recovery actions for provider-valid pending reviews.
 #[derive(Subcommand, Debug, Clone)]
 pub enum PrPendingReviewCommand {
@@ -1139,6 +1071,9 @@ pub struct PrDeliverArgs {
     /// Stop after `pr.wait-checks` — do not promote to ready or merge.
     #[arg(long = "no-merge", action = ArgAction::SetTrue)]
     pub no_merge: bool,
+    /// Request a verified review exemption for an allowlisted exact-head change.
+    #[arg(long, conflicts_with = "allow_no_checks")]
+    pub no_review: bool,
     /// Skip the post-merge linked-issue closeout. By default, after a
     /// successful merge the macro deterministically closes any still-open
     /// issue referenced by a `Closes/Fixes #N` closing keyword (GitHub
@@ -1862,6 +1797,9 @@ pub(crate) fn dispatch_parsed(cli: Cli) -> i32 {
         Some(Command::Pr(PrArgs {
             command: Some(PrCommand::ReviewLoop(args)),
         })) => match args.command {
+            PrReviewLoopCommand::Stats(stats_args) => {
+                ops::pr_review_loop::stats::run(&global, stats_args, format)
+            }
             PrReviewLoopCommand::Inspect(inspect_args) => {
                 ops::pr_review_loop::run_inspect(&global, inspect_args, format)
             }

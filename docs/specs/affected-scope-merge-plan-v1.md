@@ -72,8 +72,9 @@ By default it does not fetch either. When
 `NILS_CLI_MERGE_PLAN_PREPARE_METADATA=1`, each snapshot first runs the same
 command without `--offline`, so Cargo may download locked dependencies that a
 restored cache lacks; build scripts do not run. That output is discarded:
-selection still consumes the offline, locked run above. The CI `test` and
-`test_macos` jobs set it after restoring the Cargo cache.
+selection still consumes the offline, locked run above. In CI, the
+`test_suite` job and the merge-group Clippy step of macOS partition 1 set it
+after restoring the Cargo cache.
 
 Root Cargo configuration in either snapshot, or any changed `.cargo`/toolchain
 input, yields `METADATA_FAILED` at `candidate_configuration` before Cargo runs.

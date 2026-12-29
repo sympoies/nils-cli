@@ -6,6 +6,7 @@ pub(crate) mod dispatch;
 pub(crate) mod drafts;
 pub(crate) mod lifecycle_decide;
 mod message_audit;
+mod message_defer_wake;
 mod message_send;
 pub(crate) mod message_transfer;
 pub(crate) mod operator_rules;
@@ -16,6 +17,7 @@ mod service_mailbox;
 
 pub use delete::DeleteArgs;
 pub use message_audit::MessageAuditArgs;
+pub use message_defer_wake::MessageDeferWakeArgs;
 pub use message_send::MessageSendArgs;
 pub use service_mailbox::{
     MessageServiceAckArgs, MessageServiceInboxArgs, MessageServiceShowArgs,
@@ -224,6 +226,9 @@ pub struct StartArgs {
     /// Internal: saved nickname whose isolated home a fresh agy session runs under.
     #[arg(skip)]
     pub agy_account: Option<String>,
+    /// Select a listed model for a fresh agy start, overriding AGENT_SESSION_AGY_MODEL.
+    #[arg(long, value_name = "ID")]
+    pub model: Option<String>,
     /// Resume this exact provider conversation in a new managed record.
     #[arg(long, value_name = "PROVIDER_SESSION_ID")]
     pub resume: Option<String>,
@@ -306,6 +311,10 @@ pub struct StartArgs {
     /// Human-readable session title.
     #[arg(long, value_name = "TITLE")]
     pub title: Option<String>,
+
+    /// Full local session ID to replace at capacity. The caller closes it after cutover.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["reconcile", "check_resume", "move_id"])]
+    pub replaces: Option<String>,
 
     /// Short explicit session id. Usually auto-generated.
     #[arg(long, value_name = "ID")]
@@ -411,13 +420,13 @@ pub struct StartArgs {
     pub attest_role: bool,
 
     /// Work-mode program tracker issue this session belongs to, as
-    /// OWNER/REPO#N. Replaces the inherited program.
-    #[arg(long, value_name = "OWNER/REPO#N")]
+    /// OWNER/REPO#N or gitlab:GROUP[/SUBGROUP...]/PROJECT#N. Replaces the inherited program.
+    #[arg(long, value_name = "REF")]
     pub program: Option<String>,
 
-    /// Issue this session works on, as OWNER/REPO#N. Repeatable, at most 4;
+    /// Issue this session works on, as OWNER/REPO#N or gitlab:GROUP[/SUBGROUP...]/PROJECT#N. Repeatable, at most 4;
     /// replaces the inherited issues.
-    #[arg(long = "issue", value_name = "OWNER/REPO#N")]
+    #[arg(long = "issue", value_name = "REF")]
     pub issues: Vec<String>,
 
     /// Do not inherit the parent session's program and issues.
@@ -611,8 +620,8 @@ pub struct WorkContextSetArgs {
     /// Tracking work mode: direct, issue, program, or program/dispatch.
     #[arg(long, default_value = "direct")]
     pub tier: String,
-    /// Canonical owner/repository. Defaults to the current checkout's origin.
-    #[arg(long, value_name = "OWNER/REPO")]
+    /// Full repository path including any subgroups. Defaults to the current checkout's origin.
+    #[arg(long, value_name = "REPOSITORY")]
     pub repository: Option<String>,
     /// Repository-relative exact or prefix path to declare. Repeatable.
     #[arg(long = "path", value_name = "PATH")]
@@ -946,6 +955,8 @@ pub enum MessageCommand {
     Peers(MessagePeersArgs),
     /// Inspect the delivery state of a local or federated message.
     Delivery(MessageDeliveryArgs),
+    /// Hold mailbox wakes for a bounded interval or release one hold (operator only).
+    DeferWake(MessageDeferWakeArgs),
     /// Send one bounded private message and schedule an eventual fixed notification.
     ///
     /// Default: notify all categories. The destination operator owns the private
@@ -1342,16 +1353,12 @@ pub struct WorkSetArgs {
     #[arg(value_name = "ID")]
     pub id: String,
 
-    /// Program tracker issue as OWNER/REPO#N.
-    #[arg(long, value_name = "OWNER/REPO#N", conflicts_with = "clear_program")]
+    /// Program tracker issue as OWNER/REPO#N or gitlab:GROUP[/SUBGROUP...]/PROJECT#N.
+    #[arg(long, value_name = "REF", conflicts_with = "clear_program")]
     pub program: Option<String>,
 
-    /// Issue as OWNER/REPO#N. Repeatable, at most 4; replaces the issues.
-    #[arg(
-        long = "issue",
-        value_name = "OWNER/REPO#N",
-        conflicts_with = "clear_issues"
-    )]
+    /// Issue as OWNER/REPO#N or gitlab:GROUP[/SUBGROUP...]/PROJECT#N. Repeatable, at most 4; replaces the issues.
+    #[arg(long = "issue", value_name = "REF", conflicts_with = "clear_issues")]
     pub issues: Vec<String>,
 
     /// Remove the program.

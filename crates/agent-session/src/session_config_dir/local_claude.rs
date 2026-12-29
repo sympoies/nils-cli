@@ -8,7 +8,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -34,7 +34,7 @@ pub(crate) fn account_conflict() -> CliError {
     )
 }
 
-pub(super) fn directory(record: &SessionRecord) -> Option<PathBuf> {
+pub(crate) fn directory(record: &SessionRecord) -> Option<PathBuf> {
     runtime_extra_string(record, KEY).map(PathBuf::from)
 }
 
@@ -117,15 +117,18 @@ fn main_repository(folder: &Path) -> Option<PathBuf> {
     Some(common.parent()?.to_owned())
 }
 
-fn trusted_folder(cwd: &str) -> Option<String> {
+/// Unit tests that leave `HOME` alone never read the developer's own files.
+fn user_home() -> Option<PathBuf> {
     #[cfg(test)]
     if nils_test_support::hermetic::is_ambient("HOME") {
         return None;
     }
     let home = PathBuf::from(std::env::var_os("HOME")?);
-    if !home.is_absolute() {
-        return None;
-    }
+    home.is_absolute().then_some(home)
+}
+
+fn trusted_folder(cwd: &str) -> Option<String> {
+    let home = user_home()?;
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -180,6 +183,40 @@ fn private_dir(path: &Path) -> Result<(), CliError> {
         return Err(unavailable());
     }
     Ok(())
+}
+
+/// History outlives the session record. Discover the retained directories on
+/// each catalog refresh, without requiring settings or creating any files.
+pub(crate) fn project_roots(state_dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let parent = state_dir.join("local-claude");
+    private_dir(&parent)
+        .ok()
+        .and_then(|()| fs::read_dir(parent).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| projects(&entry.path()))
+}
+
+/// Check a pinned root without enumerating unrelated conversations.
+pub(crate) fn project_root(state_dir: &Path, dir: &Path) -> Option<PathBuf> {
+    let parent = state_dir.join("local-claude");
+    if dir.parent()? != parent {
+        return None;
+    }
+    private_dir(&parent).ok()?;
+    projects(dir)
+}
+
+fn projects(dir: &Path) -> Option<PathBuf> {
+    let name = dir.file_name()?.to_str()?;
+    if uuid::Uuid::parse_str(name).ok()?.to_string() != name {
+        return None;
+    }
+    private_dir(dir).ok()?;
+    let projects = dir.join("projects");
+    let meta = fs::symlink_metadata(&projects).ok()?;
+    (meta.is_dir() && meta.uid() == session_effective_uid()).then_some(projects)
 }
 
 pub(crate) fn prepare(context: &CliContext, record: &mut SessionRecord) -> Result<(), CliError> {
@@ -246,6 +283,27 @@ pub(crate) fn validate(state_dir: &Path, record: &SessionRecord) -> Result<(), C
             || file.mode() & 0o777 != 0o600
         {
             return Err(unavailable());
+        }
+    }
+    Ok(())
+}
+
+/// Give the private directory the user's global instructions. Run after
+/// `validate`: it adds missing links and never replaces an existing entry.
+pub(crate) fn link_global_instructions(record: &SessionRecord) -> Result<(), CliError> {
+    let (Some(dir), Some(home)) = (directory(record), user_home()) else {
+        return Ok(());
+    };
+    for name in ["CLAUDE.md", "rules"] {
+        let source = home.join(".claude").join(name);
+        // A missing source adds nothing, not even a dangling link.
+        if !source.exists() {
+            continue;
+        }
+        match symlink(&source, dir.join(name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(unavailable()),
         }
     }
     Ok(())

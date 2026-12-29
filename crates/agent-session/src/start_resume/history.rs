@@ -68,7 +68,10 @@ pub(crate) fn import_source(
         resolve_provider_resume_source(
             args.agent,
             &args.provider_resume_id,
-            args.provider_config_dir.as_deref(),
+            args.history_account
+                .as_ref()
+                .and_then(history_archive::ResumeAccount::claude_dir)
+                .or(args.provider_config_dir.as_deref()),
             args.agent_profile.as_deref(),
         )
     }

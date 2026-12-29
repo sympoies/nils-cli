@@ -305,6 +305,14 @@ pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+pub(super) fn model_unsupported() -> CliError {
+    CliError::usage(
+        "agy-model-unsupported",
+        "model selection requires a fresh agy start",
+        None,
+    )
+}
+
 pub(super) fn resume_unsupported() -> CliError {
     CliError::data(
         "agy-resume-unsupported",
@@ -362,8 +370,11 @@ fn configure_runtime(
     let version = installed_version(&agent_bin, cwd, &home)?;
     launch::verify_version(&version)?;
     check_launch_flag(&agent_bin, cwd, &home)?;
+    let model = crate::launch_env::from_record(record)?
+        .remove(MODEL_ENV)
+        .or_else(|| crate::non_empty_env(MODEL_ENV));
     if fresh && nickname.is_some() {
-        account::verify_usage(&agent_bin, cwd, &home)?;
+        account::verify_usage(&agent_bin, cwd, &home, model.as_deref())?;
     }
     if binary_identity(&agent_bin)? != binary {
         return Err(launch::executable_unavailable());
@@ -375,9 +386,6 @@ fn configure_runtime(
     if path.as_os_str().len() > crate::codex_app_server::UNIX_SOCKET_PATH_BUDGET {
         return Err(control::unavailable());
     }
-    let model = crate::launch_env::from_record(record)?
-        .remove(MODEL_ENV)
-        .or_else(|| crate::non_empty_env(MODEL_ENV));
     let runtime = record
         .runtime
         .as_mut()

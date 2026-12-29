@@ -277,6 +277,8 @@ class WorkerExitCleanup(unittest.TestCase):
         return worker, exited
 
     def test_base_exception_stops_the_workload_group(self):
+        # Model the gap between creating the file and writing the PID.
+        self.pid_file.touch()
         captured = []
         windows = []
 
@@ -288,9 +290,11 @@ class WorkerExitCleanup(unittest.TestCase):
             windows.append(_seconds)
             if len(windows) == 1:
                 deadline = time.monotonic() + 10
-                while not self.pid_file.exists() and time.monotonic() < deadline:
+                while time.monotonic() < deadline:
+                    if self.pid_file.read_text().isdigit():
+                        return
                     REAL_SLEEP(.05)
-                return
+                self.fail('workload did not publish a numeric PID within 10 seconds')
             raise KeyboardInterrupt('fixture interrupt')
 
         with patch.dict(os.environ, self.env, clear=True), \
@@ -302,6 +306,7 @@ class WorkerExitCleanup(unittest.TestCase):
         worker, exited = self.reap_or_report(captured)
         self.assertTrue(exited, 'workload survives the interrupted worker')
         pid = int(self.pid_file.read_text())
+        self.assertEqual(pid, worker.pid, 'interrupted before PID publication')
         self.assertFalse(process_running(pid), 'orphaned workload still runs')
 
     def test_supervisor_death_stops_the_workload_with_a_named_exit(self):

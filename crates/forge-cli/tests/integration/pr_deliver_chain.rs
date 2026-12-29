@@ -1,9 +1,6 @@
-//! Full-chain integration tests for the `pr deliver` macro. These exercise
-//! the entire execute_sequence — auth.status / repo.view / pr.create /
-//! pr.wait-checks / pr.ready / pr.merge — against a comprehensive gh stub
-//! that branches on argv. The dry-run path is covered by the sibling
-//! `pr_deliver.rs` module; this one pins the lock-step ordering and
-//! short-circuit behaviour against real subprocess wiring.
+//! Live `pr deliver` chains use a provider stub to assert ordering and
+//! refusal before ready or merge, including policy-bound exemptions.
+//! The sibling `pr_deliver.rs` suite covers dry-run planning.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -1865,6 +1862,7 @@ fn local_deliver_args(evidence: &Path) -> PrDeliverArgs {
         test_first_evidence: Some(evidence.to_string_lossy().to_string()),
         timeout: std::time::Duration::from_secs(5),
         no_merge: true,
+        no_review: false,
         no_issue_closeout: false,
         allow_non_default_base: false,
         allow_unresolved_threads: false,
@@ -3023,3 +3021,4 @@ fn assigned_no_merge_delivery_stops_before_ready_or_self_review() {
 }
 
 mod designated_approval;
+mod no_review;
