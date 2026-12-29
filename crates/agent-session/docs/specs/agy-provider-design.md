@@ -837,8 +837,14 @@ After confirming the switch, the bridge sends `session/close` for the
 previous conversation. It keeps the transcript and does not wait for a
 reply. A refused or unanswered close leaves the new conversation usable,
 but the old worker may remain and prevent proof of worker exit during a
-later login replacement. A refused clear leaves the original conversation
-in service.
+later login replacement.
+
+A refused clear leaves the original conversation in service. If a timed-out
+`session/new` later succeeds, the bridge asks agy to close the abandoned
+conversation once, without waiting for a reply. An in-progress retry can
+claim that conversation before the close goes out. The bridge never closes
+the served conversation or the retry's conversation in response to a late
+answer. An error reply creates no conversation to close.
 
 Resume loads the conversation the prior launch published, and only after it proves that
 launch's bridge and provider stopped. Resume stays same-host, with exact
