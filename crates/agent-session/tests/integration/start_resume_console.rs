@@ -94,6 +94,8 @@ fn preflight() -> Value {
 }
 
 fn read_request(stream: &mut TcpStream) -> (String, Value) {
+    // On macOS the accepted socket inherits the listener's non-blocking mode.
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
