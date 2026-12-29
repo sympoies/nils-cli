@@ -219,6 +219,14 @@ fn loses_renewal(saved: &Login, live: &Login) -> bool {
     saved.can_renew() && !live.can_renew()
 }
 
+/// A saved access-only copy cannot restore the caller's ability to renew.
+pub(crate) fn is_saved(live: &Login) -> bool {
+    store::secret_dir()
+        .filter(|dir| dir.is_dir())
+        .and_then(|dir| find_match(&dir, live))
+        .is_some_and(|(_, _, saved)| !loses_renewal(live, &saved.login))
+}
+
 /// An exact match is already saved. Changed bytes need a confirmed identity.
 fn sync_back(dir: &std::path::Path, live: &Login, identity: Option<&str>) -> bool {
     match store::match_live(dir, live, identity) {
@@ -265,20 +273,26 @@ pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
         }
         AccountResolution::NotFound => return secret_not_found(&out, target),
     };
-    let previous = match store::before_install() {
-        Ok(previous) => previous.login,
-        Err(error) => return store_fail(&out, error),
-    };
-    let email = previous.as_ref().and_then(|_| login_email(None));
-    let unsaved = previous
-        .as_ref()
-        .is_some_and(|live| !sync_back(&dir, live, email.as_deref()));
-    let profile = match store::read_profile(&dir.join(&file)) {
+    let mut profile = match store::read_profile(&dir.join(&file)) {
         Ok(profile) => profile,
         Err(error) => return store_fail(&out, error),
     };
+    let install = match store::prepare_live(profile.login.kind, None) {
+        Ok(install) => install,
+        Err(error) => return store_fail(&out, error),
+    };
+    let previous = install.previous.as_ref();
+    let email = previous.and_then(|_| login_email(None));
+    let unsaved = previous.is_some_and(|live| !sync_back(&dir, live, email.as_deref()));
+    // Sync may have refreshed the target itself.
+    if previous.is_some_and(|live| live.kind == profile.login.kind) {
+        profile = match store::read_profile(&dir.join(&file)) {
+            Ok(profile) => profile,
+            Err(error) => return store_fail(&out, error),
+        };
+    }
     // Keep the previous login restorable, then install the new one.
-    if let Some(previous) = &previous {
+    if let Some(previous) = previous {
         let kept = Profile {
             email,
             login: previous.clone(),
@@ -287,12 +301,14 @@ pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
             return store_fail(&out, error);
         }
     }
-    if let Err(error) = store::write_live(&profile.login) {
+    if let Err(error) = install.write(&profile.login) {
         return store_fail(&out, error);
     }
     if unsaved {
-        eprintln!("agy-cli: warning: the previous login was kept only in .previous-login.json.");
-        if previous.as_ref().is_some_and(Login::can_renew) {
+        eprintln!(
+            "agy-cli: warning: the previous managed login was saved in .previous-login.json."
+        );
+        if previous.is_some_and(Login::can_renew) {
             eprintln!(
                 "Before switching away from a renewed login, run `agy-cli auth save <name> --yes` while it is active."
             );

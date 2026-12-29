@@ -2,21 +2,30 @@
 //! commits for managed readers with the inner marker, after local selection.
 use super::{InstallState, Login, LoginKind, LoginMode, StoreError, StoreResult, agy, fs, home};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::Path;
-
-pub fn write_live(login: &Login) -> StoreResult<()> {
-    install(&home()?, login)
-}
+use std::path::{Path, PathBuf};
 
 pub fn install(home: &Path, login: &Login) -> StoreResult<()> {
-    commit(home, login, None)
+    let _writer = lock_directory(home)?;
+    commit(home, login)
+}
+
+pub struct LiveInstall {
+    home: PathBuf,
+    _writer: std::fs::File,
+    pub previous: Option<Login>,
+}
+
+impl LiveInstall {
+    pub fn write(&self, login: &Login) -> StoreResult<()> {
+        commit(&self.home, login)
+    }
 }
 
 pub fn install_if_unchanged(login: &Login, before: InstallState) -> StoreResult<()> {
-    commit(&home()?, login, Some(&before))
+    prepare_live(login.kind, Some(&before))?.write(login)
 }
 
-fn commit(home: &Path, login: &Login, expected: Option<&InstallState>) -> StoreResult<()> {
+fn lock_directory(home: &Path) -> StoreResult<std::fs::File> {
     let failed = || StoreError::new("login-write-failed", "the live login could not be written");
     let dir = agy::directory(home);
     std::fs::DirBuilder::new()
@@ -24,16 +33,47 @@ fn commit(home: &Path, login: &Login, expected: Option<&InstallState>) -> StoreR
         .recursive(true)
         .create(&dir)
         .map_err(|_| failed())?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|_| failed())?;
-    let _writer = super::writer_lock(&dir)?;
-    if let Some(before) = expected
-        && &super::read_selection(home, super::ReadPurpose::Install)? != before
-    {
+    super::writer_lock(&dir)
+}
+
+/// Hold the live writer lock from the overwrite check through the last marker.
+pub fn prepare_live(
+    target: LoginKind,
+    expected: Option<&InstallState>,
+) -> StoreResult<LiveInstall> {
+    let home = home()?;
+    let writer = lock_directory(&home)?;
+    let previous = super::before_install()?;
+    if expected.is_some_and(|before| before != &previous) {
         return Err(StoreError::new(
             "login-changed-during-pull",
             "agy-remote-pull: the live login changed during the pull; run it again",
         ));
     }
+    // The restore copy covers only the managed selection. Check the other
+    // file before a switch can sync profiles or replace the restore copy.
+    if cfg!(target_os = "linux")
+        && target != previous.kind
+        && target == super::caller_kind(&home)?
+        && let Some(caller) = super::read_kind(&home, target, super::ReadPurpose::Install)?.login
+        && !crate::account::is_saved(&caller)
+    {
+        return Err(StoreError::new(
+            "unsaved-caller-login",
+            "agy-cli: this would replace your current login. Save it first with `agy-cli auth save <name>`.",
+        ));
+    }
+    Ok(LiveInstall {
+        home,
+        _writer: writer,
+        previous: previous.login,
+    })
+}
+
+fn commit(home: &Path, login: &Login) -> StoreResult<()> {
+    let failed = || StoreError::new("login-write-failed", "the live login could not be written");
+    std::fs::set_permissions(agy::directory(home), std::fs::Permissions::from_mode(0o700))
+        .map_err(|_| failed())?;
     if !cfg!(target_os = "linux") && super::original_only(home) && login.kind == LoginKind::Unified
     {
         return Err(super::unsupported());

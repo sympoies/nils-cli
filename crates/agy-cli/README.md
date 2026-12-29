@@ -8,7 +8,7 @@ selects the executable; it defaults to `agy` on `PATH`.
 - `agy-cli auth status [--format text|json]` reports installation, version, login state and the account email.
 - `agy-cli auth save|use|remove|current <name>` manages saved logins in
   `AGY_SECRET_DIR` (default `~/.config/agy_secrets`, mode 600). `use` installs a
-  profile atomically and keeps the previous login restorable.
+  profile atomically and keeps the previous managed login restorable.
 - `agy-cli auth remote export --access-only` prints the live login without its
   refresh token for SSH transport. `agy-cli auth remote pull --ssh <host>
   --access-only --write-active [--format json]` fetches that from the refresh
@@ -40,6 +40,8 @@ On Linux, agy 1.6.4 and 1.6.5 use different login markers for local and SSH
 shells. `auth status`, `save` and `current` follow the caller and warn when the
 markers disagree. Managed sessions, renewal and remote transfers use the
 marker inside `antigravity-cli`. Switching or installing aligns both markers.
+If `auth use` or `auth remote pull --write-active` would overwrite a separate
+unsaved login selected by your shell, run `agy-cli auth save <name>` first.
 An access-only login cannot overwrite a renewable profile, even with `--yes`.
 agy-cli invokes agy with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` on every platform.
 The other commands run `agy --version`, `agy models`,

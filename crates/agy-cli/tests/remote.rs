@@ -1363,3 +1363,143 @@ fn unified_saved_profile_transfers_to_a_second_home_and_restores_the_original() 
         fs::read(existing).unwrap() == before && fs::read(from).unwrap() == fs::read(to).unwrap()
     );
 }
+
+#[cfg(target_os = "linux")]
+mod split_login {
+    use super::{
+        Env, PULL, Value, authority_login, fs, json, parent_marker, script, select_unified,
+        unified_login,
+    };
+    use pretty_assertions::assert_eq;
+
+    fn assert_refused(result: (i32, String, String)) {
+        let (code, output, _) = result;
+        assert!(code == 1);
+        let error = &serde_json::from_str::<Value>(&output).unwrap()["error"];
+        assert!(error["code"] == "unsaved-caller-login");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("agy-cli auth save <name>")
+        );
+    }
+
+    fn check_switch(parent_only: bool, managed_present: bool) {
+        let env = Env::new();
+        let original = env.token("replica");
+        let unified = original.with_file_name("antigravity-oauth-token-unified");
+        let parent = parent_marker(&original);
+        let inner = original.with_file_name("antigravity-oauth-token-unified-session");
+        let (caller, managed) = if parent_only {
+            fs::write(&parent, []).unwrap();
+            (&unified, &original)
+        } else {
+            fs::write(&inner, []).unwrap();
+            (&original, &unified)
+        };
+        let id = std::process::id();
+        let target = id.to_string();
+        let keep = format!("{id}0");
+        let run = |args: &[&str]| env.run("replica", args);
+        fs::write(caller, id.to_be_bytes()).unwrap();
+        assert_eq!(run(&["auth", "save", &target]).0, 0);
+        let profiles = env.dir.path().join("replica/.config/agy_secrets");
+        let saved = profiles.join(format!("{target}.json"));
+        let previous = profiles.join(".previous-login.json");
+        let before = fs::read(&saved).unwrap();
+        let renewable = |n: u32| json!({"token":{"refresh_token":n.to_string()}}).to_string();
+        let live = renewable(id);
+        fs::write(caller, &live).unwrap();
+        if managed_present {
+            fs::write(managed, renewable(id + 1)).unwrap();
+        }
+        let prior = fs::read(managed).ok();
+        let switch = || run(&["auth", "use", &target, "--format", "json"]);
+        assert_refused(switch());
+        assert!(fs::read_to_string(caller).unwrap() == live && fs::read(managed).ok() == prior);
+        assert!(parent.exists() == parent_only && inner.exists() != parent_only);
+        assert!(fs::read(saved).unwrap() == before && !previous.exists());
+
+        assert_eq!(run(&["auth", "save", &keep]).0, 0);
+        let (code, _, warning) = switch();
+        assert_eq!(code, 0);
+        assert!(fs::read(caller).unwrap() == id.to_be_bytes());
+        assert!(parent.exists() == parent_only && inner.exists() == parent_only);
+        assert!(previous.exists() == managed_present);
+        assert!(warning.contains("previous managed login") == managed_present);
+        assert_eq!(run(&["auth", "use", &keep]).0, 0);
+        assert!(fs::read_to_string(caller).unwrap() == live);
+    }
+
+    #[test]
+    fn parent_only_protects_unified_login() {
+        check_switch(true, true);
+    }
+
+    #[test]
+    fn inner_only_protects_original_login() {
+        check_switch(false, true);
+    }
+
+    #[test]
+    fn missing_managed_login_still_protects_caller() {
+        check_switch(true, false);
+    }
+
+    #[test]
+    fn active_pull_requires_a_saved_caller_login() {
+        let env = Env::new();
+        env.login("authority", &unified_login());
+        select_unified(&env.token("authority"));
+        let original = env.token("replica");
+        let caller = original.with_file_name("antigravity-oauth-token-unified");
+        let inner = original.with_file_name("antigravity-oauth-token-unified-session");
+        fs::write(parent_marker(&original), []).unwrap();
+        let id = std::process::id().to_string();
+        fs::write(&caller, &id).unwrap();
+        let pull = || {
+            env.run(
+                "replica",
+                &[PULL.as_slice(), &["--format", "json"]].concat(),
+            )
+        };
+        assert_refused(pull());
+        assert!(fs::read_to_string(&caller).unwrap() == id && !original.exists());
+        assert!(parent_marker(&original).exists() && !inner.exists());
+        assert_eq!(env.run("replica", &["auth", "save", &id]).0, 0);
+        assert_eq!(pull().0, 0);
+        assert!(inner.exists() && fs::read_to_string(caller).unwrap() != id);
+    }
+
+    #[test]
+    fn access_only_identity_match_cannot_protect_a_renewable_login() {
+        let env = Env::new();
+        let id = std::process::id().to_string();
+        let identity = authority_login()["id_token_email"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        script(
+            &env.dir.path().join("bin/agy"),
+            "#!/bin/sh\nprintf 'Signed in as %s (synthetic).\\n' \"$TEST_IDENTITY\"\n",
+        );
+        let run = |args: &[&str]| env.run_env("replica", args, &[("TEST_IDENTITY", &identity)]);
+        let original = env.token("replica");
+        let inner = original.with_file_name("antigravity-oauth-token-unified-session");
+        fs::write(&inner, []).unwrap();
+        fs::write(&original, &id).unwrap();
+        assert_eq!(run(&["auth", "save", &id]).0, 0);
+        env.login("replica", &authority_login());
+        let before = fs::read(&original).unwrap();
+        let switch = || run(&["auth", "use", &id, "--format", "json"]);
+        assert_refused(switch());
+        assert!(fs::read(&original).unwrap() == before && inner.exists());
+        assert_eq!(run(&["auth", "save", &id, "--yes"]).0, 0);
+        let mut renewed = authority_login();
+        renewed["token"]["expiry"] = json!("2099-01-02T00:00:00Z");
+        env.login("replica", &renewed);
+        assert_eq!(switch().0, 0);
+        assert!(!inner.exists());
+    }
+}

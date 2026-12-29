@@ -83,8 +83,16 @@ exporting a login with a missing
 selected file and another layout on disk yields `unsupported-login-format`.
 An empty store yields `login-not-found`. When the selected file is missing,
 `auth use` and `auth remote pull --write-active` can install a replacement
-in either known layout. They never read or back up the inactive file.
-Unknown layout tags are rejected.
+in either known layout. Unknown layout tags are rejected.
+
+On Linux, the destination may already hold the caller's login while managed
+sessions select the other file. Before replacing that login, both commands
+require a matching saved profile, even if the managed file is missing. The
+profile must match the layout and either the bytes or the provider-confirmed
+identity. If the caller's login can renew, the saved copy must also renew.
+Otherwise the command exits 1 with `unsaved-caller-login`, leaving logins,
+markers, profiles and the restore copy unchanged. Run `agy-cli auth save <name>`
+in the same shell, then retry.
 
 Every agy-cli provider invocation sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`.
 Isolated homes use the saved layout. The marker rule was verified with synthetic logins. Marker creation
@@ -105,7 +113,7 @@ JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 - `auth use <name|name.json|email|local-part>` writes a renewed live login
   back to its matching profile. If the live login is access-only and its saved
   profile can renew, the saved file stays byte-for-byte intact.
-  The switch keeps the previous live login as `.previous-login.json` and
+  The switch keeps the previous managed login as `.previous-login.json` and
   replaces the target file atomically. Linux switches and installs write
   the destination, update the parent marker, then commit managed selection
   with the inner marker. A local shell can see the new login before SSH and
@@ -117,7 +125,7 @@ JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 - `auth current` matches within the selected layout: `exact` for identical bytes, `identity` when agy refreshed the login and the email matches.
 
 Preserving a renewable profile during a replica switch needs no manual save.
-If `auth use` cannot match or update the previous profile, it warns on stderr
+If `auth use` cannot match or update the previous managed profile, it warns on stderr
 and completes the switch. If the provider cannot confirm the identity after
 renewal, save the renewed login before switching away. The overwrite hint
 appears only for a login that can renew.

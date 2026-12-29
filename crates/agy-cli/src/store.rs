@@ -72,7 +72,7 @@ pub fn required_secret_dir() -> StoreResult<PathBuf> {
 }
 
 mod install;
-pub use install::{install, install_if_unchanged, write_live};
+pub use install::{install, install_if_unchanged, prepare_live};
 
 fn unsupported() -> StoreError {
     StoreError::new("unsupported-login-format", "agy: unsupported login format")
@@ -128,7 +128,7 @@ fn selected(home: &Path) -> StoreResult<LoginKind> {
 }
 
 /// Interactive commands describe the caller's agy, before agy-cli forces file storage.
-fn interactive_kind(home: &Path) -> StoreResult<LoginKind> {
+fn caller_kind(home: &Path) -> StoreResult<LoginKind> {
     if !cfg!(target_os = "linux") {
         return selected(home);
     }
@@ -144,7 +144,14 @@ fn interactive_kind(home: &Path) -> StoreResult<LoginKind> {
     } else {
         LoginMode::Local
     };
-    let kind = LoginKind::selected(home, mode).map_err(|_| unsupported())?;
+    LoginKind::selected(home, mode).map_err(|_| unsupported())
+}
+
+fn interactive_kind(home: &Path) -> StoreResult<LoginKind> {
+    let kind = caller_kind(home)?;
+    if !cfg!(target_os = "linux") {
+        return Ok(kind);
+    }
     let managed = selected(home)?;
     if managed != LoginKind::selected(home, LoginMode::Local).map_err(|_| unsupported())? {
         eprintln!(
