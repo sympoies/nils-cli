@@ -138,6 +138,14 @@ when the publisher loses authority. The reader matches the comment ID, body
 and timestamps across GraphQL and REST. A login or `[bot]` suffix alone
 grants no such trust.
 
+**Rollout order.** Upgrade every reader that reads the installed policy
+before adding a `user_actor_ids` entry, and remove every `user_actor_ids`
+entry before downgrading any reader. A reader built without this change
+rejects the whole identity policy with `identity_policy_invalid` when it
+encounters the unknown field. The failure is not limited to handoff
+inspection or to the pinned repository: every policy read on that host
+fails, including tools that share the policy contract.
+
 By default, unavailable provenance is reported by inspection and ordinary ledger
 admission continues. Set `require = true` only after every retained record on
 the affected handoff ledgers can be verified. A configured requirement refuses

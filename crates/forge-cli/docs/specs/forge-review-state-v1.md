@@ -659,7 +659,10 @@ repository node ID. When the reader cannot see an author's trusted association,
 list the verified direct user's numeric ID in `user_actor_ids`. For comments
 published through an App, configure the exact actor and App ID pair in `allow`.
 These bindings require no organization Members permission or collaborator
-lookup. The reader's App ID alone cannot identify a publisher.
+lookup. The reader's App ID alone cannot identify a publisher. Adding or
+removing a `user_actor_ids` entry follows the
+[rollout order rule](../../../nils-common/docs/specs/forge-identity-policy-v1.md#github-review-handoff-publishers)
+in the publisher section of the identity policy.
 
 Check `ok` before reading `data.status`. A complete read with no handoff
 returns `unassigned`. Both of these errors exit 69 with `ok: false` and no
