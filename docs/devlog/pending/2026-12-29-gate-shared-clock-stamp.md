@@ -3,22 +3,27 @@
 
 ### Result
 
-- Gate tickets are stamped with time.time_ns() instead of the per-interpreter
-  monotonic_ns(), so same-priority waiters are served in arrival order across
-  Python versions; queue age is computed from the same shared clock, with
-  previous-version tickets falling back to their recorded arrival time.
+- Gate tickets are stamped from the shared wall clock through a strictly
+  increasing high-water mark allocated under admission.lock, instead of the
+  per-interpreter monotonic_ns(), so same-priority waiters are served in
+  arrival order across Python versions and wall-clock steps. Previous-version
+  tickets order by their file's creation time, which every writer records
+  under admission.lock, and queue age is computed from the same shared clock
+  (stamp for current tickets, file creation time for previous-version ones).
 
 ### Why / context
 
 - On macOS, monotonic_ns() has a different origin per interpreter, so a later
   caller could sort ahead of one queued for over an hour and queue age was
-  wrong by the same offset.
+  wrong by the same offset. The raw wall clock can also step or repeat, so a
+  bare wall-clock stamp cannot order a queue either.
 
 ### Evidence
 
-- New GateUnits tests for divergent monotonic origins and shared-clock age
-  failed before the change and pass after; full gate-resources, gate-throttle,
-  gate-effective-limits and gate-stale-slice suites pass.
+- New GateUnits tests for divergent monotonic origins, clock steps and equal
+  readings, legacy/new publication order in both directions, and shared-clock
+  age failed before the change and pass after; full gate-resources,
+  gate-throttle, gate-effective-limits and gate-stale-slice suites pass.
 
 ### Links
 

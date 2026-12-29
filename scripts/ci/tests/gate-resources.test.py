@@ -264,6 +264,71 @@ class GateUnits(unittest.TestCase):
                     self.assertIn('age=120s', resources.GateSemaphore(root, 1).holders())
 
     @also_on_a_slow_host
+    def test_fifo_survives_clock_steps_and_equal_readings(self):
+        # Wall-clock readings can step backwards or repeat, so stamps must
+        # come from a strictly increasing high-water mark allocated under
+        # admission.lock, not from the raw clock.
+        base = 1_700_000_000_000_000_000
+        cases = {
+            'clock steps back': [base, base - 60 * 10**9],
+            'clock reading repeats': [base, base],
+        }
+        for label, readings in cases.items():
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                values = iter(readings)
+                current = [readings[-1]]
+                def time_ns():
+                    try:
+                        current[0] = next(values)
+                    except StopIteration:
+                        pass
+                    return current[0]
+                def enqueue_second(_):
+                    outer = next(path for path in root.glob('queue-*.lock'))
+                    def inspect_order(_):
+                        queued = [path for path, _ in resources.GateSemaphore(root, 1).queued()]
+                        self.assertEqual(len(queued), 2)
+                        second = next(path for path in queued if path != outer)
+                        self.assertEqual(queued, [outer, second],
+                                         'later caller overtook the earlier ticket')
+                        self.assertGreater(int(second.name.split('-')[1]),
+                                           int(outer.name.split('-')[1]),
+                                           'stamps must strictly increase in publication order')
+                        raise InterruptedError('cancel clock-step fixture')
+                    with patch.object(resources.time, 'sleep', side_effect=inspect_order):
+                        with self.assertRaisesRegex(InterruptedError, 'cancel clock-step fixture'):
+                            resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
+                    raise InterruptedError('cancel clock-step fixture')
+                with patch.object(resources.time, 'time_ns', side_effect=time_ns), \
+                     patch.object(resources.time, 'sleep', side_effect=enqueue_second):
+                    with self.assertRaisesRegex(InterruptedError, 'cancel clock-step fixture'):
+                        resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
+
+    def test_legacy_ticket_order_follows_file_creation(self):
+        # A previous-version ticket carries a process-local monotonic stamp
+        # that says nothing about arrival, so queue order for legacy tickets
+        # follows when the ticket file was created, in both publication
+        # orders: a late old writer must not overtake an earlier new one.
+        cases = {
+            'new ticket created first': (1_700_000_000, 1_700_000_010, True),
+            'legacy ticket created first': (1_700_000_010, 1_700_000_000, False),
+        }
+        for label, (new_seconds, legacy_seconds, new_first) in cases.items():
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                new = root / f'queue-{1_700_000_000_000_000_000:020d}-new.lock'
+                legacy = root / f'queue-{4500000:020d}-legacy.lock'
+                with resources.lock_file(new) as new_ticket, \
+                     resources.lock_file(legacy) as legacy_ticket:
+                    resources.try_lock(new_ticket)
+                    resources.try_lock(legacy_ticket)
+                    os.utime(new, ns=(new_seconds * 10**9, new_seconds * 10**9))
+                    os.utime(legacy, ns=(legacy_seconds * 10**9, legacy_seconds * 10**9))
+                    queued = [path for path, _ in resources.GateSemaphore(root, 1).queued()]
+                    self.assertEqual(queued, [new, legacy] if new_first else [legacy, new])
+
+    @also_on_a_slow_host
     def test_queued_priority_age_fifo_and_memory_protection(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
