@@ -21,13 +21,14 @@ export function serviceReplyCases({
     });
     return result.json();
   }
-  async function poll(principal, path = '', { query = {}, ack, token = principal.token, headers = {} } = {}) {
+  async function poll(principal, path = '', { query = {}, ack, expectedStatus, token = principal.token, headers = {} } = {}) {
     const selector = new URLSearchParams({ service_id: principal.id, service_generation: principal.generation, ...query });
     const result = await fetch(source.url + '/coordination/services/messages' + path + '/v1?' + selector, {
       method: ack ? 'POST' : 'GET',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers },
       body: ack ? JSON.stringify(ack) : undefined,
     });
+    if (expectedStatus) assert.equal(result.status, expectedStatus);
     const value = await result.json();
     assert(!JSON.stringify(value).includes(principal.token), 'service token leaked into the response');
     return value;
@@ -41,10 +42,10 @@ export function serviceReplyCases({
       '--capability-file', host.capabilityFile, '--body-file', bodyFile,
       '--idempotency-key', key, '--format', 'json', ...flags], expected);
   }
-  function readServiceCli(principal, operation, flags = []) {
+  function readServiceCli(principal, operation, flags = [], expected = 0) {
     return runCli(['--state-dir', source.root, 'message', 'service-' + operation,
       '--service', principal.id, '--service-generation', principal.generation,
-      '--credential-file', principal.credential, '--format', 'json', ...flags]);
+      '--credential-file', principal.credential, '--format', 'json', ...flags], expected);
   }
   function parentMarker(host, parent) {
     return registry(host).messages.find(message => message.message_id === parent).reply_sent_at_epoch;
@@ -123,7 +124,41 @@ export function serviceReplyCases({
     assert.equal((await poll(second, '', { token: service.token })).error.code, 'mailbox-service-unauthorized');
     assert.equal((await poll(service)).error.code, 'mailbox-service-unauthorized');
     admission();
+    return { ack, ackPath, ackId: shown.message_id };
   }
+  async function exerciseBoardOnly(parent, revision, previousReply, denied, { ack, ackPath, ackId }) {
+    const before = registry(source);
+    const unread = previousReply.message_id;
+    for (const [operation, path, options, flags] of [
+      ['inbox', '', {}, []],
+      ['show', '/' + unread, {}, ['--message', unread]],
+      ['ack', '/' + unread + '/ack', { ack: { if_revision: previousReply.revision, idempotency_key: 'new-ack' } },
+        ['--message', unread, '--if-revision', String(previousReply.revision), '--idempotency-key', 'new-ack']],
+      ['ack', ackPath, { ack },
+        ['--message', ackId, '--if-revision', String(ack.if_revision), '--idempotency-key', ack.idempotency_key]],
+    ]) {
+      assert.deepEqual((await poll(service, path, { ...options, expectedStatus: 403 })).error, denied);
+      assert.deepEqual((await readServiceCli(service, operation, flags, 65)).error, denied);
+    }
+    assert.deepEqual((await postReply(source, parent, revision, 'local-service-reply')).data.coordination, previousReply);
+    const refusal = {
+      code: 'mailbox-service-recipient-scope-denied',
+      message: 'service recipient no longer accepts mail',
+      details: { retryable: false },
+    };
+    assert.deepEqual((await postReply(source, parent, revision, 'after-downgrade')).error, refusal);
+    assert.deepEqual((await replyCli(source, 'send', parent, 'new-send-reply', [], 65)).error, refusal);
+    assert.deepEqual((await replyCli(source, 'reply', parent, 'new-cli-reply', ['--if-revision', String(revision)], 65)).error, refusal);
+    const after = registry(source);
+    assert.deepEqual(after.messages, before.messages);
+    assert.deepEqual(after.receipts, before.receipts);
+
+    admission([{ ...serviceEntry(service), scope: 'mailbox' }]);
+    const restored = (await postReply(source, parent, revision, 'after-downgrade')).data.coordination;
+    const page = (await poll(service, '', { query: { state: 'unread' } })).data.coordination;
+    assert.deepEqual(page.messages.map(row => row.message_id).sort(), [unread, restored.message_id].sort());
+  }
+
   async function exerciseAdmissionChanges(parent, revision, previousReply) {
     const replacement = {
       ...service, generation: 'generation-2', token: randomUUID() + randomUUID(),
@@ -229,5 +264,5 @@ export function serviceReplyCases({
     assert.equal(acknowledged.state, 'acknowledged');
   }
 
-  return { postReply, assertReplyRefused, exerciseLocalPolling, exerciseAdmissionChanges, exerciseHyphenatedQuotaRecovery };
+  return { postReply, assertReplyRefused, exerciseBoardOnly, exerciseLocalPolling, exerciseAdmissionChanges, exerciseHyphenatedQuotaRecovery };
 }
