@@ -195,9 +195,9 @@ Nightly, manual and release full validation also enforce the coverage floor.
 Run full validation locally for CI parity, release preparation, coverage
 maintenance, or debugging.
 
-PR pushes keep the affected-package Linux checks. In merge groups, the
-required Linux `test` check uses a workspace-unified nextest pass for those
-same affected packages:
+PR pushes keep the affected-package Linux checks. In merge groups, the Linux
+`test_suite` job behind the required `test` check uses a workspace-unified
+nextest pass for those same affected packages:
 `cargo nextest run --profile ci --workspace --all-features -E 'package(=<name>) | ...'`.
 `--workspace` resolves dependency features across every workspace member; the
 exact package filter limits test execution to the affected packages. This
@@ -537,7 +537,7 @@ regression class against synthetic fixtures.
 
 In CI, the `changes` job runs `scripts/ci/detect-docs-only.sh` (sharing the
 `scripts/ci/lib/doc_classify.py` classifier with the local-fast planner). When
-every changed file is documentation, the Linux `test` job runs `--docs-only`.
+every changed file is documentation, the Linux `test_suite` job runs `--docs-only`.
 Dependency policy still runs, and the containment job reports success with its
 Rust steps skipped. The queue invokes the trusted scope planner on its combined
 tree even for docs or release changes. Code and release groups also run
@@ -675,10 +675,10 @@ Clippy in macOS partition 1 with `--all-targets --all-features -- -D warnings`,
 including integration test crates. It uses workspace scope on uncertain or
 empty selection. PRs and prose-only merge groups skip this step.
 
-The required contexts are `test`,
-`test_containment`, and `cargo-deny (advisories + bans)`. Required `test` waits
-for the shared validation gate to accept the exact merge-group commit. That
-gate requires both macOS partitions, including Clippy in
+The [required contexts](delivery-and-releases.md#required-checks-and-migration)
+include `test`, which passes only when `changes` and `test_suite` succeeded.
+`test_suite` waits for the shared validation gate to accept the exact
+merge-group commit. That gate requires both macOS partitions, including Clippy in
 partition 1, for every non-prose or release group. Ordinary groups run them
 plain; only release candidates and scheduled, manual and tag runs are
 instrumented and enforce the coverage floor.

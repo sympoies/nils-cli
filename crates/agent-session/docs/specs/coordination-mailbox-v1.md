@@ -412,6 +412,28 @@ The acceptance suite uses synthetic services, isolated registries and a fixture 
 | Refuse unadmitted or retired recipients with a typed error | Remove a known service's admission and then explicitly retire it. Assert both refusal codes and check that a rewrite preserves the retirement refusal, even after admitting a fresh generation. Roll over an active service and verify the generation conflict, stale credential refusal, empty replacement inbox and delivery to a replacement-generation parent. Replay a committed request across rollover and verify the original receipt with no extra delivery. Cover unknown identity in a resolver fixture, unreadable and invalid admission (including an active and retired entry for the same generation) in the daemon fixture, and remote origin refusal using the fixture relay. Assert refusals preserve the parent, create no mail or success receipt and queue no outbox work. |
 | Preserve session-to-session replies | Retain local and federated session reply fixtures for explicit `--to --reply-to`, parent binding, revision checks, idempotency and the session recipient projection. |
 
+## External wake deferral
+
+A local operator outside a managed session can hold mailbox wakes before
+waiting for idle. Use the exact session id and current runtime launch id.
+Acquisition rejects a replaced runtime. Choose a lifetime of 1–3600 seconds
+that covers the operation, including cleanup.
+
+```sh
+agent-session message defer-wake --session "$id" --incarnation "$launch" --ttl-secs 300 --format json
+agent-session message defer-wake --session "$id" --incarnation "$launch" --release "$holder" --format json
+```
+
+Save `data.holder` from the first call. Run the second in cleanup on success,
+failure or cancellation with the original ids. It reports `data.released` as
+false for a mismatched, expired or already released holder. A crash leaves
+the hold effective only until `data.deadline_epoch` (Unix seconds).
+
+Mail stays readable. Queued notices, hook reminders and guarded wake attempts
+share the holds with `clear --wait-idle`. Once all holders release or expire,
+normal delivery can claim one coalesced wake for remaining eligible unread
+mail. Holds never follow a replacement runtime.
+
 ## Notification ownership
 
 Every successful authenticated send or reply persists the unread message.

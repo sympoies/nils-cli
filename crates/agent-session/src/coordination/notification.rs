@@ -519,6 +519,7 @@ fn discover_unlocked<T>(
     discover: impl FnOnce(&mut Registry) -> (bool, T),
 ) -> Option<T> {
     let mut snapshot = super::read_registry_snapshot(context).ok()?;
+    super::wake_deferral::overlay(&super::coordination_root(context).ok()?, &mut snapshot);
     let (changed, found) = discover(&mut snapshot);
     (!changed).then_some(found)
 }
