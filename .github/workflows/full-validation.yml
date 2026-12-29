@@ -114,8 +114,8 @@ jobs:
       - name: Install schema fixture dependency
         run: python3 -m pip install 'jsonschema==4.26.0'
 
-      - name: Install zsh + xvfb + ripgrep + tmux + bubblewrap
-        run: bash scripts/ci/apt-install-retry.sh zsh xvfb xauth ripgrep tmux bubblewrap
+      - name: Install zsh + xvfb + ripgrep + tmux + bubblewrap + strace
+        run: bash scripts/ci/apt-install-retry.sh zsh xvfb xauth ripgrep tmux bubblewrap strace
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
