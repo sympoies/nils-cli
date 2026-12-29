@@ -133,6 +133,8 @@ fn child_kind(parent: &fs::File, name: &CStr, mount: &MountId) -> io::Result<lib
         }
         (stat.st_mode, stat.st_uid)
     };
+    #[cfg(test)]
+    let uid = tests::child_uid(name, uid);
     let kind = mode & libc::S_IFMT;
     // Linux symlinks report 0777 regardless of the target's permissions.
     // SAFETY: geteuid has no preconditions.
@@ -245,7 +247,57 @@ fn names(_file: &fs::File) -> io::Result<Vec<CString>> {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{FileTypeExt, symlink};
+    use std::os::unix::net::UnixListener;
+
+    thread_local! {
+        // Only change the UID returned for this test's leaf. No second user is required.
+        static FOREIGN_LEAF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn child_uid(name: &CStr, uid: libc::uid_t) -> libc::uid_t {
+        if name == c"leaf" && FOREIGN_LEAF.get() {
+            uid ^ 1
+        } else {
+            uid
+        }
+    }
+
+    fn assert_foreign_leaf_retained(root: &Path) {
+        let dir = root.join("session");
+        fs::write(dir.join("keep"), "canary").unwrap();
+        let boundary = Boundary::open(root).unwrap();
+        assert!(boundary.trusted_tree("session"));
+
+        FOREIGN_LEAF.set(true);
+        let result = super::super::reclaim_for_launch(root, "session");
+        FOREIGN_LEAF.set(false);
+        assert!(result.is_err());
+        assert_eq!(fs::read(dir.join("keep")).unwrap(), b"canary");
+    }
+
+    #[test]
+    fn foreign_owned_link_keeps_the_whole_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("session");
+        fs::create_dir(&dir).unwrap();
+        let link = dir.join("leaf");
+        symlink("missing", &link).unwrap();
+        assert_foreign_leaf_retained(root.path());
+        assert_eq!(fs::read_link(link).unwrap(), Path::new("missing"));
+    }
+
+    #[test]
+    fn foreign_owned_socket_keeps_the_whole_tree() {
+        let (root, socket) = nils_test_support::short_socket_path("s");
+        let dir = root.path().join("session");
+        fs::create_dir(&dir).unwrap();
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let leaf = dir.join("leaf");
+        fs::rename(socket, &leaf).unwrap();
+        assert_foreign_leaf_retained(root.path());
+        assert!(leaf.symlink_metadata().unwrap().file_type().is_socket());
+    }
 
     #[test]
     fn removal_never_follows_a_directory_replaced_after_preflight() {

@@ -57,12 +57,11 @@ fn sweep_preserves_locked_unreadable_and_symlinked_directories() {
 
 #[test]
 fn sweep_reclaims_an_expired_directory_with_a_socket() {
-    let fixture = Fixture::new();
+    let (socket_dir, socket) = nils_test_support::short_socket_path("s");
+    let fixture = Fixture::with_dir(tempfile::tempdir_in(socket_dir.path()).unwrap());
     let dir = owned_dir(&fixture, "socket");
     let nested = dir.join("nested");
     fs::create_dir(&nested).unwrap();
-    // Bind at a short path to stay within the Unix socket address limit.
-    let socket = fixture.dir.path().join("s");
     let _listener = UnixListener::bind(&socket).unwrap();
     fs::rename(socket, nested.join("socket")).unwrap();
 
@@ -96,7 +95,8 @@ fn sweep_reclaims_an_expired_directory_with_a_dangling_link() {
 
 #[test]
 fn relaunch_reclaims_expired_links_and_sockets() {
-    let fixture = Fixture::new();
+    let (socket_dir, socket) = nils_test_support::short_socket_path("s");
+    let fixture = Fixture::with_dir(tempfile::tempdir_in(socket_dir.path()).unwrap());
     let record = fixture.persist_stopped("relaunch");
     let dir = owned_dir(&fixture, &record.id);
     let mut owner = read_owner(&dir, &record.id).unwrap();
@@ -106,7 +106,6 @@ fn relaunch_reclaims_expired_links_and_sockets() {
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("keep"), "canary").unwrap();
     symlink(&outside, dir.join("link")).unwrap();
-    let socket = fixture.dir.path().join("s");
     let _listener = UnixListener::bind(&socket).unwrap();
     fs::rename(socket, dir.join("socket")).unwrap();
 
