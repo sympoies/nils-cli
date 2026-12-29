@@ -64,7 +64,7 @@ fn ask(build: impl FnOnce(&Path) -> Value) -> (Harness, Value, Value) {
     fs::write(h.root.join("permission-request"), request.to_string()).unwrap();
     let candidate = queue_wake(&h, ID);
     assert_eq!(wake(&h, ID, &candidate), Outcome::Submitted);
-    h.wait_file("replies");
+    h.wait_file("reply-ready");
     let reply = replies(&h).remove(0);
     (h, request, reply["result"]["outcome"].clone())
 }

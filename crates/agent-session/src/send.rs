@@ -235,6 +235,14 @@ fn send_observing(
         &args.guards,
         crate::restart::ensure_not_fenced(context, &record),
     )?;
+    // Idle-only terminal prompts need empty admission for wrapped proof.
+    // Keep explicit empty-guard semantics (native dispatch, stale drafts and
+    // recovery fences) separate.
+    args.guards.codex_idle_prompt = record.agent == "codex"
+        && args.guards.require_idle
+        && !args.guards.require_empty_composer
+        && carries_literal_text(text.as_deref())
+        && args.keys == [SpecialKey::Enter];
     let claude_empty_admission = record.agent == "claude"
         && carries_literal_text(text.as_deref())
         && args.keys == [SpecialKey::Enter]
@@ -831,16 +839,12 @@ fn guarded(
                     args.origin.as_ref(),
                 )?;
                 if args.guards.claude_structured_prompt
-                    && let (Some(key), Some(claimed_text), Some(stranded)) = (
-                        &args.guards.receipt_request_id,
-                        args.text.as_deref(),
-                        &stranded,
-                    )
+                    && let (Some(claimed_text), Some(stranded)) = (args.text.as_deref(), &stranded)
                 {
                     crate::serve::prompt_receipts::evidence::capture_claude(
                         context,
                         &record,
-                        key,
+                        args.guards.receipt_request_id.as_deref(),
                         claimed_text,
                         true,
                         stranded,

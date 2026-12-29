@@ -114,8 +114,12 @@ pub(crate) fn terminal_admission(
     Ok(Some(ingress))
 }
 
-pub(crate) fn list(context: &CliContext, id: &str) -> Result<Value, CliError> {
-    transport::list(context, id).map(|requests| json!({"requests": requests}))
+pub(crate) fn list(
+    context: &CliContext,
+    id: &str,
+    tmux: &std::path::Path,
+) -> Result<Value, CliError> {
+    transport::list(context, id, tmux).map(|requests| json!({"requests": requests}))
 }
 
 pub(crate) fn answer(
@@ -128,7 +132,11 @@ pub(crate) fn answer(
 
 pub(crate) fn run(context: &CliContext, args: Args) -> i32 {
     let (command, format, result) = match args.command {
-        Command::List(args) => ("permission.list", args.format, list(context, &args.id)),
+        Command::List(args) => (
+            "permission.list",
+            args.format,
+            list(context, &args.id, &crate::resolve_tmux_bin(None)),
+        ),
         Command::Answer(args) => (
             "permission.answer",
             args.format,

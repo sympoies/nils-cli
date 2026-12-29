@@ -338,11 +338,11 @@ fn read_issue_comments<R: BackendRunner>(
     None
 }
 
-fn unavailable() -> ForgeError {
+pub(super) fn unavailable() -> ForgeError {
     ForgeError::unavailable(
         "cli.forge-cli.pr.review-handoff.v1",
         "review_publisher_unavailable",
-        "the publisher of a retained review ledger record could not be verified",
+        "the publisher of a review ledger record could not be verified",
         None,
     )
 }

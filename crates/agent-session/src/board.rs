@@ -87,6 +87,7 @@ pub(crate) struct ListRecord<'a> {
     #[serde(flatten)]
     view: &'a SessionView,
     machine: String,
+    nils_cli_bundle: Option<crate::runtime_environment::bundle::Bundle<'a>>,
     #[serde(flatten)]
     agy_activity: Option<AgyListActivity<'a>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -131,6 +132,10 @@ pub(crate) fn list_records_with_tmux<'a>(
         .map(|view| ListRecord {
             view,
             machine: machine.clone(),
+            nils_cli_bundle: view
+                .bundle
+                .as_ref()
+                .and_then(|launch| launch.current(&view.status)),
             agy_activity: AgyListActivity::from_view(view),
             unsubmitted_attempt: view.status == "running"
                 && crate::send::attempt::unsubmitted_attempt(context, &view.id, tmux),

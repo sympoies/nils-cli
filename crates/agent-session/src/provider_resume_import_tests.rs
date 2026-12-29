@@ -41,7 +41,9 @@ fn worktree_lifecycle_blocks_provider_import_and_existing_resume() {
     )
     .unwrap();
     let args = ProviderResumeImportArgs {
+        history_account: None,
         ordinary_start: None,
+        replaces: None,
         launch_env: launch_env::LaunchEnv::new(),
         agent: AgentKind::Codex,
         title_mode: display_metadata::TitleMode::Auto,
@@ -137,7 +139,9 @@ fn padded_import_id_refuses_a_live_canonical_writer_before_creation() {
     let record_path = session_dir(&context, &source.id).join("session.json");
     let before = fs::read(&record_path).unwrap();
     let args = ProviderResumeImportArgs {
+        history_account: None,
         ordinary_start: None,
+        replaces: None,
         launch_env: launch_env::LaunchEnv::new(),
         agent: AgentKind::Claude,
         title_mode: display_metadata::TitleMode::Auto,

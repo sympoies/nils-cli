@@ -11,7 +11,11 @@ pub enum RunCommand {
     Rerun(RunRerunArgs),
     /// Approve a workflow run awaiting approval at the reviewed head.
     Approve(RunApproveArgs),
-    /// Cancel a workflow run superseded by a newer PR head, or a stated-reason current-head run.
+    /// Request cancellation of a PR run or a superseded merge group.
+    ///
+    /// Use --pr with the current PR head, or --merge-group with the group
+    /// commit. Live entries and incomplete queue reads are always refused.
+    /// A pending receipt confirms the request only.
     Cancel(RunCancelArgs),
     /// Start one manual job of an existing GitLab pipeline at the expected commit.
     StartJob(RunStartJobArgs),
@@ -54,10 +58,17 @@ pub struct RunCancelArgs {
     /// Existing workflow run database id.
     pub run_id: u64,
     /// Pull request the run must belong to.
-    #[arg(long)]
-    pub pr: u64,
-    /// Exact full SHA of the pull request's current head; the run must be superseded by it
-    /// unless `--current-head` is given.
+    #[arg(
+        long,
+        required_unless_present = "merge_group",
+        conflicts_with = "merge_group"
+    )]
+    pub pr: Option<u64>,
+    /// Cancel only a merge_group run whose commit is absent from the live queue.
+    #[arg(long, conflicts_with_all = ["current_head", "reason", "force_running"])]
+    pub merge_group: bool,
+    /// Full SHA of the group commit or current PR head. PR runs must be
+    /// superseded unless `--current-head` is given.
     #[arg(long)]
     pub expected_head: String,
     /// Cancel a run at the current head instead of a superseded one; requires `--reason`.

@@ -13,11 +13,14 @@ const OWNER: &str = "ORG_EXAMPLE";
 fn install_policy(stub: &StubEnv, require: bool) {
     let dir = stub.tempdir.path().join("xdg-config/forge-cli");
     fs::create_dir_all(&dir).unwrap();
-    let identity = include_str!("../../../../nils-common/tests/fixtures/identity/policy.toml");
+    let identity = fs::read_to_string(dir.join("identity.toml")).unwrap_or_else(|_| {
+        let policy = include_str!("../../../../nils-common/tests/fixtures/identity/policy.toml");
+        format!("activation = \"asserted-only\"\n{policy}")
+    });
     fs::write(
         dir.join("identity.toml"),
         format!(
-            "activation = \"asserted-only\"\n{identity}
+            "{identity}
 [review_handoff_publishers.\"github.com/acme/widgets\"]
 repository_id = \"{REPOSITORY}\"
 require = {require}
@@ -36,7 +39,7 @@ fn publisher_fixture(
     repository_id: &str,
     mut rest_ids: impl FnMut(usize, &mut Value),
 ) -> StubEnv {
-    let stub = fixture(HEAD, seeded, vec![]);
+    let stub = fixture(HEAD, seeded, vec![super::review(HEAD, "pass")]);
     let mut rest = Vec::new();
     let comments: Vec<_> = seeded
         .iter()
@@ -69,7 +72,7 @@ fn publisher_fixture(
     let response = json!({"data": {
         "viewer": {"login": "example-reader"},
         "repository": {"id": repository_id, "owner": {"id": OWNER}, "pullRequest": {"comments": {
-            "nodes": comments,
+            "totalCount": comments.len(), "nodes": comments,
             "pageInfo": {"hasNextPage": false, "endCursor": null}
         }}}
     }});
@@ -125,9 +128,9 @@ fn unassociated_records_need_the_exact_repository_actor_and_app() {
                 install_policy(&stub, false);
             }
             let out = inspect_handoff(&stub);
-            assert_eq!(out.code, 0, "{association} {case}");
-            let data = &parse_envelope(&out.stdout)["data"];
             if case == "allowed" {
+                assert_eq!(out.code, 0, "{association} {case}");
+                let data = &parse_envelope(&out.stdout)["data"];
                 assert_eq!(data["state_tip_digest"], seeded[0].record_digest);
                 assert_eq!(
                     data["publisher_provenance"]["records"][0]["publisher"],
@@ -150,7 +153,7 @@ fn unassociated_records_need_the_exact_repository_actor_and_app() {
                 );
                 super::assert_refusal(&merge, 65, "awaiting_designated_review");
             } else {
-                assert_eq!(data["status"], "unassigned", "{association} {case}");
+                assert_unavailable_output(out);
             }
         }
     }
@@ -293,4 +296,70 @@ fn assert_unavailable_output(out: super::super::support::CmdOutput) {
     assert_eq!(envelope["error"]["code"], "review_publisher_unavailable");
     assert!(envelope["data"].is_null());
     assert!(!out.stdout.contains("example sentinel"));
+}
+
+#[test]
+fn read_only_app_and_user_see_the_same_reviewed_generation() {
+    let seeded = records(handoff(None), Some(HEAD));
+    let stub = publisher_fixture(&seeded, REPOSITORY, |_, row| {
+        row["user"]["login"] = json!("example-publisher");
+        row["user"]["type"] = json!("User");
+    });
+    let path = stub.tempdir.path().join("publisher-ledger.json");
+    let mut ledger: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    for node in ledger["data"]["repository"]["pullRequest"]["comments"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+    {
+        node["author"]["login"] = json!("example-publisher");
+        node["authorAssociation"] = json!("NONE");
+    }
+    ledger["data"]["viewer"]["login"] = json!("example-publisher");
+    fs::write(&path, ledger.to_string()).unwrap();
+    let user = inspect_handoff(&stub);
+    assert_eq!(user.code, 0, "{}", user.stdout);
+    let user = &parse_envelope(&user.stdout)["data"];
+    assert_eq!(user["status"], "reviewed");
+    assert_eq!(user["handoff"]["assignment_generation"], 1);
+
+    ledger["data"]["viewer"]["login"] = json!("review-app[bot]");
+    fs::write(path, ledger.to_string()).unwrap();
+    let stub = super::app_assignment::with_app(stub);
+    assert_unavailable(&stub);
+    install_policy(&stub, true);
+    let app = inspect_handoff(&stub);
+    assert_eq!(app.code, 0, "{}", app.stdout);
+    let app = &parse_envelope(&app.stdout)["data"];
+    for field in ["status", "handoff", "head_sha", "state_tip_digest"] {
+        assert_eq!(app[field], user[field], "{field}");
+    }
+    let root = stub.tempdir.path();
+    assert!(
+        fs::read_to_string(root.join("exchanges"))
+            .unwrap()
+            .lines()
+            .all(|scope| scope == "read")
+    );
+    assert!(!root.join("reader-calls").exists());
+}
+
+#[test]
+fn app_distinguishes_empty_comments_from_a_filtered_ledger() {
+    let stub = super::app_assignment::with_app(publisher_fixture(&[], REPOSITORY, |_, _| {}));
+    let out = inspect_handoff(&stub);
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    let data = &parse_envelope(&out.stdout)["data"];
+    assert_eq!(data["status"], "unassigned");
+    assert_eq!(data["handoff"], Value::Null);
+
+    let path = stub.tempdir.path().join("publisher-ledger.json");
+    let mut ledger: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    ledger["data"]["repository"]["pullRequest"]["comments"]["totalCount"] = json!(1);
+    fs::write(path, ledger.to_string()).unwrap();
+    let out = inspect_handoff(&stub);
+    assert_eq!(out.code, 69);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "review_ledger_unavailable"
+    );
 }

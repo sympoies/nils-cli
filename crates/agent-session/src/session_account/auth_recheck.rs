@@ -153,6 +153,7 @@ pub(super) fn restart(
     crate::auth_incident::recovery::ensure_input_allowed(context, &record)
         .map_err(|error| failed(error.code()))?;
     Ok(ClaudeSwitch {
+        admission_reason: None,
         session_incarnation: current.clone(),
         view: crate::claude_account::view_for_record(&record),
         auth_recheck: Some(AuthRecheck {

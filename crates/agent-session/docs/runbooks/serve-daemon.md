@@ -266,6 +266,14 @@ key=value`, their attached forms (`-ckey=value`, `--config=key=value`), and
 `--enable` / `--disable` feature flags. Codex parses the TOML values and applies
 its normal precedence and managed requirements.
 
+For a local TUI without a session-owned app-server, `agent-session` checks
+`codex --help` at each launch, including resume and restart. If the CLI advertises
+`--no-daemon`, the launcher passes it once so shell commands inherit the current
+session's identity. If the probe cannot confirm support, the launcher preserves
+the arguments and warns on stderr that the session may share a daemon.
+An explicit `--remote` skips this probe. The session-owned proxy also omits a
+caller-supplied `--no-daemon` because Codex rejects it with `--remote`.
+
 Codex `agent_args` accepts only options and their values. Use one array element
 per token. Only known value-taking options accept separate values. For unknown
 options, use a flag or `--name=value`. Use `resume` on the versioned resume

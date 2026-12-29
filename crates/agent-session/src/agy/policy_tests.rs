@@ -222,7 +222,7 @@ fn ask_with(command: &str, edit: impl FnOnce(&mut Value, &std::path::Path)) -> (
     fs::write(h.root.join("permission-request"), request.to_string()).unwrap();
     let candidate = queue_wake(&h, "agy-approve");
     assert_eq!(wake(&h, "agy-approve", &candidate), Outcome::Submitted);
-    h.wait_file("replies");
+    h.wait_file("reply-ready");
     let reply = replies(&h).remove(0);
     (h, reply["result"]["outcome"].clone())
 }

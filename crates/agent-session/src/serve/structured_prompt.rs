@@ -471,6 +471,13 @@ pub(super) async fn finish_claude_ack(
                     prompt_receipts::evidence::remember_queue(&context, session_id, launch, key)
                 })
                 .await;
+            } else if let Some(input) = delivery.stranded_evidence.clone() {
+                let context = state.context.clone();
+                let record = record.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    prompt_receipts::evidence::remember_unkeyed_queue(&context, &record, &input)
+                })
+                .await;
             }
             confirm_claude_stranded(state, record, delivery.stranded_evidence).await;
             return envelope_ok(json!({

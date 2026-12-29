@@ -447,3 +447,40 @@ mod collapsed_paste;
 
 #[path = "direct_prompt/tmux_cache.rs"]
 mod tmux_cache;
+
+#[tokio::test]
+async fn codex_0180_prompt_uses_native_dispatch_only_from_an_empty_composer() {
+    let capture: Value =
+        serde_json::from_str(include_str!("../../../tests/guarded_send/codex-0180.json")).unwrap();
+    let pane = capture["pane"].as_str().unwrap();
+    let rule = "─".repeat(80);
+    let empty = format!("{rule}\n› \n{rule}\n  status");
+    for route in ["prompt", "prompt/v2"] {
+        let fixture = DirectFixture::new("codex");
+        let path = fixture.tmp.path().join("pane-override");
+        fs::write(&path, pane).unwrap();
+        let mut body = fixture.body(route);
+        body["text"] = capture["input"].clone();
+        let (status, refusal) = fixture.submit(route, body.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+        assert_eq!(refusal["error"]["code"], "composer-unobservable");
+        let details = &refusal["error"]["details"];
+        let observation = if route == "prompt/v2" {
+            assert_eq!(details["receipt"]["outcome"], "refused");
+            &details["receipt"]["observation"]
+        } else {
+            &details["observation"]
+        };
+        assert_eq!(observation, "region-not-single-row");
+        assert_eq!(fixture.dispatched.load(Ordering::SeqCst), 0);
+
+        fs::write(path, &empty).unwrap();
+        if route == "prompt/v2" {
+            body["request_id"] = json!("direct-attempt-2");
+        }
+        let (status, sent) = fixture.submit(route, body).await;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        assert_eq!(fixture.dispatched.load(Ordering::SeqCst), 1);
+        assert!(!fixture.tmp.path().join("buffer").exists());
+    }
+}

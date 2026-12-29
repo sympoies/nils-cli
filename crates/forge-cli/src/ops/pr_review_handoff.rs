@@ -1248,9 +1248,8 @@ pub fn run(
     // The gates that read a whole pull request carry the provider call
     // ceiling and core floor (sympoies/nils-cli#4568).
     let runner = match &args.command {
-        PrReviewHandoffCommand::Check(_) | PrReviewHandoffCommand::Inspect(_) => {
-            runner.with_call_budget()
-        }
+        PrReviewHandoffCommand::Check(_) => runner.with_call_budget(),
+        PrReviewHandoffCommand::Inspect(_) => runner.with_call_budget().without_read_fallback(),
         _ => runner,
     };
     let outcome = execute(&runner, global, args, format);
@@ -1316,7 +1315,7 @@ fn execute(
         )?;
     }
     let inspecting = matches!(args.command, PrReviewHandoffCommand::Inspect(_));
-    let state = if inspecting && matches!(format, OutputFormat::Json) {
+    let state = if inspecting {
         pr_review::read_handoff_state_view(runner, &ctx, &repository, id)?
     } else {
         pr_review::read_review_loop_state_view(runner, &ctx, &repository, id)?

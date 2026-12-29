@@ -82,7 +82,8 @@ pub(super) async fn dispatch(
     native_idle: bool,
 ) {
     let claude_native = record.agent == AgentKind::Claude.as_str() && candidate.is_notice();
-    let text_reason = (candidate.is_text_wake() && !native_idle)
+    let text_wake = candidate.is_text_wake();
+    let text_reason = (text_wake && !native_idle)
         .then(|| crate::send::claude_notice::attach::mailbox_text_reason(&state.context, &record))
         .flatten();
     // A terminal-started Codex record has no provider binding and no
@@ -143,7 +144,7 @@ pub(super) async fn dispatch(
         .await;
         if matches!(attempted, Ok(Ok(false))) {
             let composer_refusal = match &result {
-                Ok(Err(error)) if native_idle && error.code() == "send-composer-not-empty" => {
+                Ok(Err(error)) if text_wake && error.code() == "send-composer-not-empty" => {
                     Some(("recipient-composer-not-empty", None))
                 }
                 Ok(Err(error))

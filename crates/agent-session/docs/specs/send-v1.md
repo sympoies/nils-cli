@@ -249,6 +249,13 @@ before Enter. Every character must be one cursor step one or two cells wide,
 so wide (for example CJK) text counts steps in characters and endpoints in
 cells. Padding and omitted word separators alone are insufficient proof.
 
+For Codex terminal sends, `--require-idle` with text and exactly one Enter
+requires an empty composer before paste even without `--require-empty-composer`.
+In that case a draft blocks the paste without being saved or cleared. The
+wrapped proof above requires matching horizontal rules immediately above and
+below the active input, as drawn by Codex CLI 0.180.0. If the proof fails,
+cleanup cannot use joined rows to authorize deletion.
+
 When the terminal itself soft-wraps a Claude line, continuation rows can
 start at column zero. The guarded send checks the physical rows against the
 known paste and requires a joined tmux capture (`capture-pane -J`) to show

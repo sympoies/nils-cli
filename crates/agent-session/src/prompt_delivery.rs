@@ -72,7 +72,7 @@ fn paste_prompt_file_observing(
             send::input_origin::Kind::Send,
             origin,
         )?;
-        if let (Some(key), Some(stranded)) = (request_id.flatten(), &evidence) {
+        if let (Some(key), Some(stranded)) = (request_id, &evidence) {
             crate::serve::prompt_receipts::evidence::capture_claude(
                 context, record, key, text, false, stranded,
             )?;

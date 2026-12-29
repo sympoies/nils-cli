@@ -87,6 +87,60 @@ fn failover_receipt(context: &CliContext) -> Value {
 }
 
 #[test]
+fn queued_switch_during_replacement_keeps_the_running_account() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = failover_broker(tmp.path(), &lock, json!("beta"));
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let mut record = launched_runtime(&context, tmp.path(), &tmux, true);
+    crate::claude_account::queue_next(&mut record, "beta").unwrap();
+    crate::write_session_record(&context, &record).unwrap();
+    let _pair = hold_replacement(&context, &record);
+    // The fixture pane exits at the first teardown identity probe.
+    fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
+
+    let error = crate::session_account::claude_idle::apply_queued(&context, ID, &tmux).unwrap_err();
+    assert_eq!(error.code(), "session-capacity-exceeded", "{error:?}");
+    let current = load_session_record(&context, ID).unwrap();
+    let account = json!(crate::claude_account::view_for_record(&current));
+    assert_eq!(account["selected_account"], "alpha");
+    assert_eq!(account["next"]["state"], "queued");
+    assert_eq!(
+        account["next"]["blocking_reason"],
+        "session-capacity-exceeded"
+    );
+    assert_eq!(launch_id(&current), launch_id(&record));
+    assert_eq!(crate::session_status(&context, &tmux, &current), "running");
+}
+
+#[test]
+fn auth_failover_during_replacement_preserves_the_live_runtime() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = failover_broker(tmp.path(), &lock, json!("beta"));
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = failed_runtime(&context, tmp.path(), &tmux, true);
+    exhausted(&context, &record, &tmux);
+    let _pair = hold_replacement(&context, &record);
+    // The fixture pane exits at the first teardown identity probe.
+    fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
+
+    crate::auth_incident::failover::tick(
+        &context,
+        &record,
+        &tmux,
+        jiff::Timestamp::now().as_second(),
+    )
+    .unwrap();
+    let receipt = failover_receipt(&context);
+    assert_eq!(receipt["reason"], "session-capacity-exceeded", "{receipt}");
+    assert_eq!(receipt["target_account"], Value::Null);
+    assert_eq!(crate::session_status(&context, &tmux, &record), "running");
+}
+
+#[test]
 fn different_account_after_exhaustion_retires_the_incident_and_accepts_input() {
     let lock = GlobalStateLock::new();
     let tmp = tempfile::tempdir().unwrap();
@@ -496,4 +550,64 @@ fn local_claude_refuses_account_switch_before_queue_or_stop() {
     assert_eq!(crate::session_status(&context, &tmux, &record), "running");
     assert_eq!(result.unwrap_err().code(), "local-claude-account-conflict");
     assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn quarantine_admits_a_switch_during_a_working_turn() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = failover_broker(tmp.path(), &lock, json!("beta"));
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = launched_runtime(&context, tmp.path(), &tmux, true);
+    let launch = launch_id(&record).unwrap();
+    claude_hook(
+        &context,
+        &launch,
+        json!({"hook_event_name":"UserPromptSubmit","session_id":CONVERSATION,"prompt":"work"}),
+    );
+    fail_authentication(&context, &record);
+    assert_eq!(
+        crate::activity::state_for_view(&context, &record)
+            .unwrap()
+            .phase,
+        crate::activity::TurnPhase::Working
+    );
+    assert_eq!(
+        crate::auth_incident::recovery::ensure_input_allowed(&context, &record)
+            .unwrap_err()
+            .code(),
+        "auth-quarantined"
+    );
+    let before = fs::read(crate::session_dir(&context, ID).join("session.json")).unwrap();
+    for (account, expected, code) in [
+        (
+            "beta",
+            "stale",
+            "claude-account-session-incarnation-conflict",
+        ),
+        ("unknown", launch.as_str(), "claude-account-unknown"),
+    ] {
+        let error = crate::session_account::switch_unjournaled(
+            &context,
+            ID,
+            account,
+            Some(expected),
+            &tmux,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), code);
+        assert_eq!(
+            fs::read(crate::session_dir(&context, ID).join("session.json")).unwrap(),
+            before
+        );
+    }
+    fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
+    let result =
+        crate::session_account::switch_unjournaled(&context, ID, "beta", Some(&launch), &tmux)
+            .unwrap();
+    let receipt = serde_json::to_value(result).unwrap();
+    assert_ne!(receipt["session_incarnation"], launch, "{receipt}");
+    assert_eq!(receipt["claude_account"]["selected_account"], "beta");
+    assert_eq!(receipt["admission_reason"], "auth_quarantine");
 }

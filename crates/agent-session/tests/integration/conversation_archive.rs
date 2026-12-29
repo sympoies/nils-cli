@@ -11,6 +11,9 @@ use serde_json::{Value, json};
 
 use super::cli::{data, fake_agent, fake_tmux, run};
 
+// Keep the production deadline for the slow and blocked storage probes.
+const WAIT_FOR_ARCHIVE: (&str, &str) = ("NILS_AGENT_SESSION_TEST_WAIT_FOR_ARCHIVE", "1");
+
 struct Session {
     tmp: tempfile::TempDir,
     id: String,
@@ -95,6 +98,7 @@ impl Session {
             ("AGENT_SESSION_RUNTIME_ID", self.runtime_id.as_str()),
             ("AGENT_SESSION_STATE_DIR", self.state_arg.as_str()),
             ("AGENT_SESSION_ARCHIVE_DIR", archive.as_str()),
+            WAIT_FOR_ARCHIVE,
             ("AGENT_SESSION_ARCHIVE_ROLES", "aide"),
         ];
         let options = super::hermetic_provider_options(self.tmp.path())
@@ -118,6 +122,7 @@ impl Session {
             ("AGENT_SESSION_RUNTIME_ID", self.runtime_id.as_str()),
             ("AGENT_SESSION_STATE_DIR", self.state_arg.as_str()),
             ("AGENT_SESSION_ARCHIVE_DIR", archive.as_str()),
+            WAIT_FOR_ARCHIVE,
             ("AGENT_SESSION_ARCHIVE_ROLES", "aide"),
         ];
         run(
@@ -522,6 +527,7 @@ fn opted_in_mail_is_archived_on_send_and_body_read() {
             &args,
             &super::hermetic_provider_options(tmp.path())
                 .without_ambient_managed_session_env()
+                .with_envs(&[WAIT_FOR_ARCHIVE])
                 .with_env("AGENT_SESSION_ARCHIVE_DIR", archive.to_str().unwrap())
                 .with_env("AGENT_SESSION_ARCHIVE_ROLES", "aide")
                 .with_env("AGENT_SESSION_ARCHIVE_MAIL_IN", "1")
@@ -540,6 +546,7 @@ fn opted_in_mail_is_archived_on_send_and_body_read() {
         .with_env("AGENT_SESSION_ID", "sender")
         .with_env("AGENT_SESSION_RUNTIME_ID", "sender-incarnation")
         .with_env("AGENT_SESSION_STATE_DIR", state.to_str().unwrap())
+        .with_envs(&[WAIT_FOR_ARCHIVE])
         .with_env("AGENT_SESSION_ARCHIVE_DIR", archive.to_str().unwrap())
         .with_env("AGENT_SESSION_ARCHIVE_ROLES", "aide")
         .with_env("AGENT_SESSION_ARCHIVE_MAIL_OUT", "1")
@@ -722,7 +729,7 @@ fn a_spooled_row_does_not_replace_one_that_a_later_writer_saved_meanwhile() {
     let stop = |text: &str| json!({"hook_event_name":"Stop","session_id":session.provider_id,"prompt_id":"t","last_assistant_message":text});
     // An unusable archive directory keeps the first answer in the spool.
     fs::write(&session.archive, "").unwrap();
-    session.archive_hook("claude", &stop("first answer"), &[]);
+    session.archive_hook("claude", &stop("first answer"), &[WAIT_FOR_ARCHIVE]);
     fs::remove_file(&session.archive).unwrap();
     let spool = session.archive.with_extension("spool");
     let stored = fs::read_dir(&spool)
@@ -742,6 +749,7 @@ fn a_spooled_row_does_not_replace_one_that_a_later_writer_saved_meanwhile() {
         &stop("second answer"),
         &[
             ("LD_PRELOAD", &shim),
+            WAIT_FOR_ARCHIVE,
             ("SPOOL_STORED", stored.to_str().unwrap()),
             ("SPOOL_LATER", later.to_str().unwrap()),
         ],
@@ -779,6 +787,7 @@ fn hooks_with_list(session: &Session, table: &str, turn: &str) {
     let config = session.tmp.path().join("roles");
     // An empty variable counts as not set, so the file decides.
     let envs = [
+        WAIT_FOR_ARCHIVE,
         ("AGENT_SESSION_ARCHIVE_ROLES", ""),
         // With mail on, only the role keeps a hook from writing a turn file.
         ("AGENT_SESSION_ARCHIVE_MAIL_IN", "1"),

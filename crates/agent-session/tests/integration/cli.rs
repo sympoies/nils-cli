@@ -478,13 +478,13 @@ fn fake_tmux_allocates_and_terminates_exact_live_pane_identities() {
 
 pub(super) fn fake_agent(tmp: &Path, name: &str) -> PathBuf {
     let bin = tmp.join(name);
-    write_executable(
-        &bin,
-        r#"#!/usr/bin/env sh
-printf 'fake agent started\n'
-sleep 60
-"#,
-    );
+    let script = r#"#!/usr/bin/env sh
+case "$*" in
+  --help) echo '  --no-daemon' ;;
+  *) printf 'fake agent started\n'; sleep 60 ;;
+esac
+"#;
+    write_executable(&bin, script);
     bin
 }
 

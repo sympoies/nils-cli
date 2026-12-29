@@ -121,6 +121,14 @@ export SCCACHE_SERVER_UDS="${SCCACHE_SERVER_UDS:-/tmp/nils-cli-sccache-$UID/serv
 
 run() {
   local -a cmd=( "$@" )
+  if [[ -n "${NILS_CLI_GATE_PROGRESS:-}" ]]; then
+    local lane="${1##*/}"
+    case "$lane" in
+      cargo) lane="$2" ;;
+      bash|python3) lane="${2##*/}" ;;
+    esac
+    printf 'lane %s\n' "$lane" 2>/dev/null > "$NILS_CLI_GATE_PROGRESS" || true
+  fi
   case "${1##*/}:${2:-}" in
     cargo:*|python3:*/gate-reports.py|bash:scripts/ci/tempdir-leak-probe.sh)
       bash "$repo_root/scripts/ci/sccache-warmup.sh"

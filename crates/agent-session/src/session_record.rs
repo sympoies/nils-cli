@@ -81,6 +81,13 @@ impl ResumeMoveLineage {
 }
 
 impl SessionRecord {
+    pub(crate) fn launch_id(&self) -> Option<&str> {
+        self.runtime
+            .as_ref()
+            .map(|runtime| runtime.launch_id.as_str())
+            .filter(|id| !id.is_empty())
+    }
+
     pub(crate) fn store_resume_move(&mut self, lineage: ResumeMoveLineage) {
         self.extra
             .insert("resume_move".into(), serde_json::json!(lineage));
