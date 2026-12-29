@@ -50,6 +50,8 @@ case " $* " in
     ;;
 esac
 mv "$result.tmp" "$result"
+# Restart observes the resumed Codex prompt in the pane.
+printf '› \033[2mAsk Codex to do anything\033[0m\n\n  100%% left\n'
 exec sleep 30
 "#,
     );
