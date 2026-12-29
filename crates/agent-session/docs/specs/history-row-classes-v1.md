@@ -219,8 +219,12 @@ is a human prompt: neither becomes a prompt event, a submitted-prompt record, a
 `last_prompt`, a first/last-user preview, or title input. The card preview
 reports the newest such row as `last_message` with this class and the same
 `shell_command` object, as for `runtime_command`; an output row is eligible
-although its `text` is empty, because the object is its body. The recognizer
-changes no send, attach, or queued-prompt matching byte.
+although its `text` is empty, because the object is its body.
+
+[Keyed Claude shell receipts](serve-prompt-v1.md) use the same input recognizer
+on the complete transcript text before display truncation. A new input can
+prove delivery only within the matching claim's conversation, incarnation
+and dispatch window. Output and queue bookkeeping cannot prove shell delivery.
 
 Known limit: while a session is busy, Claude Code records the typed `!cmd` as a
 `queue-operation` enqueue whose `content` is `cmd`, with no shell marker and no
@@ -228,8 +232,8 @@ Known limit: while a session is busy, Claude Code records the typed `!cmd` as a
 `<bash-input>` and output rows, which are `shell_command` rows. History never
 shows queue bookkeeping, so only the enqueue is unclassified and is not a row.
 No rule ties it to the later input row, because equal text does not prove it was
-a shell command. The enqueue still counts as a human prompt for acceptance
-matching, last-prompt recovery and the card `last_prompt`, until the next human
+a shell command. The enqueue still counts as a human prompt for ordinary
+prompt matching, last-prompt recovery and the card `last_prompt`, until the next human
 prompt. This class does not fix that. The queue caveat applies only to Claude.
 
 ## Compaction summary and paging

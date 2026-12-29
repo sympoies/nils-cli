@@ -292,7 +292,7 @@ async fn settle_unknown_slash_command_stays_unknown_after_long_idle() {
 }
 
 #[tokio::test]
-async fn settle_shell_escape_transcript_keeps_delivery_unknown() {
+async fn settle_shell_escape_transcript_confirms_delivery_without_keys() {
     let attempt = Attempt::new();
     attempt.append(&attempt.row("baseline", CONVERSATION, json!("a previous turn")));
     let (_, original) = call(
@@ -334,14 +334,10 @@ async fn settle_shell_escape_transcript_keeps_delivery_unknown() {
         Some(TOKEN),
     )
     .await;
-    assert_eq!(
-        response["error"]["details"]["receipt"]["outcome"], "unknown",
-        "{response}"
-    );
-    assert_eq!(
-        attempt.lookup(attempt.state.clone()).await["outcome"],
-        "unknown"
-    );
+    let receipt = &response["data"]["receipt"];
+    assert_eq!(receipt["outcome"], "submitted", "{response}");
+    assert_eq!(receipt["delivery_proof"], "transcript_match");
+    assert_eq!(&attempt.lookup(attempt.state.clone()).await, receipt);
     assert_eq!(attempt.input_calls(), (1, 1));
 }
 
@@ -855,4 +851,30 @@ async fn settle_keeps_recovery_available_until_confirmation_clears() {
     assert_eq!(status, StatusCode::OK, "{response}");
     hook.await.unwrap();
     assert_eq!(attempt.input_calls(), (calls.0 + 1, calls.1));
+}
+
+#[tokio::test]
+async fn settle_shell_escape_never_recovers_a_stranded_draft_with_enter() {
+    let attempt = Attempt::new();
+    attempt.append(&attempt.row("old", CONVERSATION, json!("previous turn")));
+    let stuck = attempt.root.path().join("stuck");
+    fs::write(&stuck, "").unwrap();
+    let (_, body) = call(
+        router(attempt.state.clone()),
+        post_json(URI, Some(TOKEN), json!({
+            "text":"!pwd", "expected_session_incarnation":attempt.launch, "request_id":"attempt-1"
+        })),
+    ).await;
+    assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
+    let calls = attempt.input_calls();
+    model_fenced_enter(&attempt);
+    let (_, settled) = settle(
+        attempt.state.clone(),
+        "attempt-1",
+        &attempt.launch,
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(settled["error"]["details"]["receipt"]["outcome"], "unknown");
+    assert_eq!(attempt.input_calls(), calls);
 }
