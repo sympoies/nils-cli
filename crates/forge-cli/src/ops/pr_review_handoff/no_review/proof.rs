@@ -182,6 +182,7 @@ scope["exact_fold"](base,shutil.which("devlog"),dict(os.environ,DEVLOG_LAYOUT="f
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nils_test_support::{GlobalStateLock, bin::sibling_or_skip, prepend_path};
     use pretty_assertions::assert_eq;
     use std::fs;
 
@@ -267,6 +268,11 @@ mod tests {
 
     #[test]
     fn fold_proof_accepts_only_the_deterministic_log_tree() {
+        let lock = GlobalStateLock::new();
+        let Some(devlog) = sibling_or_skip("devlog", "nils-devlog") else {
+            return;
+        };
+        let _path = prepend_path(&lock, devlog.parent().unwrap());
         let fixture = Fixture::new();
         fixture.detector("devlog-check.py", "");
         fixture.write(
@@ -337,6 +343,7 @@ mod tests {
 
     #[test]
     fn release_proof_refuses_a_noncanonical_change_and_an_unpinned_detector() {
+        let _lock = GlobalStateLock::new();
         let branch = "chore/release-1-2-4";
         let verify = |fixture: &Fixture, base: &str, head: &str| {
             fixture.verify(ExemptionReason::ReleaseBump, branch, base, head)
