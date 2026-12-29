@@ -986,6 +986,7 @@ async fn ready_worker(
             turns.worker_reloaded(BTreeSet::new());
         }
     }
+    clear_state.send_pending_closes(input, turns).await;
     match result {
         Ok(()) => Ok(Ok(())),
         Err(error) if error.code() == "agy-login-expired" => {
@@ -1018,6 +1019,7 @@ async fn old_worker_ended(
     let ended = login.old_ended();
     tokio::pin!(ended);
     loop {
+        clear_state.send_pending_closes(input, turns).await;
         tokio::select! {
             biased;
             frame = frames.receive(None) => {
@@ -1071,6 +1073,7 @@ pub(super) async fn drain(
     // (#4934).
     let mut clear_state = ClearState::default();
     loop {
+        clear_state.send_pending_closes(input, turns).await;
         let turn = turns.approval_turn();
         let event = if turn.is_none() {
             // An already-readable idle frame must be classified before any
@@ -1234,13 +1237,7 @@ pub(super) async fn drain(
                     // The switch is confirmed. Do not wait for the old
                     // worker: drain its updates and any close reply through
                     // the same filter as a refused clear's late frames.
-                    let id = turns.close_request_id();
-                    clear_state.abandon(&[id], Some(&current_conversation));
-                    let _ = tokio::time::timeout(
-                        CONTROL_TIMEOUT,
-                        write_close(input, id, &current_conversation),
-                    )
-                    .await;
+                    clear_state.queue_close(&current_conversation);
                 }
             }
         }
@@ -1276,7 +1273,14 @@ const CLEAR_REQUEST_SPAN: u64 = 3;
 #[derive(Default)]
 struct ClearState {
     stale_request_ids: Vec<u64>,
+    // Close and prompt IDs increase together. Only the prompt in flight
+    // at the last close can still need a reply at or below that ID.
+    last_close_id: u64,
+    prompt_at_close: Option<u64>,
     abandoned_conversations: Vec<String>,
+    // A retry can receive the late answer before its own session/new
+    // names the same conversation. Let it revive that id before writing.
+    pending_closes: Vec<String>,
     /// Failed attempts whose `session/new` request is still unanswered:
     /// until such an answer arrives, the conversation it names is unknown,
     /// so updates naming any conversation other than the served one are
@@ -1285,6 +1289,29 @@ struct ClearState {
 }
 
 impl ClearState {
+    fn queue_close(&mut self, conversation: &str) {
+        self.abandon_conversation(conversation);
+        if valid_conversation_id(conversation) {
+            self.pending_closes.push(conversation.to_owned());
+        }
+    }
+
+    /// All readers record late answers. The bridge writes closes between
+    /// exchanges, using the prompt sequence and never waiting for a reply.
+    async fn send_pending_closes(
+        &mut self,
+        input: &mut (impl AsyncWrite + Unpin),
+        turns: &mut Turns<'_>,
+    ) {
+        for conversation in std::mem::take(&mut self.pending_closes) {
+            let id = turns.close_request_id();
+            self.last_close_id = id;
+            self.prompt_at_close = turns.active_request();
+            let _ =
+                tokio::time::timeout(CONTROL_TIMEOUT, write_close(input, id, &conversation)).await;
+        }
+    }
+
     /// An attempt's request-id block: `session/new`, the model option and
     /// the mode option. The scan takes the first block below the prompt id
     /// range whose ids no unanswered failed attempt still holds; reusing a
@@ -1323,9 +1350,13 @@ impl ClearState {
                 None => false,
             };
         }
-        message["id"]
-            .as_u64()
-            .is_some_and(|id| self.stale_request_ids.contains(&id))
+        message["id"].as_u64().is_some_and(|id| {
+            if id >= CLEAR_REQUEST_CEILING {
+                id <= self.last_close_id && Some(id) != self.prompt_at_close
+            } else {
+                self.stale_request_ids.contains(&id)
+            }
+        })
     }
 
     /// An abandoned attempt's `session/new` request is still unanswered:
@@ -1347,22 +1378,7 @@ impl ClearState {
             return;
         }
         if let Some(id) = message["id"].as_u64()
-            && id >= CLEAR_REQUEST_CEILING
-        {
-            // Only best-effort close replies use the prompt sequence here.
-            // They never settle a session/new or name a new conversation.
-            self.stale_request_ids.retain(|stale| *stale != id);
-            return;
-        }
-        if let Some(created) = message["result"]["sessionId"].as_str()
-            && !live.contains(&created)
-        {
-            // A later attempt may have been handed the same conversation id:
-            // a live conversation's frames are current, never abandoned.
-            self.abandon_conversation(created);
-        }
-        if let Some(id) = message["id"].as_u64()
-            && id >= CLEAR_REQUEST
+            && (CLEAR_REQUEST..CLEAR_REQUEST_CEILING).contains(&id)
         {
             if (id - CLEAR_REQUEST).is_multiple_of(CLEAR_REQUEST_SPAN) {
                 // The answer of a block's session/new request: the attempt
@@ -1370,6 +1386,12 @@ impl ClearState {
                 // the conversation it owes the bridge has arrived.
                 self.unanswered_session_news = self.unanswered_session_news.saturating_sub(1);
                 self.retire_block(id);
+                if message.get("error").is_none()
+                    && let Some(created) = message["result"]["sessionId"].as_str()
+                    && !live.contains(&created)
+                {
+                    self.queue_close(created);
+                }
             } else {
                 self.stale_request_ids.retain(|stale| *stale != id);
             }
@@ -1412,10 +1434,9 @@ impl ClearState {
         }
     }
 
-    /// A live attempt serves this conversation again: the provider may hand
-    /// the same id to a later attempt, and the conversation's frames are
-    /// current, not abandoned.
-    fn revive(&mut self, conversation: &str) {
+    /// Accept the retry's option updates. Keep any queued close until
+    /// both the options and the writer lock succeed.
+    fn revive_frames(&mut self, conversation: &str) {
         self.abandoned_conversations
             .retain(|abandoned| abandoned != conversation);
     }
@@ -1553,6 +1574,9 @@ async fn run_clear(
         }
     };
     conversation.set(&cleared.conversation_id);
+    state
+        .pending_closes
+        .retain(|pending| pending != &cleared.conversation_id);
     capture.arm(&cleared.conversation_id);
     locks.push(lock);
     Ok(cleared)
@@ -1663,10 +1687,7 @@ async fn new_conversation(
             .as_str()
             .filter(|id| valid_conversation_id(id))
             .ok_or_else(invalid_frame)?;
-        // The provider may hand the same conversation id to a later attempt:
-        // once this attempt serves it, the conversation's frames are
-        // current, not abandoned.
-        state.revive(conversation);
+        state.revive_frames(conversation);
         created = Some(conversation.to_string());
         // The option requests may be answered late even when this fails.
         exchanging = true;

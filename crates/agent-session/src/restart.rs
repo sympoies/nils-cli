@@ -931,9 +931,29 @@ fn await_prior_lease(context: &CliContext, record: &SessionRecord) -> Result<(),
     Ok(())
 }
 
-/// Bounded wait until the relaunched provider reports an idle prompt through
-/// the same admission a guarded idle send uses. Every observation and sleep is
-/// capped by `deadline`. Returns the last refusal code.
+/// Codex 0.180.0 can draw the glyph before the status footer and the
+/// complete composer before resume finishes. Only inspect the last prompt.
+pub(crate) fn codex_prompt_ready(pane: &str) -> bool {
+    use nils_common::shell::{AnsiStripMode, strip_ansi};
+
+    let plain = strip_ansi(pane, AnsiStripMode::CsiSgrOnly);
+    let mut rows = plain.lines().rev();
+    let mut has_footer = false;
+    while let Some(row) = rows.next() {
+        if row.starts_with('›') {
+            let resuming = rows.next().is_some_and(|border| border.starts_with('─'))
+                && rows
+                    .next()
+                    .is_some_and(|row| row.trim() == "Resuming session…");
+            return has_footer && !resuming;
+        }
+        has_footer |= row.starts_with("  ") && !row.trim().is_empty();
+    }
+    false
+}
+
+/// Wait for the replacement's ready prompt. Plain tmux Codex draws its
+/// composer before the first turn hook. Keep every probe within `deadline`.
 fn await_ready(
     context: &CliContext,
     record: &SessionRecord,
@@ -944,6 +964,8 @@ fn await_ready(
     let guards = GuardArgs {
         expect_runtime: Some(launch.to_string()),
         require_idle: true,
+        require_empty_composer: record.agent == "codex"
+            && record.runtime.as_ref().is_some_and(|r| r.kind == "tmux"),
         ..GuardArgs::default()
     };
     #[cfg(all(test, target_os = "linux"))]

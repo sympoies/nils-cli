@@ -167,10 +167,17 @@ fn typed_refusal(status: StatusCode, body: &Value) -> Option<CliError> {
     if body["ok"] != false || !error["message"].is_string() {
         return None;
     }
+    if error["code"] == "claude-account-required" {
+        crate::coordination::resume_preflight::forward_refusal(error)?;
+    }
     refusal(status, error["code"].as_str()?)
 }
 
 pub(super) fn refusal(status: StatusCode, code: &str) -> Option<CliError> {
+    if code == "claude-account-required" {
+        return (status == StatusCode::UNPROCESSABLE_ENTITY)
+            .then(crate::admission::claude_account_required);
+    }
     if !(super::is_code(code) || code == "identity_session_binding_untrusted")
         || matches!(
             code,

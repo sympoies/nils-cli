@@ -52,12 +52,18 @@ fn first_rollout_requires_bound_provider_rows_from_byte_zero() {
             _ => String::new(),
         };
         fs::write(path, format!("{meta}\n{interleaved}{row}\n{event}\n")).unwrap();
-        let proof = first.confirm(
-            "wake-client",
-            text,
-            "wake-turn",
-            Instant::now() + Duration::from_millis(75),
-        );
+        // Only a mismatched conversation keeps polling for a pinnable file.
+        // Check that refusal directly, independently of the polling budget.
+        let bound = mode != "other-conversation";
+        assert_eq!(first.pin().is_some(), bound, "{mode}");
+        let budget = if bound {
+            // The complete file is ready. Keep the required deadline beyond
+            // nextest's ten-minute limit so scheduling cannot decide the proof.
+            Duration::from_secs(10 * 60 + 1)
+        } else {
+            Duration::from_millis(75)
+        };
+        let proof = first.confirm("wake-client", text, "wake-turn", Instant::now() + budget);
         assert_eq!(
             proof.is_some(),
             matches!(mode, "exact" | "provider-context"),

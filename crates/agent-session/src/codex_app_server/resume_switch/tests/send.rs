@@ -109,6 +109,34 @@ async fn tmux_refuses_read_only_input_without_a_proxy_observation() {
 }
 
 #[tokio::test]
+async fn codex_readiness_waits_for_redraw_before_reporting_a_read_only_prompt() {
+    let mut session = fixture();
+    session.record.runtime.as_mut().unwrap().kind = "tmux".into();
+    crate::write_session_record(&session.context, &session.record).unwrap();
+    for (status, expected) in [
+        ("  Resuming session…\n", "send-session-not-idle"),
+        ("", "session-terminal-input-read-only"),
+    ] {
+        let pane = format!(
+            "{status}────────────────────\n› \n  🔒 This conversation is open in another app  r to retry\n"
+        );
+        let mut args = session.send_args("a prompt", &pane);
+        args.guards.require_empty_composer = true;
+        let admission = crate::send_guard::Admission {
+            stopped_idle: &Default::default(),
+            context: &session.context,
+            record: &session.record,
+            args: &args.guards,
+            tmux_bin: args.tmux_bin.as_deref().unwrap(),
+            verify_composer: false,
+            deadline: Instant::now() + Duration::from_secs(10),
+        };
+        let error = admission.check(None, "readiness").unwrap_err();
+        assert_eq!(error.code(), expected);
+    }
+}
+
+#[tokio::test]
 async fn guarded_send_recognizes_the_styled_conflict_during_admission() {
     let session = fixture();
     let mut args = session.send_args(

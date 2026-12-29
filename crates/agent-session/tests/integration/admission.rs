@@ -16,6 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "admission/claude.rs"]
+mod claude;
 #[path = "admission/replacement.rs"]
 mod replacement;
 
