@@ -512,6 +512,26 @@ provider-specific account keys remain accepted inbound until nils-cli#3468. `--i
 `--coordination-mode` conflict with `--via-console`, because Agent Console assigns the session id and the
 target daemon owns the launch.
 
+`--replaces ID` sends the exact full ID as the optional string
+`session.replaces`. Omit the member when unused. The destination applies
+[replacement admission](serve-session-create-v1.md#active-session-capacity-refusal)
+in its own state root. Console checks that the caller may access the named
+session. Invalid values, including `null` and empty strings, fail with HTTP 400
+before relay. The caller closes the old session after cutover.
+
+Both managed and service operations include `replaces` in the request
+fingerprint. Replaying the same operation returns its recorded result.
+Changing the ID conflicts. Omit the flag with `--reconcile`. A confirmed
+`session-capacity-exceeded` reconciles as `not_created` with the actual
+`active_sessions`, configured `max_active_sessions` and `unknown_sessions`.
+
+Deploy agent-session on relays and destinations, then
+[Console support](https://github.com/sympoies/salon/issues/1308), before
+enabling callers. An older destination ignores the field and enforces its
+ordinary limit. Older relays reject the service member. An older Console
+drops the managed member and rejects the service member with HTTP 400
+`invalid-request`.
+
 `--no-parent`, `--program`, `--issue`, and `--no-inherit-work` reach the daemon as `no_parent` (boolean)
 and `work` (`{"program", "issues", "inherit"}`, references as JSON objects); see [Session lineage and
 work v1](session-lineage-work-v2.md#console-starts).
@@ -697,7 +717,11 @@ body rejects unknown members:
 ```
 
 `session` may set only `agent`, `cwd`, `workspace`, `launch_env`, `title_mode`, `title`, `prompt`,
-`agent_args`, `agent_profile` and `account`. The daemon sets the lineage, with
+`agent_args`, `agent_profile`, `account` and `replaces`. For service starts,
+`--replaces ID` uses the same optional `session.replaces` string, admission and
+operation rules as [managed starts](#owned-child-sessions-v1). The service
+route rejects malformed IDs with HTTP 400 `console-start-service-invalid`.
+The daemon sets the lineage, with
 `starter {"kind": "console", "via": "console"}`, `opener: null`, no forge context and no origin
 parent. Optional `no_parent`, `role`, and `work` use the direct start validation; work resolves
 without a parent.

@@ -40,8 +40,16 @@ repo = "github.com/sandbox/widget"
 profile = "account-a"
 "#;
 const GH: &str = r#"#!/bin/sh
+# With FIXTURE_MEET, an actor check waits up to 2 seconds for a second one to run beside it.
+meet() {
+ : > "$FIXTURE_MEET/at.$$"; n=0
+ until test -e "$FIXTURE_MEET/met" || test $n -ge 20; do
+  set -- "$FIXTURE_MEET"/at.*; test $# -lt 2 || : > "$FIXTURE_MEET/met"; n=$((n+1)); sleep 0.1
+ done
+ rm "$FIXTURE_MEET/at.$$"
+}
 case "$1:$2" in
- api:user) test -z "$FIXTURE_SLOW" || sleep 1; echo user >> "$FIXTURE_CALL_LOG"; printf '{"login":"account-a"}'; exit 0;;
+ api:user) test -z "$FIXTURE_SLOW" || sleep 1; test -z "$FIXTURE_MEET" || meet; echo user >> "$FIXTURE_CALL_LOG"; printf '{"login":"account-a"}'; exit 0;;
  api:rate_limit) echo rate_limit >> "$FIXTURE_CALL_LOG"; printf '{"resources":{"graphql":{"limit":5000,"remaining":%s,"reset":1700000000}}}' "${FIXTURE_REMAINING:-4999}"; exit 0;;
 esac
 echo call >> "$FIXTURE_CALL_LOG"
@@ -230,6 +238,36 @@ fn concurrent_processes_verify_the_actor_once() {
     });
     outputs.iter().for_each(ok);
     assert_eq!(f.count("user"), 1);
+}
+
+#[test]
+fn different_identities_verify_side_by_side() {
+    let f = Fixture::new();
+    let meet = f.home.path().join("meet");
+    fs::create_dir(&meet).unwrap();
+    // Four identities: they cannot all fall in the same one of the 256 locks.
+    let outputs: Vec<Output> = std::thread::scope(|scope| {
+        let handles: Vec<_> = [
+            ("one", CANARY),
+            ("two", CANARY),
+            ("one", "FIXTURE_OTHER_CREDENTIAL"),
+            ("two", "FIXTURE_OTHER_CREDENTIAL"),
+        ]
+        .into_iter()
+        .map(|(principal, token)| {
+            let env = [("FIXTURE_MEET", meet.to_str().unwrap())];
+            let f = &f;
+            scope.spawn(move || f.run(principal, token, &env))
+        })
+        .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    outputs.iter().for_each(ok);
+    assert_eq!(f.count("user"), 4);
+    assert!(
+        meet.join("met").exists(),
+        "every actor check waited for the one before it"
+    );
 }
 
 #[test]

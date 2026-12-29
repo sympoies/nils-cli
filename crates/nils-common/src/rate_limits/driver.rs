@@ -89,6 +89,9 @@ pub struct OneLineFetch {
     /// Bounded provider status displayed alongside the table row.
     pub note: Option<String>,
     pub line: Option<String>,
+    /// When supplied, these epochs belong to the line, including absent resets.
+    /// Only providers that omit the entire snapshot use `row_reset_epochs`.
+    pub reset_epochs: Option<ResetEpochs>,
     pub rc: i32,
     pub err: String,
     pub reset_credits_available: Option<i64>,
@@ -156,14 +159,15 @@ pub trait RateLimitsProvider: Sync {
     fn async_one_line(&self, target: &Path, cached: bool) -> OneLineFetch;
     /// One target's table observation in sequential `--all` mode.
     fn sequential_one_line(&self, target: &Path, cached: bool, debug: bool) -> OneLineFetch;
-    /// Reset epochs of a filled row. `fill_from_stale_cache` also consults a
-    /// stale cache for epochs the live source did not supply.
+    /// Separate lookup for providers that omit epochs from the observation.
     fn row_reset_epochs(
         &self,
-        target: &Path,
-        cached: bool,
-        fill_from_stale_cache: bool,
-    ) -> ResetEpochs;
+        _target: &Path,
+        _cached: bool,
+        _fill_from_stale_cache: bool,
+    ) -> ResetEpochs {
+        ResetEpochs::default()
+    }
     /// Row name of the active login among `targets`.
     fn current_name(&self, targets: &[PathBuf]) -> Option<String>;
 }
@@ -774,7 +778,9 @@ fn collect_async_round<P: RateLimitsProvider>(
                 && let Some(parsed) = parse_one_line_output(line)
             {
                 fill_row(&mut row, parsed);
-                let epochs = provider.row_reset_epochs(target, cached_mode, true);
+                let epochs = event
+                    .reset_epochs
+                    .unwrap_or_else(|| provider.row_reset_epochs(target, cached_mode, true));
                 row.non_weekly_reset_epoch = epochs.non_weekly;
                 row.weekly_reset_epoch = epochs.weekly;
                 row.state = if event.stale {
@@ -911,7 +917,9 @@ fn run_all_table_mode<P: RateLimitsProvider>(
 
         if let Some(parsed) = parse_one_line_output(&output) {
             fill_row(&mut row, parsed);
-            let epochs = provider.row_reset_epochs(target, cached_mode, false);
+            let epochs = one_line
+                .reset_epochs
+                .unwrap_or_else(|| provider.row_reset_epochs(target, cached_mode, false));
             row.non_weekly_reset_epoch = epochs.non_weekly;
             row.weekly_reset_epoch = epochs.weekly;
 

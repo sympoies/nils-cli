@@ -623,9 +623,12 @@ every managed `gh` call.
   state root is a different key and verifies again; and a managed `gh` call that
   fails with HTTP 401 or 403 drops the entry from both so the next call
   re-verifies.
-- **Single flight:** concurrent managed calls, in one process or several, share one
-  probe: a process that misses waits (up to 20 seconds) for the lock held by the
-  verifying process and then reads its result.
+- **Single flight:** concurrent managed calls with the same key, in one process or
+  several, share one probe: a process that misses waits (up to 20 seconds) for the
+  lock held by the verifying process and then reads its result. The first byte of
+  the key selects one of 256 lock files (`verify-<byte>.lock`), so processes that
+  verify different keys, such as an App profile for different repositories, rarely
+  wait for each other.
 - **Audit:** the `authorized` record carries `actor_verification` with `cached`
   (`true` when a prior verification, by this or another process, was reused) and
   `verified_at`, the time of the verification that was used.

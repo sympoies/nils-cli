@@ -99,6 +99,7 @@ for (const [description, gates] of [
   ['ambiguous final gates', [retryGate, retryGate]],
   ['failed final gate', [{ ...retryGate, conclusion: 'failure' }]],
   ['cancelled final gate', [{ ...retryGate, conclusion: 'cancelled' }]],
+  ['skipped final gate', [{ ...retryGate, conclusion: 'skipped' }]],
   ['unfinished final gate', [{ ...retryGate, status: 'in_progress', conclusion: null }]],
   ['wrong run', [{ ...retryGate, run_id: retryRun.runId + 1 }]],
   ['wrong attempt', [{ ...retryGate, run_attempt: retryRun.attempt + 1 }]],
@@ -164,6 +165,18 @@ test('the wait fails when the final gate completes unsuccessfully', async () => 
   );
   assert.deepEqual(fixture.polls, [0, 1000]);
 });
+
+for (const conclusion of ['cancelled', 'skipped']) {
+  test(`the wait fails when the final gate completes ${conclusion}`, async () => {
+    const finished = [...otherJobs, { ...retryGate, conclusion }];
+    const fixture = waitFixture([running, finished]);
+    await assert.rejects(
+      waitForValidatedCommit({ ...fixture, intervalMs: 1000, deadlineMs: 10000 }),
+      new RegExp(`final gate: completed\\/${conclusion}`),
+    );
+    assert.deepEqual(fixture.polls, [0, 1000]);
+  });
+}
 
 for (const [description, snapshot] of [['running', running], ['absent', otherJobs]]) {
   test(`the wait ends at its budget and rejects a ${description} final gate`, async () => {
@@ -239,7 +252,7 @@ async function queueWait(jobsAt) {
       ...options, now: () => clock, sleep: async ms => { clock += ms; },
     }),
   };
-  const run = workflowScript('test', 'Require exact-commit queue validation');
+  const run = workflowScript('test_suite', 'Require exact-commit queue validation');
   const process = { env: { GITHUB_RUN_ATTEMPT: String(attempt), JOB_STARTED_MS: '0' } };
   const outcome = await run(github, context, { info() {} }, process, () => injected)
     .then(() => 'passed', error => error.message);

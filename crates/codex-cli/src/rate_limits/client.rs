@@ -7,11 +7,13 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::cache::CacheIdentity;
 use crate::auth::remote;
 use crate::json;
 use crate::paths;
 
 pub struct UsageResponse {
+    pub(crate) cache_identity: Option<CacheIdentity>,
     pub body: String,
     pub json: Value,
 }
@@ -84,16 +86,17 @@ impl fmt::Display for UsageFetchError {
 impl std::error::Error for UsageFetchError {}
 
 pub fn fetch_usage(request: &UsageRequest) -> Result<UsageResponse, UsageFetchError> {
-    let (access_token, account_id) = read_tokens(&request.target_file)
+    let mut tokens = read_tokens(&request.target_file)
         .map_err(|error| UsageFetchError::new(token_read_failure_reason(&error)))?;
-    let mut response = send_request(request, &access_token, account_id.as_deref())?;
+    let mut response = send_request(request, &tokens.access_token, tokens.account_id.as_deref())?;
 
     if response.status == 401 && request.refresh_on_401 {
         let refreshed_tokens =
             refresh_target(&request.target_file, request.suppress_auth_refresh_output)
                 .or_else(|| read_tokens(&request.target_file).ok());
-        if let Some((access_token, account_id)) = refreshed_tokens {
-            response = send_request(request, &access_token, account_id.as_deref())?;
+        if let Some(refreshed) = refreshed_tokens {
+            tokens = refreshed;
+            response = send_request(request, &tokens.access_token, tokens.account_id.as_deref())?;
         }
     }
 
@@ -108,6 +111,7 @@ pub fn fetch_usage(request: &UsageRequest) -> Result<UsageResponse, UsageFetchEr
         .map_err(|_| UsageFetchError::new(ProviderUsageReason::Unknown))?;
 
     Ok(UsageResponse {
+        cache_identity: tokens.cache_identity,
         body: response.body,
         json,
     })
@@ -143,18 +147,24 @@ pub fn fetch_rate_limit_usage(
 }
 
 fn fetch_reset_credit_count(request: &UsageRequest) -> Result<i64, UsageFetchError> {
-    let (access_token, account_id) = read_tokens(&request.target_file)
+    let tokens = read_tokens(&request.target_file)
         .map_err(|error| UsageFetchError::new(token_read_failure_reason(&error)))?;
-    let mut response =
-        send_reset_credit_details_request(request, &access_token, account_id.as_deref())?;
+    let mut response = send_reset_credit_details_request(
+        request,
+        &tokens.access_token,
+        tokens.account_id.as_deref(),
+    )?;
 
     if response.status == 401 && request.refresh_on_401 {
         let refreshed_tokens =
             refresh_target(&request.target_file, request.suppress_auth_refresh_output)
                 .or_else(|| read_tokens(&request.target_file).ok());
-        if let Some((access_token, account_id)) = refreshed_tokens {
-            response =
-                send_reset_credit_details_request(request, &access_token, account_id.as_deref())?;
+        if let Some(tokens) = refreshed_tokens {
+            response = send_reset_credit_details_request(
+                request,
+                &tokens.access_token,
+                tokens.account_id.as_deref(),
+            )?;
         }
     }
 
@@ -175,16 +185,18 @@ fn fetch_reset_credit_count(request: &UsageRequest) -> Result<i64, UsageFetchErr
 pub fn consume_reset_credit(
     request: &ResetCreditRequest,
 ) -> Result<ResetCreditResponse, UsageFetchError> {
-    let (access_token, account_id) = read_tokens(&request.target_file)
+    let tokens = read_tokens(&request.target_file)
         .map_err(|error| UsageFetchError::new(token_read_failure_reason(&error)))?;
-    let mut response = send_reset_request(request, &access_token, account_id.as_deref())?;
+    let mut response =
+        send_reset_request(request, &tokens.access_token, tokens.account_id.as_deref())?;
 
     if response.status == 401 && request.refresh_on_401 {
         let refreshed_tokens =
             refresh_target(&request.target_file, request.suppress_auth_refresh_output)
                 .or_else(|| read_tokens(&request.target_file).ok());
-        if let Some((access_token, account_id)) = refreshed_tokens {
-            response = send_reset_request(request, &access_token, account_id.as_deref())?;
+        if let Some(tokens) = refreshed_tokens {
+            response =
+                send_reset_request(request, &tokens.access_token, tokens.account_id.as_deref())?;
         }
     }
 
@@ -213,18 +225,28 @@ fn token_read_failure_reason(error: &anyhow::Error) -> ProviderUsageReason {
     }
 }
 
-pub fn read_tokens(target_file: &Path) -> Result<(String, Option<String>)> {
+pub struct RequestTokens {
+    pub access_token: String,
+    pub account_id: Option<String>,
+    cache_identity: Option<CacheIdentity>,
+}
+
+pub fn read_tokens(target_file: &Path) -> Result<RequestTokens> {
     let value = json::read_json(target_file)?;
     read_tokens_from_value(&value)
 }
 
-fn read_tokens_from_value(value: &Value) -> Result<(String, Option<String>)> {
+fn read_tokens_from_value(value: &Value) -> Result<RequestTokens> {
     let access_token = json::string_at(value, &["tokens", "access_token"])
         .or_else(|| json::string_at(value, &["access_token"]))
         .ok_or_else(|| anyhow::anyhow!("missing access_token"))?;
     let account_id = json::string_at(value, &["tokens", "account_id"])
         .or_else(|| json::string_at(value, &["account_id"]));
-    Ok((access_token, account_id))
+    Ok(RequestTokens {
+        access_token,
+        account_id,
+        cache_identity: CacheIdentity::from_login(value),
+    })
 }
 
 fn send_request(
@@ -337,7 +359,7 @@ fn send_reset_request(
     Ok(HttpResponse { status, body })
 }
 
-fn refresh_target(target_file: &Path, suppress_output: bool) -> Option<(String, Option<String>)> {
+fn refresh_target(target_file: &Path, suppress_output: bool) -> Option<RequestTokens> {
     if let Some(auth_file) = paths::resolve_auth_file()
         && auth_file == target_file
     {

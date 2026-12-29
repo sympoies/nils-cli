@@ -278,71 +278,12 @@ fn line_threshold_inputs_exclude_docs_tests_and_generated_output() {
 }
 
 #[test]
-fn module_floors_distinguish_test_and_documentation_paths_from_guard_implementations() {
-    let listed = TierPolicy::parse(
-        r#"
-        docs = ["crates/*/docs/**"]
-        tests = ["crates/*/tests/**","crates/*/src/**/*_tests.rs","crates/*/src/**/tests/**"]
-        medium = ["crates/*/src/**"]
-    "#,
-    )
-    .unwrap();
-    for (path, expected) in [
-        (
-            "crates/agent-session/docs/specs/session-coordination.md",
-            RiskTier::Low,
-        ),
-        (
-            "crates/agent-session/tests/integration/delete_guards.rs",
-            RiskTier::Low,
-        ),
-        (
-            "crates/agent-session/src/coordination/routes_tests.rs",
-            RiskTier::Low,
-        ),
-        (
-            "crates/agent-session/src/serve/tests/account_switch.rs",
-            RiskTier::Low,
-        ),
-        (
-            "crates/agent-session/src/send/claude_notice/version.rs",
-            RiskTier::Medium,
-        ),
-        (
-            "crates/agent-session/src/command_identity.rs",
-            RiskTier::Medium,
-        ),
-        ("crates/forge-cli/src/ops/pr_create.rs", RiskTier::Medium),
-        (
-            "crates/forge-cli/src/ops/pr_merge_review.rs",
-            RiskTier::High,
-        ),
-        (
-            "crates/agent-session/src/coordination/routes.rs",
-            RiskTier::High,
-        ),
-        (
-            "crates/agent-session/src/send_guard/permission.rs",
-            RiskTier::High,
-        ),
-        (
-            "crates/agent-session/src/delete_recovery.rs",
-            RiskTier::High,
-        ),
-        (
-            "crates/agent-session/src/auth_incident/recovery.rs",
-            RiskTier::High,
-        ),
-        (
-            "crates/forge-cli/src/ops/repo_settings/access.rs",
-            RiskTier::High,
-        ),
-        (
-            "crates/agent-session/src/coordination/tests/build.rs",
-            RiskTier::High,
-        ),
-    ] {
-        let actual = listed.classify(&[change(path)], None).unwrap().tier;
-        std::assert_eq!(actual, expected);
-    }
+fn overlapping_rules_keep_protected_paths_high_and_listed_sources_medium() {
+    let policy = TierPolicy::parse("medium = ['crates/*/src/**']\ntests = ['**']").unwrap();
+    let tiers = [
+        "crates/forge-cli/src/config/test_first.rs",
+        "crates/tool/src/tests.rs",
+    ]
+    .map(|path| policy.classify(&[change(path)], None).unwrap().tier);
+    assert_eq!(tiers, [RiskTier::High, RiskTier::Medium]);
 }
