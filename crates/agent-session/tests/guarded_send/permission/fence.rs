@@ -38,7 +38,7 @@ pub(super) fn set_version(f: &Fixture, version: &str) {
     fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
 }
 
-fn pane(f: &Fixture, screen: &str) {
+pub(super) fn pane(f: &Fixture, screen: &str) {
     fs::write(
         f.root().join("captured-layout"),
         json!({"input":"", "pane":screen, "prefix_end":[2, 1]}).to_string(),

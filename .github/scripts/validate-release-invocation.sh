@@ -19,16 +19,17 @@ is_broker_identity() {
   exit 1
 }
 
+if ((run_attempt > 1)) && ! is_broker_identity "$triggering_actor"; then
+  echo "error: refused release rerun by ${triggering_actor:-<missing>} because a trusted broker identity must start the rerun." >&2
+  exit 1
+fi
+
 case "$event_name" in
-  push)
-    if ((run_attempt > 1)) && ! is_broker_identity "$triggering_actor"; then
-      echo "error: release workflow reruns are restricted to trusted broker identities" >&2
-      exit 1
-    fi
-    ;;
+  push) ;;
   workflow_dispatch)
     if ! is_broker_identity "$actor" || ! is_broker_identity "$triggering_actor"; then
-      echo "error: workflow_dispatch release recovery is restricted to trusted broker identities" >&2
+      echo "error: refused workflow_dispatch release recovery (actor=${actor:-<missing>}, triggering_actor=${triggering_actor:-<missing>})." >&2
+      echo "A trusted broker identity must start both the dispatch and any rerun." >&2
       exit 1
     fi
     ;;

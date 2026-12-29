@@ -5,6 +5,7 @@ pub mod output;
 pub mod refresh;
 pub mod remote;
 pub mod remove;
+mod remove_guard;
 pub mod save;
 pub mod status;
 pub mod sync;

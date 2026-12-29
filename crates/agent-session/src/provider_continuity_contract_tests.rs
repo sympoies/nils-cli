@@ -162,7 +162,7 @@ fn provider_continuity_snapshot_rejects_only_the_seventeenth_valid_link() {
 
 /// The chain rules of the relay reader: known kinds, connected links, no
 /// incarnation or conversation entered twice, and at most sixteen links.
-fn relay_accepts(record: &SessionRecord) -> bool {
+pub(crate) fn relay_accepts(record: &SessionRecord) -> bool {
     let Some(proof) = projection(record, "running") else {
         return false;
     };

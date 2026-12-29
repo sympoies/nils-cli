@@ -97,6 +97,7 @@ fn console_start_cli_replays_a_supplied_uuidv7_without_a_second_create() {
     let seen = aggregator.seen();
     assert_eq!(seen.len(), 1, "replay must not launch a second child");
     let session = &seen[0].body.as_ref().unwrap()["session"];
+    assert!(session.get("replaces").is_none());
     assert_eq!(session["title"], "Fixture title");
     assert_eq!(session["lineage"]["parent"], Value::Null);
     assert_eq!(session["lineage"]["opener"], Value::Null);
@@ -930,21 +931,32 @@ fn console_start_failure_survives_cli_forwarding_and_receipt_reconciliation() {
 
 #[test]
 fn console_capacity_refusal_reconciles_after_restart() {
+    capacity_refusal(json!({"agent":"claude"}), 2);
+}
+
+#[test]
+fn replacement_managed_refusal_reports_actual_count_after_restart() {
+    capacity_refusal(json!({"agent":"claude","replaces":"old"}), 3);
+}
+
+fn capacity_refusal(session: Value, active: u64) {
     let fixture = Fixture::new();
     let aggregator = Aggregator::start();
     let mut serve = fixture.serve(&[], Some(&aggregator));
-    let request = json!({"operation_id":operation(),"session":{"agent":"claude"}});
+    let request = json!({"operation_id":operation(),"session":session});
     aggregator.reply_json(
         409,
         &json!({"ok":false,"error":{
             "code":"session-capacity-exceeded", "message":"full", "details":{
-                "max_active_sessions":2,"active_sessions":2,"unknown_sessions":1,"retryable":true,
+                "max_active_sessions":2,"active_sessions":active,"unknown_sessions":1,"retryable":true,
                 "recovery":{"safe_to_retry":true}
             }
         }}),
     );
     let (status, result) = route(&serve, request.clone());
     assert_eq!(status, 409, "{result}");
+    assert_eq!(result["error"]["details"]["active_sessions"], active);
+    assert_eq!(result["error"]["details"]["max_active_sessions"], 2);
     for restart in [false, true] {
         if restart {
             drop(serve);
@@ -956,7 +968,7 @@ fn console_capacity_refusal_reconciles_after_restart() {
         assert_eq!(result["reconciliation"]["safe_to_retry"], true);
         assert_eq!(result["failure"]["code"], "session-capacity-exceeded");
         assert_eq!(result["failure"]["details"]["max_active_sessions"], 2);
-        assert_eq!(result["failure"]["details"]["active_sessions"], 2);
+        assert_eq!(result["failure"]["details"]["active_sessions"], active);
         assert_eq!(result["failure"]["details"]["unknown_sessions"], 1);
         assert_eq!(result["failure"]["details"]["retryable"], true);
         assert_eq!(
@@ -1027,4 +1039,74 @@ fn claude_policy_console_refusal_is_terminal_and_sanitized_on_replay() {
         assert!(!result.to_string().contains("untrusted-sentinel"));
     }
     assert_eq!(aggregator.seen().len(), 1);
+}
+
+#[test]
+fn replacement_managed_start_replays_after_restart_and_rejects_changes() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let serve = fixture.serve(&[], Some(&aggregator));
+    let start = |id: &str| {
+        fixture.start_via_console(
+            &[
+                "--agent",
+                "claude",
+                "--operation-id",
+                operation(),
+                "--replaces",
+                id,
+                "--format",
+                "json",
+            ],
+            true,
+        )
+    };
+    aggregator.reply_json(
+        201,
+        &json!({"ok":true,"data":{"session":{"id":"new","agent":"claude"}}}),
+    );
+    let out = start("old");
+    assert_eq!(out.code, 0, "{}", out.stdout_text());
+    drop(serve);
+    let serve = fixture.serve(&[], Some(&aggregator));
+    let replay = start("old");
+    assert_eq!(replay.code, 0, "{}", replay.stdout_text());
+    assert_eq!(replay.stdout_json()["data"]["session"]["id"], "new");
+    let (status, body) = route(&serve, json!({"operation_id":operation(),"reconcile":true}));
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(body["session"]["id"], "new");
+    let conflict = start("different");
+    assert_eq!(
+        error_of(&conflict)["code"],
+        "console-start-operation-conflict"
+    );
+    let seen = aggregator.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].body.as_ref().unwrap()["session"]["replaces"], "old");
+}
+
+#[test]
+fn replacement_managed_route_rejects_invalid_ids_before_relay() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let serve = fixture.serve(&[], Some(&aggregator));
+    for value in [json!(""), json!(null), json!(42), json!("bad/id")] {
+        let (status, body) = route(
+            &serve,
+            json!({"operation_id":operation(),"session":{"agent":"claude","replaces":value}}),
+        );
+        assert_eq!(status, 400, "{body}");
+    }
+    let out = fixture.start_via_console(
+        &[
+            "--operation-id",
+            operation(),
+            "--reconcile",
+            "--replaces",
+            "old",
+        ],
+        true,
+    );
+    assert_ne!(out.code, 0);
+    assert!(aggregator.seen().is_empty());
 }

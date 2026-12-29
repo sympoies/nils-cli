@@ -8,12 +8,6 @@ mod conversation_receipt;
 mod data_policy;
 mod degradation;
 mod degraded;
-#[cfg(target_os = "linux")]
-mod dsh_coordination;
-#[cfg(not(target_os = "linux"))]
-#[path = "dsh_coordination_unsupported.rs"]
-mod dsh_coordination;
-mod dsh_policy;
 mod effect;
 mod error;
 mod evaluator;
@@ -231,10 +225,6 @@ fn dispatch(layout: Layout, policy_override: Option<&std::path::Path>, command: 
                             )
                         })
                         .collect::<BTreeMap<_, _>>();
-                    let tier = match &rule.capability {
-                        Capability::DshPolicy { group } => Some(group.tier()),
-                        _ => None,
-                    };
                     json!({
                         "id": rule.id,
                         "products": rule.products,
@@ -247,8 +237,8 @@ fn dispatch(layout: Layout, policy_override: Option<&std::path::Path>, command: 
                         "timeout_posture": rule.timeout_posture,
                         "override_class": rule.override_class,
                         "capability_id": capability_id(&rule.capability),
-                        "tier": tier.map(policy_parity::DshTier::as_str),
-                        "enforcement_default": tier.map(policy_parity::DshTier::enforcement_default),
+                        "tier": null,
+                        "enforcement_default": null,
                     })
                 })
                 .collect::<Vec<_>>();
@@ -278,12 +268,7 @@ fn dispatch(layout: Layout, policy_override: Option<&std::path::Path>, command: 
             let products = if let Some(product) = args.product {
                 vec![product]
             } else if args.all {
-                vec![
-                    Product::Codex,
-                    Product::Claude,
-                    Product::Dsh,
-                    Product::Hermes,
-                ]
+                vec![Product::Codex, Product::Claude, Product::Hermes]
             } else {
                 vec![Product::Codex, Product::Claude]
             };
@@ -1019,13 +1004,7 @@ fn emergency_decision<'a>(
     let mut reasons = Vec::new();
     let mut coordination_rule = None;
     for rule in rules {
-        if matches!(
-            rule.capability,
-            Capability::SessionCoordination { .. }
-                | Capability::DshPolicy {
-                    group: policy_parity::DshCapabilityGroup::OperationLifecycle
-                }
-        ) {
+        if matches!(rule.capability, Capability::SessionCoordination { .. }) {
             if coordination_rule.replace(rule).is_some() {
                 return Err(HookError::data(
                     "coordination-capability-ambiguous",
@@ -1051,18 +1030,14 @@ fn emergency_decision<'a>(
                 Capability::Transform { .. } => {
                     (DecisionAction::Transform, "recovery-manifest-transform")
                 }
-                Capability::SessionCoordination { .. }
-                | Capability::DshPolicy {
-                    group: policy_parity::DshCapabilityGroup::OperationLifecycle,
-                } => {
+                Capability::SessionCoordination { .. } => {
                     unreachable!("session coordination is deferred above")
                 }
                 Capability::SessionActivity { .. }
                 | Capability::OwnerLiveness { .. }
                 | Capability::SemanticConflict { .. }
                 | Capability::ExecutionReadOnly { .. }
-                | Capability::RuntimeKitHandler { .. }
-                | Capability::DshPolicy { .. } => match rule.failure_posture {
+                | Capability::RuntimeKitHandler { .. } => match rule.failure_posture {
                     model::FailurePosture::Open => {
                         (DecisionAction::Allow, "recovery-manifest-failure-open")
                     }
@@ -1258,7 +1233,6 @@ fn capability_id(capability: &Capability) -> &'static str {
         Capability::SessionCoordination { .. } => "agent-session.coordination.v1",
         Capability::ExecutionReadOnly { .. } => "execution.read-only.v1",
         Capability::RuntimeKitHandler { .. } => "runtime-kit.handler.v1",
-        Capability::DshPolicy { .. } => "dsh.policy.v1",
     }
 }
 

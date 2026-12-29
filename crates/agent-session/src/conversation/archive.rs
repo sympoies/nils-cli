@@ -44,6 +44,14 @@ fn best_effort(work: impl FnOnce() + Send + 'static) {
         })
         .is_ok()
     {
+        // Integration tests that inspect the completed archive run the
+        // debug CLI in a child process. Keep that child alive until the
+        // writer finishes, including when the role filter rejects a row.
+        #[cfg(debug_assertions)]
+        if std::env::var("NILS_AGENT_SESSION_TEST_WAIT_FOR_ARCHIVE").as_deref() == Ok("1") {
+            rx.recv().expect("archive writer exited without finishing");
+            return;
+        }
         let _ = rx.recv_timeout(std::time::Duration::from_millis(150));
     }
 }
@@ -137,14 +145,29 @@ pub(crate) fn observe(
         };
         let archive = Archive::new(config);
         for row in &mut rows {
-            if row.cls == Cls::Human
-                && let Some(notice) = crate::notice::parse_notice(&row.text)
-            {
+            if row.cls != Cls::Human {
+                continue;
+            }
+            let notice = crate::notice::parse_notice(&row.text);
+            let enabled = if notice.is_some() {
+                archive.config.notice
+            } else {
+                archive.config.user
+            };
+            let origin = if enabled {
+                crate::send::input_origin::for_archive(&context, &id, &runtime, row)
+            } else {
+                None
+            };
+            if let Some(notice) = notice {
                 let (id, body) = (
                     notice.metadata.id().map(str::to_owned),
                     notice.body.to_owned(),
                 );
                 capture::notice(row, id.as_deref(), &body);
+            }
+            if let Some(origin) = origin {
+                origin.apply(row);
             }
         }
         let turn = rows
@@ -157,6 +180,13 @@ pub(crate) fn observe(
                 provider_session_id: row.provider_session_id.clone(),
                 turn_id: row.turn_id.clone(),
             });
+        // The transcript readers skip such a prompt too. Its turn stays the one
+        // that mail joins, and its answer is stored.
+        rows.retain(|row| {
+            row.cls != Cls::Human
+                || agent != AgentKind::Claude
+                || !agent_memory::transcript_import::is_machine_prompt(&row.text)
+        });
         // The month scan can outlast this helper, so the turn that mail joins
         // is saved before it. The rows come first: storage can block on
         // replacing the turn file, and a row that is not saved is lost.

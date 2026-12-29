@@ -5069,7 +5069,7 @@ _agent__session() {
             return 0
             ;;
         agent__session__send)
-            opts="-h --text --text-stdin --key --allow-blocked --expect-label --expect-runtime --expect-provider-session --require-idle --require-empty-composer --idempotency-key --tmux-bin --format --state-dir --host --help"
+            opts="-h --text --text-stdin --key --allow-blocked --sender --expect-label --expect-runtime --expect-provider-session --require-idle --require-empty-composer --idempotency-key --tmux-bin --format --state-dir --host --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5081,6 +5081,10 @@ _agent__session() {
                     ;;
                 --key)
                     COMPREPLY=($(compgen -W "enter escape backspace c-c up down left shift-left right tab" -- "${cur}"))
+                    return 0
+                    ;;
+                --sender)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --expect-label)
@@ -5238,7 +5242,7 @@ _agent__session() {
             return 0
             ;;
         agent__session__start)
-            opts="-h --resume --move-id --check-resume --workspace --agent --cwd --title --id --prompt --prompt-file --prompt-stdin --notice-kind --notice-source --notice-id --tmux-bin --agent-bin --agent-arg --env --coordination-mode --session-mode --paste-delay-ms --via-console --operation-id --reconcile --service --service-generation --credential-file --owner --expires-at --machine --account --agent-profile --no-parent --parent --parent-machine --parent-created-at --role --title-mode --forge-initiator --attest-role --program --issue --no-inherit-work --format --state-dir --host --help"
+            opts="-h --resume --move-id --check-resume --workspace --agent --cwd --title --replaces --id --prompt --prompt-file --prompt-stdin --notice-kind --notice-source --notice-id --tmux-bin --agent-bin --agent-arg --env --coordination-mode --session-mode --paste-delay-ms --via-console --operation-id --reconcile --service --service-generation --credential-file --owner --expires-at --machine --account --agent-profile --no-parent --parent --parent-machine --parent-created-at --role --title-mode --forge-initiator --attest-role --program --issue --no-inherit-work --format --state-dir --host --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -5268,6 +5272,10 @@ _agent__session() {
                     return 0
                     ;;
                 --title)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --replaces)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

@@ -146,6 +146,7 @@ impl Archive {
             && old.id == row.id
             && self.stores(&old)
             && self.config.enabled(&old)
+            && (!row.attributed() || old.attributed())
             && (row.cls != Cls::Final
                 || row.text.is_empty()
                 || (!old.text.is_empty() && old.ts >= row.ts))
@@ -304,6 +305,8 @@ fn persist_new(
 
 /// Shared by everything that replaces or removes a spooled row.
 fn spool_lock(dir: &Path, wait: Duration) -> io::Result<Lock> {
+    #[cfg(test)]
+    tests::SPOOL_WAITS.set(tests::SPOOL_WAITS.get() + 1);
     Lock::on(File::open(dir)?, wait)
 }
 
@@ -411,6 +414,7 @@ struct Known(HashSet<(String, Seen)>);
 #[derive(PartialEq, Eq, Hash)]
 enum Seen {
     Row,
+    Attributed,
     /// A `final` row with text from a turn that ended.
     Answer,
     Text(String),
@@ -436,7 +440,10 @@ impl Known {
     /// supersede, and an incomplete one is of no use beside an answer.
     fn add(&mut self, row: &Row) -> bool {
         let incomplete = row.incomplete == Some(true);
-        if row.cls != Cls::Final {
+        if row.attributed() {
+            self.insert(&row.id, Seen::Row);
+            self.insert(&row.id, Seen::Attributed)
+        } else if row.cls != Cls::Final {
             self.insert(&row.id, Seen::Row)
         } else if incomplete && self.0.contains(&(row.id.clone(), Seen::Answer)) {
             false
@@ -460,6 +467,9 @@ fn existing(mut input: impl BufRead, rows: &[Row], known: &mut Known) -> io::Res
             && let Some(id) = value["id"].as_str()
         {
             known.insert(id, Seen::Row);
+            if crate::read::attributed(&value) {
+                known.insert(id, Seen::Attributed);
+            }
             if let Some(text) = value["text"].as_str() {
                 known.note(id, text, value["incomplete"] == true);
             }
@@ -467,4 +477,54 @@ fn existing(mut input: impl BufRead, rows: &[Row], known: &mut Known) -> io::Res
         line.clear();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SessionContext, capture};
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    thread_local! {
+        pub(super) static SPOOL_WAITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn the_rows_of_one_turn_share_one_wait_for_a_held_spool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = ArchiveConfig::with_dir(tmp.path().join("archive"));
+        config.roles.push("role-a".into());
+        let archive = Archive::new(config);
+        let ctx = SessionContext {
+            host: "example".into(),
+            session_id: "session".into(),
+            role: Some("role-a".into()),
+            ..Default::default()
+        };
+        let inputs: Vec<_> = (0..20).map(|i| format!("input {i}")).collect();
+        let turn = |id: &str| {
+            let payload = json!({"type":"agent-turn-complete","thread-id":"thread","turn-id":id,
+                "input-messages":inputs});
+            capture::codex_notify(&ctx, &payload, 0)
+        };
+        fs::create_dir(archive.spool_dir()).unwrap();
+        let lock = File::open(archive.spool_dir()).unwrap();
+        lock.lock().unwrap();
+
+        // Saving new IDs needs no lock. Afterwards cleanup waits once for all
+        // receipts, and one failed attempt uses up the drain budget.
+        let outcomes = archive.append_turn(turn("new"), || assert_eq!(SPOOL_WAITS.get(), 0));
+        assert_eq!(outcomes, vec![Outcome::Written; 20]);
+        let waits = SPOOL_WAITS.replace(0);
+        assert!(waits <= 2, "{waits} waits after the month write");
+
+        // Replay IDs that are already spooled to force contention, and count
+        // the waits before receipt cleanup and draining begin.
+        let mut rows = turn("replayed");
+        assert_eq!(archive.spool(&mut rows).iter().flatten().count(), 20);
+        assert_eq!(SPOOL_WAITS.get(), 0);
+        let outcomes = archive.append_turn(rows, || assert_eq!(SPOOL_WAITS.get(), 1));
+        assert_eq!(outcomes, vec![Outcome::Written; 20]);
+    }
 }

@@ -170,7 +170,7 @@ fn fixture_with_unbound_native_and_comments(
         })
         .collect();
     let ledger = json!({"data":{"viewer":{"login":"review-app[bot]"},
-        "repository":{"pullRequest":{"comments":{"nodes":comments,
+        "repository":{"pullRequest":{"comments":{"totalCount":comments.len(),"nodes":comments,
             "pageInfo":{"hasNextPage":false,"endCursor":null}}}}}});
     let native_cases = reviews
         .iter()
@@ -1738,7 +1738,7 @@ elif args[:2] == ['api', 'graphql'] and any('comments(first:' in a for a in args
               'createdAt': '2026-07-20T12:00:03Z' if i >= seed_count else '2026-07-20T12:00:00Z', 'body': b}
              for i, b in enumerate(json.loads(ledger.read_text()))]
     print(json.dumps({'data': {'viewer': {'login': 'review-app[bot]'}, 'repository': {
-        'pullRequest': {'comments': {'nodes': nodes, 'pageInfo': {'hasNextPage': False, 'endCursor': None}}}}}}))
+        'pullRequest': {'comments': {'totalCount': len(nodes), 'nodes': nodes, 'pageInfo': {'hasNextPage': False, 'endCursor': None}}}}}}))
 else:
     os.execv(str(root / 'gh-inner'), [str(root / 'gh-inner')] + args)
 "#;
@@ -2551,7 +2551,7 @@ fn inspect_long_reply_history_preserves_reads_and_bounded_overlap() {
     assert_eq!(
         expected.stdout,
         concat!(
-            r#"{"schema_version":"cli.forge-cli.pr.review-handoff.v1","ok":true,"data":{"provider":"github","number":7,"url":"https://github.com/acme/widgets/pull/7","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","handoff_digest":"sha256:6115bbf5791d7a5a2859060000d2e19fe33ea138f409133828b1a4780fa38135","state_tip_digest":"sha256:84bad1f9afd25ec2d46e035784ae301a376bd8ddd5223be3db15fba5e6693577","handoff":{"coordinator_digest":"sha256:c7a3ea68d5d5a78cd24d82f6d5fe5d327dc07659f3182bfa6189905a381c86ad","reviewer_digest":"sha256:8cc0ee22564f8406dd3e91959eaba19ff01318d76b73185abb37ce78a15987d8","review_author":"review-app[bot]","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","assigned_head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","returned_reason":null,"assignment_generation":1,"surrendered":false,"base_ref":"main"},"publisher_provenance":{"schema_version":"forge-cli.review-handoff-publisher.v1","repository":"github.com/acme/widgets","repository_id":null,"records":[{"record_digest":"sha256:6115bbf5791d7a5a2859060000d2e19fe33ea138f409133828b1a4780fa38135","comment_id":null,"installation_id":null,"installation_status":"unavailable","publisher":"unavailable"},{"record_digest":"sha256:84bad1f9afd25ec2d46e035784ae301a376bd8ddd5223be3db15fba5e6693577","comment_id":null,"installation_id":null,"installation_status":"unavailable","publisher":"unavailable"}]},"status":"awaiting-designated-review","approval_policy":"source-pass"}}"#,
+            r#"{"schema_version":"cli.forge-cli.pr.review-handoff.v1","ok":true,"data":{"provider":"github","number":7,"url":"https://github.com/acme/widgets/pull/7","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","handoff_digest":"sha256:6115bbf5791d7a5a2859060000d2e19fe33ea138f409133828b1a4780fa38135","handoff_created_at":"2026-07-20T12:00:00Z","state_tip_digest":"sha256:84bad1f9afd25ec2d46e035784ae301a376bd8ddd5223be3db15fba5e6693577","handoff":{"coordinator_digest":"sha256:c7a3ea68d5d5a78cd24d82f6d5fe5d327dc07659f3182bfa6189905a381c86ad","reviewer_digest":"sha256:8cc0ee22564f8406dd3e91959eaba19ff01318d76b73185abb37ce78a15987d8","review_author":"review-app[bot]","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","assigned_head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","returned_reason":null,"assignment_generation":1,"surrendered":false,"base_ref":"main"},"publisher_provenance":{"schema_version":"forge-cli.review-handoff-publisher.v1","repository":"github.com/acme/widgets","repository_id":null,"records":[{"record_digest":"sha256:6115bbf5791d7a5a2859060000d2e19fe33ea138f409133828b1a4780fa38135","comment_id":null,"installation_id":null,"installation_status":"unavailable","publisher":"unavailable"},{"record_digest":"sha256:84bad1f9afd25ec2d46e035784ae301a376bd8ddd5223be3db15fba5e6693577","comment_id":null,"installation_id":null,"installation_status":"unavailable","publisher":"unavailable"}]},"status":"awaiting-designated-review","approval_policy":"source-pass"}}"#,
             "\n"
         )
     );

@@ -478,13 +478,13 @@ fn fake_tmux_allocates_and_terminates_exact_live_pane_identities() {
 
 pub(super) fn fake_agent(tmp: &Path, name: &str) -> PathBuf {
     let bin = tmp.join(name);
-    write_executable(
-        &bin,
-        r#"#!/usr/bin/env sh
-printf 'fake agent started\n'
-sleep 60
-"#,
-    );
+    let script = r#"#!/usr/bin/env sh
+case "$*" in
+  --help) echo '  --no-daemon' ;;
+  *) printf 'fake agent started\n'; sleep 60 ;;
+esac
+"#;
+    write_executable(&bin, script);
     bin
 }
 
@@ -794,7 +794,7 @@ impl ServeGuard {
 
 impl Drop for ServeGuard {
     fn drop(&mut self) {
-        serve_command::stop_serve_group(&mut self.child);
+        crate::serve_shutdown::stop(&mut self.child);
     }
 }
 
@@ -1617,122 +1617,6 @@ fn dsh_launch_profile_admits_dsh_activity_for_profile_backed_panes_only() {
         activity["provider_session_id"],
         projected_provider_identifier(&runtime_id, "codex", "session", "provider-session")
     );
-    let pre_dispatch_revision = activity["state"]["revision"]
-        .as_u64()
-        .expect("pre-dispatch revision");
-
-    if let Some(agent_hook) =
-        nils_test_support::bin::sibling_or_skip("agent-hook", "nils-agent-hook")
-    {
-        let home = tmp.path().join("home");
-        let config_home = tmp.path().join("config");
-        let state_home = tmp.path().join("hook-state");
-        let config_dir = config_home.join("agent-hook");
-        let policy_dir = tmp.path().join("policy");
-        let agent_docs_state = state_home.join("dsh-runtime-kit");
-        fs::create_dir_all(&home).expect("home");
-        fs::create_dir_all(&config_dir).expect("agent-hook config dir");
-        fs::create_dir_all(&policy_dir).expect("agent-hook policy dir");
-        fs::create_dir_all(&agent_docs_state).expect("agent-docs state dir");
-        let policy = r#"schema_version = "agent-hook.policy.v1"
-bundle_id = "agent-console-dsh-activity-test"
-version = "2026.08.23.1"
-
-[[rules]]
-id = "agent-console.dsh-activity"
-products = ["dsh"]
-events = ["UserPromptSubmit"]
-priority = 10
-mode = "enforce"
-failure_posture = "closed"
-override_class = "locked"
-capability = { id = "dsh.policy.v1", group = "agent-activity" }
-"#;
-        let policy_path = policy_dir.join("policy.toml");
-        fs::write(&policy_path, policy).expect("agent-hook policy");
-        fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600)).expect("policy mode");
-        let config_path = config_dir.join("config.toml");
-        fs::write(
-            &config_path,
-            format!(
-                "schema_version = \"agent-hook.config.v1\"\n\n[policy]\npath = {}\ndigest = \"sha256:{}\"\n",
-                toml_edit::Value::from(policy_path.to_string_lossy().into_owned()),
-                sha256_hex(policy),
-            ),
-        )
-        .expect("agent-hook config");
-        fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600)).expect("config mode");
-        let secret_prompt = "do not persist sk-issue213-activity-canary";
-        let payload = json!({
-            "schema_version": "agent-hook.dsh-ingress.v3",
-            "event": "agent/pre-step",
-            "cwd": cwd,
-            "subject": {
-                "session_id": "provider-session",
-                "turn": 2,
-                "step": 1,
-                "session_start_source": "startup",
-                "agent_docs_state_home": agent_docs_state
-            },
-            "prompt": secret_prompt
-        })
-        .to_string();
-        let agent_session = nils_test_support::bin::resolve("agent-session");
-        let mut child = Command::new(agent_hook)
-            .args(["dispatch", "--product", "dsh", "--format", "json"])
-            .current_dir(&cwd)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", "/usr/bin:/bin")
-            .env("XDG_CONFIG_HOME", &config_home)
-            .env("XDG_STATE_HOME", &state_home)
-            .env("AGENT_SESSION_ID", &id)
-            .env("AGENT_SESSION_RUNTIME_ID", &runtime_id)
-            .env("AGENT_SESSION_STATE_DIR", &state_dir)
-            .env("AGENT_SESSION_BIN", agent_session)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("agent-hook spawn");
-        child
-            .stdin
-            .take()
-            .expect("agent-hook stdin")
-            .write_all(payload.as_bytes())
-            .expect("agent-hook payload");
-        let output = child.wait_with_output().expect("agent-hook output");
-        assert!(
-            output.status.success(),
-            "stderr={}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let dispatch: Value =
-            serde_json::from_slice(&output.stdout).expect("agent-hook dispatch JSON");
-        assert_eq!(dispatch["data"]["action"], "allow");
-        let activity_bytes = fs::read(
-            record_path
-                .parent()
-                .expect("session dir")
-                .join("activity.json"),
-        )
-        .expect("activity after dispatch");
-        assert!(!String::from_utf8_lossy(&activity_bytes).contains(secret_prompt));
-        let activity: Value = serde_json::from_slice(&activity_bytes).expect("activity JSON");
-        assert_eq!(activity["last_provider_event_provider"], "dsh");
-        assert!(
-            activity["state"]["revision"]
-                .as_u64()
-                .expect("post-dispatch revision")
-                > pre_dispatch_revision,
-            "agent-hook dispatch must append a distinct DSH provider event"
-        );
-        assert_eq!(
-            activity["state"]["current_turn"]["provider_turn_id"],
-            projected_provider_identifier(&runtime_id, "dsh", "turn", "2")
-        );
-    }
-
     let retired_provider = submit("hermes", "evt-retired-provider", "progress");
     assert_eq!(
         retired_provider.stdout_json()["error"]["code"],

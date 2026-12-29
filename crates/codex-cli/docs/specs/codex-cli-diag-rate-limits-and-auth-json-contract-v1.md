@@ -320,13 +320,33 @@ When no explicit `CODEX_SECRET_DIR` is configured and the default nils-managed
 secret store is missing or empty, `diag rate-limits` may fall back read-only to
 official Codex auth (`$CODEX_HOME/auth.json`, or `$HOME/.codex/auth.json` when
 `CODEX_HOME` is unset). Explicit env/config overrides and nils-managed secrets
-still take precedence. Official auth fallback is never written back with
-`codex_rate_limits`; prompt-segment cache writeback remains allowed.
+still take precedence.
 
-Writeback to a nils-managed secret file holds that account's writer lock (an
-exclusive `flock` on the sibling `<secret file>.lock`), re-reads the file under
-the lock and changes only `codex_rate_limits`. A secret file that cannot be read
-or parsed is left untouched and the account result reports `writeback-failed`.
+`diag rate-limits` persists usage only in the prompt-segment cache. It never
+reads or updates `codex_rate_limits` in a login. With `--no-refresh-auth`, the
+command leaves credential files byte-for-byte unchanged. Without that flag,
+authentication refresh and active-login synchronization can still update
+credentials independently of usage storage.
+
+Diagnostics, prompt segments and account selection share Codex `.kv2` entries.
+Each starts with `identity_sha256`, the SHA-256 digest of the auth identity key
+(subject and account when available) from the login used for the successful
+usage request. A retry uses its own login snapshot. The binding contains no
+token, email or raw account identifier. Rotating tokens for the same identity
+preserves cache hits. An unmatched active login uses a hash of its path for
+the filename so token changes do not move the entry.
+
+All reads, including async and stale fallback, require a matching binding.
+Missing or mismatched bindings and older `.kv` files count as cache misses.
+A login without a usable identity can return live usage but cannot read or
+populate the cache. A cached async collection reports individual misses
+without failing the command.
+
+Each table row takes its percentages and reset times from the same live
+response or eligible cache entry. A missing reset stays absent. Clearing the
+cache during a poll cannot remove reset times from rows already fetched.
+If a cache write fails, the command reports `cache-write-failed` on stderr
+and returns the live result with the usual output format and exit status.
 
 ### diag rate-limits (command-level failure)
 
@@ -424,7 +444,7 @@ or parsed is left untouched and the account result reports `writeback-failed`.
     "prompt_segment_authenticated": true,
     "auth_file": "$HOME/.agents/auth.json",
     "auth_reason": "ready",
-    "cache_file": "$HOME/.config/zsh/cache/codex/prompt-segment-rate-limits/alpha.kv",
+    "cache_file": "$HOME/.config/zsh/cache/codex/prompt-segment-rate-limits/alpha.kv2",
     "cache_exists": true,
     "cache_stale": false,
     "would_render": true,
@@ -483,6 +503,30 @@ or parsed is left untouched and the account result reports `writeback-failed`.
 }
 ```
 
+### auth remove (sole refresh token, failure)
+
+Before confirmation, removal checks stored logins and the active auth file for another real refresh token with the same identity
+and account. Access-only placeholders and provably older copies do not count. As with `auth sync`, a missing or unparseable
+`last_refresh` cannot prove a copy older. An unreadable target identity or malformed sibling also triggers this refusal.
+The command exits `1` and keeps the file, even with `--yes`. Only `--force` overrides this check.
+JSON mode still requires `--yes` to confirm removal.
+
+```json
+{
+  "schema_version": "codex-cli.auth.v1",
+  "command": "auth remove",
+  "ok": false,
+  "error": {
+    "code": "sole-refresh-token-refused",
+    "message": "codex-remove: team-alpha.json may hold the only current refresh token for this identity; use --force to remove it",
+    "details": {
+      "target_file": "team-alpha.json",
+      "removed": false
+    }
+  }
+}
+```
+
 ### auth remove (confirmation required, failure)
 
 ```json
@@ -491,7 +535,7 @@ or parsed is left untouched and the account result reports `writeback-failed`.
   "command": "auth remove",
   "ok": false,
   "error": {
-    "code": "remove-confirmation-required",
+    "code": "usage-error",
     "message": "codex-remove: /home/user/.agents/secrets/team-alpha.json exists; rerun with --yes to remove",
     "details": {
       "target_file": "/home/user/.agents/secrets/team-alpha.json",

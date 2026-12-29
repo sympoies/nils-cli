@@ -10,13 +10,13 @@
 //! Every response carries the daemon's `machine` identity so the edge can
 //! aggregate multiple machines. Literal keystroke text is never echoed.
 
-#[path = "serve/error_response.rs"]
 pub(crate) mod error_response;
 use error_response::deny_unauthorized;
 pub(crate) use error_response::envelope_err;
 
 #[path = "serve/history_images.rs"]
 mod history_images;
+mod request_log;
 #[path = "serve/session_info.rs"]
 mod session_info;
 pub(crate) mod strict_json;
@@ -27,11 +27,7 @@ use structured_prompt::submit_claude_structured_prompt;
 use structured_prompt::{StructuredPromptGuards, submit_structured_prompt_locked};
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-#[path = "serve/codex_quiet.rs"]
 mod codex_quiet;
-use std::convert::Infallible;
-use std::ffi::CString;
-use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::net::SocketAddr;
@@ -45,6 +41,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
+use std::{convert::Infallible, ffi::CString, fmt};
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -1246,7 +1243,7 @@ pub fn run_serve(
 }
 
 fn router(state: Arc<ServeState>) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route(crate::coordination::audit::ROUTE, get(mail_audit_handler))
         .merge(companion::routes())
         .merge(console_service::routes())
@@ -1436,7 +1433,8 @@ fn router(state: Arc<ServeState>) -> Router {
             state.machine.clone(),
         ))
         .with_state(state)
-        .merge(crate::cli::operator_rules::routes())
+        .merge(crate::cli::operator_rules::routes());
+    request_log::install(routes)
 }
 #[derive(Debug)]
 enum ServeTokenError {
@@ -3288,22 +3286,6 @@ where
 }
 
 #[derive(Debug, Deserialize)]
-struct SendBody {
-    text: Option<String>,
-    #[serde(default)]
-    keys: Vec<String>,
-    /// Opt in to dialog text; Claude approvals use per-session admission.
-    #[serde(default)]
-    allow_blocked: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct StructuredPromptBody {
-    text: String,
-    expected_session_incarnation: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
 struct AutoResumeBody {
     enabled: bool,
     #[serde(default)]
@@ -4978,7 +4960,9 @@ async fn history_resume_handler_inner(
     let result = tokio::task::spawn_blocking(move || {
         let _mutation = mutation;
         let _journal_owner = crate::lifecycle::ServeGuard::enter("history-resume");
-        let history = catalog.resolve_fresh(&id).map_err(history_resume_catalog_error)?;
+        let history = catalog
+            .resolve_fresh(&id)
+            .map_err(history_resume_catalog_error)?;
         let expected_id = provider_history::stable_history_id(
             &history.provider,
             history.agent_profile.as_deref(),
@@ -4998,29 +4982,27 @@ async fn history_resume_handler_inner(
             )),
             "codex" | "claude" => {
                 let agent = AgentKind::from_name(&history.provider).expect("matched provider");
-                let profile = history
-                    .agent_profile
-                    .as_deref()
-                    .map(|profile_id| {
-                        let profile = profiles
-                            .get(profile_id)
-                            .ok_or_else(|| history_resume_profile_unavailable(profile_id))?;
-                        if !profile.provider_resume_import_supported() {
-                            return Err(history_resume_not_supported(
-                                "the history launch profile does not support provider resume import",
-                            ));
-                        }
-                        crate::admission::check_claude_account(&context, agent, false)?;
-                        if !profile.is_ready() {
-                            return Err(history_resume_profile_unavailable(profile_id));
-                        }
-                        Ok(profile)
-                    })
-                    .transpose()?;
+                // Profile readiness can run the provider. Require a name first, then
+                // validate that account on this host before importing the session.
+                let named = matches!(
+                    restored.account,
+                    crate::history_archive::ArchivedAccount::Named(_)
+                );
+                crate::admission::check_claude_account(&context, agent, named)?;
+                let profile =
+                    history_resume::resolve_profile(&profiles, history.agent_profile.as_deref())?;
+                let known = !restored.account.is_unknown();
+                let history_account = crate::history_archive::ResumeAccount::prepare(
+                    agent,
+                    restored.account,
+                    profile.and_then(|p| p.provider_config_dir.as_deref()),
+                )?;
                 start_provider_resume_session(
                     &context,
                     ProviderResumeImportArgs {
+                        history_account,
                         ordinary_start: None,
+                        replaces: None,
                         launch_env: crate::launch_env::LaunchEnv::new(),
                         title_mode: restored.title_mode,
                         agent,
@@ -5046,6 +5028,7 @@ async fn history_resume_handler_inner(
                         format: nils_common::cli_contract::OutputFormat::Json,
                     },
                 )
+                .map(|view| (view, known))
             }
             _ => Err(history_resume_not_supported(
                 "the history provider does not support daemon-owned resume",
@@ -5054,7 +5037,9 @@ async fn history_resume_handler_inner(
     })
     .await;
     match result {
-        Ok(Ok(view)) => envelope_ok(json!({ "machine": state.machine, "session": view.result })),
+        Ok(Ok((view, known))) => envelope_ok(
+            json!({ "machine": state.machine, "session": view.result, "original_account_known": known }),
+        ),
         Ok(Err(error)) => envelope_err(error),
         Err(_) => join_err(),
     }
@@ -5082,7 +5067,7 @@ fn history_resume_catalog_error(error: HistoryError) -> CliError {
     match error {
         HistoryError::NotFound => CliError::data(
             "history-session-not-found",
-            "history session was not found",
+            "History session was not found or its ID matches both shared and private Claude settings.",
             None,
         ),
         HistoryError::InvalidCursor => CliError::data(
@@ -6367,24 +6352,6 @@ async fn session_account_handler_inner(
             )
         }
     }
-}
-
-async fn structured_prompt_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    Json(body): Json<StructuredPromptBody>,
-) -> Response {
-    if let Some(resp) = deny_unauthorized(&state, &headers) {
-        return resp;
-    }
-    structured_prompt::submit_structured_prompt_handler(
-        state,
-        id,
-        body.text,
-        body.expected_session_incarnation,
-    )
-    .await
 }
 
 pub(crate) mod prompt_receipts;

@@ -1,8 +1,5 @@
 # agent-hook v1 contract
 
-Status: frozen for `sympoies/agent-runtime-kit#686` Lane A and extended with
-the native WorkspaceLease v1 boundary for `sympoies/dsh-runtime-kit#56`.
-
 Ownership: crate-local canonical specification for `nils-agent-hook` and the
 `agent-hook` binary.
 
@@ -11,7 +8,7 @@ Ownership: crate-local canonical specification for `nils-agent-hook` and the
 | Need | Canonical owner |
 | --- | --- |
 | Shared schemas, provider ingress, policy registry and writer liveness | This specification |
-| DSH workspace binding, target-scoped authority and recovery | [Workspace leases](dsh-workspace-lease-v1.md) |
+| Workspace binding, target-scoped authority and recovery | [Workspace leases](workspace-lease-v1.md) |
 | DSH finish-line request and response operations | [Finish-line operations](dsh-finish-line-v1.md) |
 | Rule precedence, interaction lanes and release skew | [Evaluation and degradation](evaluation-and-degradation-v1.md) |
 | Activity helper selection, setup rollback and governed recovery | [Provider setup and recovery](provider-setup-recovery-v1.md) |
@@ -21,14 +18,9 @@ Ownership: crate-local canonical specification for `nils-agent-hook` and the
 ## Purpose and boundary
 
 `agent-hook` is the sole owner of nils-cli-managed Codex and Claude hook
-registrations and the policy engine behind the external DSH runtime bundle.
-Provider-native hooks remain lifecycle ingress. Their owned commands select
+registrations. Provider hooks deliver lifecycle events. Their commands select
 the runtime toolchain at execution time and invoke `agent-hook dispatch` for
-the provider; policy rules never live in provider configuration. DSH is
-registered by `dsh-runtime-kit`, not by `agent-hook setup`. The CLI does not
-manage unrelated hooks, execute config-defined programs, weaken lower-level
-transaction/privacy rules, or claim
-native setup ownership for providers without a compatible runner.
+the provider. The CLI preserves unrelated hooks and provider settings.
 
 ## Files and limits
 
@@ -81,38 +73,6 @@ above.
   one public boolean fact. It is trusted in exactly one direction: `true` may end
   a turn that is already looping, and it can never grant authority, release a
   claim, or downgrade a proven owner.
-- `agent-hook.dsh-ingress.v1`: strict DSH-to-policy transport for one native
-  extension event. Version 1 carries exactly `event`, bounded `call_id`, an
-  absolute `cwd`, and a `tool` object with bounded `name` and object-valued
-  `arguments`. Unknown fields are rejected at the root and nested tool object,
-  so v1 explicitly forbids `subject`.
-- `agent-hook.dsh-ingress.v2`: the current DSH transport. It retains the v1
-  fields and adds one strict `subject` containing bounded `session_id`, positive
-  `turn` and `step`, an absolute `agent_docs_state_home`, and an optional
-  absolute `agent_docs_home`; v2 requires this complete subject. V1 remains
-  accepted for compatibility, but typed
-  identity-dependent DSH policy groups fail closed without the v2 subject.
-- `agent-hook.dsh-ingress.v3`: the DSH lifecycle transport. It accepts exactly
-  `agent/pre-step` with a required UTF-8 prompt of at most 64 KiB, a positive
-  step, and an optional closed-enum session-start source. The accepted values
-  are `startup`, `resume`, `clear`, `compact`, and `observed`; the first four
-  are rc.7 lifecycle sources and `observed` is the adapter-derived value for a
-  late or hot-reloaded attachment. It also accepts
-  `agent/turn-stopping` with neither prompt nor step/source. Both shapes retain
-  the v2 subject identity and absolute agent-docs roots. Unknown or cross-event
-  fields are rejected. The runtime bundle continues to use v2 for tool ingress.
-- `agent-hook.dsh-ingress.v4`: the DSH post-tool transport. It carries the same
-  strict call, subject, cwd, and object-valued tool identity as v2 plus exactly
-  `result.is_error: boolean`. `false` normalizes to `PostToolUse`; `true`
-  normalizes to `PostToolUseFailure`. Candidate value, content, error objects,
-  stdout, and stderr are neither accepted nor persisted.
-- `agent-hook.dsh-ingress.v5`: the prerequisite-bound DSH pre-tool transport.
-  It retains the strict v2 call, cwd, session, turn/step, tool name, and
-  arguments, and additionally requires bounded `subject.agent_id`,
-  `subject.workspace_generation`, `tool.definition_id`, and
-  `tool.prerequisite_receipt`. The receipt is re-resolved against the current
-  agent-docs catalog and exact execution binding; verification creates no
-  activation. V5 fields are rejected on every older ingress version.
 - `agent-hook.finish-line.{open,begin,run,register,admit,observe,verdict,stop,status}.v1`: strict DSH lifecycle
   requests for the native execution-owned finish line. Their
   command result schemas use the matching
@@ -185,10 +145,9 @@ envelope.
 
 ## Provider normalization and rendering
 
-Products are `codex`, `claude`, `dsh`, and `hermes`. Codex, Claude, and DSH are
-enforceable. DSH setup reports `unsupported` because the out-of-tree runtime
-bundle owns registration. Hermes validates and evaluates shared policy but
-reports `unsupported` for native setup until a compatible runner exists.
+Codex and Claude support native hooks and policy enforcement. Hermes supports
+policy validation and evaluation. Native setup reports `unsupported` for Hermes.
+The product values are `codex`, `claude`, and `hermes`.
 
 Supported canonical events are:
 
@@ -199,9 +158,6 @@ Supported canonical events are:
   `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `PermissionDenied`, `Stop`, `Interrupt`, `StopFailure`,
   `Notification`, `SubagentStart`, `SubagentStop`, `Elicitation`, and
   `ElicitationResult`.
-- DSH: `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`,
-  and `Stop`, normalized respectively from native `tools/pre-execute`,
-  `tools/post-execute`, `agent/pre-step`, and `agent/turn-stopping` ingress.
 
 When a Claude adapter supplies `Interrupt`, dispatch records `stop_observed`
 with `completion_candidate: true` and `completion_candidate_reason: "interrupted"`.
@@ -223,19 +179,12 @@ identifier fails closed with `provider-hook-correlation-missing` or
 
 The Codex/Claude/Hermes adapter accepts the event from `--event` or the
 provider's documented `hook_event_name`/`event` field and rejects a mismatch.
-The DSH adapter accepts strict `agent-hook.dsh-ingress.v1`, v2, v3, v4, or v5;
-the runtime bundle uses v2 before ordinary tools, v5 when a pending prerequisite
-must cross pre-tool policy, v4 after tools, and v3 for agent lifecycle events.
-An optional
-`--event` must equal its native event string before that string is mapped to
-the canonical policy event. Matcher values are normalized only from documented
-fields:
+The following fields supply matcher values.
 
 | Provider events | Matcher input field |
 | --- | --- |
 | Codex/Claude `SessionStart` | `source` |
 | Codex/Claude `PermissionRequest`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | `tool_name` |
-| DSH `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | `tool.name` |
 | Codex/Claude `PreCompact`; Codex `PostCompact` | `trigger` |
 | Codex/Claude `SubagentStart`, `SubagentStop` | `agent_type` |
 | Claude `Notification` | `notification_type` |
@@ -275,55 +224,6 @@ Owner-liveness evaluates every distinct target checkout plus the execution
 checkout and returns the strongest result; an active foreign owner therefore
 cannot be masked by a self-owned or unclaimed target.
 
-DSH tool ingress preserves the complete object-valued tool arguments for policy
-normalization. Native `write` and `edit` map `file_path`, and mutating
-`str_replace_editor` commands map `path`, to an exact checkout-bound target.
-Opaque Bash mutation uses the canonical repository target and the
-`agent-session` shell-coverage contract; an exact file claim remains narrow.
-Policy validation supports native allow/block admission and bounded model
-context. DSH does not support policy argument transforms or retired file
-handlers. Identity-dependent `dsh.policy.v1` groups require the complete
-v2/v3/v4 subject.
-
-Task 3.4 implements `agent-activity` and `operation-lifecycle`. Activity is
-derived only from the normalized DSH subject and canonical event: it sends
-provider/session/turn metadata, event kind, confidence, and digests to
-`agent-session activity event`; prompt and tool arguments are never parsed for
-that event. A managed activity identity requires both session and runtime ID.
-When managed DSH policy binds the ingress subject to its authenticated
-coordination owner, the runtime transports the original DSH provider session
-only through the private `DSH_RUNTIME_KIT_PROVIDER_SESSION_ID` subprocess
-environment. Activity normalization uses that value for provider correlation
-while every other policy group continues to use the owner subject. The public
-ingress schema is unchanged, and `agent-session` still rejects a value that
-does not match the provider session already bound to the active runtime.
-
-Operation lifecycle is one locked after-policy capability. An unmanaged process
-does not run it. A managed process requires session ID, an absolute capability
-file, and an absolute state root; the presence of any forwarded managed-session
-selector makes an incomplete identity fail closed. Before a covered mutation, it obtains the
-active claim, atomically writes owner-private targets, execution token, hashed
-provider correlation, and deterministic idempotency keys, then invokes the
-same-release sibling `agent-session work-context admit`. The post-tool v4 fact
-drives the matching `complete --outcome pass|fail`. A repeated pre-tool identity
-never authorizes a second execution; terminal post retries reauthenticate the
-same idempotent completion and retain the original admitted revision.
-
-A known
-denial removes its complete provisional directory; an ambiguous child/transport
-result remains pending. Stop calls hidden authenticated `agent-session broker
-status` and permits exit only when the exact incarnation reports zero active and
-zero uncertain operations. Local state is a retry cache and cannot satisfy
-Stop. State never contains raw
-arguments, output, prompt, capability content, or the provider call ID.
-
-Read-only and unmatched post calls create no state. A private session lock
-serializes capacity changes, successful terminal retry records carry a durable
-monotonic completion sequence and compact to 64,
-and the bridge refuses a new admission once 128 operation directories remain;
-active, uncertain, malformed, extra, or currently locked state is never evicted
-to make room.
-
 Built-in semantic-conflict and owner-liveness admission applies only to a
 managed process. When `AGENT_SESSION_ID`, `AGENT_SESSION_RUNTIME_ID`,
 `AGENT_SESSION_STATE_DIR`, `AGENT_SESSION_COORDINATION_MODE`,
@@ -362,22 +262,19 @@ provider applies its native blocking fallback. Runtime or service-format
 failures use exit `1`; successful provider-native decisions use exit `0`.
 
 `dispatch --format json` returns the normalized decision envelope and does not
-return raw provider content. DSH ingress requires this service JSON form; the
-runtime bundle maps `block` to a `tools/pre-execute` denial, delegates `allow`,
-and fails closed on every malformed, truncated, signaled, exit-mismatched,
-replayed, timed-out, oversized, or unsupported response.
+return raw provider content.
 
-## Native DSH workspace lease
+## Native workspace lease
 
-See [DSH workspace leases and recovery](dsh-workspace-lease-v1.md#native-dsh-workspace-lease).
+See [Workspace leases and recovery](workspace-lease-v1.md#native-workspace-lease).
 
 ### Protocol v2: target-scoped repository authority
 
-See [DSH workspace leases and recovery](dsh-workspace-lease-v1.md#protocol-v2-target-scoped-repository-authority).
+See [Workspace leases and recovery](workspace-lease-v1.md#protocol-v2-target-scoped-repository-authority).
 
-## Native DSH workspace recovery
+## Native workspace recovery
 
-See [DSH workspace leases and recovery](dsh-workspace-lease-v1.md#native-dsh-workspace-recovery).
+See [Workspace leases and recovery](workspace-lease-v1.md#native-workspace-recovery).
 
 ## Native DSH finish line
 
@@ -450,109 +347,6 @@ The stable built-in capability ID set for policy v1 is closed:
 - `agent-session.coordination.v1` (`reason_code`)
 - `execution.read-only.v1` (`reason_code`, optional `fallback_handler_id`)
 - `runtime-kit.handler.v1` (`handler_id` from the compiled v1 allowlist)
-- `dsh.policy.v1` (`group` from the eleven implemented Task 3.2, nine
-  implemented Task 3.3, and two implemented Task 3.4 `DshCapabilityGroup`
-  values)
-
-The separate `agent-hook.dsh-policy-capability-groups.v1` Rust/JSON schema
-freezes the 23 deterministic groups selected by the DSH migration inventory.
-The matching fixture records whether each group was delivered by finish-line
-Task 2.3 or is owned by policy Tasks 3.2, 3.3, or 3.4. `dsh.policy.v1` makes
-the Task 3.2 through Task 3.4 IDs executable only on their declared DSH
-`PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, or `Stop`
-event; adding a fixture ID alone cannot activate it. Task 3.3 tool and lifecycle
-rules may add bounded model
-context, while neither task can transform tool arguments.
-
-These evaluators use normalized exact
-targets, bounded command parsing, trusted same-release nils companions, and
-private session-bound lease state. The DSH parity verifier compares its ordered
-nils-capability set to this fixture before either repository can claim inventory
-parity.
-
-Task 3.3 Bash privacy checks classify output redirection with quote-aware shell
-syntax and resolve adjacent quoted target fragments before comparing paths.
-Known writers expose literal destinations, destination-directory options are
-joined with source basenames, dynamic or malformed destinations fail closed,
-and an otherwise unknown executable with a protected-path operand is
-indeterminate rather than read-only. Descriptor duplication and closing
-(`N>&M`, `>&M`, `>&-`) are not file destinations, while any other `>&word`
-names a file, as do zsh's clobbering `>!word` and `>&!word`.
-
-An unknown
-executable's operands make the write model unresolved only when the
-quote-aware segment text can expand: `$` or backtick outside single quotes,
-or an unquoted glob or brace character, `^`, `#`, a parenthesis, or a
-word-leading tilde; quoted literals and a mid-word tilde such as `HEAD~1`
-stay literal. A small closed set of non-writing tools
-remains readable when no output redirection is present. MCP native writes and
-partial edits scan maintained credential shapes, generic credential labels,
-and structural sensitive JSON keys. Edit and str-replace old/new value pairs
-also preserve the sensitive old-value context: replacement is allowed only for
-removal or a strict `$NAME`/`${NAME}` environment reference whose name matches
-`[A-Za-z_][A-Za-z0-9_]*`.
-
-Fragments that cannot be parsed safely remain blocked
-when they name a sensitive key.
-
-For `block-unsafe-default-delivery`, the engine records an owner-private
-projection of the canonical common Git directory identity and the unambiguous
-cached remote HEAD before admitting Bash or native file mutation. The primary
-checkout's current branch is not default-branch evidence and may differ from
-the remote default. Multiple remotes must advertise the same default; missing,
-contradictory, or drifted evidence is fail-closed, and native
-write/edit/str-replace targets inside Git metadata are denied. The structured
-`runtime_kit_governed_commit` tool is admissible only from its exact linked
-worktree binding and has no repository-routing argument; outside any
-repository there is no default branch to protect, so the seam admits the tool
-and the runtime answers with its typed `no-repository` result.
-
-Raw merge, pull,
-cherry-pick, rebase, revert, am, reset, update-ref,
-branch, push, and fetch shapes are classified against the resolved `git -C` or
-semantic `--repo` target. `fetch --update-head-ok`, protected fetch
-destinations, and stdin/server-driven ref-update plumbing are denied. A shell
-builtin or assignment that can retarget cwd, exported variables, tracing hooks,
-command lookup, or aliases before a later command makes the command
-unclassifiable.
-
-An unclassifiable, invalid, or nested-unresolved command fails
-closed for every Tier A group and for a Tier B group whose subject appears in
-the raw command (`git` for the commit, worktree, and default-delivery seams,
-`gh`/`glab` for pull-request creation, `semantic-commit` for the body gate, an
-agent-memory path for the project-memory seam, a machine-local path for the
-portable-paths seam) or whose command field cannot be read at all; every other
-Tier B or Tier C group explains the retry as context. Git command-consuming forms such as
-rebase exec and submodule foreach, plus explicit transport-helper selection,
-are rejected rather than partially parsed.
-
-A command substitution, `$(...)` or backtick, whether unquoted, double-quoted,
-in a `[`/`[[`/`test` operand, or in an unquoted-delimiter here-document body,
-is classified as its own command ahead of the command it expands, which keeps
-one dynamic placeholder argument. Shell comments and quoted-delimiter
-here-document bodies are inert; a substitution or here-document that is nested
-too deeply, unterminated, or not certainly read the way the shell reads it
-stays unclassifiable. The `[` and `[[` test words and the `if`, `then`, `else`,
-`elif`, `while`, `until`, `do`, and data-only `for NAME in` compound words are
-classified command by command; `case`, subshells, and process substitution
-stay unclassifiable.
-
-The commit and default-delivery seams admit a Git builtin
-and an installed `git-<name>` program (exec-path porcelain or a PATH
-extension), which Git runs before any alias, unless the invocation retargets
-PATH or GIT_EXEC_PATH lookup. `semantic-commit` help, `--dry-run`, and
-`--validate-only` forms author nothing and are not default-branch delivery. The
-`DSH_RUNTIME_KIT_WORKSPACE_LEASE_V2=1` selector defers the checkout guard
-before any shell classification.
-
-Exact abort/quit recovery and owned delivery CLIs remain admissible.
-`semantic-commit --message-file` and repeated scalar message/repository options
-are not accepted at this transcript boundary.
-
-Trusted policy companions receive a cleared environment. The scope-lock
-companion resolves a fixed trusted Git binary and disables repository
-fsmonitor, hooks, pager, untracked-cache, external-diff, and textconv behavior
-for every policy-time Git probe.
 
 `execution.read-only.v1` evaluates only `PreToolUse` requests through the
 same-release operation-effect verifier. Enforce mode admits only an exact,
@@ -588,11 +382,6 @@ The v1 allowlist is:
 `semantic-commit-body-gate`, `session-start-healthcheck`,
 `skill-usage-reminder`, `stop-finish-line-gate`, `stop-pre-pr-reminder`,
 and `user-prompt-agent-docs`.
-
-The transitional DSH `pre-edit-intent-gate` binding remains recognized for policy
-compatibility, but requests fail closed with a migration diagnostic. The
-separate verified read-only fallback remains available. Policies must migrate
-that DSH binding to the current runtime-kit validation contract before edits.
 
 Handler resolution selects the compiled `.py` or `.sh` suffix and rejects
 symlinks, non-regular files, and owner or permission drift. Each invocation

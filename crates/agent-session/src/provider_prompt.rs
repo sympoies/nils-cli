@@ -5,6 +5,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use agent_memory::transcript_import::is_machine_prompt;
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -44,17 +45,6 @@ const CLAUDE_FALLBACK_DELAY: Duration = Duration::from_millis(750);
 /// Later polls consume only appended bytes through `ProviderPromptTail`.
 pub(crate) const MAX_LAST_PROMPT_RECOVERY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_LAST_PROMPT_INCREMENTAL_POLLS: usize = 16;
-/// Leading markup of Claude queued commands that a task, peer, hook, or local
-/// command produced rather than the user.
-const CLAUDE_MACHINE_PROMPT_PREFIXES: &[&str] = &[
-    "<task-notification",
-    "<cross-session-message",
-    "<agent-message",
-    "<system-reminder",
-    "<bash-",
-    "<local-command-",
-    "<command-",
-];
 /// Claude Code writes this `user` record when a turn is interrupted.
 const CLAUDE_INTERRUPT_MARKER_PREFIX: &str = "[Request interrupted by user";
 
@@ -303,7 +293,8 @@ pub struct ProviderPromptTail {
     pending_claude: VecDeque<PendingClaudePrompt>,
     /// Claude input enqueued behind a running turn during the current poll.
     /// Read by the submission and queue-only acknowledgement projections.
-    claude_enqueued: Vec<String>,
+    claude_enqueued: Vec<receipt_transcript::QueuedPrompt>,
+    opened_at: jiff::Timestamp,
     codex_notice_submissions: Vec<String>,
     claude_fallback_delay: Duration,
     disabled: bool,
@@ -379,6 +370,7 @@ impl ProviderPromptTail {
             discarding_oversized_line: false,
             pending_claude: VecDeque::new(),
             claude_enqueued: Vec::new(),
+            opened_at: jiff::Timestamp::now(),
             codex_notice_submissions: Vec::new(),
             claude_fallback_delay,
             disabled: false,
@@ -423,14 +415,27 @@ impl ProviderPromptTail {
             .into_iter()
             .map(|event| event.prompt)
             .collect::<Vec<_>>();
-        prompts.append(&mut self.claude_enqueued);
+        prompts.extend(self.claude_enqueued.drain(..).map(|queued| queued.text));
         prompts.append(&mut self.codex_notice_submissions);
         Ok(prompts)
     }
 
     /// Newly observed Claude queue records, excluding ordinary prompt events.
+    #[cfg(test)]
     pub(crate) fn poll_queued_prompts(&mut self) -> io::Result<Vec<String>> {
+        Ok(self
+            .poll_queue_records()?
+            .into_iter()
+            .map(|queued| queued.text)
+            .collect())
+    }
+
+    pub(crate) fn poll_queue_records(
+        &mut self,
+    ) -> io::Result<Vec<receipt_transcript::QueuedPrompt>> {
         self.poll()?;
+        self.claude_enqueued
+            .retain(|queue| queue.fresh_since(self.opened_at));
         Ok(std::mem::take(&mut self.claude_enqueued))
     }
 
@@ -519,7 +524,7 @@ impl ProviderPromptTail {
     }
 
     fn consume(&mut self, bytes: &[u8], events: &mut Vec<ProviderPromptEvent>) {
-        for &byte in bytes {
+        for (index, &byte) in bytes.iter().enumerate() {
             self.record_bytes = self.record_bytes.saturating_add(1);
             if byte == b'\n' {
                 if !self.discarding_oversized_line {
@@ -527,7 +532,8 @@ impl ProviderPromptTail {
                         self.partial.pop();
                     }
                     if let Ok(line) = std::str::from_utf8(&self.partial) {
-                        self.consume_line(line.to_string(), events);
+                        let end = self.offset.saturating_sub((bytes.len() - index - 1) as u64);
+                        self.consume_line(line.to_string(), end, events);
                     }
                 }
                 if self.discarding_oversized_line {
@@ -555,7 +561,7 @@ impl ProviderPromptTail {
         }
     }
 
-    fn consume_line(&mut self, line: String, events: &mut Vec<ProviderPromptEvent>) {
+    fn consume_line(&mut self, line: String, end: u64, events: &mut Vec<ProviderPromptEvent>) {
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             self.messages.skipped_record(self.record_bytes);
             return;
@@ -604,8 +610,15 @@ impl ProviderPromptTail {
                 if let Some(prompt) = projected {
                     self.preview = Some(LastPrompt::from(prompt));
                 }
-                if let Some(prompt) = parse_claude_enqueued_prompt(&line, &self.source.session_id) {
-                    self.claude_enqueued.push(prompt.prompt);
+                if let Some(text) = claude_enqueued_text(&value, &self.source.session_id) {
+                    // Delivery proof must never compare a truncated preview.
+                    self.claude_enqueued
+                        .push(receipt_transcript::QueuedPrompt::new(
+                            &value,
+                            &self.source.session_id,
+                            text.into_owned(),
+                            end,
+                        ));
                     return;
                 }
                 if let Some(prompt) = parse_claude_last_prompt(&line, &self.source.session_id) {
@@ -998,9 +1011,7 @@ fn parse_claude_history_prompt(line: &str, session_id: &str) -> Option<ParsedPro
     let head = prompt.prompt.trim_start();
     (!crate::coordination::is_mailbox_reminder_prompt(&prompt.prompt)
         && !head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX)
-        && !CLAUDE_MACHINE_PROMPT_PREFIXES
-            .iter()
-            .any(|prefix| head.starts_with(prefix)))
+        && !is_machine_prompt(head))
     .then_some(prompt)
 }
 
@@ -1051,15 +1062,11 @@ pub(crate) fn claude_slash_command_text(text: &str) -> Option<String> {
     })
 }
 
-fn parse_claude_enqueued_prompt(line: &str, session_id: &str) -> Option<ParsedPrompt> {
-    parse_claude_enqueued_prompt_value(&serde_json::from_str(line).ok()?, session_id)
-}
-
 /// Input typed while a Claude turn is running. Claude Code logs it as a
 /// `queue-operation` enqueue, not as a `user` record; the turn later takes it
 /// as a `user` record or absorbs it as a `queued_command` attachment. Both queue
 /// forms prove acceptance and share the history reader for attachment text.
-fn parse_claude_enqueued_prompt_value(value: &Value, session_id: &str) -> Option<ParsedPrompt> {
+fn claude_enqueued_text<'a>(value: &'a Value, session_id: &str) -> Option<Cow<'a, str>> {
     if !claude_session_matches(value, session_id) {
         return None;
     }
@@ -1070,9 +1077,11 @@ fn parse_claude_enqueued_prompt_value(value: &Value, session_id: &str) -> Option
     } else {
         claude_queued_prompt_text(value)?
     };
-    if !row_classes::human_text("claude", &text) {
-        return None;
-    }
+    (!text.trim().is_empty() && row_classes::human_text("claude", &text)).then_some(text)
+}
+
+fn parse_claude_enqueued_prompt_value(value: &Value, session_id: &str) -> Option<ParsedPrompt> {
+    let text = claude_enqueued_text(value, session_id)?;
     let mut prompt = bounded_prompt(&text)?;
     prompt.submitted_at = provider_timestamp(value);
     Some(prompt)
@@ -1132,11 +1141,7 @@ pub(crate) fn claude_queued_prompt_text(value: &Value) -> Option<Cow<'_, str>> {
             Cow::Owned(text)
         }
     };
-    let head = prompt.trim_start();
-    (!CLAUDE_MACHINE_PROMPT_PREFIXES
-        .iter()
-        .any(|prefix| head.starts_with(prefix)))
-    .then_some(prompt)
+    (!is_machine_prompt(&prompt)).then_some(prompt)
 }
 
 fn provider_timestamp(value: &Value) -> Option<String> {
@@ -1287,9 +1292,9 @@ fn read_tail_window_with_start(path: &Path, max_bytes: usize) -> io::Result<(Vec
     Ok((buffer, start))
 }
 
-/// Read only the last bounded primary Claude transcript window for actual model
-/// evidence. Never trust a hook's transcript_path or scan unrelated sessions.
-pub(crate) fn latest_claude_model(record: &SessionRecord) -> Option<Option<String>> {
+/// Read the bounded primary Claude transcript. Never trust a hook's
+/// transcript_path or scan unrelated sessions.
+fn claude_tail(record: &SessionRecord) -> Option<(Vec<u8>, u64, String)> {
     let source = resolve_provider_prompt_source(record)?;
     if source.provider != ProviderKind::Claude || !source_still_matches(&source) {
         return None;
@@ -1299,7 +1304,57 @@ pub(crate) fn latest_claude_model(record: &SessionRecord) -> Option<Option<Strin
     if !source_still_matches(&source) {
         return None;
     }
-    latest_claude_model_from_tail(&buffer, start != 0, &source.session_id)
+    Some((buffer, start, source.session_id))
+}
+
+pub(crate) fn latest_claude_model(record: &SessionRecord) -> Option<Option<String>> {
+    let (buffer, start, session) = claude_tail(record)?;
+    latest_claude_model_from_tail(&buffer, start != 0, &session)
+}
+
+/// Claude Code 2.1.354 records a denial with feedback as an error result
+/// even though the call emits no result hook. Only return projected ids.
+pub(crate) fn claude_error_results(record: &SessionRecord, turn: &str) -> Option<Vec<String>> {
+    let (bytes, start, session) = claude_tail(record)?;
+    let runtime = &record.runtime.as_ref()?.launch_id;
+    let project = |field: &str, id: &str| {
+        crate::activity::projected_provider_identifier(runtime, AgentKind::Claude, field, id).ok()
+    };
+    let mut calls = Vec::new();
+    for line in bytes
+        .split_inclusive(|b| *b == b'\n')
+        .skip(usize::from(start != 0))
+    {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if !line.ends_with(b"\n")
+            || row["type"] != "user"
+            || row["sessionId"] != session
+            || row["isSidechain"] != false
+            || row["message"]["role"] != "user"
+            || row["promptId"]
+                .as_str()
+                .and_then(|id| project("turn", id))
+                .as_deref()
+                != Some(turn)
+        {
+            continue;
+        }
+        if let Some(parts) = row["message"]["content"].as_array() {
+            for part in parts {
+                if part["type"] == "tool_result"
+                    && part["is_error"] == true
+                    && let Some(id) = part["tool_use_id"]
+                        .as_str()
+                        .and_then(|id| project("tool-call", id))
+                {
+                    calls.push(id);
+                }
+            }
+        }
+    }
+    Some(calls)
 }
 
 fn latest_claude_model_from_tail(

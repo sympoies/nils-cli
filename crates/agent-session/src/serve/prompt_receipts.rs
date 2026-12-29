@@ -30,6 +30,8 @@ pub(crate) fn history_bindings(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SubmitBody {
+    #[serde(default)]
+    telegram_message_id: structured_prompt::ConsoleOrigin,
     text: String,
     expected_session_incarnation: String,
     request_id: Option<String>,
@@ -129,7 +131,7 @@ struct Receipt {
     delivery_proof: Option<DeliveryProof>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     composer_cleanup: Option<terminal::ComposerCleanup>,
-    /// Which composer observation step failed, when a guard refusal says so.
+    /// Which composer observation failed, even when the paste may remain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observation: Option<crate::send_submit::Unobserved>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -279,9 +281,12 @@ pub(super) async fn submit(
         return status_json(
             StatusCode::BAD_REQUEST,
             "invalid-json-body",
-            "request body must contain text, expected_session_incarnation and optional request_id, require_idle and expected_idle_ready_boundary",
+            "request body must contain text, expected_session_incarnation and optional request_id, require_idle, expected_idle_ready_boundary and telegram_message_id",
         );
     };
+    if let Err(error) = body.telegram_message_id.get() {
+        return envelope_err(error);
+    }
     if !valid_incarnation(&body.expected_session_incarnation) {
         return status_json(
             StatusCode::BAD_REQUEST,
@@ -547,12 +552,18 @@ async fn dispatch_observing(
             );
         }
     }
+    let origin = match body.telegram_message_id.get() {
+        Ok(origin) => origin,
+        Err(error) => return envelope_err(error),
+    };
     if !body.require_idle {
-        return structured_prompt::submit_structured_prompt_handler_for_receipt(
+        return structured_prompt::submit_structured_prompt_handler(
             state,
             id,
             body.text,
             Some(body.expected_session_incarnation),
+            origin,
+            true,
             body.request_id,
         )
         .await;
@@ -630,6 +641,7 @@ async fn dispatch_observing(
         false,
         state.tmux_bin.clone(),
     );
+    args.origin = Some(origin);
     args.guards = crate::send_guard::GuardArgs {
         expect_runtime: Some(body.expected_session_incarnation.clone()),
         expect_provider_session: owner_command.as_ref().and_then(|_| {
@@ -819,6 +831,7 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
     let code = body["error"]["code"].as_str().unwrap_or("");
     let details = &body["error"]["details"];
     receipt.composer_cleanup = terminal::ComposerCleanup::from_details(details);
+    receipt.observation = serde_json::from_value(details["observation"].clone()).ok();
     // Ids and codes only: this is the one record of why a send ended unresolved.
     eprintln!(
         "prompt-receipt request={} status={} code={}",
@@ -829,7 +842,6 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
     if terminal::refusal(code, details) {
         receipt.outcome = Outcome::Refused;
         receipt.code = Some(code.to_string());
-        receipt.observation = serde_json::from_value(details["observation"].clone()).ok();
         if code == "send-idle-unobservable" {
             receipt.native_idle_reason =
                 serde_json::from_value(details["native_idle_reason"].clone()).ok();

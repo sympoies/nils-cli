@@ -33,6 +33,22 @@ pub(super) fn literal_tmux_option(value: &str) -> String {
     encoded
 }
 
+fn isolate_codex_tui(command: &mut ProcessCommand, agent_bin: &Path, args: &[String]) {
+    if args
+        .iter()
+        .any(|arg| arg == "--no-daemon" || arg == "--remote" || arg.starts_with("--remote="))
+    {
+        return;
+    }
+    if codex_app_server::no_daemon_ok(agent_bin) {
+        command.arg("--no-daemon");
+    } else {
+        eprintln!(
+            "warning: codex --help did not advertise --no-daemon. This session may share a daemon."
+        );
+    }
+}
+
 pub(super) fn start_interactive_tmux(
     tmux_bin: &Path,
     agent_bin: &Path,
@@ -107,7 +123,9 @@ pub(super) fn start_interactive_tmux(
         } else {
             command.args(provider_launch_args);
         }
-        return run_tmux_new_session(command, agent_args, record);
+        // Codex 0.180.0 rejects --no-daemon with the proxy's --remote.
+        command.args(agent_args.iter().filter(|arg| *arg != "--no-daemon"));
+        return run_tmux_new_session(command, &[], record);
     }
 
     if agent != AgentKind::Agy {
@@ -117,6 +135,7 @@ pub(super) fn start_interactive_tmux(
     match agent {
         AgentKind::Agy => agy::add_bridge_command(&mut command, state_dir, record)?,
         AgentKind::Codex => {
+            isolate_codex_tui(&mut command, agent_bin, agent_args);
             command.arg("--cd").arg(&record.cwd).arg("--no-alt-screen");
         }
         AgentKind::Claude => {
@@ -163,7 +182,11 @@ pub(super) fn start_resume_tmux(
     add_runtime_tmux_environment(&mut command, state_dir, record)?;
     begin_held_runtime(&mut command, state_dir, record)?;
     add_interactive_agent_environment(&mut command);
-    command.arg(agent_bin).args(resume_args);
+    command.arg(agent_bin);
+    if record.agent == "codex" {
+        isolate_codex_tui(&mut command, agent_bin, &record.agent_args);
+    }
+    command.args(resume_args);
     if let Some(module) =
         crate::send::claude_notice::runtime::prepare_launch(state_dir, record, agent_bin)?
     {

@@ -135,7 +135,6 @@ pub fn sync_auth_to_matching_secrets(
     })?;
 
     let auth_has_refresh_token = auth::auth_file_has_real_refresh_token(auth_file);
-    let auth_refreshed_at = auth_last_refresh.as_deref().and_then(parse_refresh_time);
 
     let mut result = SyncSecretsResult {
         auth_file_present: true,
@@ -179,7 +178,7 @@ pub fn sync_auth_to_matching_secrets(
             }
 
             if let Some(reason) =
-                refusal_for_secret(&path, auth_has_refresh_token, auth_refreshed_at)
+                refusal_for_secret(&path, auth_has_refresh_token, auth_last_refresh.as_deref())
             {
                 result.skipped += 1;
                 result.refused.push(RefusedSync { path, reason });
@@ -219,7 +218,7 @@ pub fn sync_auth_to_matching_secrets(
 fn refusal_for_secret(
     secret: &Path,
     auth_has_refresh_token: bool,
-    auth_refreshed_at: Option<jiff::Timestamp>,
+    auth_last_refresh: Option<&str>,
 ) -> Option<SyncRefusal> {
     if !auth::auth_file_has_real_refresh_token(secret) {
         return None;
@@ -227,12 +226,17 @@ fn refusal_for_secret(
     if !auth_has_refresh_token {
         return Some(SyncRefusal::ActiveLacksRefreshToken);
     }
-    let secret_refreshed_at = auth::last_refresh_from_auth_file(secret)
-        .ok()
-        .flatten()
-        .as_deref()
-        .and_then(parse_refresh_time)?;
-    (auth_refreshed_at? < secret_refreshed_at).then_some(SyncRefusal::ActiveOlderThanSecret)
+    let secret_last_refresh = auth::last_refresh_from_auth_file(secret).ok().flatten();
+    refresh_is_older(auth_last_refresh, secret_last_refresh.as_deref())
+        .then_some(SyncRefusal::ActiveOlderThanSecret)
+}
+
+/// Only two parseable last_refresh timestamps can prove a candidate is older.
+pub fn refresh_is_older(candidate: Option<&str>, existing: Option<&str>) -> bool {
+    candidate
+        .and_then(parse_refresh_time)
+        .zip(existing.and_then(parse_refresh_time))
+        .is_some_and(|(candidate, existing)| candidate < existing)
 }
 
 fn parse_refresh_time(value: &str) -> Option<jiff::Timestamp> {

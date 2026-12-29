@@ -18,9 +18,14 @@ pub(crate) fn capabilities(record: &SessionRecord, status: &str) -> Vec<&'static
 }
 
 pub(crate) fn supported(record: &SessionRecord) -> bool {
+    advertised(record, CAPABILITY)
+}
+
+/// Whether the bridge of this launch published `capability`.
+pub(super) fn advertised(record: &SessionRecord, capability: &str) -> bool {
     super::is_ours(record)
         && control::Binding::from_record(record).is_ok_and(|binding| {
-            crate::runtime_extra_string(record, CAPABILITY) == Some(binding.launch_id.as_str())
+            crate::runtime_extra_string(record, capability) == Some(binding.launch_id.as_str())
         })
         && super::runtime_socket(record).is_ok()
         && record.provider_resume.as_ref().is_some_and(|resume| {
@@ -104,6 +109,23 @@ pub(crate) async fn reserve(
     let directory = workspace
         .metadata()
         .map_err(|_| control::invalid_binding())?;
+    request(context, record, |binding, conversation_id| {
+        Request::ReserveShell {
+            device: directory.dev(),
+            inode: directory.ino(),
+            binding,
+            conversation_id,
+        }
+    })
+    .await
+}
+
+/// Send one reserving request. The reservation lasts as long as the stream.
+pub(super) async fn request(
+    context: &CliContext,
+    record: &SessionRecord,
+    request: impl FnOnce(control::Binding, Option<String>) -> Request,
+) -> Result<Option<UnixStream>, CliError> {
     tokio::time::timeout(CONTROL_TIMEOUT * 4, async {
         let control::Connection {
             mut stream,
@@ -119,12 +141,7 @@ pub(crate) async fn reserve(
             .pid();
         protocol::write_frame(
             stream.get_mut(),
-            &Request::ReserveShell {
-                device: directory.dev(),
-                inode: directory.ino(),
-                binding: binding.clone(),
-                conversation_id: conversation_id.clone(),
-            },
+            &request(binding.clone(), conversation_id.clone()),
         )
         .await
         .map_err(|_| control::unavailable())?;

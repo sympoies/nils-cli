@@ -10,6 +10,18 @@ mod ordinary_tests;
 #[path = "provenance_tests.rs"]
 mod provenance_tests;
 
+#[test]
+fn comparison_rejects_repeated_rename_source() {
+    let patch = "diff --git a/src/review.rs b/docs/a.md\nrename from src/review.rs\nrename to docs/a.md\n\
+                 diff --git a/src/review.rs b/docs/b.md\nrename from src/review.rs\nrename to docs/b.md\n";
+    let runner = ComparisonRunner::new(patch, [subject(HEAD, BASE, ""), subject(HEAD, BASE, "")]);
+    let comparison = read_subject(&runner, &context(), 1).unwrap();
+    assert!(
+        provenance::files(&runner, &context(), 1, &comparison, true).is_err(),
+        "two renames from one source cannot prove a complete comparison"
+    );
+}
+
 fn patch(path: &str, before: &str, after: &str) -> String {
     let old = before.lines().count();
     let new = after.lines().count();

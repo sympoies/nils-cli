@@ -91,15 +91,20 @@ async fn claude_policy_profile_refuses_before_readiness_probe() {
 
 #[tokio::test]
 async fn claude_policy_history_resume() {
-    unbound_import(true).await;
+    unbound_import(true, None).await;
+}
+
+#[tokio::test]
+async fn claude_policy_unbound_history_precedes_missing_profile() {
+    unbound_import(true, Some("missing")).await;
 }
 
 #[tokio::test]
 async fn claude_policy_provider_import() {
-    unbound_import(false).await;
+    unbound_import(false, None).await;
 }
 
-async fn unbound_import(history: bool) {
+async fn unbound_import(history: bool, profile: Option<&str>) {
     let lock = GlobalStateLock::new();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -114,13 +119,13 @@ async fn unbound_import(history: bool) {
     Arc::get_mut(&mut st).unwrap().history_catalog = Arc::new(HistoryCatalog::new(
         vec![provider_history::HistorySource {
             provider: "claude".into(),
-            agent_profile: None,
+            agent_profile: profile.map(str::to_owned),
             root: config.join("projects"),
         }],
         provider_history::archive_root(root),
         provider_history::star_root(root),
     ));
-    let id = provider_history::stable_history_id("claude", None, conversation);
+    let id = provider_history::stable_history_id("claude", profile, conversation);
     let request = if history {
         post_json(
             &format!("/history/sessions/{id}/resume"),

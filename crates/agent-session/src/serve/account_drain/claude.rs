@@ -42,6 +42,9 @@ pub(in crate::serve) async fn switch(
                 "session_incarnation": switch.session_incarnation,
                 "claude_account": switch.view,
             });
+            if let Some(reason) = switch.admission_reason {
+                body["admission_reason"] = json!(reason);
+            }
             if let Some(recheck) = switch.auth_recheck {
                 body["auth_recheck"] = json!(recheck);
             }

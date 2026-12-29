@@ -1,11 +1,9 @@
 # Conversation archive v1
 
 Design contract for [#4730](https://github.com/sympoies/nils-cli/issues/4730).
-It is the schema that the writer in this crate, the agy and send-origin capture
-([#4731](https://github.com/sympoies/nils-cli/issues/4731)), the transcript
-reconciler and backfill importer
-([#4732](https://github.com/sympoies/nils-cli/issues/4732)), and downstream
-search tools build against. It is frozen as v1 before any writer code.
+The writer, [send origin capture](https://github.com/sympoies/nils-cli/issues/4731),
+[transcript import and reconciliation](https://github.com/sympoies/nils-cli/issues/4732)
+and downstream readers share this schema.
 [Fixtures](fixtures/conversation-archive-v1/) accompany it.
 
 The archive is a durable, append-only record of what the user said and what the
@@ -30,11 +28,11 @@ ignored by readers. Required fields on every row:
 | `host` | string | Short hostname of the writing host. |
 | `harness` | string | `claude`, `codex` or `agy`. Required on every row (agent rows must carry it; user rows carry it so the key is derivable). |
 | `speaker` | string | `user` or `agent`. |
-| `who` | string or null | User rows: the sender label, either a configured operator name or the sender session id for peer mail; `null` when unattributed. Agent rows: `null`. |
+| `who` | string or null | User rows: the caller-supplied sender label or the sender session id for peer mail; `null` when unattributed. Agent rows: `null`. |
 | `cls` | string | `human`, `peer`, `notice` or `final`. |
-| `source` | object | `{ "kind": <string>, "msg_id": <string or null> }`. `kind` is `terminal`, `console`, `telegram`, `mailbox`, `notice` or another transport label. `msg_id` is the mailbox or notice message id. It is required (not null) for `peer` and `notice` rows, whose dedup key is built from it. |
+| `source` | object | `{ "kind": <string>, "msg_id": <string or null> }`. `kind` is `terminal`, `send`, `console`, `telegram`, `mailbox` or `notice`. `msg_id` is the Telegram, mailbox or notice message id when available. It is required (not null) for `peer` and `notice` rows, whose dedup key is built from it. |
 | `text` | string | The user text, or the agent's final answer for the turn, after redaction. |
-| `capture` | string | `hook`, `bridge`, `reconcile` or `import`. |
+| `capture` | string | `hook`, `reconcile` or `import`. |
 | `redactions` | integer | Number of redactions applied to `text`, `0` or more. |
 
 Agent rows (`speaker: "agent"`) also carry `model`, `effort`, `account` and
@@ -126,12 +124,13 @@ and the provider transcript. The provider message id is never an input.
 | --- | --- | --- | --- | --- |
 | `claude` | hook `session_id` | the row's own `sessionId` | `UserPromptSubmit`, `Stop`, `Interrupt` carry `prompt_id` | `promptId` on the turn's human user row |
 | `codex` | hook `session_id`, or notify `thread-id` | the thread of the rollout, which its first `session_meta` states | hook `turn_id`; notify `turn-id` | `turn_id` of the turn's `task_started` and `turn_context` events |
-| `agy` | the conversation id | the conversation id, which names the directory that holds the log | must equal the transcript's | the decimal `step_index` of the turn's `USER_INPUT` step |
+| `agy` | — | the conversation id, which names the directory that holds the log | — | the decimal `step_index` of the turn's `USER_INPUT` step |
 
-Live agy capture ([#4731](https://github.com/sympoies/nils-cli/issues/4731))
-must derive the same key as the transcript. It must not write a row under
-another key, and it does not use the `text:<text key>` fallback: two turns of
-one conversation can have the same prompt, and both are kept.
+Import and reconcile read agy turns exclusively from the transcript. Two equal
+prompts at different step indices remain distinct. Reconcile can run before a
+session transition or on a schedule, long after delivery evidence expires.
+An agy human row always has `source.kind: "terminal"`, `source.msg_id: null`
+and `who: null`. No transcript reader infers a sender from matching text.
 
 ### Human rows in the transcript
 
@@ -271,16 +270,20 @@ turn with two distinct human ids.
 
 Readers treat rows with the same `id` as one record:
 
-- `human`, `peer`, `notice`: the first row wins, by earliest `ts`, then
-  lexicographically smaller `host`, then file order.
+- For `human`, a recorded delivery source wins over `terminal`, even if a
+  transcript row has an earlier timestamp or is in another month. Among rows
+  with the same attribution priority, and for `peer` and `notice`, choose the
+  earliest `ts`, then lexicographically smaller `host`, then file order.
 - `final`: only rows with non-empty `text` compete. A row without `incomplete`
   wins over one with it, then the latest `ts` wins (same tie-breaks). If every
   row is empty, the earliest wins. This keeps the
   real answer after a blocking Stop hook produces a second Stop with the same
   `prompt_id`, or after an empty interrupt row.
 
-The writer skips an append when its `id` already exists in the file for the
-row's month with identical `text`. A `final` row with different text is
+For the same human `id` the writer appends a delivery-attributed row once
+if the month holds only a terminal row. A later import or reconcile cannot
+replace that attribution. The spool keeps the same preference. Other repeated
+non-final ids are skipped. A `final` row with different text is
 appended so it can supersede. An `incomplete` row is skipped when the month has
 an answer for its `id`, and an answer is appended even if an `incomplete` row
 has the same text. A reconciler follows the same rule.
@@ -480,17 +483,54 @@ stored by then have no role any more.
   `stop_reason: "cancelled"` whose `text` is the payload's
   `last_assistant_message` when present and the empty string otherwise.
   Nothing is made up. Model, effort and account come from the payload, else the
-  session record.
+  session record. A prompt that starts with
+  [machine markup](#human-rows-in-the-transcript) writes no `human` row, because
+  Claude Code sends its task notifications through the same hook.
 - **Codex:** the prompt (hook `prompt`, else each notify `input-messages`
   element) writes a `human` row; the final answer (Stop `last_assistant_message`,
   else notify `last-assistant-message`) writes a `final` row. Hook and notify
   for one turn share a key, so they are one record under
   [Choosing one record](#choosing-one-record): the writer skips the second
   `final` row when its text is identical. `Interrupt` behaves as for Claude.
-- Until send-origin attribution lands, user rows use `source.kind: "terminal"`
-  and `who: null` when the origin is not known.
 - `human` and `final` rows with empty `text` are not written, except the
   interrupt `final` row.
+
+### Send origin
+
+For an admitted Claude or Codex prompt, match the exact delivered UTF-8
+bytes before stripping a notice envelope, trimming, truncating or redacting.
+The private `input-origin` store retains a SHA-256 digest and delivery metadata
+for up to 300 seconds inclusive, capped at 128 entries per session. The oldest
+unclaimed match must belong to the same session and runtime launch. Its
+optional `source`, `who` and `msg_id` describe the delivery. The archive binds
+`archive_id` under the session's origin lock so replay of the same hook or
+notify reuses the claim. A different turn needs another delivery. Authenticated
+`input classify` consumes its own independent observation.
+
+| Delivery path | Archive source and labels |
+| --- | --- |
+| CLI `send` through `send_to_session` | `send`, with `who` from optional `--sender` |
+| Console `/send` through `send_to_session`, guarded `/prompt/v2` through `send_owner_prompt_observing`, direct `/prompt` and `/prompt/v2` | `console` without other origin information, or `telegram` with `source.msg_id` from `telegram_message_id` |
+| Single and batch notices through `send_to_session`, launch notices and runtime continuations | `notice` |
+| Terminal notification and agy wake through `send_mailbox_notice`, native mailbox wake | `mailbox` on the delivery record. A captured wake retains its notice class, switch and envelope id. It identifies no individual sender. |
+
+The first three send helpers above converge on `send_observing`. Direct
+structured submissions and launch or recovery paths also record evidence at
+delivery. Notice envelopes retain the notice id used for deduplication. Peer
+mail retains the mailbox message id and sending session. Ordinary prompts with
+no source, unavailable evidence, changed bytes or expired evidence keep
+`terminal` with null sender and message id. This includes direct pane input.
+Import and reconcile never consume delivery evidence. Final rows are unchanged.
+
+`--sender` accepts 1–64 ASCII letters, digits, dots, underscores or hyphens.
+Credential-shaped labels are rejected. `telegram_message_id` is a string of
+1–19 ASCII decimal digits starting with 1–9. It is unique only within one
+Telegram chat. The archive stores no chat identifier, so `msg_id` alone cannot
+identify a message across chats. `console` means the input arrived through the
+Console API with no other origin given. It does not establish where the text
+was typed. These caller-supplied labels are not proof of identity. Never use
+them for admission, authorization, receipt identity or deduplication. Keep
+message content and secrets out of origin fields.
 
 ## Conformance
 

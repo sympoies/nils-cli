@@ -5,6 +5,14 @@ managed terminal. The JSON envelope remains `cli.agent-session.send.v1`.
 [Session lifecycle operations](../runbooks/session-lifecycle.md) describes the
 existing unguarded input and submission behavior.
 
+## Archive sender
+
+`send --sender LABEL` supplies the optional `who` label on a matching archived
+user prompt. The source is `send`. Use 1–64 ASCII letters, digits, dots,
+underscores or hyphens. Invalid or credential-shaped labels fail with
+`invalid-sender` before delivery. Keep secrets and prompt text out of the label.
+It grants no authority and changes no delivery guard.
+
 ## Printable picker keys
 
 The CLI `--key` also accepts one printable Unicode character, such as `s` or
@@ -240,6 +248,13 @@ cursor observations must prove its logical start, character count, and end
 before Enter. Every character must be one cursor step one or two cells wide,
 so wide (for example CJK) text counts steps in characters and endpoints in
 cells. Padding and omitted word separators alone are insufficient proof.
+
+For Codex terminal sends, `--require-idle` with text and exactly one Enter
+requires an empty composer before paste even without `--require-empty-composer`.
+In that case a draft blocks the paste without being saved or cleared. The
+wrapped proof above requires matching horizontal rules immediately above and
+below the active input, as drawn by Codex CLI 0.180.0. If the proof fails,
+cleanup cannot use joined rows to authorize deletion.
 
 When the terminal itself soft-wraps a Claude line, continuation rows can
 start at column zero. The guarded send checks the physical rows against the

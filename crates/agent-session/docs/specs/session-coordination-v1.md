@@ -126,7 +126,7 @@ identity and is outside this coordination universe.
 Presence derives only:
 
 - a private-keyed fingerprint of the canonical checkout root;
-- the canonical `owner/repository` origin when available;
+- the canonical repository path from the checkout origin when available;
 - the public managed session selector and mode; and
 - optional explicitly declared provider and path context.
 
@@ -181,8 +181,16 @@ See [Managed first-heartbeat readiness](coordination-schemas-v1.md#managed-first
 
 ## Scope grammar and canonicalization
 
-Repositories are canonical lowercase `owner/name` values. Provider references
-are `(kind, repository, numeric id)`. New plan references are rejected;
+Coordination uses a provider-neutral lowercase project path with two or more
+components and at most 512 characters including slashes. Each component
+contains 1–100 ASCII letters, digits, dots, underscores or hyphens. Network
+origins retain every group in the path and omit the authority and `.git`
+suffix. Local filesystem origins contribute only the parent and project names.
+Claims, scopes and targets compare the entire path. Checkout fingerprints
+remain independent of the remote and still identify a shared checkout when
+claims name different repositories.
+
+Provider references are `(kind, repository, numeric id)`. New plan references are rejected;
 historical values remain readable in v1 projections and are ignored for
 conflict matching.
 
@@ -512,6 +520,26 @@ provider-specific account keys remain accepted inbound until nils-cli#3468. `--i
 `--coordination-mode` conflict with `--via-console`, because Agent Console assigns the session id and the
 target daemon owns the launch.
 
+`--replaces ID` sends the exact full ID as the optional string
+`session.replaces`. Omit the member when unused. The destination applies
+[replacement admission](serve-session-create-v1.md#active-session-capacity-refusal)
+in its own state root. Console checks that the caller may access the named
+session. Invalid values, including `null` and empty strings, fail with HTTP 400
+before relay. The caller closes the old session after cutover.
+
+Both managed and service operations include `replaces` in the request
+fingerprint. Replaying the same operation returns its recorded result.
+Changing the ID conflicts. Omit the flag with `--reconcile`. A confirmed
+`session-capacity-exceeded` reconciles as `not_created` with the actual
+`active_sessions`, configured `max_active_sessions` and `unknown_sessions`.
+
+Deploy agent-session on relays and destinations, then
+[Console support](https://github.com/sympoies/salon/issues/1308), before
+enabling callers. An older destination ignores the field and enforces its
+ordinary limit. Older relays reject the service member. An older Console
+drops the managed member and rejects the service member with HTTP 400
+`invalid-request`.
+
 `--no-parent`, `--program`, `--issue`, and `--no-inherit-work` reach the daemon as `no_parent` (boolean)
 and `work` (`{"program", "issues", "inherit"}`, references as JSON objects); see [Session lineage and
 work v1](session-lineage-work-v2.md#console-starts).
@@ -697,7 +725,11 @@ body rejects unknown members:
 ```
 
 `session` may set only `agent`, `cwd`, `workspace`, `launch_env`, `title_mode`, `title`, `prompt`,
-`agent_args`, `agent_profile` and `account`. The daemon sets the lineage, with
+`agent_args`, `agent_profile`, `account` and `replaces`. For service starts,
+`--replaces ID` uses the same optional `session.replaces` string, admission and
+operation rules as [managed starts](#owned-child-sessions-v1). The service
+route rejects malformed IDs with HTTP 400 `console-start-service-invalid`.
+The daemon sets the lineage, with
 `starter {"kind": "console", "via": "console"}`, `opener: null`, no forge context and no origin
 parent. Optional `no_parent`, `role`, and `work` use the direct start validation; work resolves
 without a parent.

@@ -2,15 +2,14 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::contract::{digest, matcher_input_field, supported_event};
 use crate::error::HookError;
 use crate::model::{
-    DecisionAction, DshPrerequisite, DshSubject, NormalizedDecision, NormalizedRequest, Product,
-    REQUEST_VERSION,
+    DecisionAction, NormalizedDecision, NormalizedRequest, Product, REQUEST_VERSION,
 };
 use crate::path_binding::{TargetBinding, resolve_target_bindings};
 use crate::strict_json;
@@ -123,23 +122,9 @@ pub(crate) fn project_conversation_clear_hook(
 }
 
 pub const MAX_PROVIDER_BYTES: usize = 1024 * 1024;
-const DSH_INGRESS_V1: &str = "agent-hook.dsh-ingress.v1";
-const DSH_INGRESS_V2: &str = "agent-hook.dsh-ingress.v2";
-const DSH_INGRESS_V3: &str = "agent-hook.dsh-ingress.v3";
-const DSH_INGRESS_V4: &str = "agent-hook.dsh-ingress.v4";
-const DSH_INGRESS_V5: &str = "agent-hook.dsh-ingress.v5";
-const DSH_RUNTIME_KIT_PROVIDER_SESSION_ID_ENV: &str = "DSH_RUNTIME_KIT_PROVIDER_SESSION_ID";
 const MAX_PROVIDER_ID_CHARS: usize = 256;
 const MAX_MUTATION_TARGETS: usize = 256;
 const MAX_MUTATION_TARGET_BYTES: usize = 4096;
-const MAX_DSH_PROMPT_BYTES: usize = 64 * 1024;
-const MAX_DSH_PREREQUISITE_RECEIPT_BYTES: usize = 4096;
-
-fn valid_provider_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.chars().count() <= MAX_PROVIDER_ID_CHARS
-        && !value.bytes().any(|byte| byte.is_ascii_control())
-}
 
 #[derive(Debug, Serialize)]
 struct ActivityEvent {
@@ -166,59 +151,6 @@ struct ActivityEvent {
     tool_call: Option<crate::tool_call::ToolCallEvidence>,
     confidence: &'static str,
     source_kind: &'static str,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DshIngress {
-    schema_version: String,
-    event: String,
-    #[serde(default)]
-    call_id: Option<String>,
-    cwd: PathBuf,
-    #[serde(default)]
-    subject: Option<DshIngressSubject>,
-    #[serde(default)]
-    tool: Option<DshToolCall>,
-    #[serde(default)]
-    prompt: Option<String>,
-    #[serde(default)]
-    result: Option<DshToolResult>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DshIngressSubject {
-    session_id: String,
-    turn: u64,
-    #[serde(default)]
-    step: Option<u64>,
-    #[serde(default)]
-    session_start_source: Option<String>,
-    agent_docs_state_home: PathBuf,
-    #[serde(default)]
-    agent_docs_home: Option<PathBuf>,
-    #[serde(default)]
-    agent_id: Option<String>,
-    #[serde(default)]
-    workspace_generation: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DshToolCall {
-    name: String,
-    arguments: Value,
-    #[serde(default)]
-    definition_id: Option<String>,
-    #[serde(default)]
-    prerequisite_receipt: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DshToolResult {
-    is_error: bool,
 }
 
 pub fn read_stdin() -> Result<Vec<u8>, HookError> {
@@ -250,9 +182,6 @@ pub fn normalize(
         ));
     }
     let raw = parse_provider_json(input)?;
-    if product == Product::Dsh {
-        return normalize_dsh(event_arg, input, raw);
-    }
     let object = raw.as_object().ok_or_else(|| {
         HookError::data(
             "provider-input-invalid",
@@ -296,278 +225,6 @@ pub(crate) fn provider_event(
             ));
         }
     })
-}
-
-fn normalize_dsh(
-    event_arg: Option<&str>,
-    input: &[u8],
-    raw: Value,
-) -> Result<NormalizedRequest, HookError> {
-    let ingress: DshIngress = serde_json::from_value(raw).map_err(|_| {
-        HookError::data(
-            "dsh-ingress-invalid",
-            "DSH ingress must match a strict supported agent-hook.dsh-ingress object",
-        )
-    })?;
-    if !matches!(
-        ingress.schema_version.as_str(),
-        DSH_INGRESS_V1 | DSH_INGRESS_V2 | DSH_INGRESS_V3 | DSH_INGRESS_V4 | DSH_INGRESS_V5
-    ) {
-        return Err(HookError::data(
-            "dsh-ingress-version-invalid",
-            "DSH ingress schema_version is unsupported",
-        ));
-    }
-    let dsh_subject = match (ingress.schema_version.as_str(), ingress.subject) {
-        (DSH_INGRESS_V1, None) => None,
-        (DSH_INGRESS_V2 | DSH_INGRESS_V4, Some(subject))
-            if !subject.session_id.is_empty()
-                && subject.session_id.chars().count() <= MAX_PROVIDER_ID_CHARS
-                && subject.turn > 0
-                && subject.step.is_some_and(|step| step > 0)
-                && subject.session_start_source.is_none()
-                && subject.agent_id.is_none()
-                && subject.workspace_generation.is_none()
-                && subject.agent_docs_state_home.is_absolute()
-                && subject
-                    .agent_docs_home
-                    .as_ref()
-                    .is_none_or(|path| path.is_absolute()) =>
-        {
-            Some(DshSubject {
-                session_id: subject.session_id,
-                call_id: ingress.call_id.clone(),
-                turn: subject.turn,
-                step: subject.step,
-                session_start_source: None,
-                agent_docs_state_home: subject.agent_docs_state_home,
-                agent_docs_home: subject.agent_docs_home,
-                prerequisite: None,
-            })
-        }
-        (DSH_INGRESS_V5, Some(subject))
-            if !subject.session_id.is_empty()
-                && subject.session_id.chars().count() <= MAX_PROVIDER_ID_CHARS
-                && subject.turn > 0
-                && subject.step.is_some_and(|step| step > 0)
-                && subject.session_start_source.is_none()
-                && subject.agent_docs_state_home.is_absolute()
-                && subject
-                    .agent_docs_home
-                    .as_ref()
-                    .is_none_or(|path| path.is_absolute())
-                && subject.agent_id.as_deref().is_some_and(valid_provider_id)
-                && subject
-                    .workspace_generation
-                    .as_deref()
-                    .is_some_and(valid_provider_id)
-                && ingress.tool.as_ref().is_some_and(|tool| {
-                    tool.definition_id.as_deref().is_some_and(valid_provider_id)
-                        && tool.prerequisite_receipt.as_deref().is_some_and(|receipt| {
-                            !receipt.is_empty()
-                                && receipt.len() <= MAX_DSH_PREREQUISITE_RECEIPT_BYTES
-                                && !receipt.bytes().any(|byte| byte.is_ascii_control())
-                        })
-                }) =>
-        {
-            let tool = ingress.tool.as_ref().expect("validated DSH v5 tool");
-            Some(DshSubject {
-                session_id: subject.session_id,
-                call_id: ingress.call_id.clone(),
-                turn: subject.turn,
-                step: subject.step,
-                session_start_source: None,
-                agent_docs_state_home: subject.agent_docs_state_home,
-                agent_docs_home: subject.agent_docs_home,
-                prerequisite: Some(DshPrerequisite {
-                    agent_id: subject.agent_id.expect("validated DSH v5 agent id"),
-                    workspace_generation: subject
-                        .workspace_generation
-                        .expect("validated DSH v5 workspace generation"),
-                    definition_id: tool
-                        .definition_id
-                        .clone()
-                        .expect("validated DSH v5 definition id"),
-                    receipt: tool
-                        .prerequisite_receipt
-                        .clone()
-                        .expect("validated DSH v5 prerequisite receipt"),
-                }),
-            })
-        }
-        (DSH_INGRESS_V3, Some(subject))
-            if !subject.session_id.is_empty()
-                && subject.session_id.chars().count() <= MAX_PROVIDER_ID_CHARS
-                && subject.turn > 0
-                && subject.step.is_none_or(|step| step > 0)
-                && subject
-                    .session_start_source
-                    .as_deref()
-                    .is_none_or(|source| {
-                        matches!(
-                            source,
-                            "startup" | "resume" | "clear" | "compact" | "observed"
-                        )
-                    })
-                && subject.agent_id.is_none()
-                && subject.workspace_generation.is_none()
-                && subject.agent_docs_state_home.is_absolute()
-                && subject
-                    .agent_docs_home
-                    .as_ref()
-                    .is_none_or(|path| path.is_absolute()) =>
-        {
-            Some(DshSubject {
-                session_id: subject.session_id,
-                call_id: None,
-                turn: subject.turn,
-                step: subject.step,
-                session_start_source: subject.session_start_source,
-                agent_docs_state_home: subject.agent_docs_state_home,
-                agent_docs_home: subject.agent_docs_home,
-                prerequisite: None,
-            })
-        }
-        _ => {
-            return Err(HookError::data(
-                "dsh-ingress-invalid",
-                "DSH ingress subject does not match its schema version",
-            ));
-        }
-    };
-    if let Some(argument) = event_arg
-        && argument != ingress.event
-    {
-        return Err(HookError::data(
-            "provider-event-mismatch",
-            "--event does not match the DSH ingress event",
-        ));
-    }
-    let event = match ingress.event.as_str() {
-        "tools/pre-execute" if ingress.schema_version != DSH_INGRESS_V4 => "PreToolUse",
-        "tools/post-execute" if ingress.schema_version == DSH_INGRESS_V4 => {
-            if ingress
-                .result
-                .as_ref()
-                .is_some_and(|result| result.is_error)
-            {
-                "PostToolUseFailure"
-            } else {
-                "PostToolUse"
-            }
-        }
-        "agent/pre-step" if ingress.schema_version == DSH_INGRESS_V3 => "UserPromptSubmit",
-        "agent/turn-stopping" if ingress.schema_version == DSH_INGRESS_V3 => "Stop",
-        _ => {
-            return Err(HookError::data(
-                "provider-event-unsupported",
-                "DSH ingress event is not supported by agent-hook v1",
-            ));
-        }
-    };
-    if !ingress.cwd.is_absolute() {
-        return Err(HookError::data(
-            "dsh-ingress-invalid",
-            "DSH ingress requires an absolute cwd",
-        ));
-    }
-
-    let tool_shape = event == "PreToolUse"
-        && ingress.call_id.as_deref().is_some_and(|call_id| {
-            !call_id.is_empty() && call_id.chars().count() <= MAX_PROVIDER_ID_CHARS
-        })
-        && ingress.tool.as_ref().is_some_and(|tool| {
-            !tool.name.is_empty()
-                && tool.name.chars().count() <= MAX_PROVIDER_ID_CHARS
-                && tool.arguments.is_object()
-                && if ingress.schema_version == DSH_INGRESS_V5 {
-                    tool.definition_id.as_deref().is_some_and(valid_provider_id)
-                        && tool.prerequisite_receipt.as_deref().is_some_and(|receipt| {
-                            !receipt.is_empty()
-                                && receipt.len() <= MAX_DSH_PREREQUISITE_RECEIPT_BYTES
-                                && !receipt.bytes().any(|byte| byte.is_ascii_control())
-                        })
-                } else {
-                    tool.definition_id.is_none() && tool.prerequisite_receipt.is_none()
-                }
-        })
-        && ingress.prompt.is_none()
-        && ingress.result.is_none()
-        && dsh_subject.as_ref().is_none_or(|subject| {
-            subject.step.is_some()
-                && subject.session_start_source.is_none()
-                && (ingress.schema_version == DSH_INGRESS_V5) == subject.prerequisite.is_some()
-        });
-    let prompt_shape = event == "UserPromptSubmit"
-        && ingress.schema_version == DSH_INGRESS_V3
-        && ingress.call_id.is_none()
-        && ingress.tool.is_none()
-        && ingress
-            .prompt
-            .as_ref()
-            .is_some_and(|prompt| prompt.len() <= MAX_DSH_PROMPT_BYTES)
-        && dsh_subject
-            .as_ref()
-            .is_some_and(|subject| subject.step.is_some())
-        && ingress.result.is_none();
-    let stop_shape = event == "Stop"
-        && ingress.schema_version == DSH_INGRESS_V3
-        && ingress.call_id.is_none()
-        && ingress.tool.is_none()
-        && ingress.prompt.is_none()
-        && ingress.result.is_none()
-        && dsh_subject.as_ref().is_some_and(|subject| {
-            subject.step.is_none() && subject.session_start_source.is_none()
-        });
-    let post_tool_shape = matches!(event, "PostToolUse" | "PostToolUseFailure")
-        && ingress.schema_version == DSH_INGRESS_V4
-        && ingress.call_id.as_deref().is_some_and(|call_id| {
-            !call_id.is_empty() && call_id.chars().count() <= MAX_PROVIDER_ID_CHARS
-        })
-        && ingress.tool.as_ref().is_some_and(|tool| {
-            !tool.name.is_empty()
-                && tool.name.chars().count() <= MAX_PROVIDER_ID_CHARS
-                && tool.arguments.is_object()
-                && tool.definition_id.is_none()
-                && tool.prerequisite_receipt.is_none()
-        })
-        && ingress.prompt.is_none()
-        && ingress.result.is_some()
-        && dsh_subject.as_ref().is_some_and(|subject| {
-            subject.step.is_some() && subject.session_start_source.is_none()
-        });
-    if !(tool_shape || post_tool_shape || prompt_shape || stop_shape) {
-        return Err(HookError::data(
-            "dsh-ingress-invalid",
-            "DSH ingress fields do not match the selected lifecycle event",
-        ));
-    }
-
-    let mut canonical = Map::new();
-    canonical.insert(
-        "cwd".to_string(),
-        Value::String(ingress.cwd.to_string_lossy().into_owned()),
-    );
-    let matcher = if let Some(tool) = ingress.tool {
-        canonical.insert("tool_name".to_string(), Value::String(tool.name.clone()));
-        canonical.insert("tool_input".to_string(), tool.arguments);
-        Some(tool.name)
-    } else {
-        if let Some(prompt) = ingress.prompt {
-            canonical.insert("prompt".to_string(), Value::String(prompt));
-        }
-        None
-    };
-    let mut request = finalize_normalized_request(
-        Product::Dsh,
-        event.to_string(),
-        matcher,
-        input,
-        &canonical,
-        None,
-    )?;
-    request.dsh_subject = dsh_subject;
-    Ok(request)
 }
 
 fn finalize_normalized_request(
@@ -628,7 +285,6 @@ fn finalize_normalized_request(
         target_paths,
         execution_path,
         binding_roots,
-        dsh_subject: None,
     })
 }
 
@@ -869,54 +525,6 @@ pub fn normalize_activity_event(
     runtime_id: &str,
 ) -> Result<Option<Vec<u8>>, HookError> {
     validate_provider_id("runtime_id", runtime_id)?;
-    if request.product == Product::Dsh {
-        let subject = request.dsh_subject.as_ref().ok_or_else(|| {
-            HookError::data(
-                "provider-hook-correlation-missing",
-                "DSH activity event is missing its normalized subject",
-            )
-        })?;
-        let provider_session_id = std::env::var(DSH_RUNTIME_KIT_PROVIDER_SESSION_ID_ENV)
-            .ok()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| subject.session_id.clone());
-        validate_provider_id("provider_session_id", &provider_session_id)?;
-        let kind = match request.event.as_str() {
-            "UserPromptSubmit" => "turn_started",
-            "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => "progress",
-            "Stop" => "stop_observed",
-            _ => return Ok(None),
-        };
-        let event = ActivityEvent {
-            schema_version: "agent-session.turn-event.v1",
-            event_id: format!(
-                "agent-hook:v1:{}",
-                request
-                    .snapshot_digest
-                    .strip_prefix("sha256:")
-                    .unwrap_or_default()
-            ),
-            runtime_id: runtime_id.to_string(),
-            provider: "dsh",
-            provider_session_id: Some(provider_session_id),
-            provider_turn_id: Some(subject.turn.to_string()),
-            kind,
-            completion_candidate: false,
-            completion_candidate_reason: None,
-            failure_reason: None,
-            attention_id: None,
-            attention_kind: None,
-            tool_call: None,
-            confidence: "observed",
-            source_kind: "provider_hook",
-        };
-        return serde_json::to_vec(&event).map(Some).map_err(|_| {
-            HookError::runtime(
-                "session-activity-render-failed",
-                "metadata-only DSH activity event could not be rendered",
-            )
-        });
-    }
     let raw = parse_provider_json(input)?;
     let object = raw.as_object().ok_or_else(|| {
         HookError::data(
@@ -1144,71 +752,35 @@ fn target_paths(
         execution = Some(repo);
     }
     let nested = object.get("tool_input").and_then(Value::as_object);
-    let mut targets = if product == Product::Dsh {
-        let Some(input) = nested else {
-            return if matcher.is_none() {
-                Ok((Vec::new(), execution))
-            } else {
-                Err(untrusted_target("DSH tool is missing object arguments"))
-            };
-        };
-        match matcher {
-            Some("bash") => {
-                if let Some(value) = input.get("workdir") {
-                    let raw = required_string(Some(value))?;
-                    execution = Some(resolve_mutation_target(raw, execution.as_deref())?);
-                }
-                execution.iter().cloned().collect()
-            }
-            Some("write" | "edit") => {
-                let path = required_string(input.get("file_path"))?;
-                vec![resolve_mutation_target(path, execution.as_deref())?]
-            }
-            Some("str_replace_editor") => match input.get("command").and_then(Value::as_str) {
-                Some("create" | "str_replace" | "insert") => {
-                    let path = required_string(input.get("path"))?;
-                    vec![resolve_mutation_target(path, execution.as_deref())?]
-                }
-                Some("view") => execution.iter().cloned().collect(),
+    let mut targets = match matcher {
+        Some("Write" | "Edit" | "MultiEdit") => {
+            let input = mutation_input(nested)?;
+            let path = exactly_one_path(input, &["path", "file_path"])?;
+            vec![resolve_mutation_target(path, execution.as_deref())?]
+        }
+        Some("NotebookEdit") => {
+            let input = mutation_input(nested)?;
+            let path = required_string(input.get("notebook_path"))?;
+            vec![resolve_mutation_target(path, execution.as_deref())?]
+        }
+        Some("apply_patch") if product == Product::Codex => {
+            let input = mutation_input(nested)?;
+            let patch = match input.get("command") {
+                Some(Value::String(patch)) if !patch.is_empty() => patch.as_str(),
                 _ => {
                     return Err(untrusted_target(
-                        "DSH str_replace_editor command is unsupported",
+                        "Codex apply_patch mutation must contain a non-empty command string",
                     ));
                 }
-            },
-            _ => execution.iter().cloned().collect(),
+            };
+            parse_apply_patch_targets(patch, execution.as_deref())?
         }
-    } else {
-        match matcher {
-            Some("Write" | "Edit" | "MultiEdit") => {
-                let input = mutation_input(nested)?;
-                let path = exactly_one_path(input, &["path", "file_path"])?;
-                vec![resolve_mutation_target(path, execution.as_deref())?]
-            }
-            Some("NotebookEdit") => {
-                let input = mutation_input(nested)?;
-                let path = required_string(input.get("notebook_path"))?;
-                vec![resolve_mutation_target(path, execution.as_deref())?]
-            }
-            Some("apply_patch") if product == Product::Codex => {
-                let input = mutation_input(nested)?;
-                let patch = match input.get("command") {
-                    Some(Value::String(patch)) if !patch.is_empty() => patch.as_str(),
-                    _ => {
-                        return Err(untrusted_target(
-                            "Codex apply_patch mutation must contain a non-empty command string",
-                        ));
-                    }
-                };
-                parse_apply_patch_targets(patch, execution.as_deref())?
-            }
-            Some("apply_patch") => {
-                return Err(untrusted_target(
-                    "apply_patch mutation has no documented native mapping for this provider",
-                ));
-            }
-            _ => execution.iter().cloned().collect(),
+        Some("apply_patch") => {
+            return Err(untrusted_target(
+                "apply_patch mutation has no documented native mapping for this provider",
+            ));
         }
+        _ => execution.iter().cloned().collect(),
     };
     deduplicate_targets(&mut targets);
     Ok((targets, execution))
@@ -1384,7 +956,7 @@ fn target_binding_material(binding: &TargetBinding) -> Result<Vec<u8>, HookError
 
 pub(crate) fn command_text(object: &Map<String, Value>) -> Option<&str> {
     let tool_input = object.get("tool_input").and_then(Value::as_object);
-    let dsh_arguments = object
+    let tool_arguments = object
         .get("tool")
         .and_then(Value::as_object)
         .and_then(|tool| tool.get("arguments"))
@@ -1397,10 +969,10 @@ pub(crate) fn command_text(object: &Map<String, Value>) -> Option<&str> {
         tool_input
             .and_then(|input| input.get("cmd"))
             .and_then(Value::as_str),
-        dsh_arguments
+        tool_arguments
             .and_then(|input| input.get("command"))
             .and_then(Value::as_str),
-        dsh_arguments
+        tool_arguments
             .and_then(|input| input.get("cmd"))
             .and_then(Value::as_str),
     ];

@@ -48,7 +48,8 @@ pub fn run_on_terminal(mut command: Command) -> TerminalOutput {
     }
 }
 
-fn open_pty() -> (File, File) {
+/// Return the master and slave for tests that interact with a terminal prompt.
+pub fn open_pty() -> (File, File) {
     let mut master_fd = -1;
     let mut slave_fd = -1;
     // SAFETY: `openpty` writes two fresh descriptors into these owned locals.

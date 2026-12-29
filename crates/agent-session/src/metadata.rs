@@ -413,6 +413,28 @@ fn validate_label(label: &str) -> Result<(), CliError> {
     Ok(())
 }
 
+pub(crate) fn credential_shaped(lower: &str) -> bool {
+    lower.starts_with("bearer ")
+        || lower.starts_with("basic ")
+        || lower.starts_with("sk-")
+        || lower.starts_with("sk_live_")
+        || lower.starts_with("sk_test_")
+        || lower.starts_with("pk_live_")
+        || lower.starts_with("rk_live_")
+        || lower.starts_with("ghp_")
+        || lower.starts_with("github_pat_")
+        || lower.starts_with("glpat-")
+        || lower.starts_with("npm_")
+        || lower.starts_with("pypi-")
+        || lower.starts_with("hf_")
+        || lower.starts_with("xoxb-")
+        || lower.starts_with("xoxp-")
+        || (lower.starts_with("akia") && lower.len() >= 20)
+        || (lower.starts_with("aiza") && lower.len() >= 20)
+        || lower.contains("-----begin private key-----")
+        || telegram_token_shaped(lower)
+}
+
 pub(crate) fn validate_value(label: &str, value: &str) -> Result<(), CliError> {
     if value.is_empty() || value.len() > VALUE_MAX_BYTES || value.chars().any(char::is_control) {
         return Err(request_error(
@@ -428,26 +450,7 @@ pub(crate) fn validate_value(label: &str, value: &str) -> Result<(), CliError> {
         ));
     }
     let lower = trimmed.to_ascii_lowercase();
-    let credential_shaped = lower.starts_with("bearer ")
-        || lower.starts_with("basic ")
-        || lower.starts_with("sk-")
-        || lower.starts_with("sk_live_")
-        || lower.starts_with("sk_test_")
-        || lower.starts_with("pk_live_")
-        || lower.starts_with("rk_live_")
-        || lower.starts_with("ghp_")
-        || lower.starts_with("github_pat_")
-        || lower.starts_with("glpat-")
-        || lower.starts_with("npm_")
-        || lower.starts_with("pypi-")
-        || lower.starts_with("hf_")
-        || lower.starts_with("xoxb-")
-        || lower.starts_with("xoxp-")
-        || (lower.starts_with("akia") && trimmed.len() >= 20)
-        || (lower.starts_with("aiza") && trimmed.len() >= 20)
-        || lower.contains("-----begin private key-----")
-        || telegram_token_shaped(trimmed);
-    if credential_shaped {
+    if credential_shaped(&lower) {
         return Err(request_error(
             "metadata-value-sensitive",
             "metadata value resembles a credential",

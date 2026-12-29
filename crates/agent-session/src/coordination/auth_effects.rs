@@ -75,6 +75,19 @@ pub(crate) fn resume_source_closed(
     context: &CliContext,
     record: &SessionRecord,
 ) -> Result<(), CliError> {
+    check_resume_source(context, record, |broker| {
+        if broker.state != "stopped" {
+            return Err(crate::start_resume::refusal("resume-source-live"));
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn check_resume_source(
+    context: &CliContext,
+    record: &SessionRecord,
+    check_broker: impl FnOnce(&super::BrokerRecord) -> Result<(), CliError>,
+) -> Result<(), CliError> {
     let unknown = || crate::start_resume::refusal("resume-source-unknown");
     if crate::runtime_is_proven_never_launched(record) {
         let root = context.state_dir.join("coordination");
@@ -110,9 +123,7 @@ pub(crate) fn resume_source_closed(
     if broker.incarnation != runtime.launch_id || broker.generation != runtime.generation {
         return Err(unknown());
     }
-    if broker.state != "stopped" {
-        return Err(crate::start_resume::refusal("resume-source-live"));
-    }
+    check_broker(broker)?;
     if registry.operations.iter().any(|op| {
         op.session_id == record.id
             && op.session_incarnation == runtime.launch_id

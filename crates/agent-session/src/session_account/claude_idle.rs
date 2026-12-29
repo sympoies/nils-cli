@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::claude_account::ClaudeAccountView;
+use super::ClaudeSwitch;
 use crate::{CliContext, CliError, SessionRecord, load_session_record, write_session_record};
 
 pub(super) fn blocking_reason(
@@ -15,7 +15,7 @@ pub(super) fn blocking_reason(
     if !may_restart {
         return Some("self_restart_deferred");
     }
-    if let Some(reason) = turn_blocking_reason(context, record, now) {
+    if let TurnAdmission::Blocked(reason) = turn_admission(context, record, now) {
         return Some(reason);
     }
     match crate::session_status(context, tmux, record).as_str() {
@@ -25,27 +25,45 @@ pub(super) fn blocking_reason(
     }
 }
 
-fn turn_blocking_reason(
+enum TurnAdmission {
+    Idle,
+    Quarantined,
+    Blocked(&'static str),
+}
+
+fn turn_admission(
     context: &CliContext,
     record: &SessionRecord,
     now: jiff::Timestamp,
-) -> Option<&'static str> {
+) -> TurnAdmission {
     use crate::activity::TurnPhase;
     // A restart would open the bound conversation, not the one shown.
     if crate::conversation::unfollowed::is_unfollowed(context, record) {
-        return Some("conversation_switch_unfollowed");
+        return TurnAdmission::Blocked("conversation_switch_unfollowed");
     }
-    let Some(state) = crate::activity::state_for_view(context, record)
-        .filter(|state| !crate::activity::state_view::claude_quiet::is_resolved(state))
-    else {
-        return Some("turn_state_unavailable");
+    let state = crate::activity::state_for_view(context, record)
+        .filter(|state| !crate::activity::state_view::claude_quiet::is_resolved(state));
+    let reason = match state.as_ref().map(|state| &state.phase) {
+        Some(TurnPhase::Waiting) => {
+            let last = state.as_ref().and_then(|state| state.last_turn.as_ref());
+            return pending_work_reason(context, record, last, now)
+                .map_or(TurnAdmission::Idle, TurnAdmission::Blocked);
+        }
+        Some(TurnPhase::Working) => "turn_busy",
+        Some(TurnPhase::NeedsInput) => "turn_needs_input",
+        Some(TurnPhase::Starting) => "turn_starting",
+        Some(TurnPhase::Unknown | TurnPhase::Unresponsive) | None => "turn_state_unavailable",
     };
-    match state.phase {
-        TurnPhase::Waiting => pending_work_reason(context, record, state.last_turn.as_ref(), now),
-        TurnPhase::Working => Some("turn_busy"),
-        TurnPhase::NeedsInput => Some("turn_needs_input"),
-        TurnPhase::Starting => Some("turn_starting"),
-        TurnPhase::Unknown | TurnPhase::Unresponsive => Some("turn_state_unavailable"),
+    // A quarantined runtime cannot accept the input needed to reach Waiting.
+    // Only a different-account intent can use this exception. Same-account
+    // rechecks still require idle, as does a failure to read the incident store.
+    if crate::claude_account::has_queued_next(record)
+        && crate::auth_incident::recovery::ensure_input_allowed(context, record)
+            .is_err_and(|error| error.code() == "auth-quarantined")
+    {
+        TurnAdmission::Quarantined
+    } else {
+        TurnAdmission::Blocked(reason)
     }
 }
 
@@ -136,19 +154,21 @@ pub(super) fn restart_locked(
     record: &mut SessionRecord,
     tmux: &Path,
     now: jiff::Timestamp,
-) -> Result<(Option<String>, Option<ClaudeAccountView>), CliError> {
-    // Credential materialization can take long enough for a new provider
-    // turn to start. Never stop based only on the preflight's idle snapshot.
-    if let Some(reason) = turn_blocking_reason(context, record, now) {
-        store_reason(context, record, Some(reason))?;
-        return Ok((
-            record
-                .runtime
-                .as_ref()
-                .map(|runtime| runtime.launch_id.clone()),
-            crate::claude_account::view_for_record(record),
-        ));
-    }
+) -> Result<ClaudeSwitch, CliError> {
+    // Materialization can outlast a change in turn or quarantine state.
+    let admission_reason = match turn_admission(context, record, now) {
+        TurnAdmission::Idle => None,
+        TurnAdmission::Quarantined => Some("auth_quarantine"),
+        TurnAdmission::Blocked(reason) => {
+            store_reason(context, record, Some(reason))?;
+            return Ok(ClaudeSwitch {
+                session_incarnation: super::launch_id(record),
+                view: crate::claude_account::view_for_record(record),
+                auth_recheck: None,
+                admission_reason: None,
+            });
+        }
+    };
     let unanswered = crate::send::input_origin::unanswered(context, record);
     if crate::claude_account::set_next_unanswered_input(record, unanswered)? {
         write_session_record(context, record)?;
@@ -168,5 +188,11 @@ pub(super) fn restart_locked(
         store_reason(context, &mut current, Some(error.code()))?;
         return Err(error);
     }
-    super::resume_after_switch_stop(context, &record.id, tmux)
+    let (session_incarnation, view) = super::resume_after_switch_stop(context, &record.id, tmux)?;
+    Ok(ClaudeSwitch {
+        session_incarnation,
+        view,
+        auth_recheck: None,
+        admission_reason,
+    })
 }

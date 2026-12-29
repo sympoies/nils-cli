@@ -1,4 +1,6 @@
 //! Host-local admission at the initial durable session creation boundary.
+mod replacement;
+
 use super::*;
 use crate::lifecycle::failed_close::{self, FailedClose};
 
@@ -76,6 +78,12 @@ pub(crate) fn claude_account_required() -> CliError {
     )
 }
 
+pub(crate) fn replacement_id(value: &Value) -> Result<&str, CliError> {
+    let id = value.as_str().unwrap_or_default();
+    validate_id(id)?;
+    Ok(id)
+}
+
 fn config_error() -> CliError {
     CliError::data(
         "session-admission-config-invalid",
@@ -111,7 +119,17 @@ fn occupancy(
     context: &CliContext,
     tmux_bin: Option<&Path>,
     exclude_id: Option<&str>,
+    failed_closes: Option<&mut Vec<FailedClose>>,
+) -> Result<(usize, usize), CliError> {
+    scan_occupancy(context, tmux_bin, exclude_id, failed_closes, None)
+}
+
+fn scan_occupancy(
+    context: &CliContext,
+    tmux_bin: Option<&Path>,
+    exclude_id: Option<&str>,
     mut failed_closes: Option<&mut Vec<FailedClose>>,
+    mut slots: Option<&mut Vec<replacement::Slot>>,
 ) -> Result<(usize, usize), CliError> {
     let root = context.state_dir.join("sessions");
     let entries = match fs::read_dir(&root) {
@@ -167,7 +185,12 @@ fn occupancy(
         let path = entry.path().join("session.json");
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                active += usize::from(busy);
+                if busy {
+                    active += 1;
+                    if let Some(slots) = &mut slots {
+                        slots.push(replacement::Slot::observe(&entry, &id, None)?);
+                    }
+                }
                 continue;
             }
             Err(_) => return Err(state_error()),
@@ -185,6 +208,9 @@ fn occupancy(
                 || startup_projection(&record).is_some_and(|startup| startup.state == "starting"))
         {
             active += 1;
+            if let Some(slots) = &mut slots {
+                slots.push(replacement::Slot::observe(&entry, &id, Some(&record))?);
+            }
             if let Some(failed_closes) = failed_closes.as_deref_mut()
                 && let Some(runtime) = &record.runtime
             {
@@ -203,23 +229,30 @@ fn occupancy(
         {
             continue;
         }
+        let slot = slots
+            .as_ref()
+            .map(|_| replacement::Slot::observe(&entry, &id, Some(&record)))
+            .transpose()?;
         let journal_target = failed_closes
             .as_ref()
             .and(record.runtime)
             .map(|runtime| (id, runtime.launch_id, runtime.generation));
-        candidates.push((record.tmux_session, journal_target));
+        candidates.push((record.tmux_session, journal_target, slot));
     }
     // Take the snapshot after examining lifecycle locks. Otherwise an in-flight
     // launch could finish between an early listing and its lock observation.
     if !candidates.is_empty() {
         let sessions = list_tmux_sessions(&tmux);
-        for (name, target) in candidates {
+        for (name, target, slot) in candidates {
             let present = sessions.as_ref().map(|sessions| sessions.contains(&name));
             if present == Some(false) {
                 continue;
             }
             active += 1;
             unknown += usize::from(present.is_none());
+            if let (Some(slots), Some(slot)) = (&mut slots, slot) {
+                slots.push(slot);
+            }
             if let Some(failed_closes) = failed_closes.as_deref_mut()
                 && let Some((id, incarnation, generation)) = target
             {
@@ -288,15 +321,38 @@ pub(super) fn reserve(
     tmux_bin: Option<&Path>,
     exclude_id: Option<&str>,
 ) -> Result<Option<fs::File>, CliError> {
+    reserve_slot(context, tmux_bin, exclude_id, None).map(|(lock, _)| lock)
+}
+
+fn reserve_slot(
+    context: &CliContext,
+    tmux_bin: Option<&Path>,
+    exclude_id: Option<&str>,
+    replaces: Option<&str>,
+) -> Result<(Option<fs::File>, Option<replacement::Slot>), CliError> {
     let Some(max) = settings(context)?.max_active_sessions else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let lock = coordination::lock_private_store(context, "session-admission.lock")?;
-    let (active, unknown) = occupancy(context, tmux_bin, exclude_id, None)?;
-    if active as u64 >= max {
-        return Err(capacity_error(max, active as u64, unknown as u64));
+    let mut slots = Vec::new();
+    let (active, unknown) = scan_occupancy(
+        context,
+        tmux_bin,
+        exclude_id,
+        None,
+        replaces.map(|_| &mut slots),
+    )?;
+    let active = active as u64;
+    if active < max {
+        return Ok((Some(lock), None));
     }
-    Ok(Some(lock))
+    if active == max
+        && let Some(id) = replaces
+        && let Some(old) = replacement::eligible(context, id, slots)?
+    {
+        return Ok((Some(lock), Some(old)));
+    }
+    Err(capacity_error(max, active, unknown as u64))
 }
 
 fn capacity_error(max: u64, active: u64, unknown: u64) -> CliError {
@@ -337,6 +393,7 @@ pub(super) fn create_record_with_lineage(
     request: RecordRequest<'_>,
     initial_lineage: Option<InitialLineage>,
     move_lineage: Option<session_record::ResumeMoveLineage>,
+    replaces: Option<&str>,
     tmux_bin: Option<&Path>,
 ) -> Result<CreatedRecord, CliError> {
     let now = ZonedDateTime::now();
@@ -359,7 +416,7 @@ pub(super) fn create_record_with_lineage(
         title_slug.as_deref(),
     )?;
     let state_root = private_session_state_root(request.context)?;
-    let admission = reserve(request.context, tmux_bin, None)?;
+    let (admission, old) = reserve_slot(request.context, tmux_bin, None, replaces)?;
     let lifecycle_lock = acquire_new_session_record_lock(request.context, &state_root, &id)?;
     let tmux_session = format!("hs-{}-{id}", request.agent.as_str());
     let session_dir = session_dir(request.context, &id);
@@ -371,6 +428,13 @@ pub(super) fn create_record_with_lineage(
         ));
     }
     let session_storage = private_session_dir(request.context, &state_root, &session_dir)?;
+    let launch_id = uuid::Uuid::new_v4().to_string();
+    if let Some(old) = old
+        && let Err(error) = old.publish(request.context, &id, &launch_id, &session_storage)
+    {
+        session_storage.cleanup_if_current();
+        return Err(error);
+    }
     // Occupancy counts a busy directory even before session.json exists.
     // Keep the lifecycle lock through launch, but let other creators check
     // capacity while this one syncs its journal, record and activity files.
@@ -425,7 +489,7 @@ pub(super) fn create_record_with_lineage(
             tmux_session: tmux_session.clone(),
             generation: 1,
             started_at: now.timestamp().to_string(),
-            launch_id: uuid::Uuid::new_v4().to_string(),
+            launch_id,
             extra: if request.agent == AgentKind::Codex {
                 BTreeMap::from([(
                     codex_app_server::ATTENTION_AUTHORITY_KEY.to_string(),

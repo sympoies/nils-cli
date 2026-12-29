@@ -1,5 +1,7 @@
 #[path = "common/serve_fixture.rs"]
 mod serve_fixture;
+#[path = "common/serve_shutdown.rs"]
+mod serve_shutdown;
 
 #[path = "integration/activity_setup.rs"]
 mod activity_setup;
@@ -13,6 +15,10 @@ mod archive_codex_files;
 mod archive_commands;
 #[path = "integration/archive_dropped_links.rs"]
 mod archive_dropped_links;
+#[path = "integration/archive_machine_prompts.rs"]
+mod archive_machine_prompts;
+#[path = "integration/archive_origin.rs"]
+mod archive_origin;
 #[path = "integration/archive_reconcile.rs"]
 mod archive_reconcile;
 #[path = "integration/archive_roles.rs"]
@@ -29,14 +35,20 @@ mod attested_create;
 mod board;
 #[path = "integration/broker_retirement.rs"]
 mod broker_retirement;
+#[path = "integration/bundle.rs"]
+mod bundle;
 #[path = "integration/claude_doctor.rs"]
 mod claude_doctor;
 #[path = "integration/cli.rs"]
 mod cli;
 #[path = "integration/cli_launch_env.rs"]
 mod cli_launch_env;
+#[path = "integration/codex_daemon.rs"]
+mod codex_daemon;
 #[path = "integration/codex_notify.rs"]
 mod codex_notify;
+#[path = "integration/codex_options.rs"]
+mod codex_options;
 #[path = "integration/codex_resume_identity.rs"]
 mod codex_resume_identity;
 #[path = "integration/conversation_archive.rs"]
@@ -53,6 +65,8 @@ mod delete_guards;
 mod diagnose;
 #[path = "integration/doctor.rs"]
 mod doctor;
+#[path = "integration/gitlab_coordination.rs"]
+mod gitlab_coordination;
 #[path = "integration/input_origin.rs"]
 mod input_origin;
 #[path = "integration/lineage.rs"]

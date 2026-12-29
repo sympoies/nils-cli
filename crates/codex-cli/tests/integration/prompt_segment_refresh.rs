@@ -189,7 +189,7 @@ fn cache_file(cache_root: &Path, key: &str) -> PathBuf {
     cache_root
         .join("codex")
         .join("prompt-segment-rate-limits")
-        .join(format!("{key}.kv"))
+        .join(format!("{key}.kv2"))
 }
 
 fn write_prompt_segment_cache_kv(cache_root: &Path, key: &str, kv: &str) -> PathBuf {
@@ -197,7 +197,7 @@ fn write_prompt_segment_cache_kv(cache_root: &Path, key: &str, kv: &str) -> Path
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("cache dir");
     }
-    fs::write(&path, kv).expect("write kv");
+    fs::write(&path, super::usage_cache::bound("acct_001", kv)).expect("write kv");
     path
 }
 

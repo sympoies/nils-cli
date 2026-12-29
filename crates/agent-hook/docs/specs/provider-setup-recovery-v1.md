@@ -15,71 +15,19 @@ capability and health check return `activity-helper-unresolvable`.
 Rule modes are `enforce`, `advise`, `shadow`, and `disabled`, with authority
 3, 2, 1, 0. `advise` evaluates exactly like `enforce`, with the same side
 effects and child budget, but projects a `Block` outcome to `Context` carrying
-the same code, the rule's remediation (a Tier B group's governed replacement,
-or the shell retry guidance), and one final line `downgraded to advise by
-<config path> [overrides.<rule id>]`. Allow and Context outcomes are unchanged.
+the same code and the rule's remediation. The final line names the override
+that caused the downgrade. Allow and Context outcomes keep their original
+action and text.
 Shadow evaluation records only a redacted observation: it cannot affect exit
 status/output authority, rewrite input, mutate capability/rule/session state,
 perform reclaim/adoption, or consume recovery. Policy order and results are
 deterministic across providers for overlapping capabilities.
-
-`dsh.policy.v1` groups carry one of three enforcement tiers, frozen with the
-capability-group fixture and reported per rule by `inventory` as `tier` and
-`enforcement_default`:
-
-- `integrity` (Tier A: `owner-unclaimed`, `semantic-conflict`,
-  `operation-lifecycle`, `agent-scope-lock-guard`, `checkout-lease-guard`,
-  `mcp-secret-scan`, `finish-line-record`) blocks and must be declared
-  `enforce`, `closed`, and `locked`; anything else fails with
-  `tier-a-rule-not-locked` (or the older `coordination-rule-not-locked` for the
-  operation lifecycle).
-- `governed-seam` (Tier B: `block-direct-git-commit`,
-  `block-direct-git-worktree`, `block-direct-pr-create`,
-  `block-unsafe-default-delivery`, `semantic-commit-body-gate`,
-  `block-project-memory-write`, `portable-paths-scan`, `pre-edit-intent-gate`)
-  blocks by default and must be `closed` and `locked` or `downgrade-only`; a
-  `free` declaration fails with `tier-b-rule-not-downgradable`. Every Tier B
-  denial carries remediation naming the governed replacement. A config
-  override to `advise` is the only downgrade runtime-kit writes.
-- `reminder` (Tier C: `agent-activity`, `block-direct-python`,
-  `forge-label-reminder`, `memory-write-principle-reminder`,
-  `session-start-healthcheck`, `skill-usage-reminder`,
-  `stop-pre-pr-reminder`, `mailbox-reminder`) yields context only,
-  must be `locked` (`tier-c-rule-not-locked`), and its group evaluator never
-  returns a block (asserted in debug builds; the identity-incomplete activity
-  failure in the dispatcher is not a group outcome). `block-direct-python` is
-  therefore advisory: under a uv or venv project it names the manager and the
-  expected interpreter instead of denying. `mailbox-reminder`
-  carries the coordination mailbox reminder on every DSH model step.
-
-  For an
-  authenticated managed session (`AGENT_SESSION_ID`, plus an absolute
-  `AGENT_SESSION_CAPABILITY_FILE` and `AGENT_SESSION_STATE_DIR`), it runs the
-  same-release `agent-session message reminder`, which claims each live
-  unread generation once. It appends the reminder only when the text is the
-  fixed body-free prompt for that session. A refusal, timeout, or any other
-  output adds nothing, so the step is never blocked.
 
 A rule declared `mode = "advise"` and a config override to `advise` are both
 rejected with `rule-override-advise-unsupported` when one of the rule's product
 events cannot render context, because the projection would otherwise be a
 silent allow. The `downgraded to advise by` line and `downgraded_by` render the
 config path with the home directory folded to `$HOME`.
-
-Consumer migration (dsh-runtime-kit): an unclassifiable Bash command now
-blocks only Tier A groups and the Tier B groups whose subject the command
-names, its non-blocking explanation is carried as context rather than as a
-denial, and `block-direct-python` never appears as a blocking reason. A
-consumer heuristic that expected every command-dependent group to block at
-once (runtime-kit's opaque-shell fan-out fallback) can be retired; the
-decision `context` already carries nils' own guidance.
-
-A DSH `Context` outcome is emitted once per session: when the same
-`(session id, rule id, context digest)` was already emitted, the outcome
-becomes an allow whose code carries the `:advisory-repeated` suffix. The
-markers live under the subject's agent-docs state home in
-`agent-hook/dsh-advisory-dedupe/<sha256(session)>/`; when that directory cannot
-be created privately the reminder keeps rendering (fail open, reminders only).
 
 Ordinary selected rules are evaluated and aggregated before the typed session
 coordination phase. A blocking `PreToolUse` aggregate returns without invoking

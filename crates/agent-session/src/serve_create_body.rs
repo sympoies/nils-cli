@@ -36,6 +36,8 @@ pub(super) struct CreateBody {
     pub(super) title: CreateTitleInput,
     pub(super) title_state: Option<SessionTitleStateInput>,
     pub(super) id: Option<String>,
+    #[serde(default, deserialize_with = "supplied_replacement")]
+    pub(super) replaces: Option<Value>,
     pub(super) prompt: Option<String>,
     #[serde(flatten)]
     pub(super) notice: crate::notice::StartNoticeArgs,
@@ -89,6 +91,13 @@ impl<'de> Deserialize<'de> for CheckedCreateBody {
             .map(Self)
             .map_err(serde::de::Error::custom)
     }
+}
+
+// Keep explicit null distinct from omission for a typed handler refusal.
+fn supplied_replacement<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 fn default_origin() -> Value {
@@ -259,6 +268,7 @@ pub(super) async fn session_capabilities(
         "resume_move_start_v1": resume_move_start_v1,
         "resume_blocked_reason": true,
         "last_prompt": true,
+        "telegram_message_id": true,
         "last_message": true,
         "history": true,
         "archive": true,

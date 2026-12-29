@@ -12,6 +12,11 @@ path = next((a for a in args if a.startswith('repos/')), 'user')
 post = 'POST' in args
 root = os.environ['FIXTURE_ROOT']
 actor = 'account-b' if os.environ.get('GH_TOKEN') == 'fixture-b' else 'account-a'
+if args[:2] == ['api', 'graphql']:
+    assert 'base=release/next' in args and 'headCommit' in ' '.join(args)
+    with open(root + '/calls', 'a') as f: f.write('QUEUE\n')
+    print(os.environ['QUEUE'])
+    sys.exit(0)
 if path == 'user':
     print(json.dumps({'login': actor})); sys.exit(0)
 with open(root + '/calls', 'a') as f: f.write(('POST ' if post else 'GET ') + path + '\n')
@@ -19,6 +24,8 @@ posted = os.path.exists(root + '/posted')
 lag = bool(os.environ.get('CANCEL_LAG'))
 null_head = bool(os.environ.get('RUN_NULL_HEAD'))
 run = {'id': 42, 'head_sha': 'a' * 40, 'head_branch': (None if null_head else os.environ.get('RUN_BRANCH', 'feature')), 'status': ('completed' if posted and not lag else os.environ.get('RUN_STATUS', 'in_progress')), 'conclusion': (os.environ.get('POST_CONCLUSION', 'cancelled') if posted and not lag else os.environ.get('RUN_CONCLUSION')), 'html_url': 'https://github.com/example/widget/actions/runs/42', 'head_repository': (None if null_head else {'full_name': os.environ.get('RUN_REPO', 'example/widget')}), 'pull_requests': json.loads(os.environ.get('RUN_PRS', '[{"number": 7}]'))}
+run['head_sha'] = os.environ.get('RUN_SHA', run['head_sha'])
+run['event'] = os.environ.get('RUN_EVENT', 'pull_request')
 if post:
     with open(root + '/posted', 'a') as f: f.write(path + '\n')
     if os.environ.get('POST_FAIL'):
@@ -38,6 +45,9 @@ elif path.endswith('/runs/42'):
 else:
     print('unexpected fixture request: ' + path, file=sys.stderr); sys.exit(9)
 "#;
+
+#[path = "cancel_group.rs"]
+mod merge_group;
 
 fn fixture() -> StubEnv {
     let stub = StubEnv::new().gh_stub(STUB);

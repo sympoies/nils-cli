@@ -70,27 +70,61 @@ pub(super) struct Receipt {
     finished_at: Option<String>,
 }
 
-/// The conversations that clears of this session replaced or tried to replace.
-/// Each receipt was written while the record was bound to the old one.
-pub(super) fn cleared_conversations(context: &CliContext, record: &SessionRecord) -> Vec<String> {
+/// The readable clear receipts of this session.
+fn receipts(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> impl Iterator<Item = serde_json::Value> {
     let entries = fs::read_dir(session_dir(context, &record.id).join(RECEIPTS));
     entries
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|entry| {
-            let receipt: serde_json::Value =
-                serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()?;
-            (receipt["schema_version"] == RECEIPT_SCHEMA
+        .filter_map(|entry| serde_json::from_slice(&fs::read(entry.path()).ok()?).ok())
+        .filter(|receipt: &serde_json::Value| {
+            receipt["schema_version"] == RECEIPT_SCHEMA
                 && receipt["id"] == record.id.as_str()
-                && receipt["provider"] == record.agent.as_str())
-            .then(|| {
-                receipt["old_provider_session_id"]
-                    .as_str()
-                    .map(str::to_owned)
-            })?
+                && receipt["provider"] == record.agent.as_str()
+        })
+}
+
+/// The conversations that clears of this session replaced or tried to replace.
+/// Each receipt was written while the record was bound to the old one.
+pub(super) fn cleared_conversations(context: &CliContext, record: &SessionRecord) -> Vec<String> {
+    receipts(context, record)
+        .filter_map(|receipt| {
+            receipt["old_provider_session_id"]
+                .as_str()
+                .map(str::to_owned)
         })
         .collect()
+}
+
+/// Whether this runtime submitted a clear of the bound conversation that was
+/// not confirmed. A receipt from before the current binding does not count: the
+/// session can return to a conversation that an earlier clear left.
+pub(super) fn submitted_unconfirmed(context: &CliContext, record: &SessionRecord) -> bool {
+    let Some(resume) = &record.provider_resume else {
+        return false;
+    };
+    let (Ok(incarnation), Ok(bound_at)) = (
+        coordination::incarnation(record),
+        resume.captured_at.parse::<Timestamp>(),
+    ) else {
+        return false;
+    };
+    receipts(context, record).any(|receipt| {
+        receipt["session_incarnation"] == incarnation.as_str()
+            && receipt["old_provider_session_id"] == resume.session_id.as_str()
+            && matches!(
+                receipt["outcome"].as_str(),
+                Some("clear-submission-unknown" | "timed-out")
+            )
+            && receipt["clear_submitted_at"]
+                .as_str()
+                .and_then(|at| at.parse::<Timestamp>().ok())
+                .is_some_and(|submitted_at| submitted_at >= bound_at)
+    })
 }
 
 /// A managed relaunch advances the generation and assigns a new launch ID.
@@ -297,7 +331,7 @@ impl Attempt {
                 &[SpecialKey::Enter],
                 tmux,
                 Some(&mut manual),
-                crate::PasteMode::Bracketed,
+                (crate::PasteMode::Bracketed, None),
             )
             .map_err(|_| unconfirmed())
         };

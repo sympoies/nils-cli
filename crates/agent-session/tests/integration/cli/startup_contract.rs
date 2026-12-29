@@ -62,6 +62,7 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
             &tmux_arg,
             "--agent-bin",
             &codex_arg,
+            "--agent-arg=--model",
             "--agent-arg",
             "dangerous value; $(nope)",
             "--paste-delay-ms",
@@ -244,9 +245,11 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
             "unset NO_COLOR AGENT_SESSION_TOKEN AGENT_SESSION_RELAY_URL AGENT_SESSION_RELAY_TOKEN AGENT_SESSION_RELAY_INGRESS_TOKEN AGENT_CONSOLE_COORDINATION_RELAYS AGENT_SESSION_CONSOLE_ATTESTED_CREATE_TOKEN; exec \"$@\"".to_string(),
             "agent-session-interactive".to_string(),
             codex_arg.clone(),
+            "--no-daemon".to_string(),
             "--cd".to_string(),
             cwd_arg.clone(),
             "--no-alt-screen".to_string(),
+            "--model".to_string(),
             "dangerous value; $(nope)".to_string(),
         ]
     );
@@ -575,6 +578,7 @@ pub(super) fn resume_recreates_tmux_runtime_from_exact_provider_identity() {
             "unset NO_COLOR AGENT_SESSION_TOKEN AGENT_SESSION_RELAY_URL AGENT_SESSION_RELAY_TOKEN AGENT_SESSION_RELAY_INGRESS_TOKEN AGENT_CONSOLE_COORDINATION_RELAYS AGENT_SESSION_CONSOLE_ATTESTED_CREATE_TOKEN; exec \"$@\"".to_string(),
             "agent-session-interactive".to_string(),
             codex_arg.clone(),
+            "--no-daemon".to_string(),
             "resume".to_string(),
             "resume-session-id".to_string(),
             "--cd".to_string(),

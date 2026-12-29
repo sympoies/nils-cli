@@ -23,6 +23,15 @@ the contract below describes implemented behavior.
   absent from older daemons so they fail before provider dispatch. A replacement returns HTTP 409
   `session-incarnation-conflict` without submitting.
 
+  Check `GET /sessions` for `data.capabilities.telegram_message_id: true`
+  before adding `"telegram_message_id": "12345"` to `/send`, `/prompt` or
+  `/prompt/v2`. This optional archive label must be a string of 1–19 ASCII
+  decimal digits starting with 1–9. Invalid values return HTTP 400
+  `invalid-telegram-message-id` before dispatch. The id is local to one chat.
+  It grants no authority and is independent of the request id and native
+  client message id. A keyed replay keeps the original delivery label.
+  Without the field, `console` records only that the input used the API.
+
   Success returns `submitted: true` plus the locked `session_incarnation`, while the provider turn id
   remains private. These mutations never send multiline text through terminal keys; unsupported or
   not-yet-ready sessions fail closed.
@@ -41,6 +50,10 @@ the contract below describes implemented behavior.
   Acknowledgement snapshots are captured under the same session-record lock as their own paste, so concurrent
   requests cannot reuse an earlier lock holder's evidence. A pre-existing
   sibling or identical entry alone cannot acknowledge the new attempt; a shared prefix never suffices.
+
+  A queued paste can carry one outer `pasted_content` wrapper. The opening
+  and closing IDs must agree, the enclosed text must match exactly, and
+  nested wrappers do not count. The same rule applies on receipt lookup.
   Missing or ambiguous baseline pane evidence cannot prove a queue transition, but a new matching provider
   queue record can still confirm it. A tool-call turn can absorb the queue at its next tool call, so any proven
   sighting within the wait suffices. The queued case adds `queued: true` and the client MUST NOT resend it.
@@ -161,12 +174,22 @@ the contract below describes implemented behavior.
 
   A lone paste marker must match
   the joined read and pass the [ownership proof](send-v1.md#claude-submitted-paste-ownership)
-  before each Enter. Mixed, changed or unproven markers block the key. When
-  the composer cannot be read and no marker was observed, the first Enter may
-  proceed once. A retry requires the exact paste or the same proven marker.
+  before each Enter. Mixed, changed or unproven markers block the key. If at
+  least one capture shows a nonblank pane and neither shows a dialog, a
+  conflict or a marker, an unrecognized composer permits one Enter.
+  A retry requires the exact paste or the same proven marker.
   Guarded delivery rechecks identity and idle state before each Enter.
   A change in identity blocks the key even when the
   composer is unreadable.
+
+  If both captures fail or return only whitespace before the first Enter, the
+  guard reads both again and repeats every check until one shows a pane. If the
+  send deadline comes near first, it withholds Enter with
+  `send-composer-unobservable`. The receipt records
+  `observation: "capture-failed"`. If cleanup cannot verify removal, the
+  outcome stays `unknown` and the paste may remain in the composer. Check
+  `composer_cleanup` and reconcile the same request ID. Repeating that
+  request sends neither another paste nor another Enter.
 
   A Claude text prompt requires a new provider turn or matching queue evidence
   for a submitted receipt. A cleared pane or a stopped runtime alone leaves
@@ -179,8 +202,15 @@ the contract below describes implemented behavior.
   rows so Claude can recognize the path separately. Claude owns recognition
   and attachment. Missing paths and paths embedded in prose receive ordinary
   text delivery. Text-only multiline prompts retain tmux's CR separators.
+
   A prompt consisting solely of an existing image path can use Claude's
-  observed image label for acknowledgement.
+  observed image label for acknowledgement. With a caption, a new queue record
+  can prove delivery even when the composer wraps or collapses the text.
+  It must start with the expected number of consecutively numbered image labels
+  followed by the exact caption, optionally inside one matching
+  `pasted_content` wrapper. Only the spacing between labels and before
+  the caption or wrapper may vary. Receipt lookup applies the same check to records
+  appended after the original baseline, without sending more input.
 
   An explicit owner clear followed by another submission remains available.
   Stale-draft admission saves the exact observation durably before using the
@@ -296,9 +326,50 @@ the contract below describes implemented behavior.
   after that position in the same runtime and provider conversation. The
   composed whole turn must match the claimed text exactly. Incomplete,
   ambiguous, or discontinuous transcript evidence leaves the receipt unknown.
-  A confirmed turn produces `delivery_proof: "transcript_match"` and binds its
-  history message to the request. The baseline survives daemon restart even
-  if the original result was never published. Lookup and replay send no input.
+  A confirmed turn takes precedence over a queue sighting, produces
+  `delivery_proof: "transcript_match"` and binds its history message to the
+  request. A later paste with different text does not invalidate that turn.
+  The baseline survives daemon restart even if the original result was never
+  published. Lookup and replay send no input.
+
+  Only one request may bind a turn. Lookup and settle check later structured
+  attempts in the same runtime, including resends without a request ID and
+  attempts already confirmed by a hook. If a later attempt sent identical
+  text and its baseline does not show that the turn already existed, the
+  earlier request cannot claim that turn. A different subsequent paste or
+  daemon restart does not erase the competing attempt.
+
+  Raw terminal input leaves only the current stranded-input record. A
+  different paste replaces that record. After that, lookup can mistake a
+  raw resend's turn for delivery of an earlier lost request with the same text.
+
+  A matching enqueue between two structured sends can account for a user
+  turn after the second send, even if the first wait expired and nobody
+  queried the first request. This applies with or without a request ID on
+  the first send. A matching user turn before the second dispatch or a
+  matching `queued_command` attachment before the candidate turn accounts
+  for the earlier message. Later assistant output does not hide that evidence.
+
+  An earlier send competes only if the scan finds a matching enqueue or
+  the earlier send already has a queue confirmation. Missing or unreadable
+  history alone does not block a later direct delivery. An interrupted scan
+  cannot prove that a known queue entry drained.
+
+  While the earlier message could still account for the turn, the later
+  request needs independent evidence. A fresh queue sighting can confirm
+  the later paste without binding the ambiguous turn. Otherwise the receipt
+  stays `unknown`. A reservation held by another attempt also prevents
+  the request from binding a turn to that queue record.
+
+  Only one attempt can reserve a given queue record, including during the
+  first wait. Lookup and settle can use a saved sighting for that request or a
+  fresh matching record while the original paste is still current. A later
+  paste ends that window. An enqueue and its delayed attachment with the
+  same provider time and text count as one message. The first wait and
+  receipt lookup reject queue evidence whose provider time predates the
+  paste, even if the attachment was appended later. Lookup and settle
+  discard stale entries before comparing the remaining queue records.
+  Ambiguous ownership of a visible record leaves the receipt unknown.
 
   Unknown receipts can include a value-free `confirmation_diagnostic`:
   `native_input_unconfirmed` means a native turn acknowledgment was retained but
@@ -350,6 +421,18 @@ the contract below describes implemented behavior.
   code. These external provider/UI observations remain non-atomic, as in
   [guarded send](send-v1.md); a later failure after possible paste or native
   dispatch is `unknown`, even if no submission was confirmed.
+
+  For an agy session, a guarded prompt whose turn ends with only a quota error
+  is refused by the CLI guarded send with `agy-quota-exhausted` and
+  `details.resets_at` (the RFC 3339 reset time, or null when agy names none).
+  This route has no unkeyed agy path: a request without a request ID is
+  refused with HTTP 409 `structured-prompt-unsupported` before anything is
+  sent. A keyed request reaches the guarded send, and if its turn ends with
+  only a quota error the route returns HTTP 409
+  `structured-prompt-outcome-unknown`, because the error marks the prompt
+  dispatched. The stored receipt records only the outcome and code, so
+  `resets_at` is not returned. The prompt reached the provider, the key
+  stays consumed, and nothing is sent again automatically.
 
   Owner-typed slash commands on the authenticated v2 conversation route always
   use the existing guarded live TUI composer, including when `require_idle` is
@@ -554,7 +637,9 @@ active turn**. Each command needs an exclusive idle reservation. No prompt or
 wake may begin during execution. After 30 seconds the daemon kills the process
 group and reaps the child. Authenticated [history](serve-history-v1.md)
 contains separate `shell_command` input and output rows. Input can precede
-output by a turn. Each output stream keeps up to 65,536 Unicode scalars.
+output by a turn. A queued shell input row can stay without an output row
+when a later refusal, such as `agy-shell-wait-timeout`, prevents execution.
+The receipt says whether the command ran. Each output stream keeps up to 65,536 Unicode scalars.
 `truncated` indicates a cut stream or timeout. No command text or output
 appears in receipts. A shell request never creates a model turn.
 

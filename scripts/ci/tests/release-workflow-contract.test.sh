@@ -43,6 +43,44 @@ assert_contains .github/workflows/release.yml \
   'bash .github/scripts/validate-release-invocation.sh' \
   "release recovery uses the tested invocation validator"
 
+# A partial rerun can reuse verify_ci. Each publisher must run its own copy
+# of the authorization step immediately after checkout, before any writes.
+python3 - <<'PY'
+from pathlib import Path
+import re
+import shlex
+
+def steps(workflow, job):
+    text = Path(f".github/workflows/{workflow}.yml").read_text()
+    body = re.split(r"^  \w+:$", text.split(f"\n  {job}:\n", 1)[1], maxsplit=1, flags=re.M)[0]
+    return [s.strip() for s in body.split("\n      - ")[1:]]
+
+for job in ("release", "publish_crates", "dispatch_homebrew_tap"):
+    publisher = steps("release", job)
+    assert publisher[1:2] == ["*authorize_release"], f"{job} must authorize the current attempt immediately after checkout"
+    checkout = publisher[0]
+    assert "uses: actions/checkout@" in checkout and 'ref: ${{ github.sha }}' in checkout, job
+    assert "persist-credentials: false" in checkout, job
+
+gate = steps("release", "verify_ci")[1]
+assert gate.startswith("&authorize_release\n")
+fold = steps("devlog-fold", "fold")[1]
+assert "if:" not in gate
+assert fold.splitlines()[1].strip() == "if: github.ref_type == 'tag'"
+for guard in (gate, fold):
+    config, command = guard.split("run: |", 1)
+    assert "continue-on-error:" not in config
+    env = [line.strip() for line in config.split("env:\n", 1)[1].splitlines()]
+    assert 'RELEASE_ACTOR: ${{ github.actor }}' in env
+    assert 'RELEASE_EVENT: ${{ github.event_name }}' in env
+    assert 'RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}' in env
+    assert 'RELEASE_RUN_ATTEMPT: ${{ github.run_attempt }}' in env
+    assert shlex.split(command.replace("\\\n", "")) == [
+        "bash", ".github/scripts/validate-release-invocation.sh", "${RELEASE_EVENT}",
+        "${RELEASE_ACTOR}", "${RELEASE_TRIGGERING_ACTOR}", "${RELEASE_RUN_ATTEMPT}", "${GITHUB_REF}",
+    ]
+PY
+
 assert_contains .github/workflows/release.yml 'name: Verify published release notes' \
   "release publication verifies the published notes"
 
@@ -144,8 +182,13 @@ bash "$validator" workflow_dispatch xsin4880 xsin4880 1 refs/tags/v1.22.10
 bash "$validator" workflow_dispatch 'dobi-bot[bot]' 'dobi-bot[bot]' 1 refs/tags/v1.22.10
 bash "$validator" push graysurf xsin4880 2 refs/tags/v1.22.10
 assert_invocation_rejected() {
-  if bash "$validator" "$@" >/dev/null 2>&1; then
+  local output
+  if output="$(bash "$validator" "$@" 2>&1)"; then
     echo "FAIL: release invocation validator accepted: $*" >&2
+    exit 1
+  fi
+  if [[ "$4" == 2 && ( "$output" != *"$3"* || "$output" != *"a trusted broker identity must start the rerun"* ) ]]; then
+    echo "FAIL: rerun refusal must identify the rejected actor and explain recovery: $output" >&2
     exit 1
   fi
 }
@@ -258,7 +301,7 @@ workflow_job() {
   awk -v job="$2" '$0 == "  " job ":" { inside = 1; print; next }
     inside && /^  [a-z_]+:$/ { exit } inside { print }' "$1"
 }
-linux_job="$(workflow_job .github/workflows/ci.yml test)"
+linux_job="$(workflow_job .github/workflows/ci.yml test_suite)"
 assert_contains <(printf '%s\n' "$linux_job") \
   'git show "${{ needs.changes.outputs.base_sha }}:scripts/ci/detect-release-only.sh"' \
   "Linux reduced validation loads the exact-base detector"

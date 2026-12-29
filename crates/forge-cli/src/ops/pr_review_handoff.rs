@@ -3,7 +3,6 @@
 
 use nils_common::cli_contract::{OutputFormat, schema_version_for};
 use serde::{Deserialize, Serialize};
-use std::process::Command;
 use std::time::Duration;
 
 use crate::backend::{BackendCall, BackendProgram, BackendRunner};
@@ -21,6 +20,7 @@ mod inspect_reads;
 mod inspection;
 mod policy;
 mod rebase_admission;
+mod retirement_board;
 mod surrender;
 pub mod test_integrity;
 use crate::cli::ApprovalPolicy;
@@ -88,6 +88,13 @@ struct HandoffPayload {
     head_sha: String,
     base_sha: String,
     handoff_digest: Option<String>,
+    /// Provider creation time (RFC 3339, UTC) of the comment holding the
+    /// record named by `handoff_digest`, so the two fields always describe
+    /// the same record; `null` when there is no handoff record or its
+    /// creation time cannot be read. Inspect JSON only: the outer `Option`
+    /// omits the field for every other operation (sympoies/nils-cli#5274).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handoff_created_at: Option<Option<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     ignored_stale_records: Vec<String>,
     state_tip_digest: Option<String>,
@@ -578,64 +585,8 @@ fn prove_coordinator_retired(
     stale_after: Duration,
     aged_out_at: Option<&str>,
 ) -> Result<CoordinatorRetirementEvidence, ForgeError> {
-    let executable = std::env::var_os("FORGE_CLI_AGENT_SESSION_BIN")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| nils_common::session_binary::NAME.into());
-    let output = crate::backend::output_with_limits(
-        Command::new(executable).args(["board", "--state", "all", "--format", "json"]),
-        Some(Duration::from_secs(15)),
-        2 * 1024 * 1024,
-    )
-    .map_err(|_| diagnostics::board_unavailable())?;
-    if !output.status.success() {
-        return Err(diagnostics::board_unavailable());
-    }
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).map_err(|_| diagnostics::board_unavailable())?;
-    let board = &value["data"]["board"];
-    let fresh = |v: &serde_json::Value| {
-        v.as_str()
-            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-            .is_some_and(|t| {
-                let age = jiff::Timestamp::now().as_second() - t.as_second();
-                (0..=60).contains(&age)
-            })
-    };
-    if value["ok"] != true || board["schema_version"] != "agent-session.board-view.v1" {
-        return Err(diagnostics::board_unavailable());
-    }
-    if board["truncated"] != false || !fresh(&board["generated_at"]) {
-        return Err(diagnostics::board_incomplete());
-    }
-    let machines = board["machines"]
-        .as_array()
-        .ok_or_else(diagnostics::board_unavailable)?;
-    let records = board["records"]
-        .as_array()
-        .ok_or_else(diagnostics::board_unavailable)?;
-    let supports_retained = board["extensions"].as_array().is_some_and(|extensions| {
-        extensions
-            .iter()
-            .any(|extension| extension == "review_handoff_retention.v1")
-    });
-    let retained = supports_retained
-        .then(|| {
-            board["retained_for_review"]
-                .as_array()
-                .ok_or_else(diagnostics::board_unavailable)
-        })
-        .transpose()?;
-    let matching: Vec<_> = records
-        .iter()
-        .chain(retained.into_iter().flatten())
-        .filter(|row| {
-            row["session_id"]
-                .as_str()
-                .and_then(|id| session_digest(id).ok())
-                .as_deref()
-                == Some(old.coordinator_digest.as_str())
-        })
-        .collect();
+    let retirement_board::RetirementBoard { machines, matching } =
+        retirement_board::read(&old.coordinator_digest)?;
     // Historical ledger identities omit machine routing. A selector must never
     // hide a live namesake or resolve an otherwise ambiguous persisted identity.
     if matching
@@ -664,7 +615,7 @@ fn prove_coordinator_retired(
                 .as_str()
                 .is_some_and(|name| review_state::sha256_digest(name.as_bytes()) == source_digest)
                 && m["available"] == true
-                && fresh(&m["last_seen_at"])
+                && retirement_board::fresh(&m["last_seen_at"])
         });
         if !listed_and_fresh {
             return Err(diagnostics::lifecycle_source_unavailable());
@@ -698,7 +649,7 @@ fn prove_coordinator_retired(
             .collect();
         if sources.len() != 1
             || sources[0]["available"] != true
-            || !fresh(&sources[0]["last_seen_at"])
+            || !retirement_board::fresh(&sources[0]["last_seen_at"])
         {
             return Err(diagnostics::lifecycle_source_unavailable());
         }
@@ -1241,9 +1192,8 @@ pub fn run(
     // The gates that read a whole pull request carry the provider call
     // ceiling and core floor (sympoies/nils-cli#4568).
     let runner = match &args.command {
-        PrReviewHandoffCommand::Check(_) | PrReviewHandoffCommand::Inspect(_) => {
-            runner.with_call_budget()
-        }
+        PrReviewHandoffCommand::Check(_) => runner.with_call_budget(),
+        PrReviewHandoffCommand::Inspect(_) => runner.with_call_budget().without_read_fallback(),
         _ => runner,
     };
     let outcome = execute(&runner, global, args, format);
@@ -1309,7 +1259,7 @@ fn execute(
         )?;
     }
     let inspecting = matches!(args.command, PrReviewHandoffCommand::Inspect(_));
-    let state = if inspecting && matches!(format, OutputFormat::Json) {
+    let state = if inspecting {
         pr_review::read_handoff_state_view(runner, &ctx, &repository, id)?
     } else {
         pr_review::read_review_loop_state_view(runner, &ctx, &repository, id)?
@@ -1687,6 +1637,11 @@ fn execute(
                 )
             })
             .map(|r| r.record_digest.clone()),
+        // The state reader resolves the same latest ReviewHandoff record, so
+        // an empty provider creation time stays `null` instead of a
+        // substitution (sympoies/nils-cli#5274).
+        handoff_created_at: inspecting
+            .then(|| state.handoff_created_at.filter(|at| !at.is_empty())),
         ignored_stale_records: chain.ignored_stale_records.clone(),
         state_tip_digest: chain.tip_digest.clone(),
         handoff: latest(&chain).cloned(),

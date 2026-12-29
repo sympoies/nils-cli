@@ -9,7 +9,7 @@ pub(super) struct Options {
 
 pub(crate) fn clap_command() -> Command {
     Command::new("rebase")
-        .about("Replay a non-default managed branch with authenticated signing")
+        .about("Replay and sign commits on a non-default managed branch")
         .arg(
             Arg::new("upstream")
                 .value_name("upstream")
@@ -26,7 +26,7 @@ pub(crate) fn clap_command() -> Command {
         .arg(
             Arg::new("continue")
                 .long("continue")
-                .help("Continue the current replay with authenticated signing")
+                .help("Continue the current signed replay")
                 .action(ArgAction::SetTrue),
         )
         .arg(

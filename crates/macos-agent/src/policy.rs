@@ -161,12 +161,53 @@ pub fn validate_exec_argv(argv: &[String]) -> Result<(), CliError> {
             "Peekaboo verify screenshots are disabled; use an adapter-owned observation artifact",
         ));
     }
+    if command == "see" && see_saves_to_default_directory(argv) {
+        return Err(policy_error(
+            "Peekaboo `see` without an output path would save this capture in the default directory, the user's Desktop",
+        )
+        .with_hint(
+            "Add `--path <file>.png` with a private path on the target host. If you need the element map and no image file, use `--json` without `--no-elements`, `--region`, or `--mode area|multi`.",
+        ));
+    }
     if argv.iter().skip(1).any(|value| denied_option(value)) {
         return Err(policy_error(format!(
             "Peekaboo command `{command}` requests an AI/provider capability disabled by the adapter safety ceiling"
         )));
     }
     Ok(())
+}
+
+/// Without an output path, Peekaboo 4.9.6 saves pixel-only captures in its
+/// default directory (`~/Desktop`) and reports null paths. Other captures go
+/// there too unless JSON output selects a temporary file.
+fn see_saves_to_default_directory(argv: &[String]) -> bool {
+    let options: Vec<&str> = argv
+        .iter()
+        .skip(1)
+        .map(String::as_str)
+        .take_while(|value| *value != "--")
+        .collect();
+    let flag = |names: &[&str]| options.iter().any(|value| names.contains(value));
+    let option = |names: &[&str]| {
+        options.iter().enumerate().find_map(|(index, value)| {
+            if names.contains(value) {
+                return options.get(index + 1).copied();
+            }
+            value
+                .split_once('=')
+                .filter(|(name, _)| names.contains(name))
+                .map(|(_, value)| value)
+        })
+    };
+    if flag(&["--help", "-h", "--no-screenshot"])
+        || option(&["--path", "--save", "--output", "-o"]).is_some_and(|path| !path.is_empty())
+    {
+        return false;
+    }
+    let pixel_only = flag(&["--no-elements"])
+        || option(&["--region"]).is_some()
+        || option(&["--mode"]).is_some_and(|mode| matches!(mode, "area" | "multi"));
+    pixel_only || !flag(&["--json", "-j", "--json-output", "--jsonOutput"])
 }
 
 pub fn exec_command(argv: &[String]) -> Option<String> {
@@ -505,6 +546,42 @@ mod tests {
                 validate_exec_argv(&["verify".into(), option.into(), "/tmp/verify.png".into()])
                     .is_err(),
                 "verify screenshot option remained admitted: {option}"
+            );
+        }
+    }
+
+    #[test]
+    fn see_requires_an_output_path_only_when_peekaboo_would_use_its_default_directory() {
+        let admitted = |line: &str| {
+            let argv: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            validate_exec_argv(&argv).is_ok()
+        };
+        for line in [
+            "see --app Calculator",
+            "see --app Calculator --tree",
+            "see --window-id 101 --no-elements --json",
+            "see --mode=area --region 0,0,10,10 --json",
+            "see --region 0,0,10,10 --json",
+            "see --app Calculator --mode multi --json",
+            "see --app Calculator --no-elements --path= --json",
+        ] {
+            assert!(!admitted(line), "implicit Desktop write admitted: {line}");
+        }
+        for line in [
+            "see --app Calculator --json",
+            "see --app Calculator -j",
+            "see --app Calculator --mode window --json-output",
+            "see --app Calculator --tree --no-screenshot",
+            "see --no-elements --help",
+            "see --window-id 101 --no-elements --path /private/a.png",
+            "see --window-id 101 --no-elements --path=/private/a.png",
+            "see --window-id 101 --no-elements --save /private/a.png",
+            "see --window-id 101 --no-elements --output /private/a.png",
+            "see --window-id 101 --no-elements -o /private/a.png",
+        ] {
+            assert!(
+                admitted(line),
+                "capture without a Desktop write refused: {line}"
             );
         }
     }

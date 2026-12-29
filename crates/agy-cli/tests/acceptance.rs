@@ -110,6 +110,25 @@ fn usage_parses_grouped_response() {
         assert_eq!(window["reset_at_epoch"], serde_json::json!(reset));
     }
 }
+
+#[test]
+fn disabled_five_hour_usage_needs_an_empty_week_before_rounding() {
+    let dir = setup();
+    for (weekly, unknown) in [("0%", 0), ("0.2%", 1)] {
+        let response = format!(
+            "A\tFive Hour Limit Remaining\tdisabled\t\nA\tWeekly Limit Remaining\t{weekly}\t"
+        );
+        let input = serde_json::json!({"response": response});
+        let (code, value) = run(&dir, &["usage"], &input.to_string(), false);
+        assert_eq!(code, 0);
+        let data = &value["data"];
+        assert_eq!(data["unknown_windows"], unknown);
+        // The provider reports no numeric five-hour percentage.
+        assert_eq!(data["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(data["windows"][0]["label"], "Weekly");
+    }
+}
+
 #[test]
 fn errors_are_structured() {
     let dir = setup();
@@ -513,6 +532,103 @@ fn named_credentials_are_masked_without_hiding_token_counts() {
         value["data"]["raw_usage"]["token_usage"]["output_tokens"],
         17
     );
+}
+
+#[test]
+fn usage_redacts_embedded_credentials_and_preserves_ordinary_text() {
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    let cases = [
+        (
+            "Authorization: Bearer sample.abc-123==",
+            "Authorization: [REDACTED]",
+        ),
+        ("retry with bearer abc123", "retry with [REDACTED]"),
+        ("?client_secret=sample", "?client_secret=[REDACTED]"),
+        ("?id_token=sample", "?id_token=[REDACTED]"),
+        ("?auth_token=sample", "?auth_token=[REDACTED]"),
+        ("?secret_key=sample", "?secret_key=[REDACTED]"),
+        ("X-Session-Id: sample", "X-Session-Id: [REDACTED]"),
+        ("app.session_id=sample", "app.session_id=[REDACTED]"),
+        ("?subscription-key=sample", "?subscription-key=[REDACTED]"),
+        ("?x.key=sample", "?x.key=[REDACTED]"),
+        ("db_password=sample", "db_password=[REDACTED]"),
+        ("token: Bearer sample", "token: [REDACTED]"),
+        ("access_token=Bearer sample", "access_token=[REDACTED]"),
+        ("Authorization: Basic sample", "Authorization: [REDACTED]"),
+        (
+            "https://example.invalid/?token=sample&n=1",
+            "https://example.invalid/?token=[REDACTED]&n=1",
+        ),
+        (
+            "?access_token=sample&key=other",
+            "?access_token=[REDACTED]&key=[REDACTED]",
+        ),
+        (
+            "db=demo;Password='sample value';port=80",
+            "db=demo;Password=[REDACTED];port=80",
+        ),
+        (
+            "open db://user:sample@host.invalid/path",
+            "open db://[REDACTED]@host.invalid/path",
+        ),
+        (
+            "https://user@host.invalid",
+            "https://[REDACTED]@host.invalid",
+        ),
+        (
+            "https://host.invalid/@name?monkey=yes&tokens=12",
+            "https://host.invalid/@name?monkey=yes&tokens=12",
+        ),
+        (
+            "message: https://host.invalid/?id_token=Bearer sample&tokens=12",
+            "message: https://host.invalid/?id_token=[REDACTED]&tokens=12",
+        ),
+        ("weekly token limit — 42", "weekly token limit — 42"),
+    ];
+    let input = json!({
+        "windows": [{"label": "usage?key=sample", "used_percent": 20, "remaining_percent": 80}],
+        "details": {"messages": cases.map(|(text, _)| text)}
+    });
+    let (code, value) = run(&setup(), &["usage"], &input.to_string(), false);
+    assert_eq!(code, 0);
+    let data = &value["data"];
+    assert_eq!(
+        data["raw_usage"]["details"]["messages"],
+        json!(cases.map(|(_, expected)| expected))
+    );
+    assert_eq!(data["windows"][0]["label"], "usage?key=[REDACTED]");
+    assert_eq!(data["summary"]["non_weekly_label"], "usage?key=[REDACTED]");
+}
+
+#[test]
+fn usage_redacts_credential_collections_and_keeps_numeric_counts() {
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    let mut input = json!({
+        "response": "Example\tWeekly Limit Remaining\t80%\t",
+        "tokens": {"first": "sample", "nested": {"second": "other"}, "total": 23},
+        "counts": {"tokens": 9, "input_tokens": 3, "output_tokens": 6},
+        "per_window": {"tokens": [3, 6], "input_tokens": [1, 2]},
+    });
+    let mut expected = input.clone();
+    expected["tokens"] =
+        json!({"first": "[REDACTED]", "nested": {"second": "[REDACTED]"}, "total": 23});
+    for field in [
+        "access_tokens",
+        "refresh_tokens",
+        "api_keys",
+        "secrets",
+        "passwords",
+    ] {
+        input[field] = json!(["sample", "other"]);
+        expected[field] = json!("[REDACTED]");
+    }
+    let (code, value) = run(&setup(), &["usage"], &input.to_string(), false);
+    assert_eq!(code, 0);
+    assert_eq!(value["data"]["raw_usage"], expected);
 }
 
 #[test]

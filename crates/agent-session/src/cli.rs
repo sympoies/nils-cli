@@ -307,6 +307,10 @@ pub struct StartArgs {
     #[arg(long, value_name = "TITLE")]
     pub title: Option<String>,
 
+    /// Full local session ID to replace at capacity. The caller closes it after cutover.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["reconcile", "check_resume", "move_id"])]
+    pub replaces: Option<String>,
+
     /// Short explicit session id. Usually auto-generated.
     #[arg(long, value_name = "ID")]
     pub id: Option<String>,
@@ -335,6 +339,9 @@ pub struct StartArgs {
     pub agent_bin: Option<PathBuf>,
 
     /// Extra argument passed to the underlying agent command.
+    ///
+    /// Codex accepts only options and their values. Repeat --agent-arg for each
+    /// option and separate value. Use agent-session start --resume to resume a session.
     #[arg(long = "agent-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub agent_args: Vec<String>,
 
@@ -408,13 +415,13 @@ pub struct StartArgs {
     pub attest_role: bool,
 
     /// Work-mode program tracker issue this session belongs to, as
-    /// OWNER/REPO#N. Replaces the inherited program.
-    #[arg(long, value_name = "OWNER/REPO#N")]
+    /// OWNER/REPO#N or gitlab:GROUP[/SUBGROUP...]/PROJECT#N. Replaces the inherited program.
+    #[arg(long, value_name = "REF")]
     pub program: Option<String>,
 
-    /// Issue this session works on, as OWNER/REPO#N. Repeatable, at most 4;
+    /// Issue this session works on, as OWNER/REPO#N or gitlab:GROUP[/SUBGROUP...]/PROJECT#N. Repeatable, at most 4;
     /// replaces the inherited issues.
-    #[arg(long = "issue", value_name = "OWNER/REPO#N")]
+    #[arg(long = "issue", value_name = "REF")]
     pub issues: Vec<String>,
 
     /// Do not inherit the parent session's program and issues.
@@ -465,6 +472,9 @@ pub struct RunArgs {
     pub agent_bin: Option<PathBuf>,
 
     /// Extra argument passed to the underlying agent command.
+    ///
+    /// Codex accepts only options and their values. Repeat --agent-arg for each
+    /// option and separate value. Use agent-session start --resume to resume a session.
     #[arg(long = "agent-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub agent_args: Vec<String>,
 
@@ -605,8 +615,8 @@ pub struct WorkContextSetArgs {
     /// Tracking work mode: direct, issue, program, or program/dispatch.
     #[arg(long, default_value = "direct")]
     pub tier: String,
-    /// Canonical owner/repository. Defaults to the current checkout's origin.
-    #[arg(long, value_name = "OWNER/REPO")]
+    /// Full repository path including any subgroups. Defaults to the current checkout's origin.
+    #[arg(long, value_name = "REPOSITORY")]
     pub repository: Option<String>,
     /// Repository-relative exact or prefix path to declare. Repeatable.
     #[arg(long = "path", value_name = "PATH")]
@@ -1336,16 +1346,12 @@ pub struct WorkSetArgs {
     #[arg(value_name = "ID")]
     pub id: String,
 
-    /// Program tracker issue as OWNER/REPO#N.
-    #[arg(long, value_name = "OWNER/REPO#N", conflicts_with = "clear_program")]
+    /// Program tracker issue as OWNER/REPO#N or gitlab:GROUP[/SUBGROUP...]/PROJECT#N.
+    #[arg(long, value_name = "REF", conflicts_with = "clear_program")]
     pub program: Option<String>,
 
-    /// Issue as OWNER/REPO#N. Repeatable, at most 4; replaces the issues.
-    #[arg(
-        long = "issue",
-        value_name = "OWNER/REPO#N",
-        conflicts_with = "clear_issues"
-    )]
+    /// Issue as OWNER/REPO#N or gitlab:GROUP[/SUBGROUP...]/PROJECT#N. Repeatable, at most 4; replaces the issues.
+    #[arg(long = "issue", value_name = "REF", conflicts_with = "clear_issues")]
     pub issues: Vec<String>,
 
     /// Remove the program.
@@ -1453,6 +1459,13 @@ pub struct SendArgs {
     /// Claude approvals require permission answer; this flag cannot bypass it.
     #[arg(long = "allow-blocked")]
     pub allow_blocked: bool,
+
+    /// Sender label for the conversation archive (1-64 ASCII letters, digits, dots, underscores or hyphens).
+    #[arg(long, value_name = "LABEL")]
+    pub sender: Option<String>,
+
+    #[arg(skip)]
+    pub(crate) origin: Option<agent_memory::capture::Origin>,
 
     /// Require a matching destination label before delivering input.
     #[arg(long, value_name = "KEY=VALUE")]

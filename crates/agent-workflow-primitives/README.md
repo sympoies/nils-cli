@@ -304,9 +304,32 @@ Pass the failing runner's exit code and output showing the expected assertion
 to `record-failing`. Recognized compiler and runner diagnostics return
 `failing-test-compile-error`, `failing-test-missing-symbol`, or
 `failing-test-timeout`. Output with no recognized result returns
-`failing-test-unclassified`. Each refusal exits 65. If the runner cannot
-provide a recognizable assertion result, use `record-waiver` with substitute
-validation.
+`failing-test-unclassified`. So does output in which the test in `--test-name`
+passed. Each refusal exits 65. If the runner cannot provide a recognizable
+assertion result, use `record-waiver` with substitute validation.
+
+Recognized results are lines that start with `assertion failed`,
+``assertion `...` failed``, `AssertionError:` or
+`AssertionError [ERR_ASSERTION]:`, and a failed test in Node's TAP output with
+the name `AssertionError` and the code `ERR_ASSERTION`.
+
+A Rust assertion with a custom message prints only that message. `expect` and
+`panic!` in setup code print the same form, so the author must state which
+message is the assertion. Pass the full name of the test in `--test-name`, and
+repeat the first line of the message as a line of `--expected-failure`. The
+panic must be in the named test. An `unwrap` panic, such as
+``called `Result::unwrap()` on an `Err` value``, is refused even when stated:
+
+```bash
+test-first-evidence record-failing \
+  --out "$AGENT_HOME/out/projects/acme__app/test-first" \
+  --command "cargo test lookup::finds_item" \
+  --exit-code 101 \
+  --test-name "lookup::finds_item" \
+  --summary "Lookup drops the item" \
+  --expected-failure "the item is missing" \
+  --observed-failure "$(cat failing-run.log)"
+```
 
 JSON responses from `record-failing`, `record-final`, and `bind-delivery`
 default to compact `cli.test-first-evidence.<command>.v3` mutation receipts.

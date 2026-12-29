@@ -561,20 +561,27 @@ remains available. The existing default-branch/signing/delivery gates remain
 independent. An installed policy does not authorize a commit or provider operation.
 
 `semantic-commit rebase` is the dedicated linear replay exception. Its finite
-entry point requires a configured identity policy, a non-default managed linked
-worktree and a verified original branch. The shared replay executor rechecks that
+entry point requires a clean, non-default managed linked worktree to start,
+cached remote default-branch metadata and a verified original branch.
+The shared replay executor rechecks that
 branch against attached HEAD or the saved merge-backend branch and original tip,
 and uses its remote precedence during detached continuation. It preserves the
-original authors and messages while pinning the authenticated profile's committer
-and signer. Generic `prepare_git` still refuses raw rebase and other history
-authoring overrides.
+original author names, emails, dates and messages.
+
+Start and continuation use the same policy gate as `commit`. An absent policy
+leaves the committer and signing configuration to Git. An `asserted-only`
+policy without a principal or required session binding does the same, subject
+to the non-interactive gate (`warn` prints the usual warning, `allow` is silent
+and `deny` refuses). An applicable policy authenticates the committer and pins
+the signer on every invocation. Policy read or validation errors, unknown
+principals and authorization failures refuse before replay. With policy active,
+generic `prepare_git` still refuses raw rebase and other history authoring overrides.
 
 The replay executor accepts only the owner's fixed initial replay arguments or
 continuation. Saved continuation must enable keyless signing and contain ordinary
 pick commands; explicit saved keys, exec/merge programs, autostash and ref updates
-refuse before execution. Authorization is renewed for each invocation. A started
-conflict or signing failure retains Git's resulting recovery state; it is not
-automatically aborted or retried. See the
+refuse before execution. A conflict or signing failure retains Git's recovery
+state. Replay never retries unsigned or aborts automatically. See the
 [`semantic-commit` replay interface](../../../semantic-commit/README.md#rebase).
 
 `git-cli open pr` uses one selected collaboration repository when it contacts gh;
@@ -616,9 +623,12 @@ every managed `gh` call.
   state root is a different key and verifies again; and a managed `gh` call that
   fails with HTTP 401 or 403 drops the entry from both so the next call
   re-verifies.
-- **Single flight:** concurrent managed calls, in one process or several, share one
-  probe: a process that misses waits (up to 20 seconds) for the lock held by the
-  verifying process and then reads its result.
+- **Single flight:** concurrent managed calls with the same key, in one process or
+  several, share one probe: a process that misses waits (up to 20 seconds) for the
+  lock held by the verifying process and then reads its result. The first byte of
+  the key selects one of 256 lock files (`verify-<byte>.lock`), so processes that
+  verify different keys, such as an App profile for different repositories, rarely
+  wait for each other.
 - **Audit:** the `authorized` record carries `actor_verification` with `cached`
   (`true` when a prior verification, by this or another process, was reused) and
   `verified_at`, the time of the verification that was used.

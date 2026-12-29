@@ -16,6 +16,8 @@ mod journal;
 mod mcp;
 #[path = "integration/peekaboo_contract.rs"]
 mod peekaboo_contract;
+#[path = "integration/see_output.rs"]
+mod see_output;
 #[path = "integration/transport.rs"]
 mod transport;
 

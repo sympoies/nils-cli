@@ -94,6 +94,67 @@ fn unbound_codex_fixture(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 #[tokio::test]
+async fn codex_options_required_on_create() {
+    check_options("/sessions").await;
+}
+
+#[tokio::test]
+async fn codex_options_required_on_resume() {
+    check_options("/sessions/resume/v1").await;
+}
+
+#[tokio::test]
+async fn codex_options_required_on_preflight() {
+    check_options("/resume-preflight/v1").await;
+}
+
+async fn check_options(route: &str) {
+    let lock = GlobalStateLock::new();
+    let temp = tempfile::tempdir().unwrap();
+    let (state, broker, tmux) = unbound_codex_fixture(temp.path());
+    let marker = "#!/bin/sh\ntouch \"$CODEX_HOME/invoked\"\nexit 1\n";
+    executable(&broker, marker);
+    executable(&tmux, marker);
+    let _root = EnvGuard::set(&lock, "CODEX_HOME", temp.path().to_str().unwrap());
+    let _bin = EnvGuard::set(&lock, "AGENT_SESSION_CODEX_BIN", broker.to_str().unwrap());
+    let _broker = EnvGuard::set(
+        &lock,
+        "AGENT_SESSION_CODEX_ACCOUNT_BROKER",
+        &json!([broker]).to_string(),
+    );
+    let app = router(crate::serve::tests::state(&state, Some(TOKEN), tmux));
+    let mut request = json!({"agent":"codex","agent_args":["--model=example","CANARY"]});
+    if route == "/sessions" {
+        request["id"] = json!("options");
+        request["cwd"] = json!(temp.path());
+        request["origin"] = json!({"parent":null});
+    } else {
+        request["resume"] = json!(ID);
+    }
+    let before = snapshot(temp.path());
+    assert_eq!(
+        post(app.clone(), route, None, request.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, result) = post(app, route, Some(TOKEN), request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{result}");
+    let error = &result["error"];
+    assert_eq!(error["code"], "reserved-agent-arg");
+    assert_eq!(
+        error["details"],
+        json!({"session_created":false,"safe_to_retry":false})
+    );
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("only options") && message.contains("start --resume"));
+    assert!(!result.to_string().contains("CANARY"));
+    assert!(!temp.path().join("invoked").exists());
+    assert!(!state.join("sessions/options/session.json").exists());
+    if route != "/sessions" {
+        assert_eq!(snapshot(temp.path()), before);
+    }
+}
+
+#[tokio::test]
 async fn console_codex_explicit_account_reaches_target_admission() {
     let temp = tempfile::tempdir().unwrap();
     let (state, _, tmux) = unbound_codex_fixture(temp.path());

@@ -160,6 +160,233 @@ a successful provider request, or zero refusals during refresh. These remain
 separate proofs under the [recovery contract](../specs/claude-auth-recovery-v1.md#ordinary-replacement-and-evidence-limits).
 No new product behavior is implied by a passing harness.
 
+### Installed Claude compatibility probe
+
+The [explicit endpoint probe](https://github.com/sympoies/nils-cli/issues/2954#issuecomment-8106722146) and
+[default endpoint probe](https://github.com/sympoies/nils-cli/issues/2954#issuecomment-8106881503) used Claude Code **2.1.354** with
+`agent-session` and `agent-hook` **1.47.17** on Linux. The default endpoint probe
+bound a synthetic account and completed the first turn. The idle switch stopped
+at runtime teardown. The tester's account-switch row remains open.
+
+#### Repeat the two probes
+
+Use a separate disposable root for each probe. Allow up to ten minutes per
+run, including cleanup. The live acceptance rows require the separate fixture
+described below.
+
+1. Start with an empty environment and a new private home, working directory,
+   runtime and session state. Mount only the system tools, installed binaries
+   and fixture sources read-only. Give the whole process tree private PID,
+   mount and network namespaces. Use the repository resource gate with
+   `NILS_CLI_GATE_MEMORY_MAX_GIB=6` and verify zero swap. Require only `lo`,
+   no external routes, a successful local connection and unreachable IPv4 and
+   IPv6 test destinations before starting Claude. Omit host homes, resolver
+   configuration, runtime sockets, login state and inherited provider variables.
+2. Choose the HTTP or HTTPS settings below. Bind the
+   [fixed streaming responder](../../tests/fixtures/native_notice_inference.py)
+   to IPv4 loopback. Match the synthetic bearer for each request to
+   `/v1/messages` and count matches by account. Drop request content. For the
+   failure turn, return HTTP 401 with a JSON `authentication_error` for the
+   selected account. Allow four minutes for interactive retries.
+3. Use the [synthetic broker](../../tests/fixtures/auth-publication/broker.py)
+   with a fresh private root. Run `stage` then `publish` at generation 1 for each
+   of `alpha` and `beta`. Configure `AGENT_SESSION_CLAUDE_ACCOUNT_BROKER` with
+   the broker argv including `--root`. Prepare each synthetic config directory
+   with onboarding and trust for the disposable working directory only. Use
+   a shared disposable `projects` directory for the resume check. Install the
+   [activity policy](../../tests/fixtures/native_notice_runtime.py) with
+   `StopFailure` added to the Claude events. Run
+   `agent-session activity setup --agent claude --apply` for each temporary
+   `CLAUDE_CONFIG_DIR`. Check that the installed settings include the hook.
+4. Clear `CLAUDE_CONFIG_DIR` before starting `agent-session serve`. Unset
+   `TMUX` and point `AGENT_SESSION_TMUX_BIN` at a wrapper that always supplies
+   `tmux -S` with an absolute socket in a new private directory. Use a private
+   loopback control port and supply a fresh synthetic operator token via
+   `--token-stdin`. Create a Claude session through `POST /sessions` with
+   a JSON body like the following. Substitute the disposable working directory
+   for `<work>` and read back `GET /sessions` after the turn.
+
+   ```json
+   {
+     "id": "auth-probe",
+     "agent": "claude",
+     "claude_account": "alpha",
+     "cwd": "<work>",
+     "prompt": "Synthetic fixture seed.",
+     "agent_args": ["--model", "sonnet"]
+   }
+   ```
+
+5. For an idle switch, wait for `turn_state.phase=waiting` and a completed
+   source response.
+   Send `PUT /sessions/{id}/account` with `account=beta` and the observed
+   `session_incarnation` as `expected_session_incarnation`. Require a new
+   incarnation bound to the target, the same managed session and provider
+   conversation, no queued intent and a fresh answer using the target account.
+6. Terminate the owned daemon and close only the private tmux server by its
+   exact socket. Tear down the PID namespace and temporary mounts even on
+   timeout. Verify that the owned processes, listener, socket, synthetic
+   stores, certificate material and scratch files are gone before retrying.
+
+#### Observations
+
+**Explicit endpoint.** Set `ANTHROPIC_BASE_URL` to the private HTTP responder
+and `ANTHROPIC_AUTH_TOKEN` to a fixture-only value. A direct Claude print turn
+returned the exact fixed answer with exit 0. The installed daemon selected
+the source and read its credential state, but projected `state=unsupported`,
+`supported=false` and `applicable=false`. The [current account contract](../specs/serve-accounts-v1.md#claude-account-broker)
+rejects an explicit account with a custom endpoint at create time with
+`400 local-claude-account-conflict`.
+
+To repeat the authentication failure, reject the first interactive turn and
+all retries. Inspect `GET /sessions` for the incident. The installed hooks
+reported `auth_incident.status=auth_failed` with `source=claude_stop_failure`
+after 23 matching requests over about 186 seconds. A 35-second check expired
+during retries. The recipe below allows 30 seconds to trigger a failure.
+This version exceeded that budget.
+The guarded prompt refusal on a supported account still needs a separate check.
+
+**Default endpoint.** Omit endpoint and direct authentication overrides from
+the launch. In the sandbox alone, resolve only `api.anthropic.com` to loopback
+using the guest's private hosts file.
+Serve HTTPS on port 443 with a matching certificate from a throwaway CA and
+supply the CA only to Claude using
+[`NODE_EXTRA_CA_CERTS`](https://code.claude.com/docs/en/network-config#custom-ca-certificates).
+Set `env.ANTHROPIC_AUTH_TOKEN` in each materialized account's `settings.json`
+to a distinct synthetic marker.
+The session reported `state=bound`, `supported=true`, `applicable=true` and
+three source-account requests. The broker materialized the target and served
+its credential state. Two idle attempts returned HTTP 500
+`session-termination-failed` with reason `runtime-identity-unavailable`.
+
+The missing per-pane scope is the likely cause. The sandbox had no user
+manager, and the daemon and tmux pane shared the resource scope. In the tested
+release, [Linux process capture](https://github.com/sympoies/nils-cli/blob/v1.47.17/crates/agent-session/src/lib.rs#L7693)
+returns no control group when the pane shares the observer's cgroup.
+[Runtime teardown](https://github.com/sympoies/nils-cli/blob/v1.47.17/crates/agent-session/src/runtime_teardown/split_scope.rs#L343)
+requires a distinct control group and returns that reason when it is missing.
+The same reason can also indicate missing process-session identity. A rerun
+with a separate scope is needed to confirm the diagnosis.
+
+**UNRUN** — idle switch completion and a fresh target answer, busy-turn
+switching, bound-account quarantine and release after publication, draft
+preservation, and the tester's acceptance run. Probe cleanup found no surviving
+workers, sockets, certificates, keys or temporary scripts.
+
+#### Offline guest for the switch check
+
+**Untested provisioning plan.** Start with a disposable unprivileged LXD
+system container. Use a disposable VM if the container cannot give each pane
+its own scope. Both need a guest-local user manager and a delegated cgroup-v2
+hierarchy. Keep the host's manager, cgroup tree and home directories outside
+the guest.
+
+- Target Ubuntu 26.04 LTS on x86-64 with systemd 259, `systemd-sysv`,
+  `libpam-systemd`, `dbus-user-session`, `iproute2`, Bash, coreutils, procps,
+  Git, Python 3.14, OpenSSL 3.5, Bubblewrap 0.11 and util-linux 2.41.
+  Use tmux **3.6** with systemd scope support. Check the actual pane paths
+  even when the package version matches.
+- Plan for 4 vCPUs, 16 GiB memory, zero swap and 20 GiB free disk. Run one
+  probe at a time with prebuilt tools. Compile and run workspace CI outside
+  the guest. For this smaller dedicated guest set
+  `NILS_CLI_GATE_MIN_AVAILABLE_GIB=8` and `NILS_CLI_GATE_MEMORY_MAX_GIB=6`.
+  Verify the gate receipt reports a 6 GiB cap and zero swap. Check that the
+  guest can bind loopback port 443 in the isolated network namespace.
+- Install Claude Code **2.1.354** and the matching `agent-session` and
+  `agent-hook` binaries from the same release. The probe used **1.47.17**.
+  Record the new release's actual versions and checksums before testing.
+  Include the matching shared libraries, CA certificates, shell utilities,
+  `systemd-run`, `systemctl`, SHA-256 tools and the release's CLI dependencies.
+  Transfer a clean source snapshot, packages, binaries and checksums with
+  `lxc file push` or a read-only virtual ISO. Verify them in the guest.
+  Remove every network adapter, including inherited devices, before handoff.
+  Generate all synthetic state and certificate material in the guest.
+- Create a disposable unprivileged user and group named `fixture`, both
+  numeric ID 1000 in a fresh image. Run `loginctl enable-linger fixture`
+  during guest provisioning so the manager stays available between execs.
+  Confirm the user bus, runtime directory and delegated cgroup-v2 subtree
+  are available. Add the release bin directory to the clean guest PATH.
+
+From the host, use [LXD exec](https://canonical.com/lxd/docs/latest/reference/manpages/lxc/exec/)
+with the guest ID in `guest`. For a VM without an exec agent, use its local
+console as the same user. The commands below are untested in either guest.
+
+```bash
+lxc exec "$guest" --user 1000 --group 1000 --cwd /tmp -- /usr/bin/env -i \
+  USER=fixture LOGNAME=fixture PATH=/usr/bin:/bin TERM=xterm-256color \
+  XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+  /bin/bash --noprofile --norc -c '
+    set -eu
+    umask 077
+    HOME=$(mktemp -d)
+    export HOME
+    cd "$HOME"
+    exec /bin/bash --noprofile --norc -i
+  '
+```
+
+Run these checks as the guest user before launching Claude. Require a working
+user bus, exactly one interface (`lo`, up), no default routes and two distinct
+leaf scopes. A server scope alone cannot establish pane isolation. Allow up
+to five seconds per pane for tmux to move it into its own scope.
+
+```bash
+(
+  set -euo pipefail
+  test "$(id -un)" = fixture
+  test -O "$HOME"
+  test -S "$XDG_RUNTIME_DIR/systemd/private"
+  test -S "$XDG_RUNTIME_DIR/bus"
+  systemd-run --user --scope --quiet /usr/bin/true
+  test "$(ip -o link show | awk '{print $2}')" = 'lo:'
+  ip -o link show lo | grep -q '<[^>]*UP[,>]'
+  routes4=$(ip -4 route show default)
+  routes6=$(ip -6 route show default)
+  test -z "$routes4$routes6"
+  unset TMUX TMUX_PANE
+  root=$(mktemp -d "$HOME/panes.XXXXXXXX")
+  socket="$root/server.sock"
+  cleanup() {
+    local status=$?
+    tmux -S "$socket" kill-server || status=$?
+    rm -f "$socket"
+    rmdir "$root"
+    exit "$status"
+  }
+  trap cleanup EXIT
+  tmux -S "$socket" -f /dev/null new-session -d -s check 'sleep 60'
+  tmux -S "$socket" split-window -d -t check 'sleep 60'
+  panes=$(tmux -S "$socket" list-panes -t check -F '#{pane_pid}')
+  previous=
+  count=0
+  for pid in $panes; do
+    deadline=$((SECONDS + 5))
+    while :; do
+      path=$(sed -n 's/^0:://p' "/proc/$pid/cgroup")
+      [[ ${path##*/} =~ ^tmux-spawn-[[:xdigit:]-]{36}\.scope$ ]] && break
+      (( SECONDS < deadline )) || exit 1
+      sleep 0.1
+    done
+    [[ $path == /* && $path != "$previous" ]]
+    group="/sys/fs/cgroup$path"
+    test -r "$group/cgroup.freeze"
+    test -w "$group/cgroup.freeze"
+    test -w "$group/cgroup.kill"
+    test -r "$group/cgroup.events"
+    children=$(find "$group" -mindepth 1 -type d -print -quit)
+    test -z "$children"
+    previous=$path
+    count=$((count + 1))
+  done
+  test "$count" = 2
+)
+```
+
+Set `AGENT_SESSION_TMUX_SCOPE=1` for the managed launch. Check the real
+pane and daemon memberships again before the switch. Retain the guest's
+[runtime identity checks](session-lifecycle.md#recover-a-stopped-runtime-with-a-populated-cgroup).
+Destroy the guest and writable disk after collecting content-free results.
+
 ### Live fixture owner prerequisites
 
 The resident tester must receive all of the following before any live row runs:

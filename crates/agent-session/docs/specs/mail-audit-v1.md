@@ -142,8 +142,14 @@ A guarded Claude text wake retains its route cause while queued,
 submitted, or unknown: `notice-writers-disabled` (writers disabled in the daemon), `notice-provider-unsupported` (the launch could not use the
 tested provider version), or `notice-receiver-not-attached` (the host rule disabled the module or no receiver was
 installed for that launch), or `notice-runtime-unavailable` (native readiness
-is unavailable). A nonempty composer keeps the wake queued and the
-draft intact; an unknown attempted generation is never resent.
+is unavailable). An unknown attempted generation is never resent.
+
+When the guard observes a draft, the wake stays queued with
+`reason_code: recipient-composer-not-empty`. The route cause stays in
+`reason_detail`. After 300 seconds, `delay.next_step` asks the recipient to
+send or clear the draft. The guard leaves the draft intact and the audit
+omits its contents. An unreadable composer does not establish that a draft
+exists and keeps its existing refusal reason.
 
 For `recipient-coordination-not-quiescent` it names the blocking condition:
 `active-claim` (the in-turn route only), `active-operation`,

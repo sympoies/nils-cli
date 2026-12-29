@@ -580,7 +580,12 @@ fn fetch_snapshot(target_file: &Path, write_cache: bool) -> Option<RateLimitSnap
     }
     let fetched_at_epoch = Utc::now().timestamp();
     if write_cache {
-        let _ = cache::write_prompt_segment_cache(target_file, fetched_at_epoch, &values);
+        let _ = cache::write_prompt_segment_cache(
+            target_file,
+            usage.cache_identity.as_ref(),
+            fetched_at_epoch,
+            &values,
+        );
     }
     Some(RateLimitSnapshot::from_weekly_values(
         fetched_at_epoch,

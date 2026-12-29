@@ -16,6 +16,28 @@ spec.loader.exec_module(reports_module)
 
 
 class GateReports(unittest.TestCase):
+    def test_nextest_counter_is_optional_and_preserves_output_and_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cargo = root / 'cargo'
+            cargo.write_text('#!/bin/sh\necho "    Starting 5 tests across 1 binary" >&2\n'
+                             'echo "$STATUS [   0.001s] (1/5) example first" >&2\nexit 23\n')
+            cargo.chmod(0o755)
+            progress = root / 'progress'
+            for target, status in ((progress, '        PASS'),
+                                   (root / 'color', '\x1b[32;1m        PASS\x1b[0m'),
+                                   (root / 'missing' / 'progress', '        PASS')):
+                env = dict(os.environ, NILS_CLI_REPORT_DIR=directory,
+                           NILS_CLI_GATE_PROGRESS=str(target), STATUS=status)
+                result = subprocess.run(['python3', str(ROOT / 'scripts/ci/gate-reports.py'),
+                                         str(cargo), 'nextest', 'run'],
+                                        env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 23, result.stderr)
+                self.assertEqual(result.stderr, '    Starting 5 tests across 1 binary\n'
+                                 f'{status} [   0.001s] (1/5) example first\n')
+                if target.parent == root:
+                    self.assertRegex(target.read_text(), r'^nextest 1 5 [1-9]\d*\n$')
+
     def test_default_is_unique_and_independent_of_cargo_target(self):
         with tempfile.TemporaryDirectory() as directory:
             env = {'XDG_STATE_HOME': directory, 'CARGO_TARGET_DIR': str(ROOT / 'target')}
@@ -32,9 +54,10 @@ class GateReports(unittest.TestCase):
     def test_non_bmp_report_root_generates_valid_utf8_toml(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory).resolve() / 'reports-\U0001f4ca'
-            with patch.dict(os.environ, {'NILS_CLI_REPORT_DIR': str(output)}), \
+            with patch.dict(os.environ, {'NILS_CLI_REPORT_DIR': str(output)}, clear=True), \
                  patch.object(reports_module.subprocess, 'call', return_value=0) as launch:
                 self.assertEqual(reports_module.run(['cargo', 'nextest', 'run']), 0)
+                launch.assert_called_once()
                 config = output / 'nextest-reports.toml'
                 with config.open('rb') as stream:
                     self.assertEqual(tomllib.load(stream)['store']['dir'], str(output / 'nextest'))

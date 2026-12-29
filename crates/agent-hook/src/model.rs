@@ -15,7 +15,6 @@ pub const DECISION_VERSION: &str = "agent-hook.normalized-decision.v1";
 pub enum Product {
     Codex,
     Claude,
-    Dsh,
     Hermes,
 }
 
@@ -24,7 +23,6 @@ impl Product {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
-            Self::Dsh => "dsh",
             Self::Hermes => "hermes",
         }
     }
@@ -251,10 +249,6 @@ pub enum Capability {
     },
     #[serde(rename = "runtime-kit.handler.v1")]
     RuntimeKitHandler { handler_id: String },
-    #[serde(rename = "dsh.policy.v1")]
-    DshPolicy {
-        group: crate::policy_parity::DshCapabilityGroup,
-    },
 }
 
 fn default_legacy_ttl() -> u64 {
@@ -288,28 +282,6 @@ pub struct NormalizedRequest {
     pub execution_path: Option<PathBuf>,
     #[serde(skip)]
     pub binding_roots: Vec<PathBuf>,
-    #[serde(skip)]
-    pub dsh_subject: Option<DshSubject>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DshSubject {
-    pub session_id: String,
-    pub call_id: Option<String>,
-    pub turn: u64,
-    pub step: Option<u64>,
-    pub session_start_source: Option<String>,
-    pub agent_docs_state_home: PathBuf,
-    pub agent_docs_home: Option<PathBuf>,
-    pub prerequisite: Option<DshPrerequisite>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DshPrerequisite {
-    pub agent_id: String,
-    pub workspace_generation: String,
-    pub definition_id: String,
-    pub receipt: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

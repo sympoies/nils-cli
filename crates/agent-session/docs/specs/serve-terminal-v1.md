@@ -36,6 +36,9 @@ Clients must resolve an unknown outcome before deciding to interrupt again.
 
 ## Terminal input and attach
 
+- `POST /sessions/{id}/send` accepts the optional
+  [`telegram_message_id` archive label](serve-prompt-v1.md) when
+  `GET /sessions` advertises `data.capabilities.telegram_message_id: true`.
 - `POST /sessions/{id}/send` accepts at most 64 entries in `keys`; a longer list is
   rejected with `400 too-many-keys` and a `limit` detail before the daemon sizes any
   allocation from the request. Every accepted name resolves to one of the
@@ -64,7 +67,9 @@ Clients must resolve an unknown outcome before deciding to interrupt again.
   Claude approval attention is stricter: the session's audited Claude Code
   2.1.317 binary requires the authenticated permission hook API and returns
   `409 claude-permission-hook-required` for `/send`. A known version outside
-  that fence admits one guarded dialog key; unreadable versions refuse with
+  that fence admits one guarded dialog key. On a recognized Claude plan
+  approval screen only `{"keys":["escape"]}` can dismiss the plan. Use the
+  attached terminal for approval. Unreadable versions refuse with
   retryable `permission-provider-version-unavailable`. Text and key batches
   remain refused. See the
   [per-session answer contract](session-runtime-v1.md#claude-permission-answers-3687).

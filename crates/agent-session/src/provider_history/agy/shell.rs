@@ -66,6 +66,7 @@ pub(super) fn path(dir: &Path, conversation: &str) -> PathBuf {
     dir.join(format!("agy-shell-{conversation}.json"))
 }
 
+#[derive(Default)]
 pub(super) struct Ledger(Vec<Event>);
 
 impl Ledger {

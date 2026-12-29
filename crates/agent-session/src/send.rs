@@ -139,6 +139,9 @@ fn send_observing(
     acknowledged: &mut dyn FnMut(&SessionRecord, &str),
     notification: Option<&crate::coordination::NotificationCandidate>,
 ) -> Result<SendResult, CliError> {
+    if let Some(sender) = args.sender.take() {
+        args.origin = Some(input_origin::sender(sender)?);
+    }
     // Picker shortcuts type into the terminal rather than paste. Never send
     // them into a working/unknown session, even with --allow-blocked.
     let has_printable_key = args
@@ -232,6 +235,14 @@ fn send_observing(
         &args.guards,
         crate::restart::ensure_not_fenced(context, &record),
     )?;
+    // Idle-only terminal prompts need empty admission for wrapped proof.
+    // Keep explicit empty-guard semantics (native dispatch, stale drafts and
+    // recovery fences) separate.
+    args.guards.codex_idle_prompt = record.agent == "codex"
+        && args.guards.require_idle
+        && !args.guards.require_empty_composer
+        && carries_literal_text(text.as_deref())
+        && args.keys == [SpecialKey::Enter];
     let claude_empty_admission = record.agent == "claude"
         && carries_literal_text(text.as_deref())
         && args.keys == [SpecialKey::Enter]
@@ -355,7 +366,7 @@ fn send_observing(
         keys_after_paste,
         &tmux_bin,
         Some(&mut manual_input),
-        PasteMode::Bracketed,
+        (PasteMode::Bracketed, args.origin.as_ref()),
     )?;
     let submission = if submits_prompt {
         thread::sleep(POST_PASTE_KEY_SETTLE_DELAY);
@@ -599,6 +610,8 @@ pub(crate) fn unguarded_args(
     tmux_bin: std::path::PathBuf,
 ) -> cli::SendArgs {
     cli::SendArgs {
+        sender: None,
+        origin: None,
         id,
         text,
         text_stdin: false,
@@ -799,13 +812,18 @@ fn guarded(
                             .launch_id
                             .clone(),
                         acknowledgement_text: text.to_owned(),
+                        image_caption:
+                            crate::prompt_delivery::image_composer::ImageCaption::capture(
+                                text,
+                                &record.cwd,
+                            ),
                         turn_baseline: activity::prompt_turn_baseline(context, &record),
                         prompt_tail,
                         queue_before: crate::capture_visible_pane(tmux_bin, &target),
                         stranded_evidence: None,
                     });
                 }
-                input_origin::record(
+                input_origin::record_with_origin(
                     context,
                     &record,
                     text,
@@ -818,18 +836,15 @@ fn guarded(
                     } else {
                         input_origin::Kind::Send
                     },
+                    args.origin.as_ref(),
                 )?;
                 if args.guards.claude_structured_prompt
-                    && let (Some(key), Some(claimed_text), Some(stranded)) = (
-                        &args.guards.receipt_request_id,
-                        args.text.as_deref(),
-                        &stranded,
-                    )
+                    && let (Some(claimed_text), Some(stranded)) = (args.text.as_deref(), &stranded)
                 {
                     crate::serve::prompt_receipts::evidence::capture_claude(
                         context,
                         &record,
-                        key,
+                        args.guards.receipt_request_id.as_deref(),
                         claimed_text,
                         true,
                         stranded,
@@ -1080,7 +1095,8 @@ fn prepare_guarded_input(
     Ok(())
 }
 
-pub(crate) fn run(context: &CliContext, args: cli::SendArgs) -> i32 {
+pub(crate) fn run(context: &CliContext, mut args: cli::SendArgs) -> i32 {
+    args.origin = Some(input_origin::Origin::Send { who: None });
     let format = args.format;
     match send_to_session(context, args) {
         Ok(result) => crate::render_single_success(

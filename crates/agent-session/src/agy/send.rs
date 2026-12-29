@@ -93,21 +93,21 @@ fn runtime() -> Result<tokio::runtime::Runtime, SendRefusal> {
 /// What the bridge would admit now. The send itself re-checks inside the
 /// bridge loop, so this only lets guarded admission refuse early.
 pub(crate) fn readiness(context: &CliContext, record: &SessionRecord) -> Readiness {
-    let Ok(runtime) = runtime() else {
-        return Readiness::Unobservable;
-    };
-    let view = runtime.block_on(async {
-        tokio::time::timeout(CONTROL_TIMEOUT * 4, readiness_async(context, record))
-            .await
-            .ok()
-            .flatten()
-    });
-    match view {
+    match view(context, record) {
         Some(View::Idle) => Readiness::Idle,
         Some(View::Active | View::Reserved) => Readiness::Busy,
         Some(View::NeedsWorker) => Readiness::NeedsWorker,
         Some(View::Closed) | None => Readiness::Unobservable,
     }
+}
+
+pub(super) fn view(context: &CliContext, record: &SessionRecord) -> Option<View> {
+    runtime().ok()?.block_on(async {
+        tokio::time::timeout(CONTROL_TIMEOUT * 4, readiness_async(context, record))
+            .await
+            .ok()
+            .flatten()
+    })
 }
 
 async fn readiness_async(context: &CliContext, record: &SessionRecord) -> Option<View> {

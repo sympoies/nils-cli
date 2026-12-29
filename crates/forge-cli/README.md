@@ -37,6 +37,7 @@ cargo run -p nils-forge-cli -- pr merge 123 --expected-head <reviewed-sha> --rev
 cargo run -p nils-forge-cli -- repo freeze status --format json
 cargo run -p nils-forge-cli -- repo hook list --repo OWNER/NAME --format json
 cargo run -p nils-forge-cli -- org hook list --org ORG --format json
+cargo run -p nils-forge-cli -- issue label-events 123 --label hold --format json
 cargo run -p nils-forge-cli -- issue tracker lint 123 --check-state --format json
 cargo run -p nils-forge-cli -- issue tracker graph 123 --write --format json
 cargo run -p nils-forge-cli -- issue tracker tick 123 --item S2 --pr owner/repo#45 --comment-file note.md --format json

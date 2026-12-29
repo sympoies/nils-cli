@@ -57,7 +57,11 @@ pub(super) fn project(
             .map(notification::safe_reason)
             .unwrap_or_else(|| "unknown".to_owned()),
         age_seconds,
-        next_step: "Inspect message audit and the recipient session; read the inbox or restore notice delivery.",
+        next_step: if receipt.last_reason.as_deref() == Some("recipient-composer-not-empty") {
+            "Send or clear the draft in the recipient's composer."
+        } else {
+            "Inspect message audit and the recipient session; read the inbox or restore notice delivery."
+        },
     })
 }
 

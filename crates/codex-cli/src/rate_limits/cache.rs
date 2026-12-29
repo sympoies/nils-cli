@@ -2,10 +2,10 @@ use anyhow::{Context, Result};
 use nils_common::fs as shared_fs;
 use nils_common::rate_limits::values as rate_limits_values;
 use nils_common::usage_cache_policy;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::auth;
 use crate::paths;
 use crate::rate_limits::render;
 
@@ -47,24 +47,60 @@ pub fn clear_prompt_segment_cache() -> Result<()> {
     Ok(())
 }
 
+fn sha256_hex(input: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut output = String::with_capacity(64);
+    for byte in Sha256::digest(input) {
+        write!(&mut output, "{byte:02x}").expect("write to string");
+    }
+    output
+}
+
+/// Only the digest leaves the credential snapshot. A refresh can rotate
+/// every token without changing the identity used by auth sync.
+#[derive(PartialEq, Eq)]
+pub(crate) struct CacheIdentity(String);
+
+impl CacheIdentity {
+    pub(crate) fn from_login(login: &serde_json::Value) -> Option<Self> {
+        let key = crate::runtime::auth::identity_key_from_auth_json(login)?;
+        if key.trim().is_empty() || key.trim_start().starts_with("::") {
+            return None;
+        }
+        Some(Self(sha256_hex(key.as_bytes())))
+    }
+
+    pub(crate) fn from_file(path: &Path) -> Option<Self> {
+        Self::from_login(&crate::json::read_json(path).ok()?)
+    }
+}
+
 pub fn cache_file_for_target(target_file: &Path) -> Result<PathBuf> {
+    cache_file_for_identity(target_file, CacheIdentity::from_file(target_file).as_ref())
+}
+
+fn cache_file_for_identity(
+    target_file: &Path,
+    identity: Option<&CacheIdentity>,
+) -> Result<PathBuf> {
     let cache_dir = prompt_segment_cache_dir().context("cache dir")?;
 
     if let Some(secret_dir) = paths::resolve_secret_dir() {
         if target_file.starts_with(&secret_dir) {
             let display = secret_file_basename(target_file)?;
             let key = cache_key(&display)?;
-            return Ok(cache_dir.join(format!("{key}.kv")));
+            return Ok(cache_dir.join(format!("{key}.kv2")));
         }
 
-        if let Some(secret_name) = secret_name_for_auth(target_file, &secret_dir) {
+        if let Some(secret_name) = identity.and_then(|id| secret_name_for_identity(id, &secret_dir))
+        {
             let key = cache_key(&secret_name)?;
-            return Ok(cache_dir.join(format!("{key}.kv")));
+            return Ok(cache_dir.join(format!("{key}.kv2")));
         }
     }
 
-    let hash = shared_fs::sha256_file(target_file)?;
-    Ok(cache_dir.join(format!("auth_{}.kv", hash.to_lowercase())))
+    let hash = sha256_hex(target_file.as_os_str().as_encoded_bytes());
+    Ok(cache_dir.join(format!("auth_{hash}.kv2")))
 }
 
 pub fn secret_name_for_target(target_file: &Path) -> Option<String> {
@@ -72,25 +108,43 @@ pub fn secret_name_for_target(target_file: &Path) -> Option<String> {
     if target_file.starts_with(&secret_dir) {
         return secret_file_basename(target_file).ok();
     }
-    secret_name_for_auth(target_file, &secret_dir)
+    secret_name_for_identity(&CacheIdentity::from_file(target_file)?, &secret_dir)
+}
+
+/// Check the header and parse the windows from the same atomic file read.
+pub(crate) fn read_bound_cache(target_file: &Path) -> Result<String> {
+    let identity = CacheIdentity::from_file(target_file);
+    let cache_file = cache_file_for_identity(target_file, identity.as_ref())?;
+    let miss = || {
+        anyhow::anyhow!(
+            "codex-rate-limits: cache not found (run codex-rate-limits without --cached, or codex-cli prompt-segment, to populate): {}",
+            cache_file.display()
+        )
+    };
+    let identity = identity.ok_or_else(miss)?;
+    if !cache_file.is_file() {
+        return Err(miss());
+    }
+    let content = fs::read_to_string(&cache_file)
+        .with_context(|| format!("failed to read cache: {}", cache_file.display()))?;
+    if content
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("identity_sha256="))
+        != Some(identity.0.as_str())
+    {
+        return Err(miss());
+    }
+    Ok(content)
 }
 
 pub fn read_cache_entry(target_file: &Path) -> Result<CacheEntry> {
-    let cache_file = cache_file_for_target(target_file)?;
-    if !cache_file.is_file() {
-        anyhow::bail!(
-            "codex-rate-limits: cache not found (run codex-rate-limits without --cached, or codex-cli prompt-segment, to populate): {}",
-            cache_file.display()
-        );
-    }
-
-    let content = fs::read_to_string(&cache_file)
-        .with_context(|| format!("failed to read cache: {}", cache_file.display()))?;
+    let content = read_bound_cache(target_file)?;
     let entry = rate_limits_values::parse_cache_entry(&content);
     if !entry.is_complete() {
         anyhow::bail!(
             "codex-rate-limits: invalid cache (incomplete window data): {}",
-            cache_file.display()
+            cache_file_for_target(target_file)?.display()
         );
     }
 
@@ -139,15 +193,21 @@ fn cache_entry_is_stale(entry: &CacheEntry) -> bool {
     entry.is_stale(chrono::Utc::now().timestamp(), cache_ttl_seconds())
 }
 
-pub fn write_prompt_segment_cache(
+pub(crate) fn write_prompt_segment_cache(
     target_file: &Path,
+    identity: Option<&CacheIdentity>,
     fetched_at_epoch: i64,
     values: &render::WeeklyValues,
 ) -> Result<()> {
+    let Some(identity) = identity else {
+        return Ok(());
+    };
     let Some(data) = rate_limits_values::render_cache_entry(fetched_at_epoch, values) else {
         anyhow::bail!("codex-rate-limits: refusing to write empty window cache");
     };
-    let cache_file = cache_file_for_target(target_file)?;
+    // Older parsers ignore unknown fields, so keep bound entries out of .kv files.
+    let data = format!("identity_sha256={}\n{data}", identity.0);
+    let cache_file = cache_file_for_identity(target_file, Some(identity))?;
     if let Some(parent) = cache_file.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -231,21 +291,14 @@ fn cache_root() -> Option<PathBuf> {
     Some(zdotdir.join("cache"))
 }
 
-fn secret_name_for_auth(auth_file: &Path, secret_dir: &Path) -> Option<String> {
-    let auth_key = auth::identity_key_from_auth_file(auth_file)
-        .ok()
-        .flatten()?;
+fn secret_name_for_identity(identity: &CacheIdentity, secret_dir: &Path) -> Option<String> {
     let entries = std::fs::read_dir(secret_dir).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
-        let candidate_key = match auth::identity_key_from_auth_file(&path).ok().flatten() {
-            Some(value) => value,
-            None => continue,
-        };
-        if candidate_key == auth_key {
+        if CacheIdentity::from_file(&path).as_ref() == Some(identity) {
             return secret_file_basename(&path).ok();
         }
     }
@@ -286,15 +339,25 @@ fn cache_key(name: &str) -> Result<String> {
 }
 
 #[cfg(test)]
+pub(super) fn seed_cache(
+    target: &Path,
+    fetched_at: i64,
+    values: &render::WeeklyValues,
+) -> Result<()> {
+    let identity = CacheIdentity::from_file(target).expect("fixture identity");
+    write_prompt_segment_cache(target, Some(&identity), fetched_at, values)
+}
+
+#[cfg(test)]
 mod tests {
+    use super::sha256_hex;
     use super::{
         cache_fetched_at_within_display_age_at, cache_file_for_target, clear_prompt_segment_cache,
         read_cache_entry, read_cache_entry_allow_stale, read_cache_entry_for_cached_mode,
-        secret_name_for_target, write_prompt_segment_cache,
+        secret_name_for_target, seed_cache,
     };
     use crate::rate_limits::render;
     use chrono::Utc;
-    use nils_common::fs as shared_fs;
     use nils_test_support::{EnvGuard, GlobalStateLock};
     use std::fs;
     use std::path::Path;
@@ -428,7 +491,7 @@ mod tests {
             cache_root
                 .join("codex")
                 .join("prompt-segment-rate-limits")
-                .join("my_secret_name.kv")
+                .join("my_secret_name.kv2")
         );
     }
 
@@ -445,14 +508,14 @@ mod tests {
         let target = dir.path().join("auth.json");
         fs::write(&target, "{\"tokens\":{\"access_token\":\"tok\"}}").expect("write auth file");
 
-        let hash = shared_fs::sha256_file(&target).expect("sha256");
+        let hash = sha256_hex(target.as_os_str().as_encoded_bytes());
         let cache_file = cache_file_for_target(&target).expect("cache file");
         assert_eq!(
             cache_file,
             cache_root
                 .join("codex")
                 .join("prompt-segment-rate-limits")
-                .join(format!("auth_{hash}.kv"))
+                .join(format!("auth_{hash}.kv2"))
         );
     }
 
@@ -487,7 +550,7 @@ mod tests {
         let cache_file = cache_file_for_target(&target).expect("cache file");
         assert_eq!(
             cache_file.file_name().and_then(|name| name.to_str()),
-            Some("alpha_team.kv")
+            Some("alpha_team.kv2")
         );
         assert_eq!(
             secret_name_for_target(&target),
@@ -506,10 +569,14 @@ mod tests {
         let _env = set_cache_env(&lock, &secret_dir, &cache_root);
 
         let target = secret_dir.join("alpha.json");
-        fs::write(&target, "{}").expect("write target");
+        fs::write(
+            &target,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("write target");
 
         let values = complete_weekly_values("5h", 91, 12, 1700600000, Some(1700003600));
-        write_prompt_segment_cache(&target, 1700000000, &values).expect("write cache");
+        seed_cache(&target, 1700000000, &values).expect("write cache");
 
         let entry = read_cache_entry(&target).expect("read cache");
         assert_eq!(entry.non_weekly_label.as_deref(), Some("5h"));
@@ -530,9 +597,13 @@ mod tests {
         let _env = set_cache_env(&lock, &secret_dir, &cache_root);
 
         let target = secret_dir.join("alpha.json");
-        fs::write(&target, "{}").expect("write target");
+        fs::write(
+            &target,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("write target");
         let values = complete_weekly_values("5h", 91, 12, 1_700_600_000, None);
-        write_prompt_segment_cache(&target, 1, &values).expect("seed cache");
+        seed_cache(&target, 1, &values).expect("seed cache");
         let cache_file = cache_file_for_target(&target).expect("cache path");
         let before = fs::read_to_string(&cache_file).expect("read cache");
 
@@ -540,8 +611,7 @@ mod tests {
             weekly: None,
             non_weekly: None,
         };
-        let err = write_prompt_segment_cache(&target, 2, &empty)
-            .expect_err("empty windows must not replace cache");
+        let err = seed_cache(&target, 2, &empty).expect_err("empty windows must not replace cache");
 
         assert!(err.to_string().contains("refusing to write empty"));
         assert_eq!(fs::read_to_string(cache_file).expect("read cache"), before);
@@ -558,10 +628,14 @@ mod tests {
         let _env = set_cache_env(&lock, &secret_dir, &cache_root);
 
         let target = secret_dir.join("alpha.json");
-        fs::write(&target, "{}").expect("write target");
+        fs::write(
+            &target,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("write target");
 
         let values = complete_weekly_values("daily", 45, 9, 1700600000, None);
-        write_prompt_segment_cache(&target, 1700000000, &values).expect("write cache");
+        seed_cache(&target, 1700000000, &values).expect("write cache");
 
         let cache_file = cache_file_for_target(&target).expect("cache path");
         let content = fs::read_to_string(&cache_file).expect("read cache file");
@@ -583,12 +657,16 @@ mod tests {
         let _env = set_cache_env(&lock, &secret_dir, &cache_root);
 
         let target = secret_dir.join("alpha.json");
-        fs::write(&target, "{}").expect("write target");
+        fs::write(
+            &target,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("write target");
         let cache_file = cache_file_for_target(&target).expect("cache path");
         fs::create_dir_all(cache_file.parent().expect("cache parent")).expect("cache parent dir");
         fs::write(
             &cache_file,
-            "fetched_at=1\nnon_weekly_label=5h\nnon_weekly_remaining=90\nweekly_remaining=1\n",
+            format!("identity_sha256={}\nfetched_at=1\nnon_weekly_label=5h\nnon_weekly_remaining=90\nweekly_remaining=1\n", sha256_hex(b"user_123::acct_001")),
         )
         .expect("write invalid cache");
 
@@ -607,12 +685,16 @@ mod tests {
         let _env = set_cache_env(&lock, &secret_dir, &cache_root);
 
         let target = secret_dir.join("alpha.json");
-        fs::write(&target, "{}").expect("write target");
+        fs::write(
+            &target,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("write target");
         let cache_file = cache_file_for_target(&target).expect("cache path");
         fs::create_dir_all(cache_file.parent().expect("cache parent")).expect("cache parent dir");
         fs::write(
             &cache_file,
-            "fetched_at=1\nweekly_remaining=1\nweekly_reset_epoch=1700600000\n",
+            format!("identity_sha256={}\nfetched_at=1\nweekly_remaining=1\nweekly_reset_epoch=1700600000\n", sha256_hex(b"user_123::acct_001")),
         )
         .expect("write invalid cache");
 
@@ -632,10 +714,14 @@ mod tests {
         let _env = set_cache_env(&lock, &secret_dir, &cache_root);
 
         let target = secret_dir.join("alpha.json");
-        fs::write(&target, "{}").expect("write target");
+        fs::write(
+            &target,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("write target");
         let values = complete_weekly_values("5h", 91, 12, 1_700_600_000, Some(1_700_003_600));
         let fetched_at = Utc::now().timestamp().saturating_sub(300);
-        write_prompt_segment_cache(&target, fetched_at, &values).expect("write cache");
+        seed_cache(&target, fetched_at, &values).expect("write cache");
 
         let err = read_cache_entry_for_cached_mode(&target).expect_err("stale cache should fail");
         assert!(err.to_string().contains("cache expired"));
@@ -653,11 +739,15 @@ mod tests {
         let _ttl = EnvGuard::set(&lock, "CODEX_RATE_LIMITS_CACHE_TTL", "1h");
 
         let target = secret_dir.join("alpha.json");
-        fs::write(&target, "{}").expect("write target");
+        fs::write(
+            &target,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("write target");
         let now = Utc::now().timestamp();
         let fetched_at = now.saturating_sub(5 * 60);
         let values = complete_weekly_values("5h", 91, 12, 1_700_600_000, Some(1_700_003_600));
-        write_prompt_segment_cache(&target, fetched_at, &values).expect("write cache");
+        seed_cache(&target, fetched_at, &values).expect("write cache");
 
         let entry = read_cache_entry_for_cached_mode(&target).expect("fresh cache");
         assert_eq!(entry.non_weekly_label.as_deref(), Some("5h"));
@@ -675,10 +765,14 @@ mod tests {
         let _allow_stale = EnvGuard::set(&lock, "CODEX_RATE_LIMITS_CACHE_ALLOW_STALE", "true");
 
         let target = secret_dir.join("alpha.json");
-        fs::write(&target, "{}").expect("write target");
+        fs::write(
+            &target,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("write target");
         let values = complete_weekly_values("5h", 91, 12, 1_700_600_000, Some(1_700_003_600));
         let fetched_at = Utc::now().timestamp().saturating_sub(300);
-        write_prompt_segment_cache(&target, fetched_at, &values).expect("write cache");
+        seed_cache(&target, fetched_at, &values).expect("write cache");
 
         let entry = read_cache_entry_for_cached_mode(&target).expect("allow stale");
         assert_eq!(entry.non_weekly_remaining, Some(91));
@@ -715,10 +809,14 @@ mod tests {
         let _allow_stale = EnvGuard::set(&lock, "CODEX_RATE_LIMITS_CACHE_ALLOW_STALE", "true");
 
         let target = secret_dir.join("alpha.json");
-        fs::write(&target, "{}").expect("write target");
+        fs::write(
+            &target,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("write target");
         let values = complete_weekly_values("5h", 91, 12, 1_700_600_000, Some(1_700_003_600));
         let fetched_at = Utc::now().timestamp().saturating_sub(600);
-        write_prompt_segment_cache(&target, fetched_at, &values).expect("write cache");
+        seed_cache(&target, fetched_at, &values).expect("write cache");
 
         let error = read_cache_entry_for_cached_mode(&target)
             .expect_err("allow-stale must not bypass max display age");
@@ -736,10 +834,14 @@ mod tests {
         let _env = set_cache_env(&lock, &secret_dir, &cache_root);
 
         let target = secret_dir.join("alpha.json");
-        fs::write(&target, "{}").expect("write target");
+        fs::write(
+            &target,
+            auth_json(PAYLOAD_ALPHA, "acct_001", "synthetic", "2026-01-01"),
+        )
+        .expect("write target");
         let values = complete_weekly_values("5h", 91, 12, 1_700_600_000, Some(1_700_003_600));
         let fetched_at = Utc::now().timestamp().saturating_sub(601);
-        write_prompt_segment_cache(&target, fetched_at, &values).expect("write cache");
+        seed_cache(&target, fetched_at, &values).expect("write cache");
 
         let error = match read_cache_entry_allow_stale(&target) {
             Ok(_) => panic!("cache older than max display age must be rejected"),

@@ -1,0 +1,144 @@
+//! Read the full PR before the test-change detector selects source files.
+//! File rows carry line counts and rename pairs, but not trustworthy modes.
+use super::{
+    BackendRunner, ForgeError, ProviderContext, commit_tree, files, read, residual, valid_sha,
+};
+use crate::ops::review_risk::invalid;
+use agent_workflow_primitives::review_risk::{ChangedPath, POLICY_PATH, TierPolicy};
+use serde::Deserialize;
+
+pub(crate) fn unavailable() -> ForgeError {
+    invalid("cannot verify review policy or complete PR comparison")
+}
+
+#[derive(Deserialize)]
+struct Repository {
+    full_name: String,
+    default_branch: String,
+}
+
+#[derive(Deserialize)]
+struct Branch {
+    #[serde(rename = "ref")]
+    reference: String,
+    object: super::Object,
+}
+
+pub(crate) fn default_tip<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repo: &str,
+) -> Result<String, ForgeError> {
+    let metadata: Repository = read(runner, ctx, format!("repos/{repo}"), unavailable)?;
+    let branch = metadata.default_branch;
+    if !metadata.full_name.eq_ignore_ascii_case(repo)
+        || branch.split('/').any(|p| matches!(p, "" | "." | ".."))
+    {
+        return Err(unavailable());
+    }
+    let encoded = branch
+        .split('/')
+        .map(|part| url::form_urlencoded::byte_serialize(part.as_bytes()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("/");
+    let tip: Branch = read(
+        runner,
+        ctx,
+        format!("repos/{repo}/git/ref/heads/{encoded}"),
+        unavailable,
+    )?;
+    if tip.reference != format!("refs/heads/{branch}") || !valid_sha(&tip.object.sha) {
+        return Err(unavailable());
+    }
+    Ok(tip.object.sha)
+}
+
+pub(crate) fn policy<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repo: &str,
+    tip: &str,
+) -> Result<Option<(TierPolicy, String)>, ForgeError> {
+    let tree = commit_tree(runner, ctx, repo, tip, unavailable, unavailable)?;
+    let Some(entry) = tree.get(POLICY_PATH) else {
+        return Ok(None);
+    };
+    if entry.mode != "100644" || entry.kind != "blob" {
+        return Err(invalid(
+            "review policy must be a regular non-executable file",
+        ));
+    }
+    let bytes = residual::bytes(runner, ctx, POLICY_PATH, tip, Some(&entry.sha))?;
+    let source =
+        std::str::from_utf8(&bytes).map_err(|_| invalid("expected UTF-8 review policy"))?;
+    Ok(Some((
+        TierPolicy::parse(source).map_err(invalid)?,
+        super::sha256_digest(&bytes),
+    )))
+}
+
+pub(crate) fn comparison<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    number: u64,
+    head: &str,
+    base: &str,
+) -> Result<(String, Vec<ChangedPath>), ForgeError> {
+    let repo = ctx.repo.as_deref().ok_or_else(unavailable)?;
+    let subject = super::super::read_subject(runner, ctx, number)?;
+    if !valid_sha(head) || !valid_sha(base) || subject.head != head || subject.base != base {
+        return Err(invalid(
+            "review comparison no longer matches the requested head and base",
+        ));
+    }
+    let rows = files(runner, ctx, number, &subject, true)?;
+    let merge_base = residual::merge_base(runner, ctx, &subject)?;
+    let before = commit_tree(runner, ctx, repo, &merge_base, unavailable, unavailable)?;
+    let after = commit_tree(runner, ctx, repo, head, unavailable, unavailable)?;
+    // Prove the file set independently of pagination and rename detection.
+    let mut changed = before
+        .keys()
+        .chain(after.keys())
+        .filter(|path| {
+            let old = before.get(*path);
+            let new = after.get(*path);
+            old != new && old.into_iter().chain(new).any(|entry| entry.kind != "tree")
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut changes = Vec::with_capacity(rows.len());
+    for row in rows {
+        let old_path = row.previous_filename.as_ref().unwrap_or(&row.filename);
+        let old = before.get(old_path);
+        let new = after.get(&row.filename);
+        if !changed.remove(&row.filename)
+            || old.into_iter().chain(new).any(|entry| {
+                !matches!(
+                    (entry.kind.as_str(), entry.mode.as_str()),
+                    ("blob", "100644" | "100755" | "120000") | ("commit", "160000")
+                )
+            })
+            || (row.status == "added") != old.is_none()
+            || (row.status == "removed") != new.is_none()
+            || new.or(old).is_none_or(|entry| entry.sha != row.sha)
+            || row.previous_filename.is_some()
+                && (!changed.remove(old_path)
+                    || after.contains_key(old_path)
+                    || before.contains_key(&row.filename))
+        {
+            return Err(unavailable());
+        }
+        changes.push(ChangedPath {
+            path: row.filename,
+            previous_path: row.previous_filename,
+            additions: row.additions as u64,
+            deletions: row.deletions as u64,
+            old_mode: old.map(|entry| entry.mode.clone()),
+            new_mode: new.map(|entry| entry.mode.clone()),
+        });
+    }
+    if !changed.is_empty() {
+        return Err(unavailable());
+    }
+    super::super::unchanged(runner, ctx, number, &subject)?;
+    Ok((merge_base, changes))
+}

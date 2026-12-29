@@ -131,7 +131,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        Self::in_dir(tempfile::tempdir().unwrap())
+    }
+
+    fn in_dir(tmp: tempfile::TempDir) -> Self {
         let state = tmp.path().join("state");
         let root = tmp.path().join("account");
         fs::create_dir_all(state.join("sessions/source")).unwrap();
@@ -502,9 +505,7 @@ fn busy_source_and_history_race_refuse_before_new_record() {
     assert!(!f.record_path("must-not-exist").exists());
 }
 
-#[test]
-fn auth_quarantine_is_not_an_alternate_resume_api() {
-    let f = Fixture::new();
+fn quarantine(f: &Fixture) {
     fs::write(f.state.join("sessions/source/auth-incidents.json"), json!({
         "schema_version":"agent-session.auth-incidents.v1", "incidents":[{
             "incident_id":"failure", "session_id":"source", "runtime_incarnation":"source-runtime", "runtime_generation":1,
@@ -513,6 +514,12 @@ fn auth_quarantine_is_not_an_alternate_resume_api() {
             "recovery_observed_at":null, "notification":{}, "recovery_notification":{}
         }], "last_failure_key":null, "detection_health":null
     }).to_string()).unwrap();
+}
+
+#[test]
+fn auth_quarantine_is_not_an_alternate_resume_api() {
+    let f = Fixture::new();
+    quarantine(&f);
     let out = f.run(&["--id", "blocked"]);
     assert_eq!(out.stdout_json()["error"]["code"], "resume-source-unknown");
     assert!(!f.record_path("blocked").exists());
@@ -567,6 +574,9 @@ mod deleted_source;
 
 #[path = "start_resume/codex.rs"]
 mod codex;
+
+#[path = "start_resume/stale_stop.rs"]
+mod stale_stop;
 
 #[test]
 fn claude_policy_conversation_preflight() {

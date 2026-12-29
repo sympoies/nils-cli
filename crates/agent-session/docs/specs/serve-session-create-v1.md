@@ -29,6 +29,12 @@ before sending notice metadata; the preceding release ignores those fields.
   launch switches](../runbooks/session-lifecycle.md#public-launch-switches) contract. It is persisted and
   echoed in session views, and applied to the provider process on every runtime launch.
 
+  For Codex, `agent_args` accepts only options and their values, in order.
+  Fresh create, `POST /sessions/resume/v1` and `POST /resume-preflight/v1`
+  return HTTP 400 with `reserved-agent-arg` for other arguments. The response
+  omits the refused input and reports `session_created=false` and
+  `safe_to_retry=false`. Use the `resume` field on the versioned resume endpoint.
+
   Unapproved keys return `launch-env-key-refused` (HTTP 400); invalid allowlist configuration returns
   `launch-env-allowlist-invalid` (HTTP 400). `coordination_mode` accepts `advisory`, `enforce`, or `off`
   and defaults to `advisory`. A fresh create may add an advertised `agent_profile`; the id must match the
@@ -38,10 +44,13 @@ before sending notice metadata; the preceding release ignores those fields.
 
   A fresh `{"agent":"agy","account":"sample"}` selects the exact access-only nickname under
   `AGENT_SESSION_AGY_ACCOUNT_ROOT` on the destination. Omit `account` to use the default home.
-  The destination checks `agy usage --json` in the selected home before ACP, for at most 20 seconds. Any zero remaining
-  window returns `agy-account-exhausted`. Missing or incomplete usage returns
-  `agy-account-usage-unverified`. A malformed nickname returns `agy-account-invalid`, a missing or
-  unusable login returns `agy-account-unavailable`, and missing or relative roots return
+  The destination checks `agy usage --json` in the selected home before ACP, for at most 20 seconds.
+  A five-hour row marked `disabled` is recognized only if the same model group reports
+  exactly zero weekly quota. Missing usage, an unmatched `disabled` row or any other
+  unknown row returns `agy-account-usage-unverified`. With complete usage, any zero
+  remaining window returns `agy-account-exhausted`.
+  A malformed nickname returns `agy-account-invalid`, a missing or unusable login
+  returns `agy-account-unavailable`, and missing or relative roots return
   `agy-account-root-unset` or `agy-account-root-invalid` (all HTTP 422). Credits stay disabled.
   Combining `account` with a provider-specific account returns `invalid-account`. Combining an agy
   account with `provider_resume_id` returns `agy-account-provider-resume-conflict` (both HTTP 400).
@@ -177,7 +186,20 @@ an unbound create returns HTTP `422` with `error.code` set to
 `current_default`. A Console replay preserves the refusal. Submit a new
 operation after correcting the selection.
 
-A full state root returns HTTP `409`:
+The optional top-level `replaces` string names the exact session ID on the
+destination. Omit it for ordinary creation. A non-string (including `null`),
+empty string or invalid ID returns HTTP `400` with `invalid-session-id`.
+There is no prefix lookup or replacement host selector. An unknown, stopped
+or nonlocal ID uses the ordinary limit.
+
+At exactly a positive limit, a create naming an occupied slot can use one
+extra slot shared across the state root. Both sessions count until one exits.
+The caller owns cutover and closure. The target checks occupancy only.
+Console checks the caller's access to the named session.
+
+A capacity refusal returns HTTP `409`. The counts include any extra slot,
+so `active_sessions` can exceed `max_active_sessions`. The example below
+shows an ordinary refusal at the configured limit.
 
 ```json
 {

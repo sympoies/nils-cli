@@ -17,7 +17,7 @@ pub(crate) const KIND: &str = "github_permission_denied";
 
 const PERMISSION_HINT: &str = "grant the GitHub App the `contents: read` permission (needed on private repositories) or use a credential that has it";
 
-fn is_denied(detail: &str) -> bool {
+pub(crate) fn is_denied(detail: &str) -> bool {
     detail
         .to_ascii_lowercase()
         .contains("resource not accessible by integration")
