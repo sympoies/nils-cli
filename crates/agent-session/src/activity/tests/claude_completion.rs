@@ -234,6 +234,7 @@ fn qualifying_stop_requires_a_fresh_runtime_and_revision_bound_structured_idle()
     ] {
         let tmp = tempfile::TempDir::new().unwrap();
         let _clock = TestClock::freeze();
+        let frozen = super::test_clock::frozen_now().unwrap();
         let (context, created) = test_session_for_agent(&tmp, AgentKind::Claude);
         activate_runtime(&context, &created.record).unwrap();
         let runtime = created.record.runtime.as_ref().unwrap();
@@ -259,13 +260,13 @@ fn qualifying_stop_requires_a_fresh_runtime_and_revision_bound_structured_idle()
             // With no newer accepted activity, completion cannot reopen.
             let path = session_dir(&context, &created.record.id).join(ACTIVITY_FILE);
             let mut snapshot = read_document(&path).unwrap();
-            snapshot.pending_completion.as_mut().unwrap().received_at = jiff::Timestamp::now()
+            snapshot.pending_completion.as_mut().unwrap().received_at = frozen
                 .checked_sub(jiff::SignedDuration::from_secs(60))
                 .unwrap()
                 .to_string();
             fs::write(path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
             sidecar["observation"]["observed_at"] = json!(
-                jiff::Timestamp::now()
+                frozen
                     .checked_sub(jiff::SignedDuration::from_secs(30))
                     .unwrap()
                     .to_string()
@@ -291,7 +292,7 @@ fn qualifying_stop_requires_a_fresh_runtime_and_revision_bound_structured_idle()
             "stale" => sidecar["observation"]["observed_at"] = json!("2000-01-01T00:00:00Z"),
             "before-stop" => {
                 sidecar["observation"]["observed_at"] = json!(
-                    jiff::Timestamp::now()
+                    frozen
                         .checked_sub(jiff::SignedDuration::from_secs(1))
                         .unwrap()
                         .to_string()
