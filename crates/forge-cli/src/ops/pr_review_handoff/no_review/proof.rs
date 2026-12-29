@@ -6,6 +6,7 @@ use review_risk::RiskSnapshot;
 use review_state::tier::ExemptionReason;
 use std::{
     io::Write,
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -57,9 +58,10 @@ pub(super) fn canonical(reason: ExemptionReason) -> Option<CanonicalChange> {
     }
 }
 
-fn isolated(program: &str) -> Command {
+fn isolated(program: &str, repo: &Path) -> Command {
     let mut child = Command::new(program);
     child
+        .current_dir(repo)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("GIT_NO_REPLACE_OBJECTS", "1")
@@ -75,7 +77,9 @@ fn isolated(program: &str) -> Command {
 pub(super) fn reproduce(
     reason: ExemptionReason,
     branch: &str,
-    subject: &RiskSnapshot,
+    base: &str,
+    head: &str,
+    repo: &Path,
 ) -> Result<(), ForgeError> {
     let (name, pin) = match reason {
         ExemptionReason::ReproducedOutput => return Ok(()),
@@ -88,12 +92,8 @@ pub(super) fn reproduce(
             "1b2e3bd485f5ad5409d6eca0bdaa35d51656c2bf4a5f38aed84d7280e0af8dd3",
         ),
     };
-    let script = isolated("git")
-        .args([
-            "cat-file",
-            "blob",
-            &format!("{}:scripts/ci/{name}", subject.base),
-        ])
+    let script = isolated("git", repo)
+        .args(["cat-file", "blob", &format!("{base}:scripts/ci/{name}")])
         .output()
         .map_err(|_| ineligible())?;
     if !script.status.success()
@@ -102,23 +102,23 @@ pub(super) fn reproduce(
         return Err(ineligible());
     }
     let mut cmd = if reason == ExemptionReason::ReleaseBump {
-        let mut cmd = isolated("bash");
+        let mut cmd = isolated("bash", repo);
         cmd.args([
             "--noprofile",
             "--norc",
             "-s",
             "--",
             "--base",
-            &subject.base,
+            base,
             "--head",
-            &subject.head,
+            head,
             "--branch",
             branch,
         ]);
         cmd
     } else {
-        let mut cmd = isolated("python3");
-        cmd.args(["-I", "-B", "-c", FOLD, &subject.base, &subject.head, branch]);
+        let mut cmd = isolated("python3", repo);
+        cmd.args(["-I", "-B", "-c", FOLD, base, head, branch]);
         cmd
     };
     let mut child = cmd
@@ -178,3 +178,182 @@ def candidate_git(*args):
 scope["git"] = candidate_git
 scope["exact_fold"](base,shutil.which("devlog"),dict(os.environ,DEVLOG_LAYOUT="fragments"))
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use std::fs;
+
+    struct Fixture(tempfile::TempDir);
+
+    impl Fixture {
+        fn new() -> Self {
+            let fixture = Self(tempfile::tempdir().unwrap());
+            fixture.git(&["init", "-q", "--template="]);
+            fixture.git(&["config", "user.name", "Release Fixture"]);
+            fixture.git(&["config", "user.email", "fixture@example.test"]);
+            fixture
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let output = isolated("git", self.0.path())
+                .args(args)
+                .stderr(Stdio::piped())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().into()
+        }
+
+        fn write(&self, path: &str, contents: &str) {
+            let path = self.0.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+
+        fn detector(&self, name: &str, suffix: &str) {
+            let relative = format!("scripts/ci/{name}");
+            let script = fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .join(&relative),
+            )
+            .unwrap();
+            self.write(&relative, &(script + suffix));
+        }
+
+        fn commit(&self, subject: &str) -> String {
+            self.git(&["add", "."]);
+            self.git(&["commit", "-qm", subject]);
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        fn amend(&self) -> String {
+            self.git(&["add", "."]);
+            self.git(&["commit", "-q", "--amend", "--no-edit"]);
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        fn devlog(&self, args: &[&str]) {
+            let output = isolated("devlog", self.0.path())
+                .args(args)
+                .env("DEVLOG_LAYOUT", "fragments")
+                .env("TZ", "UTC")
+                .stderr(Stdio::piped())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        fn verify(
+            &self,
+            reason: ExemptionReason,
+            branch: &str,
+            base: &str,
+            head: &str,
+        ) -> Result<(), ForgeError> {
+            reproduce(reason, branch, base, head, self.0.path())
+        }
+    }
+
+    #[test]
+    fn fold_proof_accepts_only_the_deterministic_log_tree() {
+        let fixture = Fixture::new();
+        fixture.detector("devlog-check.py", "");
+        fixture.write(
+            "docs/devlog/README.md",
+            "# Development log\n\n## Months\n\n- [2020-01](2020-01.md)\n",
+        );
+        fixture.write("docs/devlog/2020-01.md", "# Development log - 2020-01\n");
+        fixture.devlog(&[
+            "new",
+            "--date",
+            "2020-01-02",
+            "--slug",
+            "review-evidence",
+            "--title",
+            "Review evidence",
+            "--result",
+            "Recorded a result.",
+            "--why",
+            "For audit.",
+            "--evidence",
+            "Verified the result.",
+        ]);
+        let base = fixture.commit("test(devlog): seed accepted fragment");
+        fixture.devlog(&["fold", "--before", "2020-02-01"]);
+        let head = fixture.commit("chore(devlog): fold accepted fragments");
+        let branch = "chore/devlog-fold-fixture";
+        fixture
+            .verify(ExemptionReason::DevlogFold, branch, &base, &head)
+            .unwrap();
+
+        let month = fixture.0.path().join("docs/devlog/2020-01.md");
+        let folded = fs::read_to_string(&month).unwrap();
+        fs::write(&month, folded + "\nChanged history.\n").unwrap();
+        let noncanonical = fixture.amend();
+        assert_eq!(
+            fixture
+                .verify(ExemptionReason::DevlogFold, branch, &base, &noncanonical)
+                .unwrap_err()
+                .kind(),
+            "review_exception_ineligible"
+        );
+    }
+
+    fn write_release_version(fixture: &Fixture, version: &str) {
+        fixture.write("Cargo.toml", &format!("[workspace]\nmembers = [\"crates/sample\"]\n\n[workspace.package]\nversion = \"{version}\"\n"));
+        fixture.write(
+            "crates/sample/Cargo.toml",
+            &format!("[package]\nname = \"sample\"\nversion = \"{version}\"\nedition = \"2024\"\n"),
+        );
+        fixture.write(
+            "Cargo.lock",
+            &format!("version = 4\n\n[[package]]\nname = \"sample\"\nversion = \"{version}\"\n"),
+        );
+    }
+
+    fn release_fixture(script_suffix: &str) -> (Fixture, String, String) {
+        let fixture = Fixture::new();
+        fixture.detector("detect-release-only.sh", script_suffix);
+        fixture.write("README.md", "# Sample workspace\n");
+        fixture.write("THIRD_PARTY_LICENSES.md", "# Third-party licenses\n");
+        fixture.write("THIRD_PARTY_NOTICES.md", "# Third-party notices\n");
+        write_release_version(&fixture, "1.2.3");
+        let base = fixture.commit("test(release): seed workspace version");
+        write_release_version(&fixture, "1.2.4");
+        let head = fixture.commit("chore(release): bump cli versions to 1.2.4");
+        (fixture, base, head)
+    }
+
+    #[test]
+    fn release_proof_refuses_a_noncanonical_change_and_an_unpinned_detector() {
+        let branch = "chore/release-1-2-4";
+        let verify = |fixture: &Fixture, base: &str, head: &str| {
+            fixture.verify(ExemptionReason::ReleaseBump, branch, base, head)
+        };
+        let (fixture, base, head) = release_fixture("");
+        verify(&fixture, &base, &head).unwrap();
+        fixture.write("README.md", "# Different release contents\n");
+        let noncanonical = fixture.amend();
+        assert_eq!(
+            verify(&fixture, &base, &noncanonical).unwrap_err().kind(),
+            "review_exception_ineligible"
+        );
+
+        let (fixture, base, head) = release_fixture("\n# Changed detector bytes.\n");
+        assert_eq!(
+            verify(&fixture, &base, &head).unwrap_err().kind(),
+            "review_exception_ineligible"
+        );
+    }
+}

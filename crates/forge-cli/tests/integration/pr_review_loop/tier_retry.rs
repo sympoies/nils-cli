@@ -35,7 +35,7 @@ pub(super) fn with_original_tier(receipt: ReviewStateRecord) -> ReviewStateRecor
 
 // The already-recorded receipt used the same policy and comparison as the
 // retry. Only the provider's default tip advanced.
-fn with_current_policy(script: &str, head: &str) -> String {
+pub(super) fn with_current_policy(script: &str, head: &str) -> String {
     let hash = format!(
         "{:x}",
         Sha1::digest(format!("blob {}\0{POLICY}", POLICY.len()))

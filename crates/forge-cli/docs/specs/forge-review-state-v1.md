@@ -740,8 +740,10 @@ head consumes its one repair. A retry on the same head costs nothing. A
 verified content-neutral rebase keeps the round, the effective risk floor
 and existing stop receipts. Unresolved blockers still prevent merge. The
 existing approved extension can add one repair. A raise to medium or high
-restores the ordinary budget and keeps approved increments. The no-progress
-limit stays at two.
+restores the ordinary budget and keeps approved increments before counting the
+repair. A new budget stop records the resolved cap. Rebase, supersession,
+acceptance and correction receipts preserve their source budget. An ordinary
+observation establishes or raises the tier. The no-progress limit stays at two.
 
 `pr deliver --no-review` requests an explicit, owner-attributed observation.
 It requires an authenticated same-repository PR author with write permission,
@@ -757,6 +759,14 @@ base, merge base and head. An identical retry reuses its receipt. The reader
 requires an unedited provider comment by the recorded principal. Delivery
 and both provider merge routes verify the comparison and required checks again.
 The explicit request grants no authority over holds, assignments or findings.
+
+An ordinary review of generated output uses the same review gates as other
+reviewed changes. An unchanged policy digest and verified comparison preserve
+the tier when the default branch advances. An independently verified, recorded
+base-sync carry-over can bind the tier to a new head. An explicit exemption
+remains bound to the exact default commit, base and head recorded for it.
+Ordinary `pr deliver --no-merge` can return after green checks before a new
+review observation exists.
 
 ### `pr review-loop inspect` / `observe` / `extend` / `validate`
 

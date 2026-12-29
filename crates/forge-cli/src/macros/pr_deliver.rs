@@ -618,25 +618,27 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
                 format,
             );
         }
-        let holds_config =
-            ForgeConfig::load_layered(workdir, find_git_toplevel(workdir).as_deref());
-        let evidence = crate::ops::pr_review_handoff::no_review::deliver(
-            runner,
-            ctx,
-            &current_view,
-            args.no_review,
-            &holds_config.resolve_hold_labels(),
-        );
-        if let Err(err) = evidence {
-            return emit_chain_failure(
+        if !args.no_merge || args.no_review {
+            let holds_config =
+                ForgeConfig::load_layered(workdir, find_git_toplevel(workdir).as_deref());
+            let evidence = crate::ops::pr_review_handoff::no_review::deliver(
                 runner,
-                steps,
-                args,
                 ctx,
-                Some((pr_number, pr_url)),
-                &err,
-                format,
+                &current_view,
+                args.no_review,
+                &holds_config.resolve_hold_labels(),
             );
+            if let Err(err) = evidence {
+                return emit_chain_failure(
+                    runner,
+                    steps,
+                    args,
+                    ctx,
+                    Some((pr_number, pr_url)),
+                    &err,
+                    format,
+                );
+            }
         }
         // Discover persisted ownership even after a restarted session loses its
         // assignment environment; keep unassigned delivery outcomes unchanged.

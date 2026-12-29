@@ -6,6 +6,7 @@ use crate::ops::{
     pr_view::PrViewPayload,
     review_state::{ReviewStatePayload, tier::TierEvidence},
 };
+use std::path::Path;
 
 pub(crate) fn deliver<R: BackendRunner>(
     runner: &R,
@@ -65,7 +66,13 @@ fn publish<R: BackendRunner>(
     })?;
     verify_repo(pr, repo)?;
     let reason = proof::proposal(&subject)?;
-    proof::reproduce(reason, &pr.head, &subject)?;
+    proof::reproduce(
+        reason,
+        &pr.head,
+        &subject.base,
+        &subject.head,
+        Path::new("."),
+    )?;
     checks::proof(runner, ctx, pr, &subject, reason)?;
     let evidence = review_risk::excepted(subject, proof::canonical(reason), reason, owner)?;
     if let Some(row) = existing {
@@ -146,6 +153,12 @@ pub(super) fn verify<R: BackendRunner>(
             "ownership changed after the recorded exception",
         ));
     }
-    proof::reproduce(receipt.reason, &pr.head, subject)?;
+    proof::reproduce(
+        receipt.reason,
+        &pr.head,
+        &subject.base,
+        &subject.head,
+        Path::new("."),
+    )?;
     checks::proof(runner, ctx, &pr, subject, receipt.reason)
 }

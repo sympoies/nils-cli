@@ -514,16 +514,34 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         state_view.chain.tip_digest.as_deref(),
         resolved_expected_state(&args, state_view.chain.tip_digest.as_deref()),
     )?;
-    let tier = tier::observation(runner, &ctx, &repository, &state_view, &args)?;
-    let previous = review_state::latest_review_loop_state(&state_view.chain);
+    let tier = tier::observation(
+        runner,
+        &ctx,
+        &repository,
+        &state_view,
+        &args,
+        input.is_receipt(),
+    )?;
+    let previous = review_state::tier::observation_previous(&state_view.chain, tier.as_ref());
     let transition = match input
-        .transition(runner, &ctx, &repository, &state_view.chain, &args)
-        .and_then(|transition| {
-            review_state::tier::apply_budget(&state_view.chain, tier.as_ref(), transition)
+        .transition(
+            runner,
+            &ctx,
+            &repository,
+            &state_view.chain,
+            &args,
+            previous.as_deref(),
+        )
+        .map(|transition| {
+            review_state::tier::observation_genesis(
+                transition,
+                tier.as_ref().filter(|_| previous.is_none()),
+            )
         }) {
         Ok(transition) => transition,
         Err(error) if review_state::stop_budget_field(error.kind()).is_some() => {
             if let Some(stop) = previous
+                .as_deref()
                 .and_then(|state| state.hard_stop.as_ref())
                 .filter(|stop| !stop.extension_applied)
             {
@@ -533,7 +551,7 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
                     state_view.chain.tip_digest.as_deref(),
                 ));
             }
-            let Some(previous) = previous else {
+            let Some(previous) = previous.as_deref() else {
                 return Err(error);
             };
             let stopped = review_state::record_review_loop_hard_stop(
@@ -1635,8 +1653,16 @@ fn evaluate_observe<R: BackendRunner>(
             match pr_review::read_review_loop_state_view(runner, ctx, &repository, view.number) {
                 Ok(state_view) => {
                     verdicts.push(RuleVerdict::from_result("review_state_chain", Ok(())));
-                    let risk = match tier::observation(runner, ctx, &repository, &state_view, args)
-                    {
+                    let risk = match tier::observation(
+                        runner,
+                        ctx,
+                        &repository,
+                        &state_view,
+                        args,
+                        observations
+                            .as_ref()
+                            .is_some_and(ObservationInput::is_receipt),
+                    ) {
                         Ok(risk) => {
                             verdicts.push(RuleVerdict::from_result("review_risk", Ok(())));
                             risk
@@ -1665,15 +1691,23 @@ fn evaluate_observe<R: BackendRunner>(
                     ));
                     match &observations {
                         Some(observations) => {
-                            let previous =
-                                review_state::latest_review_loop_state(&state_view.chain);
+                            let previous = review_state::tier::observation_previous(
+                                &state_view.chain,
+                                risk.as_ref(),
+                            );
                             let transition = observations
-                                .transition(runner, ctx, &repository, &state_view.chain, args)
-                                .and_then(|transition| {
-                                    review_state::tier::apply_budget(
-                                        &state_view.chain,
-                                        risk.as_ref(),
+                                .transition(
+                                    runner,
+                                    ctx,
+                                    &repository,
+                                    &state_view.chain,
+                                    args,
+                                    previous.as_deref(),
+                                )
+                                .map(|transition| {
+                                    review_state::tier::observation_genesis(
                                         transition,
+                                        risk.as_ref().filter(|_| previous.is_none()),
                                     )
                                 });
                             // `state_comment_body` is reported only when a write
@@ -1734,6 +1768,7 @@ fn evaluate_observe<R: BackendRunner>(
                                     // preflight advertises an exact provider write
                                     // that provably never happens.
                                     let stop_already_durable = previous
+                                        .as_deref()
                                         .and_then(|state| state.hard_stop.as_ref())
                                         .is_some_and(|stop| !stop.extension_applied);
                                     if review_state::stop_budget_field(error.kind()).is_some() {
@@ -1892,8 +1927,9 @@ fn plan_hard_stop_comment(
     tier: Option<review_state::tier::TierEvidence>,
     error: &ForgeError,
 ) -> Option<PlannedStateComment> {
+    let previous = review_state::tier::observation_previous(chain, tier.as_ref())?;
     let stopped = review_state::record_review_loop_hard_stop(
-        review_state::latest_review_loop_state(chain)?,
+        &previous,
         expected_head,
         observations,
         chain.tip_digest.as_deref()?,

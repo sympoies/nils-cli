@@ -1089,10 +1089,13 @@ pub fn observe_review_loop(
             ));
         }
     }
-    if !head_changed && observation_matches_state(previous, &current) {
+    if !head_changed
+        && previous.round <= previous.budget.max_repair_rounds
+        && observation_matches_state(previous, &current)
+    {
         return Ok(ReviewLoopTransition {
             state: previous.clone(),
-            changed: false,
+            changed: resumed_previous.is_some(),
             correction: None,
             supersession: None,
             acceptance: None,
@@ -1242,7 +1245,7 @@ pub fn observe_review_loop(
         hard_stop: None,
     };
     Ok(ReviewLoopTransition {
-        changed: state != *previous,
+        changed: resumed_previous.is_some() || state != *previous,
         state,
         correction: None,
         supersession: None,

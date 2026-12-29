@@ -51,11 +51,23 @@ pub(crate) fn required_tip<R: BackendRunner>(
             .as_ref()
             .and_then(|proof| proof::canonical(proof.reason)),
     )?;
-    if row.expected_head != head
-        || tier.base != subject.base
-        || tier.merge_base != subject.merge_base
+    let exact = row.expected_head == head
+        && tier.base == subject.base
+        && tier.merge_base == subject.merge_base
+        && tier.policy_commit == subject.policy_commit;
+    let bound = if tier.exemption.is_some() {
+        exact
+    } else {
+        reviewed_comparison_matches(
+            &ledger.chain,
+            &row.expected_head,
+            &tier.merge_base,
+            head,
+            &subject.merge_base,
+        )
+    };
+    if !bound
         || tier.policy_digest != subject.policy_digest
-        || tier.policy_commit != subject.policy_commit
         || tier.calculated != classified.tier
         || tier.production_lines != classified.production_lines
     {
@@ -64,7 +76,7 @@ pub(crate) fn required_tip<R: BackendRunner>(
             "the recorded tier covers a different head, base or policy",
         ));
     }
-    if tier.effective == RiskTier::None {
+    if tier.exemption.is_some() {
         if ledger.chain.records.len() != 1 {
             return Err(refuse(
                 "review_exception_conflict",
@@ -97,6 +109,22 @@ pub(crate) fn required_tip<R: BackendRunner>(
         .tip_digest
         .ok_or_else(|| review_risk::invalid("review evidence lacks a durable provider tip"))
         .map(Some)
+}
+
+fn reviewed_comparison_matches(
+    chain: &review_state::ReviewStateChain,
+    reviewed_head: &str,
+    reviewed_merge_base: &str,
+    head: &str,
+    merge_base: &str,
+) -> bool {
+    if reviewed_head == head {
+        return reviewed_merge_base == merge_base;
+    }
+    // The ordinary merge gate independently re-verifies the carried review.
+    super::recorded_carry_over(chain, head).is_some_and(|carry| {
+        carry.reviewed_head == reviewed_head && carry.base_commit == merge_base
+    })
 }
 
 pub(crate) fn require_configured<R: BackendRunner>(
@@ -152,4 +180,64 @@ pub(crate) fn check_retained<R: BackendRunner>(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::review_sync_carry_over::SyncCarryOver;
+    use review_state::{ReviewStatePayload, ReviewStateRecord, parse_chain};
+
+    #[test]
+    fn a_changed_head_can_only_reuse_the_recorded_review_at_its_sync_base() {
+        let old = "1".repeat(40);
+        let head = "2".repeat(40);
+        let old_base = "3".repeat(40);
+        let merge_base = "4".repeat(40);
+        let mut chain = parse_chain(std::iter::empty(), "sample/widgets", 7).unwrap();
+        assert!(!reviewed_comparison_matches(
+            &chain,
+            &old,
+            &old_base,
+            &head,
+            &merge_base
+        ));
+        chain.records.push(
+            ReviewStateRecord::new(
+                "sample/widgets",
+                7,
+                &head,
+                0,
+                None,
+                ReviewStatePayload::ReviewSyncCarryOver {
+                    carry_over: SyncCarryOver {
+                        review_url: "https://github.com/sample/widgets/pull/7#pullrequestreview-8"
+                            .into(),
+                        reviewed_head: old.clone(),
+                        head: head.clone(),
+                        base_commit: merge_base.clone(),
+                        merge_tree: "5".repeat(40),
+                    },
+                },
+            )
+            .unwrap(),
+        );
+        assert!(reviewed_comparison_matches(
+            &chain,
+            &old,
+            &old_base,
+            &head,
+            &merge_base
+        ));
+        assert!(!reviewed_comparison_matches(
+            &chain, &old, &old_base, &head, &old_base
+        ));
+        assert!(!reviewed_comparison_matches(
+            &chain,
+            &"6".repeat(40),
+            &old_base,
+            &head,
+            &merge_base
+        ));
+    }
 }

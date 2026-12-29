@@ -381,3 +381,149 @@ fn skipped_or_neutral_reproduction_is_not_a_successful_comparison() {
         assert!(!stub.tempdir.path().join("receipt").exists());
     }
 }
+
+fn configured_command(stub: &StubEnv, extra: &[&str]) -> CmdOutput {
+    let repo = make_git_repo();
+    let mut args = vec!["--provider", "github", "--format", "json"];
+    args.extend_from_slice(extra);
+    run_in_repo(stub, &repo.path().join("repo"), &args)
+}
+
+const DELIVER: &[&str] = &[
+    "pr",
+    "deliver",
+    "--kind",
+    "feature",
+    "--title",
+    "feat: publish generated index",
+    "--body",
+    "## Summary\n\nRebuild the index.\n\n## Test plan\n\nCI reproduction.\n",
+    "--head",
+    "feat/sample",
+    "--base",
+    "main",
+    "--timeout",
+    "1s",
+];
+
+fn record_ordinary_observation(stub: &StubEnv) -> CmdOutput {
+    let f = stub.tempdir.path().join("clean.json");
+    fs::write(&f, "[]").unwrap();
+    let head = "1".repeat(40);
+    configured_command(
+        stub,
+        &[
+            "pr",
+            "review-loop",
+            "observe",
+            "123",
+            "--expected-head",
+            &head,
+            "--auto-state",
+            "--findings-file",
+            &f.to_string_lossy(),
+        ],
+    )
+}
+
+#[test]
+fn ordinary_configured_no_merge_returns_before_review_admission() {
+    let mut args = DELIVER.to_vec();
+    args.push("--no-merge");
+    for policy in ["docs = ['dist/**']", "medium = ['dist/**']"] {
+        let (stub, _) = run_scenario(
+            policy,
+            "publisher",
+            FIXTURE_CHECKS_JSON,
+            Scenario::MissingFlag,
+        );
+        let out = configured_command(&stub, &args);
+        assert_eq!(out.code, 0, "{}", out.stdout);
+        for name in ["receipt", "ready-called", "merge-called"] {
+            assert!(!stub.tempdir.path().join(name).exists());
+        }
+    }
+}
+
+#[test]
+fn generated_change_with_ordinary_review_can_merge() {
+    let (stub, _) = run_scenario(
+        GENERATED,
+        "publisher",
+        FIXTURE_CHECKS_JSON,
+        Scenario::MissingFlag,
+    );
+    let seen = record_ordinary_observation(&stub);
+    assert_eq!(seen.code, 0, "{}", seen.stdout);
+    let observation = parse_envelope(&seen.stdout);
+    assert_eq!(observation["data"]["tier"]["effective"], "none");
+    assert!(observation["data"]["tier"].get("exemption").is_none());
+    let out = configured_command(&stub, DELIVER);
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    assert_eq!(parse_envelope(&out.stdout)["data"]["pr"]["merged"], true);
+}
+
+#[test]
+fn ordinary_review_survives_an_unrelated_default_branch_advance() {
+    for changed_comparison in [false, true] {
+        let (stub, _) = run_scenario(
+            "docs = ['dist/**']",
+            "publisher",
+            FIXTURE_CHECKS_JSON,
+            Scenario::MissingFlag,
+        );
+        let seen = record_ordinary_observation(&stub);
+        assert_eq!(seen.code, 0, "{}", seen.stdout);
+        let gh = fs::read_dir(stub.tempdir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                fs::read_to_string(path).is_ok_and(|script| {
+                    script.starts_with("#!") && script.contains("git/ref/heads/main")
+                })
+            })
+            .unwrap();
+        let body = fs::read_to_string(&gh).unwrap();
+        let (old, new) = ("2".repeat(40), "5".repeat(40));
+        // Move the default tip and PR base without changing the policy bytes.
+        let moved: String = body
+            .lines()
+            .flat_map(|line| {
+                if line.contains("git/ref/heads/main\")")
+                    || line.contains(".base.sha")
+                    || line.contains("changed_files")
+                {
+                    vec![line.replace(&old, &new)]
+                } else if line.contains(&format!("git/trees/{old}?"))
+                    || line.contains(&format!("?ref={old}"))
+                {
+                    vec![line.replace(&old, &new), line.to_string()]
+                } else if line.contains(&format!("compare/{old}...")) {
+                    vec![if changed_comparison {
+                        line.replace(&old, &new)
+                    } else {
+                        line.replacen(&old, &new, 1)
+                    }]
+                } else {
+                    vec![line.to_string()]
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&gh, moved).unwrap();
+        let out = configured_command(&stub, DELIVER);
+        let response = parse_envelope(&out.stdout);
+        if changed_comparison {
+            assert_eq!(
+                response["error"]["code"], "review_tier_stale",
+                "{}",
+                out.stdout
+            );
+            assert!(!stub.tempdir.path().join("merge-called").exists());
+        } else {
+            assert_eq!(out.code, 0, "{}", out.stdout);
+            assert_eq!(response["data"]["pr"]["merged"], true);
+        }
+    }
+}
