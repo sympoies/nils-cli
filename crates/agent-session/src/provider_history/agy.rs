@@ -69,7 +69,9 @@ pub(super) fn archived_session(archive: &ArchivedSession) -> Option<HistorySessi
         updated_at: archive.updated_at.clone(),
         archived_at: Some(archive.archived_at.clone()),
         starred_at: None,
-        resumable: archive.agent_profile.is_none() && transcript.is_ok(),
+        resumable: archive.agent_profile.is_none()
+            && !archive.account.is_unknown()
+            && transcript.is_ok(),
         archived_title_mode: archive.title_mode,
         archived_session_id: archive.session_id.clone(),
         archived_title_state: archive.title_state.clone(),
@@ -77,6 +79,19 @@ pub(super) fn archived_session(archive: &ArchivedSession) -> Option<HistorySessi
         catalog_stamp: Default::default(),
         agy_session_id: archive.session_id.clone(),
     })
+}
+
+impl HistorySession {
+    pub(crate) fn agy_managed_owner(&self, state: &Path) -> Option<String> {
+        if self.archived_at.is_some() {
+            return None;
+        }
+        let id = self.agy_session_id.as_deref()?;
+        let record = catalog_scan::managed_record(&state.join("sessions").join(id), id)?;
+        crate::agy::verify_stopped(&record)
+            .is_err()
+            .then(|| id.to_owned())
+    }
 }
 
 /// The directory that holds one directory per conversation.

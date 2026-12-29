@@ -132,6 +132,12 @@ fn exact_archive_requires_the_same_isolated_home() {
     assert_eq!(run(&mut cmd)["error"]["code"], "resume-account-mismatch");
     assert!(methods(&h).is_empty());
     cmd.env("AGENT_SESSION_AGY_ACCOUNT_ROOT", &root);
+    let reclassified = run(start(&h, "reclassified")
+        .env("HOME", &home)
+        .env("AGENT_SESSION_AGY_ACCOUNT_ROOT", &root)
+        .arg("--check-resume"));
+    std::assert_eq!(reclassified["error"]["code"], "resume-account-mismatch");
+    assert!(methods(&h).is_empty());
     let checked = run(start(&h, "checked")
         .env("AGENT_SESSION_AGY_ACCOUNT_ROOT", &root)
         .arg("--check-resume"));
@@ -141,6 +147,21 @@ fn exact_archive_requires_the_same_isolated_home() {
         crate::provider_history::archive_root(&h.context.state_dir).join(format!("{history}.json"));
     let original = fs::read(&archive).unwrap();
     let mut changed: Value = serde_json::from_slice(&original).unwrap();
+    changed.as_object_mut().unwrap().remove("account");
+    fs::write(&archive, changed.to_string()).unwrap();
+    assert_eq!(run(&mut cmd)["error"]["code"], "resume-source-unknown");
+    assert!(methods(&h).is_empty());
+    let state = &h.context.state_dir;
+    let row = crate::provider_history::HistoryCatalog::new(
+        Vec::new(),
+        crate::provider_history::archive_root(state),
+        crate::provider_history::star_root(state),
+    )
+    .with_session_state_dir(state.clone())
+    .resolve_fresh(&history)
+    .unwrap();
+    assert!(!row.resumable);
+    changed = serde_json::from_slice(&original).unwrap();
     changed["provider_session_id"] = json!("00000000-0000-4000-8000-000000000007");
     fs::write(&archive, changed.to_string()).unwrap();
     assert_eq!(run(&mut cmd)["error"]["code"], "resume-source-unknown");
@@ -390,4 +411,106 @@ fn authenticated_serve_resumes_archived_agy_by_provider_and_history_id() {
             "{messages}"
         );
     }
+}
+
+#[test]
+fn history_resumes_archived_replacement_with_stopped_source() {
+    use crate::provider_history::{self, HistoryCatalog};
+    use crate::provider_prompt::row_classes::shell_command::ShellCommand;
+
+    let h = harness_with(PROVIDER);
+    let path = seed(&h, false);
+    let first = fs::read_to_string(&path).unwrap();
+    h.launch_with(
+        "replacement",
+        &["--resume", SID, "--title", "Current question"],
+        false,
+    )
+    .unwrap();
+    let record = crate::load_session_record(&h.context, "replacement").unwrap();
+    assert_eq!(
+        control::inspect(&h.context, &record)
+            .unwrap()
+            .conversation_id,
+        SID
+    );
+    provider_history::agy::shell::record(
+        &h.context,
+        &record,
+        "fixture-request",
+        ShellCommand::Input {
+            command: "echo current".into(),
+        },
+    )
+    .unwrap();
+    let state = &h.context.state_dir;
+    let history = provider_history::stable_history_id("agy", None, SID);
+    let catalog = HistoryCatalog::new(
+        Vec::new(),
+        provider_history::archive_root(state),
+        provider_history::star_root(state),
+    )
+    .with_session_state_dir(state.clone());
+    let current = catalog.resolve_fresh(&history).unwrap();
+    let page = catalog
+        .messages(&history, None, 10, Default::default())
+        .unwrap();
+    stop(&h, "replacement");
+    crate::archive_session_with_expected_incarnation(
+        &h.context,
+        "replacement",
+        h.tmux.0.clone(),
+        launch_id(&record),
+    )
+    .unwrap();
+    assert!(crate::session_dir(&h.context, ID).exists());
+    let archived = catalog.resolve_fresh(&history).unwrap();
+    let (_daemon, url) = launch_serve_with_env(
+        &h.context,
+        &h.tmux,
+        h.home(),
+        &[("AGENT_SESSION_AGY_BIN", &h.home().join("fake-agy"))],
+    );
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let endpoint = url
+        .join(&format!("history/sessions/{history}/resume"))
+        .unwrap();
+    let resume = || -> Value {
+        client
+            .post(endpoint.clone())
+            .bearer_auth(BEARER)
+            .json(&json!({}))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap()
+    };
+    let response = resume();
+    std::assert_eq!(
+        response["data"]["session"]["id"],
+        "replacement",
+        "{response}"
+    );
+    assert_eq!(response["data"]["session"]["title"], "Current question");
+    let refused = resume();
+    assert_eq!(refused["error"]["code"], "history-session-live");
+    assert_eq!(refused["error"]["details"]["id"], "replacement");
+    assert_eq!(current.title.as_deref(), Some("Current question"));
+    assert!(
+        page.messages
+            .iter()
+            .any(|m| m.text.contains("echo current"))
+    );
+    assert_eq!(archived.archived_session_id.as_deref(), Some("replacement"));
+    assert!(archived.resumable);
+    assert!(crate::session_dir(&h.context, ID).exists());
+    assert_eq!(fs::read_to_string(path).unwrap(), first);
+    assert_eq!(
+        methods(&h).iter().filter(|m| *m == "session/load").count(),
+        2
+    );
+    assert!(!methods(&h).iter().any(|m| m == "session/new"));
 }

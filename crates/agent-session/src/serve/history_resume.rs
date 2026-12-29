@@ -30,7 +30,14 @@ pub(super) fn history_resume_identity(
             "History cannot restore private Claude settings. Resume the original session in place if available.",
         ));
     }
-    if let Some(live_id) = super::live_managed_session_for_history(context, &history.id) {
+    // The fresh agy catalog selected the writer or archive. Exact admission
+    // rechecks every retained source under lock, including its tmux runtime.
+    let owner = if history.provider == "agy" {
+        history.agy_managed_owner(&context.state_dir)
+    } else {
+        super::live_managed_session_for_history(context, &history.id)
+    };
+    if let Some(live_id) = owner {
         return Err(CliError::data(
             "history-session-live",
             "a live session already owns this conversation",

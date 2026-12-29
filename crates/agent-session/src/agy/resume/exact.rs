@@ -6,6 +6,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::agy::{self, account, control, protocol};
+use crate::history_archive::ArchivedAccount;
 use crate::provider_history::{self, HistoryError, agy as history};
 use crate::start_resume::{self, Request, refusal};
 use crate::{AgentKind, CliContext, CliError, SessionRecord, cli};
@@ -153,6 +154,16 @@ pub(crate) fn admit(
         return Err(unknown());
     }
     let account = account::nickname_for_home(home)?;
+    if let Some(archive) = &archive {
+        let original = match &archive.account {
+            ArchivedAccount::Unknown => return Err(unknown()),
+            ArchivedAccount::Default => None,
+            ArchivedAccount::Named(name) => Some(name.as_str()),
+        };
+        if original != account {
+            return Err(mismatch());
+        }
+    }
     if records.iter().any(|record| agy::bound(record) != account)
         || request
             .account

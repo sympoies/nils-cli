@@ -46,7 +46,9 @@ before sending notice metadata; the preceding release ignores those fields.
   session or starting ACP. Its `account` is the bound nickname or JSON
   `null` for the host home. Missing history returns `resume-history-missing`,
   conflicting accounts return `resume-account-mismatch` and inconclusive
-  ownership or stop evidence returns `resume-source-unknown`. A live
+  ownership or stop evidence returns `resume-source-unknown`. This includes
+  an archive with no known account selection. A named home that becomes
+  the host default returns `resume-account-mismatch`. A live
   source or held writer lock returns `resume-source-live` or
   `agy-resume-writer-live`. Launch rechecks admission. Missing ACP load
   support returns `agy-resume-unsupported` and a different conversation

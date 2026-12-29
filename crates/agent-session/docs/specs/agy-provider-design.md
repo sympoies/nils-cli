@@ -851,11 +851,14 @@ IDs throughout.
 Fresh resume accepts a canonical, non-nil UUID. It checks all matching
 managed records under their source locks and the private archive for the
 same stable History ID. Archiving already requires verified termination.
-The original canonical cwd and launch home must agree across sources.
-The home must resolve to the current host home or the exact isolated
-nickname under the configured account root. A named launch repeats the
-access-only and usage checks. These checks establish the local launch
-binding. ACP does not attest a remote user identity.
+The original canonical cwd, launch home and account selection must agree
+across sources. The archive records the host default or the exact nickname.
+An unknown selection cannot authorize a load. A default launch requires
+the same host home. A named launch must still resolve to its isolated home
+under the configured account root, even if the host home has changed.
+If the host home now points at that isolated home, admission refuses the
+account mismatch. A named launch repeats the access-only and usage checks.
+These checks establish the local launch binding. ACP does not attest a remote user identity.
 
 History opens only the bound transcript beneath that home. A bare UUID,
 a transcript alone or a caller-supplied account cannot authorize a load.

@@ -223,13 +223,18 @@ ledger. Archived pages therefore contain no rows from that ledger. If the
 transcript is missing, a fresh scan omits the row and a messages request
 without a cursor returns `404 history-session-not-found`.
 
-An archived agy row with a readable transcript and no launch profile
-offers resume. The authenticated History resume route rechecks the
+An archived agy row offers resume only with a readable transcript, a
+recorded default or named account and no launch profile. An archive
+without a known selection remains readable but cannot authorize resume.
+The authenticated History resume route rechecks the
 private archive, account home, workspace, transcript and writer exclusion
 using the [exact-ID contract](serve-session-create-v1.md). It restores
 the managed identity under the same collision rules as other providers.
-After launch, the managed binding selects the current transcript and shell
-ledger. The opaque History ID and stars stay unchanged.
+After a fresh load, the current writer supplies the title and shell
+ledger. A stopped source retained under another managed ID cannot override
+that writer or its subsequent archive. History resume rechecks every
+matching source for verified termination before launching. The opaque
+History ID and stars stay unchanged.
 
 Both history reads require the server bearer because conversation content is more sensitive than the live
 list projection.
