@@ -232,6 +232,38 @@ class GateUnits(unittest.TestCase):
                     self.assertEqual(resources.run_gate(['true'], False), 0)
 
     @also_on_a_slow_host
+    def test_fifo_survives_divergent_monotonic_origins(self):
+        # A first caller whose interpreter reports a large monotonic value
+        # (Homebrew Python on macOS) must stay ahead of a later caller whose
+        # interpreter starts monotonic near zero (Xcode Python), whatever
+        # monotonic_ns() each process happens to report.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            earlier = root / f'queue-{93801000000000:020d}-earlier.lock'
+            with resources.lock_file(earlier) as predecessor:
+                resources.try_lock(predecessor)
+                def inspect_order(_):
+                    queued = [path for path, _ in resources.GateSemaphore(root, 1).queued()]
+                    later = next(path for path in queued if path != earlier)
+                    self.assertEqual(queued, [earlier, later],
+                                     'later caller overtook the earlier ticket')
+                    raise InterruptedError('cancel divergent-origin fixture')
+                with patch.object(resources.time, 'monotonic_ns', return_value=4500000), \
+                     patch.object(resources.time, 'sleep', side_effect=inspect_order):
+                    with self.assertRaisesRegex(InterruptedError, 'cancel divergent-origin fixture'):
+                        resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
+
+    def test_queue_age_uses_shared_clock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stamp = time.time_ns()
+            ticket = root / f'queue-{stamp:020d}-aged.lock'
+            with resources.lock_file(ticket) as queued:
+                resources.try_lock(queued)
+                with patch.object(resources.time, 'time_ns', return_value=stamp + 120 * 10**9):
+                    self.assertIn('age=120s', resources.GateSemaphore(root, 1).holders())
+
+    @also_on_a_slow_host
     def test_queued_priority_age_fifo_and_memory_protection(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -356,8 +388,8 @@ class GateUnits(unittest.TestCase):
                 ticket = stack.enter_context(resources.lock_file(path))
                 resources.try_lock(ticket)
                 normal.append(path)
-            clock = [2_000_000_000]
-            def monotonic_ns():
+            clock = [1_700_000_000_000_000_000]
+            def time_ns():
                 clock[0] += 100_000
                 return clock[0]
             def enqueue_second(_):
@@ -377,7 +409,7 @@ class GateUnits(unittest.TestCase):
                     with self.assertRaisesRegex(InterruptedError, 'cancel FIFO fixture'):
                         resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False, priority='urgent')
                 raise InterruptedError('cancel FIFO fixture')
-            with patch.object(resources.time, 'monotonic_ns', side_effect=monotonic_ns), \
+            with patch.object(resources.time, 'time_ns', side_effect=time_ns), \
                  patch.object(resources.time, 'sleep', side_effect=enqueue_second):
                 with self.assertRaisesRegex(InterruptedError, 'cancel FIFO fixture'):
                     resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False, priority='urgent')

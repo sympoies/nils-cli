@@ -352,6 +352,32 @@ def holder_progress(directory, owner):
         return unknown
 
 
+def ticket_age_seconds(path, owner):
+    """Waiting time for a ticket, from the host-shared clock in its name.
+
+    A stamp below 10**18 nanoseconds cannot be a wall-clock stamp for a live
+    ticket (it predates 2001), so it came from a previous version, which
+    stamped tickets with the process-local monotonic clock. Such tickets sort
+    ahead of new ones, as they arrived first, and keep their owner's recorded
+    arrival time instead of reporting a meaningless monotonic age.
+    """
+    parts = path.name.split('-')
+    try:
+        stamp = int(parts[2] if parts[1] == '0' else parts[1])
+    except (IndexError, ValueError):
+        stamp = None
+    if stamp is not None and stamp >= 10**18:
+        return max(0, (time.time_ns() - stamp) // 10**9)
+    since = owner.get('since') if isinstance(owner, dict) else None
+    if isinstance(since, str):
+        try:
+            return max(0, int((datetime.datetime.now(datetime.timezone.utc) -
+                               datetime.datetime.fromisoformat(since)).total_seconds()))
+        except ValueError:
+            pass
+    return 0
+
+
 class GateSemaphore:
     """Urgent before normal, FIFO within each; kernel locks prove ownership."""
     def __init__(self, directory, slots, quiescent=slice_quiescent):
@@ -400,9 +426,7 @@ class GateSemaphore:
         with lock_file(self.directory / 'admission.lock') as admission:
             fcntl.flock(admission, fcntl.LOCK_EX)
             for path, owner in self.queued():
-                parts = path.name.split('-')
-                stamp = parts[2] if parts[1] == '0' else parts[1]
-                age = max(0, (time.monotonic_ns() - int(stamp)) // 10**9)
+                age = ticket_age_seconds(path, owner)
                 output += (f'; queued pid={owner.get("pid", "unknown")} age={age}s '
                            f'priority={owner.get("priority", "normal")}')
         return output
@@ -417,8 +441,13 @@ class GateSemaphore:
             fcntl.flock(admission, fcntl.LOCK_EX)
             # '-' sorts before digits: previous lexical scanners also put
             # queue-0-<timestamp> urgent tickets before queue-<timestamp>.
+            # Stamp with the wall clock, which every process on the host
+            # shares (available since Python 3.7, so Python 3.9 and newer
+            # interpreters stamp one timeline). monotonic_ns() has a
+            # per-interpreter origin on macOS and would let a later caller
+            # sort ahead of an earlier one.
             prefix = 'queue-0' if priority == 'urgent' else 'queue'
-            ticket_path = self.directory / f'{prefix}-{time.monotonic_ns():020d}-{uuid.uuid4().hex}.lock'
+            ticket_path = self.directory / f'{prefix}-{time.time_ns():020d}-{uuid.uuid4().hex}.lock'
             ticket = lock_file(ticket_path)
             fcntl.flock(ticket, fcntl.LOCK_EX)
             write_owner(ticket, priority=priority)
