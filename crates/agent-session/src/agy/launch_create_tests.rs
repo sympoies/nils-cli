@@ -176,6 +176,13 @@ touch "$HOME/started""#,
     assert_eq!(body["data"]["session"]["startup"]["state"], "ready");
     assert!(bound.join("started").exists());
     assert!(!h.home().join("started").exists());
+    let (status, body) = post(
+        &url,
+        json!({"agent":"agy","id":"agy-refused","cwd":h.root,"account":"empty","model":"gemini-neon"}),
+    );
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(body["error"]["code"], "agy-account-exhausted");
+    assert!(crate::load_session_record(&h.context, "agy-refused").is_err());
     for (name, code) in [
         ("missing", "agy-account-unavailable"),
         ("../bound", "agy-account-invalid"),
@@ -209,4 +216,175 @@ touch "$HOME/started""#,
         crate::runtime_extra_string(&record, super::CREDITS_KEY),
         Some("disabled")
     );
+}
+
+#[test]
+fn serve_agy_model_overrides_the_default_in_each_selected_home() {
+    let provider = super::model_tests::PROVIDER
+        .replace("fixture-neon", "gemini-neon")
+        .replace("fixture-carbon", "claude-carbon");
+    let h = harness_with(&provider);
+    let accounts = h.home().join("accounts");
+    let binary = h.home().join("fake-agy");
+    let (_daemon, url) = launch_serve_with_env(
+        &h.context,
+        &h.tmux,
+        h.home(),
+        &[
+            ("AGENT_SESSION_AGY_BIN", binary.as_path()),
+            ("AGENT_SESSION_AGY_ACCOUNT_ROOT", accounts.as_path()),
+            (
+                "AGENT_SESSION_AGY_MODEL",
+                std::path::Path::new("claude-carbon"),
+            ),
+        ],
+    );
+    let selections = [
+        ("first", "gemini-neon-medium"),
+        ("second", "claude-carbon"),
+        ("ambient", "claude-carbon"),
+    ];
+    for (account, model) in selections {
+        let home = install(&accounts, account);
+        let (gemini, other) = if account == "first" { (50, 0) } else { (0, 50) };
+        let mut response = format!(
+            "Gemini Models\tWeekly Limit Remaining\t{gemini}%\t\nClaude and GPT models\tWeekly Limit Remaining\t{other}%\t"
+        );
+        if gemini == 0 {
+            response.push_str("\nGemini Models\tFive Hour Limit Remaining\tdisabled\t");
+        } else {
+            response.insert_str(
+                0,
+                "Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t\n",
+            );
+        }
+        std::fs::write(
+            home.join("usage.json"),
+            json!({"response":response}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(home.join("conversation"), uuid::Uuid::now_v7().to_string()).unwrap();
+        h.sessions.lock().unwrap().push(account.to_string());
+        let mut request = json!({"agent":"agy","id":account,"cwd":h.root,"account":account});
+        if account != "ambient" {
+            request["model"] = json!(model);
+        }
+        let (status, body) = post(&url, request);
+        assert_eq!(status, 200, "{account}: {body}");
+        let session = &body["data"]["session"];
+        assert_eq!(session["startup"]["state"], "ready");
+        assert_eq!(session["model"], model);
+        if account != "ambient" {
+            assert_eq!(session["launch_env"]["AGENT_SESSION_AGY_MODEL"], model);
+        } else {
+            assert!(
+                session["launch_env"]
+                    .get("AGENT_SESSION_AGY_MODEL")
+                    .is_none()
+            );
+        }
+        assert!(home.join("listed").exists());
+        assert!(home.join("acp-started").exists());
+    }
+    for (account, model) in selections {
+        let record = crate::load_session_record(&h.context, account).unwrap();
+        assert_eq!(super::bound(&record), Some(account));
+        assert_eq!(
+            crate::runtime_extra_string(&record, super::MODEL_KEY),
+            Some(model)
+        );
+        let request: Value = serde_json::from_slice(
+            &std::fs::read(accounts.join(account).join("model-request")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(request["params"]["value"], model);
+    }
+    assert!(!h.home().join("listed").exists());
+}
+
+#[test]
+fn serve_agy_model_refuses_unknown_and_unverified_selections_before_prompt() {
+    for (id, model) in [
+        ("unlisted", "unknown"),
+        ("echo-missing", "fixture-neon-medium"),
+        ("echo-wrong-family", "fixture-neon-medium"),
+        ("set-rejected", "fixture-neon-medium"),
+    ] {
+        let h = harness_with(super::model_tests::PROVIDER);
+        h.touch(id);
+        let binary = h.home().join("fake-agy");
+        let (_daemon, url) = launch_serve_with_env(
+            &h.context,
+            &h.tmux,
+            h.home(),
+            &[("AGENT_SESSION_AGY_BIN", binary.as_path())],
+        );
+        h.sessions.lock().unwrap().push(id.to_string());
+        let (status, body) = post(
+            &url,
+            json!({"agent":"agy","cwd":h.root,"id":id,"model":model,"prompt":"synthetic prompt"}),
+        );
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(body["error"]["code"], "agy-model-unverified", "{body}");
+        assert!(h.home().join("listed").exists());
+        assert_eq!(h.home().join("acp-started").exists(), id != "unlisted");
+        if id == "unlisted" {
+            assert!(crate::load_session_record(&h.context, id).is_err());
+        } else {
+            let record = crate::load_session_record(&h.context, id).unwrap();
+            assert_eq!(crate::startup_projection(&record).unwrap().state, "failed");
+        }
+        assert_eq!(h.root.join("model-set").exists(), id != "unlisted");
+        assert!(!h.root.join("prompt-seen").exists());
+    }
+}
+
+#[test]
+fn serve_agy_model_checks_complete_usage_before_filtering_windows() {
+    let h = harness_with(super::model_tests::PROVIDER);
+    let accounts = h.home().join("accounts");
+    let home = install(&accounts, "selected");
+    let binary = h.home().join("fake-agy");
+    let (_daemon, url) = launch_serve_with_env(
+        &h.context,
+        &h.tmux,
+        h.home(),
+        &[
+            ("AGENT_SESSION_AGY_BIN", binary.as_path()),
+            ("AGENT_SESSION_AGY_ACCOUNT_ROOT", accounts.as_path()),
+        ],
+    );
+    let gemini = "Gemini Models\tWeekly Limit Remaining\t75%\t";
+    let weekly = "Claude and GPT models\tWeekly Limit Remaining\t0%\t";
+    let hourly = "Claude and GPT models\tFive Hour Limit Remaining\t0%\t";
+    let disabled = "Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t";
+    let exhausted = "agy-account-exhausted";
+    let unverified = "agy-account-usage-unverified";
+    for (model, response, code) in [
+        ("claude-carbon", format!("{gemini}\n{weekly}"), exhausted),
+        ("gpt-sample", format!("{gemini}\n{hourly}"), exhausted),
+        ("other-gemini", format!("{gemini}\n{weekly}"), exhausted),
+        ("gemini-neon", format!("{gemini}\n{disabled}"), unverified),
+        (
+            "gemini-neon",
+            format!("{gemini}\n{weekly}\nbad row"),
+            unverified,
+        ),
+        ("gpt-sample", gemini.to_owned(), unverified),
+    ] {
+        std::fs::write(
+            home.join("usage.json"),
+            json!({"response":response}).to_string(),
+        )
+        .unwrap();
+        let (status, body) = post(
+            &url,
+            json!({"agent":"agy","id":"refused","cwd":h.root,"account":"selected","model":model}),
+        );
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(body["error"]["code"], code, "{model}: {body}");
+        assert!(crate::load_session_record(&h.context, "refused").is_err());
+    }
+    assert!(!home.join("listed").exists());
+    assert!(!home.join("acp-started").exists());
 }

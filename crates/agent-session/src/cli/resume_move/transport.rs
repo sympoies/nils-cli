@@ -41,6 +41,7 @@ pub(crate) fn start_wire(
         session_mode: None,
         replaces: None,
         agy_account: None,
+        model: None,
         resume: Some(resume),
         move_id: Some(move_id.clone()),
         check_resume: false,
