@@ -53,6 +53,9 @@ pub struct ReviewHandoffPublishers {
     pub repository_id: String,
     #[serde(default)]
     pub require: bool,
+    #[serde(default)]
+    pub user_actor_ids: Vec<u64>,
+    #[serde(default)]
     pub allow: Vec<ReviewHandoffPublisher>,
 }
 
@@ -268,7 +271,14 @@ impl Policy {
                 || publishers.repository_id.is_empty()
                 || publishers.repository_id.len() > 128
                 || crate::redact::token_secret_regex().is_match(&publishers.repository_id)
-                || publishers.allow.is_empty()
+                || (publishers.allow.is_empty() && publishers.user_actor_ids.is_empty())
+                || publishers.user_actor_ids.contains(&0)
+                || publishers
+                    .user_actor_ids
+                    .iter()
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    != publishers.user_actor_ids.len()
                 || publishers
                     .allow
                     .iter()

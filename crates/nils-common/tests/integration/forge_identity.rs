@@ -1236,3 +1236,27 @@ fn identity_organization_scope_refuses_path_rules_and_app_profiles() {
         .is_ok()
     );
 }
+
+#[test]
+fn handoff_user_pins_require_distinct_positive_ids_and_leave_app_pairs_strict() {
+    let policy = format!(
+        "{FIXTURE}\n[review_handoff_publishers.\"github.com/sandbox/widget\"]\nrepository_id = \"R_EXAMPLE\"\n"
+    );
+    for invalid in [
+        "user_actor_ids = []",
+        "user_actor_ids = [0]",
+        "user_actor_ids = [101, 101]",
+        "user_actor_ids = [101]\nallow = [{actor_id = 101}]",
+    ] {
+        assert_eq!(
+            Policy::parse(&format!("{policy}{invalid}"))
+                .unwrap_err()
+                .code,
+            "identity_policy_invalid"
+        );
+    }
+    Policy::parse(&format!(
+        "{policy}user_actor_ids = [101]\nallow = [{{actor_id = 102, app_id = 201}}]"
+    ))
+    .unwrap();
+}
