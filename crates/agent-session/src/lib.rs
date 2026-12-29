@@ -61,6 +61,7 @@ mod provider_history;
 pub mod provider_prompt;
 use prompt_delivery::{deliver_claude_structured_prompt_locked, paste_prompt_file};
 mod restart;
+mod resumability;
 mod retitle;
 mod retitle_v3;
 mod runtime_environment;
@@ -90,6 +91,7 @@ mod provider_continuity;
 mod resume_session;
 mod session_record;
 mod session_views;
+pub(crate) use resumability::is_resumable;
 use resume_session::{resume_session_by_id, resume_session_locked};
 use session_views::visit_session_views;
 mod tmux_inventory;
@@ -9688,10 +9690,6 @@ pub fn session_status(_context: &CliContext, tmux_bin: &Path, record: &SessionRe
         return "stopped".to_string();
     }
     live_status(tmux_bin, &record.tmux_session)
-}
-
-fn is_resumable(record: &SessionRecord) -> bool {
-    validate_resume_metadata(record).is_ok()
 }
 
 fn validate_resume_metadata(
