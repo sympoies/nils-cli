@@ -267,8 +267,11 @@ rejection or cancellation.
 
 agy owns authentication. For an access-only login, the launcher checks the
 owner-private login file and keeps only the expiry in memory. Both admission
-and expiry checks use the file selected by the agy 1.6.4 session marker, even
-when a second file is present. It never
+and expiry checks follow the inner marker in `antigravity-cli`. Linux launches
+and model checks set `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` in the clean child
+environment. This matches agy-cli renewal on agy 1.6.4 and 1.6.5. A login
+with only the parent marker and no usable original login needs a new install
+or profile switch before managed use. The launcher never
 copies a credential into a session record or log. Login renewal remains
 external. The expiry does not establish account identity.
 

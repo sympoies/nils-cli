@@ -36,10 +36,12 @@ selects the executable; it defaults to `agy` on `PATH`.
   and the live login, in bounded parallel, without writing any login.
 - `agy-cli completion bash|zsh` exports shell completion.
 
-agy 1.6.4 selects the unified login when its session marker exists and the
-original login otherwise. Profiles preserve the selected layout across
-switches, usage checks and remote pulls. Storage is file-backed on every
-platform through `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`.
+On Linux, agy 1.6.4 and 1.6.5 use different login markers for local and SSH
+shells. `auth status`, `save` and `current` follow the caller and warn when the
+markers disagree. Managed sessions, renewal and remote transfers use the
+marker inside `antigravity-cli`. Switching or installing aligns both markers.
+An access-only login cannot overwrite a renewable profile, even with `--yes`.
+agy-cli invokes agy with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` on every platform.
 The other commands run `agy --version`, `agy models`,
 `agy usage --json` and `agy login --status`. The logged-in output shapes have
 not yet been captured from a real provider; fixtures are synthetic. See the

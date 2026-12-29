@@ -903,9 +903,111 @@ fn unified_login() -> Value {
     login
 }
 
+fn parent_marker(file: &std::path::Path) -> PathBuf {
+    file.parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("antigravity-unified-session")
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn managed_export_uses_the_inner_marker_even_with_a_caller_override() {
+    let env = Env::new();
+    let file = env.token("authority");
+    let inner = file.with_file_name("antigravity-oauth-token-unified-session");
+    let parent = parent_marker(&file);
+    env.login("authority", &authority_login());
+    let unified = file.with_file_name("antigravity-oauth-token-unified");
+    fs::write(&unified, serde_json::to_vec(&unified_login()).unwrap()).unwrap();
+    let before = [fs::read(&file).unwrap(), fs::read(&unified).unwrap()];
+    for (outer, local) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (path, present) in [(&parent, outer), (&inner, local)] {
+            if present {
+                fs::write(path, []).unwrap();
+            } else if path.exists() {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        for vars in [
+            &[][..],
+            &[("SSH_CONNECTION", "set"), ("AGY_UNIFIED_LOGIN", "false")][..],
+        ] {
+            let (code, output, _) = env.run_env(
+                "authority",
+                &["auth", "remote", "export", "--access-only"],
+                vars,
+            );
+            assert_eq!(code, 0);
+            let value: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(value["login_format"] == "unified", local);
+            assert!(parent.exists() == outer && inner.exists() == local);
+        }
+    }
+    assert!(before == [fs::read(&file).unwrap(), fs::read(&unified).unwrap()]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn original_pull_clears_both_markers_without_touching_the_inactive_login() {
+    let env = Env::new();
+    env.login("authority", &authority_login());
+    env.login("replica", &unified_login());
+    let file = env.token("replica");
+    let unified = select_unified(&file);
+    let before = fs::read(&unified).unwrap();
+    let parent = parent_marker(&file);
+    assert_eq!(env.run("replica", &PULL).0, 0);
+    assert!(file.is_file() && fs::read(unified).unwrap() == before);
+    assert!(
+        !file
+            .with_file_name("antigravity-oauth-token-unified-session")
+            .exists()
+    );
+    assert!(!parent.exists());
+}
+
+#[test]
+fn explicit_save_cannot_replace_a_renewable_profile_with_a_replica() {
+    let env = Env::new();
+    let name = std::process::id().to_string();
+    env.login("replica", &authority_login());
+    assert_eq!(env.run("replica", &["auth", "save", &name]).0, 0);
+    let saved = env
+        .dir
+        .path()
+        .join("replica/.config/agy_secrets")
+        .join(format!("{name}.json"));
+    let before = fs::read(&saved).unwrap();
+    let mut replica = authority_login();
+    replica["token"]
+        .as_object_mut()
+        .unwrap()
+        .remove("refresh_token");
+    env.login("replica", &replica);
+    let (code, _, _) = env.run("replica", &["auth", "save", &name, "--yes"]);
+    assert!(fs::read(saved).unwrap() == before);
+    assert_eq!(code, 1);
+}
+
+#[test]
+fn unidentified_replica_warning_does_not_recommend_overwriting() {
+    let env = Env::new();
+    let name = std::process::id().to_string();
+    env.login("replica", &authority_login());
+    assert_eq!(env.run("replica", &["auth", "save", &name]).0, 0);
+    env.login("authority", &authority_login());
+    assert_eq!(env.run("replica", &PULL).0, 0);
+    let (code, _, warning) = env.run("replica", &["auth", "use", &name]);
+    assert_eq!(code, 0);
+    assert!(warning.contains(".previous-login.json") && !warning.contains("auth save"));
+}
+
 fn select_unified(path: &std::path::Path) -> PathBuf {
     let unified = path.with_file_name("antigravity-oauth-token-unified");
     fs::rename(path, &unified).unwrap();
+    fs::write(parent_marker(path), []).unwrap();
     fs::write(
         path.with_file_name("antigravity-oauth-token-unified-session"),
         [],
@@ -931,6 +1033,9 @@ fn unified_export_and_both_install_destinations_preserve_only_access() {
     env.login("replica", &source);
     assert_eq!(env.run("replica", &PULL).0, 0);
     let verify = |file: PathBuf| {
+        if cfg!(target_os = "linux") {
+            assert!(parent_marker(&file).is_file());
+        }
         let unified = file.with_file_name("antigravity-oauth-token-unified");
         assert!(
             file.with_file_name("antigravity-oauth-token-unified-session")
@@ -962,6 +1067,7 @@ fn unified_export_and_both_install_destinations_preserve_only_access() {
     );
     verify(env.token("bindings/slot"));
 
+    fs::remove_file(parent_marker(&authority)).unwrap();
     fs::remove_file(authority.with_file_name("antigravity-oauth-token-unified-session")).unwrap();
     env.login("authority", &authority_login());
     assert_eq!(env.run("replica", &PULL).0, 0);
@@ -1049,6 +1155,7 @@ fn unified_live_and_named_renewal_use_only_the_selected_file() {
     env.login("authority", &login);
     let unified = select_unified(&env.token("authority"));
     assert_eq!(env.run("authority", &["auth", "save", "slot"]).0, 0);
+    fs::remove_file(parent_marker(&unified)).unwrap();
     let mut result = login.clone();
     result["token"]["expiry"] = json!("2099-01-01T00:00:00Z");
     let response = env.dir.path().join("fresh/result");
@@ -1060,6 +1167,8 @@ fn unified_live_and_named_renewal_use_only_the_selected_file() {
 import os, socket, pathlib
 home = pathlib.Path(os.environ["HOME"])
 file = home / ".gemini/antigravity-cli/antigravity-oauth-token-unified"
+assert os.environ.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "1"
+assert "AGY_UNIFIED_LOGIN" not in os.environ
 assert home.is_absolute() and file.is_file() and file.with_name(file.name+"-session").is_file()
 with socket.create_server(("127.0.0.1", 0)) as local:
     with socket.create_connection(local.getsockname(), timeout=3) as client:
@@ -1095,11 +1204,11 @@ with socket.create_server(("127.0.0.1", 0)) as local:
     }
     fs::write(&response, serde_json::to_vec(&result).unwrap()).unwrap();
     let refresh = |args: &[&str]| {
-        let (code, out, _) = env.run_env(
-            "authority",
-            args,
-            &[("RESPONSE", response.to_str().unwrap())],
-        );
+        let mut vars = vec![("RESPONSE", response.to_str().unwrap())];
+        if cfg!(target_os = "linux") {
+            vars.extend([("SSH_CONNECTION", "set"), ("AGY_UNIFIED_LOGIN", "false")]);
+        }
+        let (code, out, _) = env.run_env("authority", args, &vars);
         assert_eq!(code, 0);
         assert!(!out.contains(REFRESH));
         let access: Value = serde_json::from_str(&out).unwrap();

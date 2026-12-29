@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use nils_common::env as shared_env;
 use nils_common::fs;
 use nils_common::provider_runtime::accounts::AccountStore;
-use nils_common::provider_runtime::agy::{self, LoginKind};
+use nils_common::provider_runtime::agy::{self, LoginKind, LoginMode};
 use serde_json::{Value, json};
 
 pub const SECRET_DIR_ENV: &str = "AGY_SECRET_DIR";
@@ -98,6 +98,12 @@ fn home() -> StoreResult<PathBuf> {
     fs::home_dir().ok_or_else(|| StoreError::new("home-not-set", "HOME is not set"))
 }
 
+pub fn label(kind: LoginKind) -> String {
+    home()
+        .map(|home| kind.file(&home).display().to_string())
+        .unwrap_or_default()
+}
+
 pub fn live_label() -> String {
     home()
         .and_then(|home| selected(&home).map(|kind| kind.file(&home).display().to_string()))
@@ -113,10 +119,76 @@ fn original_only(home: &Path) -> bool {
 }
 
 fn selected(home: &Path) -> StoreResult<LoginKind> {
-    if original_only(home) {
-        return Ok(LoginKind::Original);
+    let mode = if !cfg!(target_os = "linux") && original_only(home) {
+        LoginMode::OriginalOnly
+    } else {
+        LoginMode::FileStorage
+    };
+    LoginKind::selected(home, mode).map_err(|_| unsupported())
+}
+
+/// Interactive commands describe the caller's agy, before agy-cli forces file storage.
+fn interactive_kind(home: &Path) -> StoreResult<LoginKind> {
+    if !cfg!(target_os = "linux") {
+        return selected(home);
     }
-    LoginKind::selected(home).map_err(|_| unsupported())
+    let forced = std::env::var(agy::FORCE_FILE_STORAGE)
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()));
+    let mode = if original_only(home) {
+        LoginMode::OriginalOnly
+    } else if ssh || forced {
+        LoginMode::FileStorage
+    } else {
+        LoginMode::Local
+    };
+    let kind = LoginKind::selected(home, mode).map_err(|_| unsupported())?;
+    let managed = selected(home)?;
+    if managed != LoginKind::selected(home, LoginMode::Local).map_err(|_| unsupported())? {
+        eprintln!(
+            "agy-cli: warning: the parent and inner login markers disagree. This command uses the {kind:?} login. Managed sessions use the {managed:?} login."
+        );
+    }
+    Ok(kind)
+}
+
+pub fn read_interactive() -> StoreResult<Option<Login>> {
+    let home = home()?;
+    Ok(read_kind(&home, interactive_kind(&home)?, ReadPurpose::Inspect)?.login)
+}
+
+fn empty_home() -> StoreResult<tempfile::TempDir> {
+    tempfile::tempdir().map_err(|_| StoreError::new("login-copy-failed", "cannot isolate login"))
+}
+
+pub fn isolated_home(login: &Login) -> StoreResult<tempfile::TempDir> {
+    let tmp = empty_home()?;
+    install(tmp.path(), login)?;
+    Ok(tmp)
+}
+
+/// When forced storage would select the other login, probe only a private
+/// copy. Never change the caller's markers to obtain provider status.
+pub fn status_home() -> StoreResult<Option<tempfile::TempDir>> {
+    if !cfg!(target_os = "linux") {
+        return Ok(None);
+    }
+    let home = home()?;
+    let kind = interactive_kind(&home)?;
+    if kind == selected(&home)? {
+        return Ok(None);
+    }
+    // A missing selected login must yield provider signed-out status, never
+    // a probe of the inactive credential.
+    if !kind.file(&home).try_exists().map_err(|_| unsupported())? {
+        return empty_home().map(Some);
+    }
+    let login = read_kind(&home, kind, ReadPurpose::Inspect)?
+        .login
+        .ok_or_else(unsupported)?;
+    isolated_home(&login).map(Some)
 }
 
 pub fn read_live() -> StoreResult<Option<Login>> {
@@ -177,7 +249,10 @@ pub fn read_in(home: &Path) -> StoreResult<Option<Login>> {
 }
 
 fn read_selection(home: &Path, purpose: ReadPurpose) -> StoreResult<InstallState> {
-    let kind = selected(home)?;
+    read_kind(home, selected(home)?, purpose)
+}
+
+fn read_kind(home: &Path, kind: LoginKind, purpose: ReadPurpose) -> StoreResult<InstallState> {
     let path = kind.file(home);
     let failed = || StoreError::new("login-read-failed", "the live login could not be read");
     match std::fs::symlink_metadata(&path) {

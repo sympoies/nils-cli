@@ -63,19 +63,28 @@ fn emit<T: Serialize>(command: &str, result: T) -> Result<()> {
 }
 
 /// The account email agy reports for the live login, when it reports one.
-fn login_email() -> Option<String> {
-    crate::invoke(&["login", "--status"])
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| crate::parse_signed_in(&crate::combined_text(&output)))
-        .map(|(email, _provider)| email)
+fn login_email(copy: Option<&Login>) -> Option<String> {
+    let isolated = copy
+        .filter(|_| cfg!(target_os = "linux"))
+        .map(store::isolated_home)
+        .transpose()
+        .ok()?;
+    crate::invoke_in(
+        &["login", "--status"],
+        crate::DEADLINE,
+        isolated.as_ref().map(|tmp| tmp.path()),
+    )
+    .ok()
+    .filter(|output| output.status.success())
+    .and_then(|output| crate::parse_signed_in(&crate::combined_text(&output)))
+    .map(|(email, _provider)| email)
 }
 
 /// The saved profile the live login belongs to, trying identical bytes first
 /// and the account email only when those differ.
 fn find_match(dir: &std::path::Path, live: &Login) -> Option<(String, MatchMode, Profile)> {
     store::match_live(dir, live, None).or_else(|| {
-        let email = login_email()?;
+        let email = login_email(Some(live))?;
         store::match_live(dir, live, Some(&email))
     })
 }
@@ -111,7 +120,7 @@ pub fn save(target: &str, yes: bool, output_json: bool) -> Result<i32> {
         Ok(dir) => dir,
         Err(error) => return store_fail(&out, error),
     };
-    let live = match store::read_live() {
+    let live = match store::read_interactive() {
         Ok(Some(live)) => live,
         Ok(None) => {
             return out.fail("login-not-found", "agy-cli: agy is not logged in", None, 1);
@@ -163,8 +172,23 @@ pub fn save(target: &str, yes: bool, output_json: bool) -> Result<i32> {
             1,
         );
     }
+    if overwritten && target_file.exists() {
+        match store::read_profile(&target_file) {
+            Ok(saved) if loses_renewal(&saved.login, &live) => {
+                return out.fail(
+                    "renewable-profile-protected",
+                    "agy-cli: cannot replace a renewable profile with a login that cannot renew",
+                    None,
+                    1,
+                );
+            }
+            Err(error) if error.code == "profile-read-failed" => return store_fail(&out, error),
+            _ => {}
+        }
+    }
+    let label = store::label(live.kind);
     let profile = Profile {
-        email: login_email(),
+        email: login_email(Some(&live)),
         login: live,
     };
     if let Err(error) = store::write_profile(&target_file, &profile) {
@@ -174,7 +198,7 @@ pub fn save(target: &str, yes: bool, output_json: bool) -> Result<i32> {
         emit(
             "auth save",
             SaveResult {
-                auth_file: store::live_label(),
+                auth_file: label,
                 target_file: target_file.display().to_string(),
                 saved: true,
                 overwritten,
@@ -183,12 +207,16 @@ pub fn save(target: &str, yes: bool, output_json: bool) -> Result<i32> {
     } else {
         println!(
             "agy: saved {} to {}{}",
-            store::live_label(),
+            label,
             target_file.display(),
             if overwritten { " (overwritten)" } else { "" }
         );
     }
     Ok(0)
+}
+
+fn loses_renewal(saved: &Login, live: &Login) -> bool {
+    saved.can_renew() && !live.can_renew()
 }
 
 /// An exact match is already saved. Changed bytes need a confirmed identity.
@@ -197,7 +225,7 @@ fn sync_back(dir: &std::path::Path, live: &Login, identity: Option<&str>) -> boo
         Some((_, MatchMode::Exact, _)) => true,
         Some((file, MatchMode::Identity, mut saved)) => {
             // A replica can confirm the identity but cannot renew the saved login.
-            if saved.login.can_renew() && !live.can_renew() {
+            if loses_renewal(&saved.login, live) {
                 return true;
             }
             saved.login = live.clone();
@@ -241,7 +269,7 @@ pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
         Ok(previous) => previous.login,
         Err(error) => return store_fail(&out, error),
     };
-    let email = previous.as_ref().and_then(|_| login_email());
+    let email = previous.as_ref().and_then(|_| login_email(None));
     let unsaved = previous
         .as_ref()
         .is_some_and(|live| !sync_back(&dir, live, email.as_deref()));
@@ -263,9 +291,12 @@ pub fn use_profile(target: &str, output_json: bool) -> Result<i32> {
         return store_fail(&out, error);
     }
     if unsaved {
-        eprintln!(
-            "agy-cli: warning: the previous login was kept only in .previous-login.json. Its saved profile may be stale. Before switching away from a renewed login, run `agy-cli auth save <name> --yes` while it is active."
-        );
+        eprintln!("agy-cli: warning: the previous login was kept only in .previous-login.json.");
+        if previous.as_ref().is_some_and(Login::can_renew) {
+            eprintln!(
+                "Before switching away from a renewed login, run `agy-cli auth save <name> --yes` while it is active."
+            );
+        }
     }
     if output_json {
         emit(
@@ -365,7 +396,7 @@ pub fn remove(target: &str, yes: bool, output_json: bool) -> Result<i32> {
 
 pub fn current(output_json: bool) -> Result<i32> {
     let out = output("auth current", output_json);
-    let live = match store::read_live() {
+    let live = match store::read_interactive() {
         Ok(Some(live)) => live,
         Ok(None) => return out.fail("login-not-found", "agy: agy is not logged in", None, 1),
         Err(error) => return store_fail(&out, error),
@@ -382,7 +413,7 @@ pub fn current(output_json: bool) -> Result<i32> {
         }
         Err(error) => return store_fail(&out, error),
     };
-    let label = store::live_label();
+    let label = store::label(live.kind);
     let Some((name, mode, saved)) = find_match(&dir, &live) else {
         return if output_json {
             out.fail(

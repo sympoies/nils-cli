@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use nils_common::provider_runtime::agy::LoginKind;
+use nils_common::provider_runtime::agy::{LoginKind, LoginMode};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -114,7 +114,9 @@ pub(super) fn access_expiry(home: &Path) -> Option<Timestamp> {
         refresh_token: Option<serde::de::IgnoredAny>,
         expiry: &'a str,
     }
-    let selected = LoginKind::selected(home).ok()?.file(home);
+    let selected = LoginKind::selected(home, LoginMode::FileStorage)
+        .ok()?
+        .file(home);
     let bytes = crate::coordination::read_private_file(&selected, 64 * 1024).ok()?;
     let Login { token } = serde_json::from_slice(&bytes).ok()?;
     if token.refresh_token.is_some() || token.access_token.is_empty() {
