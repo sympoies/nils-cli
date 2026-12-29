@@ -355,7 +355,14 @@ impl Harness {
     }
 
     pub(super) fn wait_file(&self, name: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        self.wait_file_with_timeout(name, Duration::from_secs(10));
+    }
+
+    /// Like [`Self::wait_file`] with an explicit bound. Reserved for setups
+    /// whose cost is not the contract under test, so a slow host does not
+    /// fail them at the shared 10 s limit.
+    pub(super) fn wait_file_with_timeout(&self, name: &str, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
         while !self.root.join(name).exists() {
             assert!(Instant::now() < deadline, "{name} never appeared");
             std::thread::sleep(Duration::from_millis(25));
@@ -579,8 +586,10 @@ while IFS= read -r line; do :; done
     // running unless the harness stops it before the tempdir drops. Wait for
     // enough entries that the teardown unlink pass outlasts several writer
     // burst cycles, so a writer that survives the teardown always loses the
-    // race with remove_dir_all.
-    h.wait_file("leak-writer-5000");
+    // race with remove_dir_all. The 5,000 shell file creations are setup, not
+    // the contract under test, and can outlast the shared 10 s wait on a
+    // loaded host; give this one setup a longer bounded wait instead.
+    h.wait_file_with_timeout("leak-writer-5000", Duration::from_secs(60));
     let root = h.root.clone();
     // A writer that outlives the harness makes the scoped tempdir drop panic;
     // surface that as a plain assertion so the failure names the contract.
