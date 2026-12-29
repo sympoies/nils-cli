@@ -97,12 +97,26 @@ pub(super) fn read_json<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| unavailable())
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_NEXT_SAVED_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(super) fn persist(path: &Path, value: &impl Serialize) -> Result<(), CliError> {
     let bytes = serde_json::to_vec(value).map_err(|_| unavailable())?;
     crate::write_private_file(path, &bytes).map_err(|_| unavailable())?;
-    // A saved draft must survive a crash before any deletion keys are issued.
-    fs::File::open(path.parent().ok_or_else(unavailable)?)
-        .and_then(|dir| dir.sync_all())
+    sync_dir(path.parent().ok_or_else(unavailable)?)
+}
+
+fn sync_dir(path: &Path) -> Result<(), CliError> {
+    fs::File::open(path)
+        .and_then(|dir| {
+            #[cfg(test)]
+            if path.ends_with("saved") && FAIL_NEXT_SAVED_SYNC.replace(false) {
+                return Err(std::io::Error::other("injected sync failure"));
+            }
+            dir.sync_all()
+        })
         .map_err(|_| unavailable())
 }
 
@@ -273,7 +287,8 @@ fn stash(
 ) -> Result<SavedDraft, CliError> {
     let observation_path = root.join("observation.json");
     let mut observation: Observation = read_json(&observation_path, 1024)?;
-    private_dir(&root.join("saved"))?;
+    let saved = root.join("saved");
+    private_dir(&saved)?;
     let mut drafts = list(context, record)?;
     let incarnation = record.runtime.as_ref().map(|r| r.launch_id.clone());
     if let Some(id) = &observation.pending_id
@@ -283,6 +298,8 @@ fn stash(
         if draft.cleared || draft.text != text || draft.session_incarnation != incarnation {
             return Err(unavailable());
         }
+        // A previous save may have stopped after rename but before syncing the entry.
+        sync_dir(&saved)?;
         return Ok(draft);
     }
     let draft = SavedDraft {

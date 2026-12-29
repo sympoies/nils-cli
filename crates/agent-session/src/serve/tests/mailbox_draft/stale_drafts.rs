@@ -474,6 +474,44 @@ async fn failed_clear_reuses_one_saved_draft_across_reopen_and_at_capacity() {
 }
 
 #[tokio::test]
+async fn failed_saved_directory_sync_blocks_retry_keys_until_recovery() {
+    let _lock = GlobalStateLock::new();
+    let fixture = WakeFixture::new(AgentKind::Codex).await;
+    pending_fixture(&fixture);
+    let dir = fixture.temp.path();
+    let root = dir.join("sessions/beta/drafts");
+    let saved = root.join("saved");
+    let refuse = || {
+        crate::send_guard::drafts::FAIL_NEXT_SAVED_SYNC.set(true);
+        assert_eq!(
+            fixture.check_draft().unwrap_err().code(),
+            "draft-store-unavailable"
+        );
+        fixture.assert_no_input("pending draft");
+        assert!(!root.join("latest.json").exists());
+        assert_eq!(fs::read_dir(&saved).unwrap().count(), 1);
+    };
+    refuse();
+    let path = fs::read_dir(&saved).unwrap().next().unwrap().unwrap().path();
+    let bytes = fs::read(&path).unwrap();
+    let mut expected: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(expected["text"], "pending draft");
+    assert_eq!(expected["cleared"], false);
+
+    refuse();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    fixture.check_draft().unwrap();
+    expected["cleared"] = json!(true);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap(),
+        expected
+    );
+    assert_eq!(fs::read_dir(saved).unwrap().count(), 1);
+    assert_eq!(fs::read_to_string(dir.join("composer")).unwrap(), "");
+    assert!(!dir.join("submissions").exists());
+}
+
+#[tokio::test]
 async fn interrupted_projection_reuses_saved_record_and_discard_resets_age() {
     let _lock = GlobalStateLock::new();
     let fixture = WakeFixture::new(AgentKind::Codex).await;

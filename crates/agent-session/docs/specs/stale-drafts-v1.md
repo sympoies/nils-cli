@@ -52,8 +52,11 @@ never appears in board projections, diagnostic messages, or lifecycle logs.
 and provider-session identity. Before the first save, the observation reserves
 a draft ID. A retry of that same observation reuses the uncleared record and
 its original timestamp, including after a restart or interrupted metadata write.
-Successful cleanup marks that record cleared. Discarding the pending record
-resets the observation. Equal text in a later observation starts a new record.
+Before reusing the record, admission syncs `saved/` in case the previous
+attempt stopped just after the rename. A failed sync refuses delivery without
+sending any keys. Successful cleanup marks that record cleared.
+Discarding the pending record resets the observation. Equal text in a later
+observation starts a new record.
 
 `injected.json` privately remembers the exact last
 notice paste and the runtime incarnation that typed it; it is ownership evidence,
