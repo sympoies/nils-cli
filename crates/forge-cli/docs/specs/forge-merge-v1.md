@@ -118,6 +118,19 @@ validation rules, and output schema versions.
   `latest_activity_at`, `quiet_until`, `quiet_period_ms`, `timeout_ms`,
   `waited_ms`, and the resolved `bots`. It is absent while the feature is off.
 
+### Review depth at admission
+
+Direct merge and queue admission both check the recorded comparison for an
+enrolled PR while the trusted review-loop section is active. Disabling native
+convergence leaves this check in force. High risk requires the assigned
+reviewer's [reverse check](forge-review-state-v1.md#review-depth-and-reverse-checks).
+A missing proof returns `review_reverse_check_required`. Admission reads
+the recorded paths again from the provider at the head being merged.
+A replacement, deletion or unreadable blob returns `review_reverse_check_stale`.
+Repeat the check and record it on the current head. An unrelated repair can
+retain the proof after the new diff is reviewed. Stops, open blockers and
+designated publication still gate both routes.
+
 ### Review exceptions
 
 With trusted risk policy, use `pr deliver --no-review` for an eligible

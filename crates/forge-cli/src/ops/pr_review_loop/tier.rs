@@ -65,7 +65,7 @@ pub(super) fn observation<R: BackendRunner>(
         .transpose()?;
     // Receipt replay requires the original review state. Only an ordinary
     // observation establishes or raises the tier and resolves its budget.
-    let Some(mut evidence) = crate::ops::review_risk::assess(
+    let Some((mut evidence, snapshot)) = crate::ops::review_risk::assess(
         runner,
         &resolved,
         args.id,
@@ -82,6 +82,16 @@ pub(super) fn observation<R: BackendRunner>(
         && let Some(input) = input
     {
         input.check_evidence(previous)?;
+        if !is_receipt {
+            evidence.review = Some(crate::ops::review_risk::depth::observe(
+                runner,
+                &resolved,
+                &view.chain,
+                &snapshot,
+                evidence.effective,
+                input.review.as_ref(),
+            )?);
+        }
     }
     if is_receipt
         && view

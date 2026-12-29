@@ -76,6 +76,23 @@ pub(crate) fn required_tip<R: BackendRunner>(
             "the recorded tier covers a different head, base or policy",
         ));
     }
+    if subject.review_loop && ledger.chain.enrolled() {
+        if !review_state::depth::comparison(&ledger.chain.records).is_some_and(|(review, base)| {
+            reviewed_comparison_matches(&ledger.chain, review, base, head, &subject.merge_base)
+        }) {
+            return Err(refuse(
+                "review_scope_invalid",
+                "the current comparison needs a full or repair review",
+            ));
+        }
+        review_risk::depth::admit_reverse_check(
+            runner,
+            &resolved,
+            &ledger.chain,
+            &subject,
+            tier.effective,
+        )?;
+    }
     if tier.exemption.is_some() {
         if ledger.chain.records.len() != 1 {
             return Err(refuse(

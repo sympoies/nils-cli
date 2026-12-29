@@ -114,6 +114,20 @@ impl TierPolicy {
         }
     }
 
+    /// Reverse evidence must cover the undone production code and a failing test.
+    pub fn covers_reverse_check(&self, paths: &[String], require_high: bool) -> bool {
+        let mut production = false;
+        let mut test = false;
+        let mut high = false;
+        for path in paths {
+            let signals = self.signals(path);
+            production |= signals.production();
+            test |= signals.test;
+            high |= signals.high;
+        }
+        production && test && (high || !require_high)
+    }
+
     /// A canonical verdict must cover this entire comparison. Paths alone
     /// never establish a release bump or automated fold.
     pub fn classify(

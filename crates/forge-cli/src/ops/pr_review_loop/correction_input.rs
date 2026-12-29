@@ -2,6 +2,7 @@ use super::*;
 use serde::Deserialize;
 
 pub(super) struct ObservationInput {
+    pub review: Option<serde_json::Value>,
     evidence_valid: bool,
     pub observations: Vec<review_state::ReviewFindingObservation>,
     acceptance: Option<review_state::acceptance::AcceptanceRequest>,
@@ -61,6 +62,10 @@ impl ObservationInput {
 
     pub fn parse(value: &serde_json::Value) -> Result<Self, ForgeError> {
         let mut input = Self::parse_rows(value)?;
+        input.review = value
+            .get("review")
+            .or_else(|| value.get("data")?.get("review"))
+            .cloned();
         input.evidence_valid = valid_evidence(value, &input.observations);
         if let Some(request) = &input.acceptance {
             input.evidence_valid &= valid_evidence(
@@ -86,6 +91,7 @@ impl ObservationInput {
         {
             let (request, observations) = super::acceptance_input::parse(value)?;
             return Ok(Self {
+                review: None,
                 evidence_valid: false,
                 observations,
                 acceptance: Some(request),
@@ -99,6 +105,7 @@ impl ObservationInput {
                 == Some(review_state::rebase::INPUT_SCHEMA)
         {
             return Ok(Self {
+                review: None,
                 evidence_valid: false,
                 observations: Vec::new(),
                 acceptance: None,
@@ -122,6 +129,7 @@ impl ObservationInput {
             }
             envelope.supersession.validate()?;
             return Ok(Self {
+                review: None,
                 evidence_valid: false,
                 observations: observations_from_value(&envelope.findings)?,
                 acceptance: None,
@@ -156,6 +164,7 @@ impl ObservationInput {
             }
             envelope.correction.validate()?;
             Ok(Self {
+                review: None,
                 evidence_valid: false,
                 observations: observations_from_value(&envelope.findings)?,
                 acceptance: None,
@@ -165,6 +174,7 @@ impl ObservationInput {
             })
         } else {
             Ok(Self {
+                review: None,
                 evidence_valid: false,
                 observations: observations_from_value(value)?,
                 acceptance: None,

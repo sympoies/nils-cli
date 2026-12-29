@@ -377,6 +377,7 @@ fn stats_separates_absent_and_corrupt_chains_from_recorded_rounds() {
         production_lines: 0,
         reason: "docs_or_additive_tests".into(),
         exemption: None,
+        review: None,
         review_loop: false,
         raised: Some(tier::TierRaise {
             role: tier::RaiseRole::Author,

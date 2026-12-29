@@ -26,11 +26,15 @@ struct Distribution {
     repair_rounds: BTreeMap<u32, usize>,
     stops: usize,
     prs_with_stops: usize,
+    review_seconds: Vec<u64>,
+    stops_by_day: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Serialize)]
 struct Row {
     number: u64,
+    review_seconds: Option<u64>,
+    stops_by_day: BTreeMap<String, usize>,
     source: &'static str,
     tier: Option<RiskTier>,
     repair_rounds: Option<u32>,
@@ -50,15 +54,44 @@ pub(super) fn tier_label(tier: RiskTier) -> &'static str {
     }
 }
 
-fn ledger_row(number: u64, chain: &review_state::ReviewStateChain) -> Row {
+fn ledger_row(number: u64, ledger: &pr_review::ReviewLoopStateView) -> Row {
+    let chain = &ledger.chain;
+    let mut stops_by_day = BTreeMap::new();
+    let mut first = None;
+    let mut last = None;
+    let mut missing_time = false;
+    let mut extensions = 0;
     let mut rounds = None;
     let mut stops = BTreeSet::new();
     for row in &chain.records {
         if let Some(state) = review_state::acceptance::record_state(row) {
             rounds = Some(state.round.max(rounds.unwrap_or(0)));
-            if let Some(stop) = &state.hard_stop {
-                stops.insert(&stop.proposal_digest);
+            let at = ledger
+                .created_at
+                .get(&row.record_digest)
+                .and_then(|raw| raw.parse::<jiff::Timestamp>().ok());
+            if let Some(stop) = &state.hard_stop
+                && stops.insert(&stop.proposal_digest)
+                && let Some(at) = at
+            {
+                let day = at.strftime("%Y-%m-%d").to_string();
+                *stops_by_day.entry(day).or_default() += 1;
             }
+            // Approvals and administrative receipts do not extend review time.
+            if matches!(
+                row.payload,
+                review_state::ReviewStatePayload::ReviewLoop { .. }
+            ) && state.extensions.len() == extensions
+                && !row.tier.as_ref().is_some_and(|t| t.exemption.is_some())
+            {
+                if let Some(at) = at {
+                    first.get_or_insert(at.as_second());
+                    last = Some(at.as_second());
+                } else {
+                    missing_time = true;
+                }
+            }
+            extensions = state.extensions.len();
         }
     }
     let tier = chain.last_tier().map(|tier| tier.effective);
@@ -74,6 +107,11 @@ fn ledger_row(number: u64, chain: &review_state::ReviewStateChain) -> Row {
         tier,
         repair_rounds: rounds,
         stops: stops.len(),
+        stops_by_day,
+        review_seconds: first
+            .zip(last)
+            .filter(|_| !missing_time)
+            .and_then(|(a, b)| u64::try_from(b - a).ok()),
         replay: None,
         error: None,
     }
@@ -99,6 +137,12 @@ impl Report {
             bucket.prs += 1;
             if let Some(rounds) = row.repair_rounds {
                 *bucket.repair_rounds.entry(rounds).or_default() += 1;
+            }
+            if let Some(seconds) = row.review_seconds {
+                bucket.review_seconds.push(seconds);
+            }
+            for (day, count) in &row.stops_by_day {
+                *bucket.stops_by_day.entry(day.clone()).or_default() += count;
             }
             bucket.stops += row.stops;
             bucket.prs_with_stops += usize::from(row.stops != 0);
@@ -157,6 +201,8 @@ pub fn run(
                 tier: None,
                 repair_rounds: None,
                 stops: 0,
+                stops_by_day: BTreeMap::new(),
+                review_seconds: None,
                 replay: None,
                 error: Some(error.kind()),
             },
@@ -184,7 +230,7 @@ fn read_row<R: BackendRunner>(
         ));
     }
     let ledger = pr_review::read_review_loop_state_view(runner, ctx, &repository, number)?;
-    let mut row = ledger_row(number, &ledger.chain);
+    let mut row = ledger_row(number, &ledger);
     if replay && row.tier.is_none() {
         let mut context = ctx.clone();
         context.repo = Some(repository);
@@ -217,13 +263,13 @@ fn render(report: &Report) {
     );
     for (tier, d) in &report.by_tier {
         println!(
-            "{tier}: {} PRs, {} stops on {} PRs, repair rounds {:?}",
-            d.prs, d.stops, d.prs_with_stops, d.repair_rounds
+            "{tier}: {} PRs, {} stops on {} PRs, repair rounds {:?}, review seconds {:?}, stops by UTC day {:?}",
+            d.prs, d.stops, d.prs_with_stops, d.repair_rounds, d.review_seconds, d.stops_by_day
         );
     }
     for row in &report.rows {
         println!(
-            "#{} {} {} rounds={} stops={} {}",
+            "#{} {} {} rounds={} stops={} review_seconds={} {}",
             row.number,
             row.source,
             row.tier.map(tier_label).unwrap_or("unknown"),
@@ -231,6 +277,9 @@ fn render(report: &Report) {
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| "unknown".into()),
             row.stops,
+            row.review_seconds
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "unknown".into()),
             row.error.unwrap_or("")
         );
     }

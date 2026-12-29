@@ -21,6 +21,7 @@ use crate::error::ForgeError;
 
 pub mod acceptance;
 pub mod correction;
+pub mod depth;
 pub mod rebase;
 mod stopped_attempt;
 pub mod supersession;
@@ -872,6 +873,7 @@ pub fn parse_chain<'a>(
             _ => (),
         }
         prior_tier = tier::validate_record(prior_tier, record)?;
+        depth::validate_record(&ordered, record)?;
         correction::validate_record(&ordered, record)?;
         supersession::validate_record(&ordered, record)?;
         rebase::validate_record(&ordered, record)?;

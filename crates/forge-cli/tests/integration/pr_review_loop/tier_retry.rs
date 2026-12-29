@@ -29,6 +29,7 @@ pub(super) fn with_original_tier(receipt: ReviewStateRecord) -> ReviewStateRecor
             reason: "docs_or_additive_tests".into(),
             raised: None,
             exemption: None,
+            review: None,
             review_loop: false,
         }))
         .unwrap()
@@ -45,6 +46,16 @@ pub(super) fn with_policy(
     head: &str,
     policy: Option<&str>,
     config: Option<&str>,
+) -> String {
+    with_files(script, head, policy, config, &[])
+}
+
+pub(super) fn with_files(
+    script: &str,
+    head: &str,
+    policy: Option<&str>,
+    config: Option<&str>,
+    files: &[(&str, &str)],
 ) -> String {
     let mut entries = Vec::new();
     let mut provider_data = Vec::new();
@@ -64,6 +75,28 @@ pub(super) fn with_policy(
     let tree = |sha, entries: Value| json!({"sha":sha,"tree":entries,"truncated":false});
     let entry =
         |path: &str, sha: &str| json!({"path":path,"mode":"100644","type":"blob","sha":sha});
+    let mut changed = Vec::new();
+    let mut head_tree = Vec::new();
+    let mut add = |path: &str, sha: &str| {
+        changed
+            .push(json!({"filename":path,"status":"added","sha":sha,"additions":1,"deletions":0}));
+        head_tree.push(entry(path, sha));
+    };
+    if files.is_empty() {
+        add(DOC, BLOB);
+    }
+    for &(path, source) in files {
+        let hash = format!(
+            "{:x}",
+            Sha1::digest(format!("blob {}\0{source}", source.len()))
+        );
+        add(path, &hash);
+        provider_data.push((
+            format!("contents/{path}?ref={head}"),
+            json!({"type":"file","size":source.len(),"sha":hash}),
+        ));
+        provider_data.push((format!("git/blobs/{hash}"),json!({"size":source.len(),"sha":hash,"encoding":"base64","content":STANDARD.encode(source)})));
+    }
     provider_data.extend([
         (
             "git/ref/heads/stable".into(),
@@ -79,20 +112,23 @@ pub(super) fn with_policy(
         ),
         (
             format!("git/trees/{head}?recursive=1"),
-            tree(head, json!([entry(DOC, BLOB)])),
+            tree(head, json!(head_tree)),
         ),
         (format!("compare/{BASE}...{head}"), json!({"sha":BASE})),
         (
             "pulls/7".into(),
-            json!({"head":head,"base":BASE,"author":"contributor","body":"","changed_files":1}),
+            json!({"head":head,"base":BASE,"author":"contributor","body":"","changed_files":changed.len()}),
         ),
         (
             "pulls/7/files?per_page=100&page=1".into(),
-            json!([{"filename":DOC,"status":"added","sha":BLOB,"additions":1,"deletions":0}]),
+            json!(changed),
         ),
     ]);
     let mut cases = format!(
         "  \"api repos/acme/widgets/pulls/7 --jq .base.sha\") echo {BASE}; exit 0 ;;\n  \"api repos/acme/widgets/pulls/7 --jq .head.sha\") echo {head}; exit 0 ;;\n"
+    );
+    cases.push_str(
+        "  \"api repos/acme/widgets/pulls/7 --jq .user.login\") echo contributor; exit 0 ;;\n",
     );
     for (endpoint, value) in provider_data {
         cases.push_str(&format!(

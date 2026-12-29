@@ -10,7 +10,7 @@ use crate::ops::{
 };
 
 fn evidence(
-    snapshot: RiskSnapshot,
+    snapshot: &RiskSnapshot,
     prior: Option<&TierEvidence>,
     mut requested: Option<TierRaise>,
 ) -> Result<TierEvidence, ForgeError> {
@@ -43,14 +43,15 @@ fn evidence(
     Ok(TierEvidence {
         calculated: result.tier,
         effective,
-        policy_commit: snapshot.policy_commit,
-        policy_digest: snapshot.policy_digest,
-        base: snapshot.base,
-        merge_base: snapshot.merge_base,
+        policy_commit: snapshot.policy_commit.clone(),
+        policy_digest: snapshot.policy_digest.clone(),
+        base: snapshot.base.clone(),
+        merge_base: snapshot.merge_base.clone(),
         production_lines: result.production_lines,
         reason: reason.into(),
         raised: requested,
         exemption: None,
+        review: None,
         review_loop: snapshot.review_loop,
     })
 }
@@ -62,12 +63,12 @@ pub fn assess<R: BackendRunner>(
     head: &str,
     prior: Option<&TierEvidence>,
     requested: Option<TierRaise>,
-) -> Result<Option<TierEvidence>, ForgeError> {
+) -> Result<Option<(TierEvidence, RiskSnapshot)>, ForgeError> {
     let snapshot = snapshot(runner, ctx, number, head, || {
         pr_review_handoff::provider_base(runner, ctx, number)
     })?;
     match snapshot {
-        Some(snapshot) => evidence(snapshot, prior, requested).map(Some),
+        Some(snapshot) => Ok(Some((evidence(&snapshot, prior, requested)?, snapshot))),
         None if requested.is_some() => {
             Err(invalid("raising a tier requires a configured repository"))
         }
@@ -95,6 +96,7 @@ pub(crate) fn excepted(
         production_lines: verdict.production_lines,
         reason: "verified_no_review".into(),
         raised: None,
+        review: None,
         review_loop: false,
         exemption: Some(crate::ops::review_state::tier::ReviewExemption {
             owner_digest,
@@ -200,23 +202,23 @@ mod tests {
             role: RaiseRole::Author,
             actor_digest: sha256_digest(b"author"),
         };
-        let raised = evidence(docs(), None, Some(raise.clone())).unwrap();
+        let raised = evidence(&docs(), None, Some(raise.clone())).unwrap();
         assert_eq!(raised.calculated, RiskTier::Low);
         assert_eq!(raised.effective, RiskTier::Medium);
-        let retry = evidence(docs(), Some(&raised), Some(raise.clone())).unwrap();
+        let retry = evidence(&docs(), Some(&raised), Some(raise.clone())).unwrap();
         assert!(retry.raised.is_none());
         assert_eq!(retry.effective, RiskTier::Medium);
         let mut rebase = docs();
         rebase.base = "e".repeat(40);
-        assert!(evidence(rebase, Some(&raised), Some(raise.clone())).is_err());
+        assert!(evidence(&rebase, Some(&raised), Some(raise.clone())).is_err());
         let mut repair = docs();
         repair.head = "f".repeat(40);
-        let retained = evidence(repair, Some(&raised), None).unwrap();
+        let retained = evidence(&repair, Some(&raised), None).unwrap();
         assert_eq!(retained.effective, RiskTier::Medium);
         let lower = TierRaise {
             requested: RiskTier::Low,
             ..raise
         };
-        assert!(evidence(docs(), Some(&retained), Some(lower)).is_err());
+        assert!(evidence(&docs(), Some(&retained), Some(lower)).is_err());
     }
 }

@@ -23,6 +23,8 @@ pub struct TierEvidence {
     pub exemption: Option<ReviewExemption>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_loop: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<super::depth::ReviewEvidence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +90,7 @@ pub(crate) fn check_floor(
     chain: &ReviewStateChain,
     record: &ReviewStateRecord,
 ) -> Result<(), ForgeError> {
+    super::depth::validate_record(&chain.records, record)?;
     validate_record(chain.last_tier().map(|prior| prior.effective), record).map(|_| ())
 }
 
@@ -222,6 +225,7 @@ mod tests {
             reason: "classified".into(),
             raised: None,
             exemption: None,
+            review: None,
             review_loop: false,
         }
     }
@@ -326,6 +330,7 @@ mod tests {
             reason: "docs_or_additive_tests".into(),
             raised: None,
             exemption: None,
+            review: None,
             review_loop: false,
         };
         let h = "b".repeat(40);

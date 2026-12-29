@@ -217,6 +217,9 @@ provider_resolution:
 
 review_state_contract:
   schema: forge-cli.review-loop.v1
+  review_depth:
+    observation: "Enrolled ordinary reviews bind full or repair_diff scope, base and head in tier.review. A repair requires a previous full review."
+    reverse_check: "The authenticated assigned reviewer supplies head, test, observed_failure and paths. The provider supplies verified blobs. Both merge routes require current proof for active high reviews."
   tier_budgets:
     enrollment: "The first review records tier.review_loop when both the risk policy and the review_loop section exist at the same verified default commit."
     limits: "Low and medium allow one repair, high allows two. The no-progress limit starts at two. Stops and receipts survive policy removal."
@@ -1384,7 +1387,7 @@ operations:
       local: unsupported
     output:
       data: object<{selected,recorded,replayed,untiered,missing_ledger,unavailable,by_tier,rows}>
-    notes: "Read only. A missing or invalid chain provides no repair count. Replay is a separate measurement on the provider comparison and grants no admission."
+    notes: "Read only. Rows and tier distributions report review_seconds and stops_by_day in UTC. A missing or invalid chain provides no repair count. Replay is a separate measurement on the provider comparison and grants no admission."
 
   - id: pr.review-loop.inspect
     schema_version: cli.forge-cli.pr.review-loop.inspect.v1

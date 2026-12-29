@@ -837,6 +837,60 @@ fails with `review_finding_evidence_invalid` before any write. Offline
 `validate` cannot decide repository activation. Use `observe --dry-run`
 to check the findings against the PR and its policy.
 
+#### Review depth and reverse checks
+
+While the section is active, an ordinary observation on an enrolled PR
+records `tier.review`. A plain findings array declares a full review of the
+provider merge base through the expected head. For a narrower repair, use
+an object with `findings` and a sibling `review` object. Replace each revision
+below with its full commit ID.
+
+```json
+{
+  "findings": [],
+  "review": {
+    "scope": "repair_diff",
+    "base": "<previously reviewed head>",
+    "head": "<repair head>"
+  }
+}
+```
+
+A repair needs a prior full review and the same merge base. An identical
+retry retains the original range. A wrong endpoint or a repair without a
+full review fails with `review_scope_invalid`. Administrative receipts do
+not declare new reviews.
+
+For high risk, the assigned reviewer must also record a failing test with
+the key change undone. The following example combines it with a full review.
+A repair review can supply the same `reverse_check` object at its own head.
+
+```json
+{
+  "findings": [],
+  "review": {
+    "scope": "full",
+    "base": "<merge base>",
+    "head": "<reviewed head>",
+    "reverse_check": {
+      "head": "<reviewed head>",
+      "test": "cargo test empty_queue",
+      "observed_failure": "empty_queue panicked when the queue was empty",
+      "paths": ["src/queue.rs", "tests/queue.rs"]
+    }
+  }
+}
+```
+
+Use `pr review-loop observe` in the assigned session with the current
+assignment generation. A missing authenticated reviewer fails with
+`review_reverse_writer_required`. List every undone production file and
+the failing test file. Each path must be changed in the PR and at least one
+must be high unless only a manual raise made the PR high. The CLI obtains
+blob IDs from the provider and verifies the contents at the recorded head.
+The reviewer supplies the test outcome. The CLI does not run the test.
+Use only publishable failure details.
+
 #### Merged PR statistics
 
 `pr review-loop stats --limit 100` reads recent merged PRs. For a fixed cohort,
@@ -845,7 +899,13 @@ durable state and each distinct stop proposal counts once. Missing chains have
 unknown rounds, while a validated genesis has zero. Failed reads and invalid
 chains appear as unavailable.
 
-Use `--format json` for per-PR rows and coverage.
+Use `--format json` for per-PR rows and coverage. Each row reports
+`review_seconds` from the first to the last review using trusted provider
+comment creation times. A single review takes zero elapsed seconds. Missing
+timing evidence yields null. Assignments, extensions, no-review exceptions
+and administrative receipts do not extend the interval. Each tier lists
+the available durations and `stops_by_day` counts distinct proposals on
+their first recorded UTC day. Undated stops remain in the total.
 `--replay` measures untiered comparisons against a built-in sample rubric.
 It records the rubric digest in the report and applies no admission exceptions.
 Replay uses the provider comparison available at measurement time. It never
