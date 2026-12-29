@@ -16,7 +16,7 @@ use serde::Serialize;
 
 mod composer;
 pub(crate) use composer::cleanup::{
-    WrappedLayout, cursor_at_start as cleanup_cursor_at_start,
+    WrappedLayout, codex_draft_text, cursor_at_start as cleanup_cursor_at_start,
     cursor_cells as cleanup_cursor_cells, input as cleanup_composer_input,
     matched_layout as wrapped_composer_layout, prefix_end as cleanup_prefix_end, wrapped_layout,
     wrapped_paste_is_prefix,
