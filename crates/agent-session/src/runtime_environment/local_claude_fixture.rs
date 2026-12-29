@@ -20,6 +20,8 @@ pub(crate) fn args() -> Vec<String> {
         "local",
         "--effort",
         "high",
+        // Restart must replay both options without reading the shadowed file.
+        "--settings=unused.json",
         "--settings",
         &settings.to_string(),
     ]
