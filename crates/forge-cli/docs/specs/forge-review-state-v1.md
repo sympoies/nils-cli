@@ -7,6 +7,45 @@ parity, naming, [lock-down rules](forge-cli-spec-v1.md#lock-down-policy),
 The [operation catalog](forge-cli-ops-v1.yaml) owns backend mappings,
 validation rules, and output schema versions.
 
+## Review risk inputs
+
+The read-only GitHub risk reader pins the repository default branch and
+reads `.forge-review-risk.toml` at that commit. A complete tree that omits
+the file means the repository has no risk policy. A truncated tree, invalid
+blob, malformed policy or moving tip stops classification. A configured
+snapshot includes the policy commit and content digest, PR head, target
+commit and merge base. This library supplies evidence for review consumers.
+The admission commands retain their existing review requirements.
+
+Each optional TOML key holds an array of repository-relative path globs.
+`*` and `?` match within a segment and `**` matches whole segments.
+At least one pattern is required. Unknown keys and parent traversal fail.
+
+| Key | Effect |
+| --- | --- |
+| `high` | Raise matching paths to high. |
+| `medium` | Include ordinary implementation paths, for example `crates/*/src/**`, `completions/**` or `wrappers/**`. |
+| `tests` | Low for additions with zero deletions, medium otherwise. |
+| `docs` | Low for ordinary documentation, including specifications. |
+| `generated` | None for outputs that CI regenerates and compares. |
+| `devlog_fold`, `release_bump` | None only with an independently verified canonical change and a matching allowlist for every path. |
+
+For ordinary changes the table order breaks ties and unmatched paths are
+high. Built-in high floors cover the policy, forge configuration, workflows,
+release and CI gates, credential handling, forge review and merge controls,
+and session coordination and storage. Every path under `scripts/`, `.config/`
+or `.cargo/` and every `build.rs` has a high floor even under a lower glob.
+An explicit medium list lets maintainers review each new source subtree before
+reducing its tier. A rename, mode change, executable,
+symlink or submodule requires at least medium. The higher rename endpoint
+wins. Production additions and deletions count once per row if either
+endpoint falls outside docs, tests and generated files.
+
+The reader checks paginated file metadata against the complete trees at the
+merge base and head. It reads the PR metadata again before returning the
+comparison. Incomplete pages, conflicting rename sources, mismatched blob
+identities and unsupported modes invalidate the comparison.
+
 ## Operations
 
 Find the contract by task:
