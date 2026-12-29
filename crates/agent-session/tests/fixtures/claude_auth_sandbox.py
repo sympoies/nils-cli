@@ -141,8 +141,13 @@ def clean(root):
 
 
 def setup(consumer=None):
-    if (sys.platform != "linux" or not os.getuid() or not offline()
-            or not canonical(Path("/proc/self/mountinfo").read_text())
+    if sys.platform != "linux" or not os.getuid():
+        print("UNRUN guest-prerequisites")
+        return 2
+    if not offline():
+        print("UNRUN guest-network")
+        return 2
+    if (not canonical(Path("/proc/self/mountinfo").read_text())
             or not GATE.is_file() or not all((BIN / t).is_file() for t in TOOLS)):
         print("UNRUN guest-prerequisites")
         return 2
@@ -166,14 +171,21 @@ def setup(consumer=None):
 
 
 def supervise(consumer):
-    with tempfile.TemporaryDirectory(prefix="claude-test-", dir="/tmp") as directory:
-        root = Path(directory)
-        try:
-            status = run(root, consumer)
-        except (KeyboardInterrupt, subprocess.TimeoutExpired):
-            status = 1
-        verified = clean(root)
-    if root.exists() or not verified:
+    directory = tempfile.TemporaryDirectory(prefix="claude-test-", dir="/tmp")
+    try:
+        with directory as path:
+            root = Path(path)
+            try:
+                status = run(root, consumer)
+            except (KeyboardInterrupt, subprocess.TimeoutExpired):
+                status = 1
+            except OSError:
+                status = 2
+            verified = clean(root)
+        verified = verified and not root.exists()
+    except OSError:
+        verified = False
+    if not verified:
         print("FAIL cleanup")
         return 1
     print("PASS verify-clean")

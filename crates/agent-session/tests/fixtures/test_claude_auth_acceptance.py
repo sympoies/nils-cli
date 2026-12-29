@@ -2,10 +2,12 @@
 
 import concurrent.futures
 import contextlib
+import errno
 import io
 import json
 import os
 from pathlib import Path
+import runpy
 import ssl
 import subprocess
 import sys
@@ -187,14 +189,41 @@ class Acceptance(unittest.TestCase):
                     self.assertIn(api.REPLY.encode(), response.read())
 
     def test_no_provider_launch_on_unsupported_guest_or_version(self):
-        with mock.patch.object(sandbox, "offline", return_value=False), \
-                mock.patch.object(sandbox, "run") as run:
-            with contextlib.redirect_stdout(io.StringIO()):
+        with tempfile.TemporaryDirectory() as directory:
+            for tool in sandbox.TOOLS:
+                (Path(directory) / tool).touch()
+            with mock.patch.object(sandbox, "BIN", Path(directory)), \
+                    mock.patch.object(sys, "platform", "linux"), \
+                    mock.patch.object(os, "getuid", return_value=1000), \
+                    mock.patch.object(sandbox, "canonical", return_value=True), \
+                    mock.patch.object(sandbox, "offline", return_value=False), \
+                    mock.patch.object(sandbox, "run") as run, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertTrue(sandbox.GATE.is_file())
                 self.assertEqual(sandbox.setup(), 2)
-            run.assert_not_called()
+                self.assertEqual(output.getvalue(), "UNRUN guest-network\n")
+                run.assert_not_called()
         with mock.patch.object(runtime, "run", return_value="agent-session 0.0.1"):
             with self.assertRaisesRegex(runtime.Refused, "version"):
                 runtime.versions()
+
+    def test_cli_reports_cleanup_failure_if_the_directory_cannot_be_removed(self):
+        @contextlib.contextmanager
+        def busy_tree(**kwargs):
+            yield root
+            raise OSError(errno.ENOTEMPTY, "directory not empty")
+
+        cli = str(HERE / "claude-auth-acceptance.py")
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.object(sys, "argv", [cli, "setup"]), \
+                mock.patch.object(sandbox, "setup", sandbox.supervise), \
+                mock.patch.object(sandbox, "run", return_value=0), \
+                mock.patch.object(tempfile, "TemporaryDirectory", busy_tree), \
+                contextlib.redirect_stdout(io.StringIO()) as output, \
+                self.assertRaises(SystemExit) as result:
+            runpy.run_path(cli, run_name="__main__")
+        self.assertEqual(result.exception.code, 1)
+        self.assertEqual(output.getvalue(), "FAIL cleanup\n")
 
     def test_partial_start_timeout_consumer_error_and_interrupt_reclaim_owned_root(self):
         with tempfile.TemporaryDirectory() as outer:
