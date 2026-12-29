@@ -61,6 +61,7 @@ mod provider_history;
 pub mod provider_prompt;
 use prompt_delivery::{deliver_claude_structured_prompt_locked, paste_prompt_file};
 mod restart;
+mod resumability;
 mod retitle;
 mod retitle_v3;
 mod runtime_environment;
@@ -90,6 +91,7 @@ mod provider_continuity;
 mod resume_session;
 mod session_record;
 mod session_views;
+pub(crate) use resumability::is_resumable;
 use resume_session::{resume_session_by_id, resume_session_locked};
 use session_views::visit_session_views;
 mod tmux_inventory;
@@ -1474,7 +1476,7 @@ fn start_session(
     args: cli::StartArgs,
     failure_disposition: StartFailureDisposition,
 ) -> Result<StartView, CliError> {
-    start_session_inner(context, args, failure_disposition, None)
+    start_session_with_claude_account(context, args, failure_disposition, None)
 }
 
 /// Daemon-selected Claude account for a fresh session: nickname plus its
@@ -1490,19 +1492,11 @@ pub(crate) fn start_session_with_claude_account(
     failure_disposition: StartFailureDisposition,
     claude_account: Option<InitialClaudeAccount>,
 ) -> Result<StartView, CliError> {
-    start_session_inner(context, args, failure_disposition, claude_account)
-}
-
-fn start_session_inner(
-    context: &CliContext,
-    args: cli::StartArgs,
-    failure_disposition: StartFailureDisposition,
-    claude_account: Option<InitialClaudeAccount>,
-) -> Result<StartView, CliError> {
     session_mode::admit_start(context, &args)?;
     if args.resume.is_some() {
         return start_resume::start(context, args);
     }
+    admission::check_claude_account(context, args.agent, claude_account.is_some())?;
     let journal_id = lifecycle::start_id(
         context,
         args.id.as_deref(),
@@ -1820,6 +1814,7 @@ fn start_session_inner_unjournaled(
 }
 
 fn start_run_session(context: &CliContext, args: cli::RunArgs) -> Result<StartView, CliError> {
+    admission::check_claude_account(context, args.agent, false)?;
     let journal_id = lifecycle::start_id(
         context,
         args.id.as_deref(),
@@ -1982,6 +1977,11 @@ pub(crate) fn start_provider_resume_session(
     if args.ordinary_start.is_some() {
         return start_provider_resume_session_unjournaled(context, args);
     }
+    let bound = matches!(
+        args.history_account,
+        Some(history_archive::ResumeAccount::Claude(..))
+    );
+    admission::check_claude_account(context, args.agent, bound)?;
     let _conversation =
         start_resume::conversation_lock(context, args.agent, &args.provider_resume_id)?;
     let _sources = start_resume::guard_other_writers(
@@ -9665,10 +9665,6 @@ pub fn session_status(_context: &CliContext, tmux_bin: &Path, record: &SessionRe
         return "stopped".to_string();
     }
     live_status(tmux_bin, &record.tmux_session)
-}
-
-fn is_resumable(record: &SessionRecord) -> bool {
-    validate_resume_metadata(record).is_ok()
 }
 
 fn validate_resume_metadata(

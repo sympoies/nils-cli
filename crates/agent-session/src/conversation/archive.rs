@@ -180,6 +180,13 @@ pub(crate) fn observe(
                 provider_session_id: row.provider_session_id.clone(),
                 turn_id: row.turn_id.clone(),
             });
+        // The transcript readers skip such a prompt too. Its turn stays the one
+        // that mail joins, and its answer is stored.
+        rows.retain(|row| {
+            row.cls != Cls::Human
+                || agent != AgentKind::Claude
+                || !agent_memory::transcript_import::is_machine_prompt(&row.text)
+        });
         // The month scan can outlast this helper, so the turn that mail joins
         // is saved before it. The rows come first: storage can block on
         // replacing the turn file, and a row that is not saved is lost.

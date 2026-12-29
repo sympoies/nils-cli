@@ -47,13 +47,31 @@ before sending notice metadata; the preceding release ignores those fields.
   The destination checks `agy usage --json` in the selected home before ACP, for at most 20 seconds.
   A five-hour row marked `disabled` is recognized only if the same model group reports
   exactly zero weekly quota. Missing usage, an unmatched `disabled` row or any other
-  unknown row returns `agy-account-usage-unverified`. With complete usage, any zero
-  remaining window returns `agy-account-exhausted`.
+  unknown row returns `agy-account-usage-unverified`, even in another group.
+
+  With complete grouped usage, a `gemini-` ID uses `Gemini Models`, while `claude-` and
+  `gpt-` IDs use `Claude and GPT models`. If the selected group is absent, usage is
+  unverified. With no model, an unmapped ID or ungrouped windows, every window counts.
+  A weekly or five-hour window at zero in the applicable set returns `agy-account-exhausted`.
   A malformed nickname returns `agy-account-invalid`, a missing or unusable login
   returns `agy-account-unavailable`, and missing or relative roots return
   `agy-account-root-unset` or `agy-account-root-invalid` (all HTTP 422). Credits stay disabled.
   Combining `account` with a provider-specific account returns `invalid-account`. Combining an agy
   account with `provider_resume_id` returns `agy-account-provider-resume-conflict` (both HTTP 400).
+
+  A fresh agy create accepts an optional string `model` with or without `account`, for example
+  `{"agent":"agy","account":"sample","model":"example-medium"}`. The explicit ID overrides
+  the ambient `AGENT_SESSION_AGY_MODEL`. The daemon records it under that key in `launch_env`
+  and applies the usual switch validation. Supplying both explicitly returns HTTP 400
+  `launch-env-key-duplicate`. Other providers, imports and resumes reject `model` with
+  HTTP 400 `agy-model-unsupported`. Omit the selector and switch to use the ambient model
+  or the provider default when the environment is unset.
+
+  The destination uses the same ID for quota admission and startup. The ID must appear in
+  the first column of a successful `agy models` listing in the selected home. The ACP model
+  option must already match or confirm the set with the exact ID or an advertised family
+  ending at a dash boundary. An unknown ID, rejected set, missing echo or mismatched echo
+  returns HTTP 422 `agy-model-unverified` before readiness or initial prompt delivery.
 
   The server resolves the profile's executable, provider config root, readiness command, and auto-resume
   capability; callers cannot submit or override those fields. A fresh Codex create may additionally
@@ -177,6 +195,14 @@ before sending notice metadata; the preceding release ignores those fields.
 [host-local admission](../runbooks/session-lifecycle.md#active-session-admission)
 at the same atomic persistence boundary as CLI starts. The request cannot
 override `admission.json` or evict a session.
+
+When the destination [requires a Claude account](../runbooks/session-lifecycle.md#requiring-a-claude-account),
+an unbound create returns HTTP `422` with `error.code` set to
+`claude-account-required` and `error.details` containing
+`{"session_created":false,"safe_to_retry":false}`. Select an account with
+`account` on a fresh Claude request or use a broker that selects
+`current_default`. A Console replay preserves the refusal. Submit a new
+operation after correcting the selection.
 
 The optional top-level `replaces` string names the exact session ID on the
 destination. Omit it for ordinary creation. A non-string (including `null`),

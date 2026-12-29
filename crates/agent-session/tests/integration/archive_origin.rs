@@ -1,29 +1,30 @@
 //! Delivery and provider ingress run in separate processes against private state.
 use super::archive_commands::{AGY, Host, hex, human_id};
 use super::archive_reconcile::serve;
+use super::conversation_archive::WAIT_FOR_ARCHIVE;
 use nils_test_support::cmd::run_resolved;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::fs;
 
-fn host(agent: &str) -> Host {
+pub(super) fn host(agent: &str) -> Host {
     let host = Host::new();
     host.record("target", agent, Some("builder"), "provider");
     host.live(&["target"]);
     host
 }
 
-fn prompt(host: &Host, turn: &str, text: &str) {
+pub(super) fn prompt(host: &Host, turn: &str, text: &str) {
     host.hook(
         "target",
         &json!({"hook_event_name":"UserPromptSubmit", "session_id":"provider",
             "prompt_id": turn, "prompt":text}),
         true,
-        &[],
+        &[WAIT_FOR_ARCHIVE],
     );
 }
 
-fn send_as(host: &Host, sender: &str) {
+pub(super) fn send_as(host: &Host, sender: &str) {
     let sent = run_resolved(
         "agent-session",
         &["send", "target", "--text", "same input", "--sender", sender],
@@ -36,7 +37,8 @@ fn codex_hook(host: &Host, turn: &str) {
     let options = host
         .options()
         .with_env("AGENT_SESSION_ID", "target")
-        .with_env("AGENT_SESSION_RUNTIME_ID", "target-launch");
+        .with_env("AGENT_SESSION_RUNTIME_ID", "target-launch")
+        .with_envs(&[WAIT_FOR_ARCHIVE]);
     let payload = json!({"hook_event_name":"UserPromptSubmit", "session_id":"provider",
         "turn_id":turn,"prompt":"same input"});
     let hook = run_resolved(
@@ -58,7 +60,8 @@ fn codex_notify(host: &Host, turn: &str) {
     let options = host
         .options()
         .with_env("AGENT_SESSION_ID", "target")
-        .with_env("AGENT_SESSION_RUNTIME_ID", "target-launch");
+        .with_env("AGENT_SESSION_RUNTIME_ID", "target-launch")
+        .with_envs(&[WAIT_FOR_ARCHIVE]);
     let notify = json!({"type":"agent-turn-complete","thread-id":"provider","turn-id":turn,
         "input-messages":["same input"],"last-assistant-message":"reply"});
     let sent = run_resolved(

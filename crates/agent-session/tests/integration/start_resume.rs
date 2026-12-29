@@ -577,3 +577,56 @@ mod codex;
 
 #[path = "start_resume/stale_stop.rs"]
 mod stale_stop;
+
+#[test]
+fn claude_policy_conversation_preflight() {
+    conversation_policy(&["--check-resume"]);
+}
+
+#[test]
+fn claude_policy_conversation_create() {
+    conversation_policy(&["--id", "replacement"]);
+}
+
+fn conversation_policy(args: &[&str]) {
+    let f = Fixture::new();
+    super::cli::fake_tmux(f.tmp.path());
+    super::cli::fake_agent(f.tmp.path(), "provider");
+    fs::write(
+        f.state.join("admission.json"),
+        r#"{"require_claude_account":true}"#,
+    )
+    .unwrap();
+    let path = f.record_path("source");
+    let original = fs::read(&path).unwrap();
+    let mut unbound: Value = serde_json::from_slice(&original).unwrap();
+    unbound
+        .as_object_mut()
+        .unwrap()
+        .remove("claude_account_binding");
+    fs::write(&path, unbound.to_string()).unwrap();
+    let output = f.run(args);
+    assert_eq!(
+        output.stdout_json()["error"]["code"],
+        "claude-account-required"
+    );
+    assert!(!f.record_path("replacement").parent().unwrap().exists());
+    fs::write(path, original).unwrap();
+    let output = f.run(args);
+    assert_eq!(
+        output.stdout_json()["ok"],
+        true,
+        "{:?}",
+        output.stdout_json()
+    );
+    if args.contains(&"--check-resume") {
+        assert_eq!(output.stdout_json()["data"]["account"], "original");
+        return;
+    }
+    let record: Value =
+        serde_json::from_slice(&fs::read(f.record_path("replacement")).unwrap()).unwrap();
+    assert_eq!(
+        record["claude_account_binding"]["selected_account"],
+        "original"
+    );
+}

@@ -120,6 +120,9 @@ async fn create(
     let Ok(Json(create_body::CheckedCreateBody(mut body))) = body else {
         return envelope_err(refusal("resume-unsupported"));
     };
+    if body.model.is_some() {
+        return envelope_err(crate::agy::model_unsupported());
+    }
     if body.normalize_resume_account().is_err() {
         return envelope_err(refusal("resume-unsupported"));
     }

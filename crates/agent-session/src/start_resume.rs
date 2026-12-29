@@ -76,6 +76,14 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     {
         return render_error(start_command, format, error);
     }
+    if let Some(model) = args.model.take() {
+        if args.agent != AgentKind::Agy || args.resume.is_some() || args.console_operation.reconcile
+        {
+            return render_error(start_command, format, agy::model_unsupported());
+        }
+        // The shared flag parser checks duplicates and the allowlist before relay or launch.
+        args.launch_env.push(format!("{}={model}", agy::MODEL_ENV));
+    }
     if let Err(error) = agy::select_account(&mut args) {
         return render_error(start_command, format, error);
     }
@@ -590,6 +598,7 @@ fn admit(
                 Some((account.to_string(), config_dir))
             }
             None => {
+                admission::check_claude_account(context, agent, false)?;
                 // Host-login history alone is never account authority.
                 resolve_history(agent, id, None)?;
                 return Err(refusal("resume-source-unknown"));
@@ -599,6 +608,10 @@ fn admit(
         None
     };
     for record in &matching {
+        if let Err(error) = admission::check_relaunch(context, record) {
+            prove_stopped(context, record, tmux)?;
+            return Err(error);
+        }
         let account = source_account(record, args.account.as_deref().filter(|_| account_explicit))?;
         if args.account.as_ref().is_some_and(|a| a != &account.0) {
             return Err(refusal("resume-account-mismatch"));

@@ -3,7 +3,7 @@ mod origin_tests;
 include!("../serve_claude_completion_tests.rs");
 include!("../serve_codex_idle_notification_tests.rs");
 include!("../serve_retitle_tests.rs");
-#[path = "tests/interrupt_tests.rs"]
+mod claude_admission;
 mod interrupt_tests;
 use axum::body::Body;
 use axum::http::Request;

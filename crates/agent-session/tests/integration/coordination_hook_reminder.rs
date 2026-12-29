@@ -184,6 +184,66 @@ fn message_reminder_claims_each_live_unread_generation_once() {
     );
     let claimed = reminder("beta", &beta_cap);
     assert!(data(&claimed)["reminder"].is_string());
+
+    // Two external operations share the same unread generation. Each
+    // releases only its own hold, even if cleanup is retried.
+    let defer = |incarnation: &str, option: &str, value: &str| {
+        run_with_env(
+            tmp.path(),
+            &[
+                "--state-dir",
+                &state,
+                "message",
+                "defer-wake",
+                "--session",
+                "beta",
+                "--incarnation",
+                incarnation,
+                option,
+                value,
+                "--format",
+                "json",
+            ],
+            &[("AGENT_SESSION_ID", "")],
+        )
+    };
+    let current = "incarnation-beta";
+    for ttl in ["0", "3601"] {
+        assert_ne!(defer(current, "--ttl-secs", ttl).code, 0);
+    }
+    assert_eq!(
+        defer("previous", "--ttl-secs", "60").stdout_json()["error"]["code"],
+        "session-incarnation-conflict"
+    );
+    let acquire = || {
+        let result = defer(current, "--ttl-secs", "60");
+        assert_eq!(result.code, 0, "{}", result.stdout_text());
+        data(&result)["holder"].as_str().unwrap().to_owned()
+    };
+    let a = acquire();
+    let b = acquire();
+    assert_ne!(a, b);
+    send("reminder-send-0005");
+    send("reminder-send-0006");
+    let release = |incarnation: &str, holder: &str| {
+        let result = defer(incarnation, "--release", holder);
+        assert_eq!(result.code, 0, "{}", result.stdout_text());
+        data(&result)["released"].as_bool().unwrap()
+    };
+    assert!(release(current, &a));
+    assert!(!release(current, &a));
+    assert!(!release("previous", &b));
+    let claim = || {
+        let result = reminder("beta", &beta_cap);
+        assert_eq!(result.code, 0);
+        data(&result)
+    };
+    assert!(claim()["reminder"].is_null());
+    assert!(release(current, &b));
+    let retained = claim();
+    assert_eq!(retained["generation"], 6);
+    assert!(retained["reminder"].is_string());
+    assert!(claim()["reminder"].is_null());
 }
 
 #[test]
@@ -291,4 +351,90 @@ fn message_reminder_gives_up_under_lock_contention_without_claiming() {
     assert_eq!(claimed.code, 0, "stderr={}", claimed.stderr_text());
     assert_eq!(data(&claimed)["generation"], 1);
     assert!(data(&claimed)["reminder"].is_string());
+}
+
+fn wake_fixture() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    fs::create_dir(&state).unwrap();
+    seed_brokers(
+        &state,
+        &[(
+            "beta",
+            "incarnation-beta",
+            "beta-private-capability-material",
+        )],
+    );
+    tmp
+}
+
+fn wake_command(tmp: &Path, option: &str, value: &str) -> CmdOutput {
+    run_with_env(
+        tmp,
+        &[
+            "--state-dir",
+            tmp.join("state").to_str().unwrap(),
+            "message",
+            "defer-wake",
+            "--session",
+            "beta",
+            "--incarnation",
+            "incarnation-beta",
+            option,
+            value,
+            "--format",
+            "json",
+        ],
+        &[("AGENT_SESSION_ID", "")],
+    )
+}
+
+#[test]
+fn wake_regression_ttl_starts_after_side_lock_wait() {
+    let tmp = wake_fixture();
+    let lock = fs::File::create(tmp.path().join("state/coordination/wake-deferrals.lock")).unwrap();
+    lock.lock().unwrap();
+    let unlock = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1400));
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        lock.unlock().unwrap();
+        epoch
+    });
+    let result = wake_command(tmp.path(), "--ttl-secs", "60");
+    let released = unlock.join().unwrap();
+    assert_eq!(result.code, 0, "{}", result.stderr_text());
+    assert!(data(&result)["deadline_epoch"].as_u64().unwrap() >= released + 60);
+}
+
+#[test]
+fn wake_regression_registry_wait_cannot_return_expired_holder() {
+    let tmp = wake_fixture();
+    let lock = fs::File::create(tmp.path().join("state/coordination/registry.lock")).unwrap();
+    lock.lock().unwrap();
+    let result = wake_command(tmp.path(), "--ttl-secs", "1");
+    assert_eq!(
+        result.stdout_json()["error"]["code"],
+        "message-defer-wake-expired"
+    );
+}
+
+#[test]
+fn wake_regression_unmatched_release_preserves_corrupt_store() {
+    let tmp = wake_fixture();
+    let path = tmp.path().join("state/coordination/wake-deferrals.json");
+    let original = br#"{"deferrals":[{"owner":"other"}"#;
+    fs::write(&path, original).unwrap();
+    let result = wake_command(
+        tmp.path(),
+        "--release",
+        "00000000-0000-4000-8000-000000000001",
+    );
+    assert_eq!(fs::read(path).unwrap(), original);
+    assert_eq!(
+        result.stdout_json()["error"]["code"],
+        "coordination-store-corrupt"
+    );
 }

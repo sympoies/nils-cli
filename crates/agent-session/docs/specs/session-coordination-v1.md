@@ -126,7 +126,7 @@ identity and is outside this coordination universe.
 Presence derives only:
 
 - a private-keyed fingerprint of the canonical checkout root;
-- the canonical `owner/repository` origin when available;
+- the canonical repository path from the checkout origin when available;
 - the public managed session selector and mode; and
 - optional explicitly declared provider and path context.
 
@@ -181,8 +181,16 @@ See [Managed first-heartbeat readiness](coordination-schemas-v1.md#managed-first
 
 ## Scope grammar and canonicalization
 
-Repositories are canonical lowercase `owner/name` values. Provider references
-are `(kind, repository, numeric id)`. New plan references are rejected;
+Coordination uses a provider-neutral lowercase project path with two or more
+components and at most 512 characters including slashes. Each component
+contains 1–100 ASCII letters, digits, dots, underscores or hyphens. Network
+origins retain every group in the path and omit the authority and `.git`
+suffix. Local filesystem origins contribute only the parent and project names.
+Claims, scopes and targets compare the entire path. Checkout fingerprints
+remain independent of the remote and still identify a shared checkout when
+claims name different repositories.
+
+Provider references are `(kind, repository, numeric id)`. New plan references are rejected;
 historical values remain readable in v1 projections and are ignored for
 conflict matching.
 
@@ -511,6 +519,13 @@ capability to select the request contract during a mixed-version rollout. Previo
 provider-specific account keys remain accepted inbound until nils-cli#3468. `--id`, `--tmux-bin`, `--agent-bin`, `--paste-delay-ms`, and
 `--coordination-mode` conflict with `--via-console`, because Agent Console assigns the session id and the
 target daemon owns the launch.
+
+For a fresh agy start, `--model ID` overrides the caller's `AGENT_SESSION_AGY_MODEL` with or
+without `--account`. The CLI sends `session.launch_env.AGENT_SESSION_AGY_MODEL` before
+the relay computes the operation fingerprint. A missing or different switch echo returns
+`launch-env-unconfirmed`. Reusing the operation ID with a different model returns
+`console-start-operation-conflict`. The destination checks
+[model and quota admission](serve-session-create-v1.md#session-creation).
 
 `--replaces ID` sends the exact full ID as the optional string
 `session.replaces`. Omit the member when unused. The destination applies

@@ -52,10 +52,20 @@ forge-cli pr review-handoff recover "$PR" \
 ```
 
 The fresh complete session board must prove all matching coordinator rows
-terminal on one available source. Role policy additionally authenticates the
-acting session's broker capability and current incarnation. A live coordinator,
-unattested or wrong role, stale binding, or incomplete retirement proof refuses
-recovery. Inspect the returned prerequisite before retrying.
+terminal on one available source. When the ordinary board exceeds 1024 rows,
+the CLI reads a complete view for each listed machine and then reads the
+complete live board across all machines. It carries forward authenticated
+retained rows from the initial read. A live session with the recorded
+coordinator's ID on any machine vetoes recovery.
+
+A stale view can be refreshed by retrying. If a machine view or the live view
+still exceeds 1024 rows, contact the session-board operator about the query
+scope. A missing coordinator row only permits recovery with an explicit
+`--board-row-aged-out` attestation and a fresh, available source.
+
+Role policy additionally authenticates the acting session's broker capability
+and current incarnation. An unattested or wrong role, stale binding, or
+incomplete retirement proof refuses recovery.
 
 After a successful preview, repeat with the same selectors and without
 `--dry-run`. The CLI rechecks provider scope, ledger ownership, retirement proof,

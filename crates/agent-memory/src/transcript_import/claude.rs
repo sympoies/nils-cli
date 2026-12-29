@@ -20,6 +20,15 @@ const MACHINE_PREFIXES: [&str; 7] = [
     "<local-command-",
     "<command-",
 ];
+
+/// Whether Claude Code wrote this prompt itself, as for a finished task.
+pub fn is_machine_prompt(text: &str) -> bool {
+    let text = text.trim_start();
+    MACHINE_PREFIXES
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
+
 /// Claude writes this `user` row when a turn is interrupted.
 pub(super) const INTERRUPT_MARKER: &str = "[Request interrupted by user";
 
@@ -335,10 +344,7 @@ fn user_text(content: &Value) -> Option<String> {
         _ => return None,
     };
     let trimmed = text.trim_start();
-    let machine = trimmed.starts_with(INTERRUPT_MARKER)
-        || MACHINE_PREFIXES
-            .iter()
-            .any(|prefix| trimmed.starts_with(prefix));
+    let machine = trimmed.starts_with(INTERRUPT_MARKER) || is_machine_prompt(trimmed);
     (!trimmed.is_empty() && !machine).then_some(text)
 }
 

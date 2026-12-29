@@ -327,13 +327,17 @@ If the account is unavailable, the daemon returns HTTP 503
 A successful resume returns `data.original_account_known` alongside
 `data.session`. It is `true` for a named binding or a recorded host login.
 When the archive has no account field or the conversation has no archive,
-resume uses the host login and returns `false` so the client can warn that
-the original account is unknown.
+resume normally uses the host login and returns `false` so the client can
+warn that the original account is unknown. If the destination
+[requires a Claude account](../runbooks/session-lifecycle.md#requiring-a-claude-account),
+Claude resume rejects both an unknown account and a recorded host login
+before checking the launch profile.
 
 The history-resume boundary uses this bounded status mapping: 404
 `history-session-not-found`; 409 `provider-session-already-running` or
 `history-session-live`; 422
-`history-resume-not-supported` or `history-resume-identity-mismatch`; 503
+`history-resume-not-supported`, `history-resume-identity-mismatch` or
+`claude-account-required`; 503
 `history-resume-profile-unavailable` or `history-resume-account-unavailable`; and 500
 `history-read-failed`. Errors raised after trusted launch admission retain the
 existing managed-session startup error contract.

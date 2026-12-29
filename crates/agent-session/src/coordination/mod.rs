@@ -325,6 +325,11 @@ pub(crate) fn run_message(context: &CliContext, args: cli::MessageArgs) -> i32 {
             args.format,
             remote::cli_peers(context, args),
         ),
+        MessageCommand::DeferWake(args) => (
+            "message-defer-wake",
+            args.format,
+            wake_deferral::command(context, args),
+        ),
         MessageCommand::Delivery(args) => (
             "message-delivery",
             args.format,

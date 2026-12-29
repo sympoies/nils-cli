@@ -150,21 +150,32 @@ pub(super) fn run(args: Args) -> Result<Value, CliError> {
 }
 
 pub(super) fn text(value: &Value) -> String {
-    let dry_run = value["dry_run"] == true;
-    let verb = if dry_run { "would remove" } else { "removed" };
-    let field = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
-    let mut text = String::new();
-    for row in value["months"].as_array().into_iter().flatten() {
-        let (role, month) = (field(row, "role"), field(row, "month"));
-        text.push_str(&format!("{role} {month}: {verb} {}\n", row["rows"]));
-    }
-    text.push_str(&format!("total: {verb} {}\n", value["rows"]));
-    if dry_run {
+    let mut text = month_lines(value);
+    text.push_str(&format!("total: {} {}\n", verb(value), value["rows"]));
+    if value["dry_run"] == true {
         text.push_str("Nothing was changed. Use --execute to remove the rows.\n");
     }
     for note in value["notes"].as_array().into_iter().flatten() {
         text.push_str(note.as_str().unwrap_or_default());
         text.push('\n');
+    }
+    text
+}
+
+pub(super) fn verb(value: &Value) -> &'static str {
+    match value["dry_run"] == true {
+        true => "would remove",
+        false => "removed",
+    }
+}
+
+pub(super) fn month_lines(value: &Value) -> String {
+    let verb = verb(value);
+    let field = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
+    let mut text = String::new();
+    for row in value["months"].as_array().into_iter().flatten() {
+        let (role, month) = (field(row, "role"), field(row, "month"));
+        text.push_str(&format!("{role} {month}: {verb} {}\n", row["rows"]));
     }
     text
 }
