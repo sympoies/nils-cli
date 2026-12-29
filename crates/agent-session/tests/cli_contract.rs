@@ -4,6 +4,31 @@ use nils_test_support::bin;
 use pretty_assertions::assert_eq;
 
 #[test]
+fn lifecycle_help_and_usage_require_a_value_for_the_incarnation_guard() {
+    for command in ["restart", "resume"] {
+        let help = Command::new(bin::resolve("agent-session"))
+            .args([command, "--help"])
+            .output()
+            .unwrap();
+        assert!(help.status.success());
+        assert!(String::from_utf8_lossy(&help.stdout).contains("--expected-incarnation <ID>"));
+        let missing = Command::new(bin::resolve("agent-session"))
+            .args([
+                command,
+                "fixture",
+                "--format",
+                "json",
+                "--expected-incarnation",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(missing.status.code(), Some(64));
+        let body: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+        assert_eq!(body["error"]["code"], "parse-error");
+    }
+}
+
+#[test]
 fn delete_help_documents_the_stopped_only_contract() {
     let output = Command::new(bin::resolve("agent-session"))
         .args(["delete", "--help"])
