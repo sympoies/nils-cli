@@ -9,24 +9,25 @@ pub(super) async fn run(
     operation: &'static str,
     dispatch: impl Future<Output = Response> + Send + 'static,
 ) -> Response {
+    if let Some(response) = deny_unauthorized(state, headers) {
+        if let Some(error) = response.extensions().get::<CliError>() {
+            state.refusals.submit(
+                &state.context,
+                refused_id(state, headers, id),
+                operation,
+                error,
+            );
+        }
+        return response;
+    }
     let context = state.context.clone();
-    let denial = deny_unauthorized(state, headers);
-    let (caller, id) = if denial.is_some() {
-        (Caller::Unauthenticated, refused_id(state, headers, id))
-    } else {
-        (authenticated(state, headers), id)
-    };
+    let caller = authenticated(state, headers);
     let id = id.to_owned();
     // Dropping the HTTP future detaches this task. The operation and its
     // journal write must have the same lifetime, even during blocking work.
     tokio::spawn(async move {
-        let (before, response) = match denial {
-            Some(response) => (None, response),
-            None => {
-                let before = load_session_record(&context, &id).ok();
-                (before, dispatch.await)
-            }
-        };
+        let before = load_session_record(&context, &id).ok();
+        let response = dispatch.await;
         crate::lifecycle::response(caller, &context, &id, operation, before, response).await
     })
     .await
@@ -70,6 +71,22 @@ pub(super) fn authenticated(state: &ServeState, headers: &HeaderMap) -> Caller<'
         edge: label("x-agent-session-edge-principal"),
         end: label("x-agent-session-end-principal"),
     }
+}
+
+pub(super) async fn archive_handler(
+    State(state): State<Arc<ServeState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    body: Result<Json<ArchiveBody>, JsonRejection>,
+) -> Response {
+    run(
+        &state,
+        &headers,
+        &id,
+        "archive",
+        archive_handler_inner(State(state.clone()), AxPath(id.clone()), body),
+    )
+    .await
 }
 
 pub(super) async fn maintenance_action_handler(

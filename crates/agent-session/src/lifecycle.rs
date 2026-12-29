@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 pub(crate) mod failed_close;
 pub(crate) mod recovery;
+mod refusals;
+pub(crate) use refusals::Refusals;
 // Activated only by the coordinated writer cutover.
 #[allow(dead_code)]
 pub(crate) mod writer;
@@ -606,10 +608,7 @@ pub(crate) async fn response(
     let operation = operation.to_owned();
     let refreshed = tokio::task::spawn_blocking(move || {
         let refreshed = apply_serve_auto_resume_default(&context, &operation, &target_id, &error);
-        let target = match caller {
-            Caller::Unauthenticated => None,
-            _ => crate::load_session_record(&context, &target_id).ok(),
-        };
+        let target = crate::load_session_record(&context, &target_id).ok();
         record_with_caller(
             &context,
             failed_close::journal_target(

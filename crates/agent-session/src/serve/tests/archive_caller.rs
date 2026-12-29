@@ -113,6 +113,7 @@ async fn archive_rejection_ignores_unverified_identity_and_body() {
         .insert("x-agent-session-edge-principal", "spoof".parse().unwrap());
     let (status, _) = call(router(st.clone()), request).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    st.refusals.flush();
     let journal = Value::Array(refusals(tmp.path()));
     let row = &journal[0];
     assert_eq!(row["session_id"], "private");
@@ -181,10 +182,14 @@ async fn refusal_rotation_preserves_the_attributed_archive() {
         .headers_mut()
         .insert("x-agent-session-edge-principal", "console".parse().unwrap());
     assert_eq!(call(app.clone(), request).await.0, StatusCode::BAD_REQUEST);
-    for _ in 0..1500 {
+    for i in 0..1500 {
+        if i % 100 == 0 && i != 0 {
+            st.refusals.flush();
+        }
         let (status, _) = call(app.clone(), post_json(uri, None, json!({}))).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
+    st.refusals.flush();
     let journal = crate::lifecycle::read(&st.context, "target", 1000).unwrap();
     let records = journal["records"].as_array().unwrap();
     assert_eq!(records.len(), 1);
@@ -204,12 +209,14 @@ async fn refusal_rotation_preserves_the_attributed_archive() {
 #[tokio::test]
 async fn refusals_for_unknown_ids_allocate_no_session_journals() {
     let tmp = tempfile::tempdir().unwrap();
-    let app = router(state(tmp.path(), Some(TOKEN), minimal_tmux(tmp.path())));
+    let st = state(tmp.path(), Some(TOKEN), minimal_tmux(tmp.path()));
+    let app = router(st.clone());
     for i in 0..100 {
         let uri = format!("/sessions/unknown-{i}/archive");
         let (status, _) = call(app.clone(), post_json(&uri, None, json!({}))).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
+    st.refusals.flush();
     let dirs = fs::read_dir(tmp.path().join("lifecycle")).unwrap();
     assert_eq!(dirs.count(), 1);
     assert_eq!(refusals(tmp.path()).len(), 100);
@@ -218,12 +225,14 @@ async fn refusals_for_unknown_ids_allocate_no_session_journals() {
 #[tokio::test]
 async fn refusals_redact_unsafe_oversized_and_secret_ids() {
     let tmp = tempfile::tempdir().unwrap();
-    let app = router(state(tmp.path(), Some(TOKEN), minimal_tmux(tmp.path())));
+    let st = state(tmp.path(), Some(TOKEN), minimal_tmux(tmp.path()));
+    let app = router(st.clone());
     for id in ["private%20text", &"a".repeat(129), TOKEN, "wrong-token"] {
         let uri = format!("/sessions/{id}/archive");
         let request = post_json(&uri, Some("wrong-token"), json!({}));
         assert_eq!(call(app.clone(), request).await.0, StatusCode::UNAUTHORIZED);
     }
+    st.refusals.flush();
     let rows = refusals(tmp.path());
     assert_eq!(rows.len(), 4);
     assert!(rows.iter().all(|row| row["session_id"] == "redacted"));
@@ -314,4 +323,46 @@ async fn disconnected_archive_records_one_attributed_success() {
     assert_eq!(rows[0]["caller"]["principal"], "machine-operator");
     assert_eq!(rows[0]["caller"]["edge_principal"], "console");
     assert_eq!(rows[0]["result"]["ok"], true);
+}
+
+#[test]
+fn refusal_burst_does_not_block_authenticated_archive() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(2)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let st = state(tmp.path(), Some(TOKEN), minimal_tmux(tmp.path()));
+        let app = router(st.clone());
+        let dir = tmp.path().join("lifecycle/.refusals");
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .unwrap();
+        let lock = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join("journal.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let uri = "/sessions/target/archive";
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            for _ in 0..256 {
+                let response = call(app.clone(), post_json(uri, None, json!({}))).await;
+                assert_eq!(response.0, StatusCode::UNAUTHORIZED);
+            }
+            call(app, post_json(uri, Some(TOKEN), json!({}))).await.0
+        })
+        .await;
+        drop(lock);
+        assert!(matches!(result, Ok(StatusCode::BAD_REQUEST)));
+        st.refusals.flush();
+        let count = refusals(tmp.path()).len();
+        assert!((1..=129).contains(&count));
+    });
 }

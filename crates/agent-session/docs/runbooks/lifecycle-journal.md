@@ -43,11 +43,19 @@ state-changing maintenance actions. Maintenance uses the requested action name,
 including `terminate_runtime_then_resume` and `terminate_runtime_then_delete`.
 A refusal records the request, without implying that a runtime stopped.
 
-After dispatch starts, serve finishes the operation and records its outcome even
-if the HTTP client disconnects.
+For resume, history resume, account switch, archive, delete and state-changing
+maintenance actions, serve finishes authenticated dispatch and records the
+outcome even if the client disconnects. Create and import run in the request
+handler. A disconnect can prevent their final HTTP row, and early bearer
+rejections on that handler do not enter the refusal journal.
 
-Failed bearer checks on session lifecycle routes share one private journal at
-`lifecycle/.refusals/` under the state directory. Read `previous.jsonl` then
+The wrapped operations above share one private journal for failed bearer
+checks at `lifecycle/.refusals/` under the state directory. Serve returns the
+rejection without waiting for disk I/O. A single writer processes up to 128
+queued rows per server. When the queue is full, serve drops new refusal rows.
+A missing row therefore cannot rule out an attempted request.
+
+Read `previous.jsonl` then
 `current.jsonl` there. Each segment holds at most 256 KiB and rotates independently
 of session logs. These rows identify the caller as `unauthenticated` and ignore
 forwarded identity. The requested ID is an unverified label. Serve records

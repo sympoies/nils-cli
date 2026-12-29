@@ -229,6 +229,7 @@ pub(super) type SessionCollector =
     Arc<dyn Fn(&CliContext, &Path) -> Result<Vec<SessionView>, CliError> + Send + Sync>;
 
 struct ServeState {
+    refusals: crate::lifecycle::Refusals,
     context: CliContext,
     machine: String,
     token: Option<String>,
@@ -1133,6 +1134,7 @@ pub fn run_serve(
         let history_catalog =
             Arc::new(session_previews::history_catalog(context, &launch_profiles));
         let state = Arc::new(ServeState {
+            refusals: Default::default(),
             context: context.clone(),
             machine,
             attested_create_token: create::attested::dedicated_token(
@@ -1404,7 +1406,10 @@ fn router(state: Arc<ServeState>) -> Router {
             get(prompt_receipts::lookup),
         )
         .route("/sessions/{id}/resume", post(resume_handler))
-        .route("/sessions/{id}/archive", post(archive_handler))
+        .route(
+            "/sessions/{id}/archive",
+            post(lifecycle_request::archive_handler),
+        )
         .route("/sessions/{id}/maintenance", get(maintenance_handler))
         .route(
             "/sessions/{id}/maintenance/actions",
@@ -7582,22 +7587,6 @@ async fn delete_handler_inner(
         Ok(Err(err)) => envelope_err(err),
         Err(_) => join_err(),
     }
-}
-
-async fn archive_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    body: Result<Json<ArchiveBody>, JsonRejection>,
-) -> Response {
-    lifecycle_request::run(
-        &state,
-        &headers,
-        &id,
-        "archive",
-        archive_handler_inner(State(state.clone()), AxPath(id.clone()), body),
-    )
-    .await
 }
 
 async fn archive_handler_inner(
