@@ -85,7 +85,7 @@ Find the contract by task:
   body comparison and digesting. State reads retain comments authored by the
   authenticated viewer or a provider-classified `OWNER`, `MEMBER`, or
   `COLLABORATOR`. Before parsing the chain, the reader also retains otherwise
-  untrusted state comments with a verified [publisher pair](#publisher-provenance-in-inspection-json)
+  untrusted state comments with a verified [publisher binding](#publisher-provenance-in-inspection-json)
   for the repository node ID. This applies to inspection, incremental reads and
   the merge gate. For the self-author comparison only, a terminal GitHub App
   `[bot]` suffix on the authenticated viewer is canonicalized to the comment
@@ -670,8 +670,14 @@ A publisher can see its own comments even when its association is `NONE` or
 `CONTRIBUTOR`. To verify these records from a different identity, configure
 [`review_handoff_publishers`](../../../nils-common/docs/specs/forge-identity-policy-v1.md#github-review-handoff-publishers)
 in the reader's installed policy for the exact host and repository. Pin the
-repository node ID and allow each publishing actor ID and App ID pair.
-The reader's App ID alone cannot identify a publisher.
+repository node ID. When the reader cannot see an author's trusted association,
+list the verified direct user's numeric ID in `user_actor_ids`. For comments
+published through an App, configure the exact actor and App ID pair in `allow`.
+These bindings require no organization Members permission or collaborator
+lookup. The reader's App ID alone cannot identify a publisher. Adding or
+removing a `user_actor_ids` entry follows the
+[rollout order rule](../../../nils-common/docs/specs/forge-identity-policy-v1.md#github-review-handoff-publishers)
+in the publisher section of the identity policy.
 
 Check `ok` before reading `data.status`. A complete read with no handoff
 returns `unassigned`. Both of these errors exit 69 with `ok: false` and no
@@ -696,15 +702,19 @@ The reader matches the selected comment by numeric ID, creation time and
 unedited body against the GitHub REST list of comments on that same pull
 request. The first selected copy supplies each retained digest's evidence.
 A later copy cannot replace it. Scope must agree across the ledger pages.
-The REST `user.id` and `performed_via_github_app.id` must match one pair
-in the installed repository allowlist, with the repository node ID matching
-that rule. A login, author association or the viewing identity cannot
-authorize a publisher. Unavailable rows omit `actor_id`, `app_id` and
-`installation_basis`.
+The repository node ID must match the installed repository policy. A login,
+author association or the viewing identity cannot establish publisher
+provenance. Unavailable rows omit `actor_id`, `app_id` and `installation_basis`.
 
-Available rows expose `actor_id`, `app_id`, an optional `actor_type` for
-GitHub's `Bot` or `User` types, and an `installation_basis`
-object with `kind: app_id_and_repository_owner`, `app_id` and
+For direct user publication, REST must return `user.type` of `User`, a
+`user.id` in `user_actor_ids` and explicit null `performed_via_github_app`.
+Available user rows expose `actor_id` and `actor_type` of `User` and omit
+`app_id` and `installation_basis`.
+
+For App publication, REST `user.id` and `performed_via_github_app.id` must
+match one allowed pair. Available App rows expose `actor_id`, `app_id`, an
+optional `actor_type` for GitHub's `Bot` or `User` types, and an
+`installation_basis` object with `kind: app_id_and_repository_owner`, `app_id` and
 `repository_owner_id` (the owner node ID). GitHub scopes an App installation
 to an account even when several repositories are granted access. The basis
 describes that scope using the observed owner. The publishing installation's
@@ -730,6 +740,32 @@ retained record.
 [Forge identity policy](../../../nils-common/docs/specs/forge-identity-policy-v1.md#github-review-handoff-publishers)
 
 ### `pr review-loop inspect` / `observe` / `extend` / `validate`
+
+On a configured repository, `observe` binds the comparison and trusted default
+branch policy to the immutable record. The optional `tier` object contains the
+calculated and effective tiers, reason, production-line count, policy commit and
+digest, base and merge base. The highest effective tier persists across repairs,
+reassignment and recovery. The author or active designated reviewer can use
+`--raise-tier low|medium|high` above that floor. The record binds the actor digest
+and role. An identical retry consumes no round. `inspect` reports the latest
+evidence. Policy-free observations omit the field from both the marker and its
+digest input. Existing repair and no-progress budgets apply.
+
+#### Merged PR statistics
+
+`pr review-loop stats --limit 100` reads recent merged PRs. For a fixed cohort,
+supply `--pr 7,9` instead. Each PR contributes once. Repair rounds come from
+durable state and each distinct stop proposal counts once. Missing chains have
+unknown rounds, while a validated genesis has zero. Failed reads and invalid
+chains appear as unavailable.
+
+Use `--format json` for per-PR rows and coverage.
+`--replay` measures untiered comparisons against a built-in sample rubric.
+It records the rubric digest in the report and applies no admission exceptions.
+Replay uses the provider comparison available at measurement time. It never
+writes back or replaces a recorded tier.
+
+#### Review observations and extensions
 
 - These GitHub-only commands make the repair/re-review loop resumable from the
   append-only `forge-cli.review-loop.v1` chain. `inspect <id>` validates the
