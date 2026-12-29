@@ -194,8 +194,14 @@ jobs:
       - name: Run cargo-deny (RUSTSEC advisories + duplicate-version bans)
         run: bash scripts/ci/cargo-deny-audit.sh
 
-  test:
-    if: always() && github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+  test_suite:
+    # The suite runs only while the run is live: no always() and no
+    # !cancelled() here. A cancellation stops a running copy and skips a
+    # queued one, releasing the runner; a failed `changes` skips this job
+    # through the default needs condition. The required `test` check is a
+    # separate always() aggregator below, so a skipped suite can never be
+    # reported as a passing required check.
+    if: github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     needs: changes
     outputs:
       validation_scope: ${{ steps.validation.outputs.validation_scope }}
@@ -417,9 +423,33 @@ jobs:
             });
             core.info('Validated merge-group commit ' + commit);
 
+  # The required check. A job skipped by its `if` reports as Success and
+  # does not block merging, so `test` is never a skip: it runs on every
+  # pull request and merge group, whatever the needs did, and succeeds
+  # only when both `changes` and `test_suite` succeeded. On a run
+  # cancellation `test_suite` is stopped or skipped, so this fails fast
+  # instead of starting the suite on a runner.
+  test:
+    if: ${{ always() && github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+    needs: [changes, test_suite]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Require change detection and test suite
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          TEST_SUITE_RESULT: ${{ needs.test_suite.result }}
+        run: |
+          if [ "${CHANGES_RESULT}" != "success" ] || [ "${TEST_SUITE_RESULT}" != "success" ]; then
+            echo "error: required Linux validation did not succeed (changes=${CHANGES_RESULT}, test_suite=${TEST_SUITE_RESULT})" >&2
+            exit 1
+          fi
+
   # The cgroup containment checks need a systemd user
   # scope and compile their own agent-session targets (~5.5 min). They run
-  # beside `test` instead of in front of it. This required Linux check blocks
+  # beside `test_suite` instead of in front of it. This required Linux check blocks
   # merge; the shared full workflow also requires it before releases.
   test_containment:
     if: github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
@@ -441,7 +471,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          # Restore the `test` job's main cache; only that job saves it.
+          # Restore the `test_suite` job's main cache; only that job saves it.
           shared-key: linux-test
           save-if: false
 
@@ -461,7 +491,7 @@ jobs:
         with:
           tool: cargo-nextest
 
-      # Keep identical to the copy in the test job.
+      # Keep identical to the copy in the test_suite job.
       - name: Provision systemd user scopes
         if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.release_only != 'true'
         run: |
@@ -568,7 +598,7 @@ jobs:
 
   full_validation:
     needs: changes
-    if: always() && ((github.event_name == 'merge_group' && needs.changes.result == 'success') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
+    if: ${{ !cancelled() && ((github.event_name == 'merge_group' && needs.changes.result == 'success') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) }}
     uses: ./.github/workflows/full-validation.yml
     permissions:
       actions: read
@@ -582,7 +612,7 @@ jobs:
       isolation_guard: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 
   nightly_report:
-    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
     needs: full_validation
     runs-on: ubuntu-latest
     timeout-minutes: 10
