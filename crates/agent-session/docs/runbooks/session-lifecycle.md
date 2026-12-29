@@ -1213,11 +1213,17 @@ launchd services are unchanged.
   provably stopped sessions past the grace period and aged orphans with an absent
   record in the same state root. Foreign state roots are always preserved, even
   when the foreign root no longer exists. Unreadable records, uncertain liveness,
-  locked sessions, symlinks and untrusted filesystem ownership are preserved.
-  Mounted subtrees, including same-device bind mounts, are retained. Both the
-  preflight and deletion walk verify mount identity; unavailable mount evidence
-  prevents reclamation. Linux requires `STATX_MNT_ID` (Linux 5.8 or newer).
+  locked sessions and untrusted filesystem ownership prevent reclamation.
   The session lock remains held through reclamation.
+- Sweep and relaunch unlink owned symlinks (including dangling links) and Unix
+  sockets inside an expired directory without opening them or following links.
+  The temporary root and session directory must be real directories. A foreign
+  owner anywhere in the tree, a FIFO, a device or another unsupported file type
+  keeps the whole tree. Group or other write access also prevents reclamation
+  except on symlinks, which always report mode 0777 on Linux.
+- Mounted subtrees, including same-device bind mounts, are retained. Both the
+  preflight and deletion walk verify mount identity. Missing mount evidence
+  prevents reclamation. Linux requires `STATX_MNT_ID` (Linux 5.8 or newer).
 - On macOS in the current boot, the sweep requires a stopped, revoked broker
   that matches the persisted runtime's boot UUID, launch ID, generation and tmux
   identity. The managed name and captured tmux target must be absent. The pane

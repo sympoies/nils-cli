@@ -1,6 +1,7 @@
 use super::*;
 use pretty_assertions::assert_eq;
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixListener;
 
 fn owned_dir(fixture: &Fixture, id: &str) -> PathBuf {
     let dir = fixture.tmp_dir(id);
@@ -43,24 +44,130 @@ fn sweep_preserves_locked_unreadable_and_symlinked_directories() {
         None,
     )
     .unwrap();
-    assert_eq!(report.removed, 0);
+    assert_eq!(report.removed, 1);
     assert_eq!(report.retained.get("busy"), Some(&1));
     assert_eq!(report.retained.get("unreadable"), Some(&1));
-    assert_eq!(report.retained.get("untrusted"), Some(&1));
+    assert!(!report.retained.contains_key("untrusted"));
     assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "canary");
-    for id in ["busy", "unreadable", "symlinked"] {
+    assert!(!fixture.tmp_dir("symlinked").exists());
+    for id in ["busy", "unreadable"] {
         assert!(fixture.tmp_dir(id).is_dir());
     }
-    mark_stopped(&fixture.state_dir(), "symlinked");
-    let _grace = EnvGuard::set(&fixture._lock, GRACE_ENV, "0");
+}
+
+#[test]
+fn sweep_reclaims_an_expired_directory_with_a_socket() {
+    let fixture = Fixture::new();
+    let dir = owned_dir(&fixture, "socket");
+    let nested = dir.join("nested");
+    fs::create_dir(&nested).unwrap();
+    // Bind at a short path to stay within the Unix socket address limit.
+    let socket = fixture.dir.path().join("s");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    fs::rename(socket, nested.join("socket")).unwrap();
+
+    let report = sweep(
+        &fixture.context(),
+        &fixture.tmux(false),
+        Duration::ZERO,
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.removed, 1);
+    assert!(!dir.exists());
+}
+
+#[test]
+fn sweep_reclaims_an_expired_directory_with_a_dangling_link() {
+    let fixture = Fixture::new();
+    let dir = owned_dir(&fixture, "dangling");
+    symlink("missing", dir.join("link")).unwrap();
+
+    let report = sweep(
+        &fixture.context(),
+        &fixture.tmux(false),
+        Duration::ZERO,
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.removed, 1);
+    assert!(!dir.exists());
+}
+
+#[test]
+fn relaunch_reclaims_expired_links_and_sockets() {
+    let fixture = Fixture::new();
+    let record = fixture.persist_stopped("relaunch");
+    let dir = owned_dir(&fixture, &record.id);
+    let mut owner = read_owner(&dir, &record.id).unwrap();
+    owner.stopped_at_epoch = Some(1);
+    write_owner(&dir, &owner).unwrap();
+    let outside = fixture.dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), "canary").unwrap();
+    symlink(&outside, dir.join("link")).unwrap();
+    let socket = fixture.dir.path().join("s");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    fs::rename(socket, dir.join("socket")).unwrap();
+
+    // Block the opportunistic sweep so only launch reclamation can succeed.
+    let _held = acquire_session_record_lock(&fixture.context(), &record.id).unwrap();
+    let result = prepare_launch(&fixture.state_dir(), &record);
+    assert!(result.is_ok());
+    let replacement = result.unwrap().unwrap();
+    assert!(replacement.join(OWNER_FILE).is_file());
+    assert!(replacement.join("link").symlink_metadata().is_err());
+    assert!(replacement.join("socket").symlink_metadata().is_err());
+    assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "canary");
+}
+
+#[test]
+fn sweep_and_launch_refuse_a_symlink_in_place_of_the_session_directory() {
+    let fixture = Fixture::new();
+    let dir = owned_dir(&fixture, "linked");
+    let outside = fixture.dir.path().join("outside");
+    fs::rename(&dir, &outside).unwrap();
+    symlink(&outside, &dir).unwrap();
+
+    let report = sweep(
+        &fixture.context(),
+        &fixture.tmux(false),
+        Duration::ZERO,
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.retained.get("untrusted"), Some(&1));
+    let error =
+        prepare_launch(&fixture.state_dir(), &fixture.record("linked", json!({}))).unwrap_err();
+    assert_eq!(error.code(), "session-tmpdir-unsafe");
+    assert_eq!(fs::read_link(dir).unwrap(), outside);
+    assert!(outside.join(OWNER_FILE).is_file());
+}
+
+#[test]
+fn sweep_keeps_the_whole_tree_for_a_fifo() {
+    let fixture = Fixture::new();
+    let dir = owned_dir(&fixture, "fifo");
+    symlink("missing", dir.join("link")).unwrap();
     assert!(
-        prepare_launch(
-            &fixture.state_dir(),
-            &fixture.record("symlinked", json!({}))
-        )
-        .is_err()
+        ProcessCommand::new("mkfifo")
+            .arg(dir.join("pipe"))
+            .status()
+            .unwrap()
+            .success()
     );
-    assert!(fixture.tmp_dir("symlinked").is_dir());
+
+    let report = sweep(
+        &fixture.context(),
+        &fixture.tmux(false),
+        Duration::ZERO,
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.retained.get("untrusted"), Some(&1));
+    assert!(dir.join(OWNER_FILE).is_file());
+    assert!(dir.join("link").is_symlink());
+    assert!(dir.join("pipe").exists());
 }
 
 #[test]
