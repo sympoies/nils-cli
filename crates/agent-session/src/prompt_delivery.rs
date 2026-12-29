@@ -275,6 +275,7 @@ fn deliver_claude_structured_prompt_inner(
         &record,
         "resolve the pending dialog, then resubmit the prompt",
     )?;
+    send_guard::require_runtime_identity(context, &record, tmux_bin)?;
     send_guard::require_empty_composer(context, &record, tmux_bin)?;
     codex_account::ensure_input_allowed(&record)?;
     // Compaction ends the wait the caller runs outside this lock. Refuse before

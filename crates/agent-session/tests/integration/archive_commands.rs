@@ -38,8 +38,15 @@ impl Host {
         fs::create_dir_all(host.path("state/sessions")).unwrap();
         let tmux = host.path("tmux");
         let script = format!(
-            "#!/bin/sh\n[ \"$1\" = list-windows ] && cat '{}'\nexit 0\n",
-            host.path("live").display()
+            r#"#!/bin/sh
+case "$1" in
+  list-windows) cat '{root}/live' ;;
+  show-environment)
+    printf 'AGENT_SESSION_ID=%s\nAGENT_SESSION_STATE_DIR=%s/state\nAGENT_SESSION_RUNTIME_ID=%s-launch\n' "$3" '{root}' "$3" ;;
+esac
+exit 0
+"#,
+            root = host.tmp.path().display()
         );
         fs::write(&tmux, script).unwrap();
         fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();

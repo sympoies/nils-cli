@@ -706,6 +706,45 @@ fn real_tmux_socket_is_removed_after_normal_and_panic_cleanup() {
     }
 }
 
+// Seed the same launch markers that start supplies to both the record and tmux.
+fn send_environment(session: &Path) -> (String, [(&'static str, String); 3]) {
+    let path = session.join("session.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let id = record["id"].as_str().unwrap().to_owned();
+    let state = session.parent().unwrap().parent().unwrap();
+    let name = record["tmux_session"].as_str().unwrap().to_owned();
+    if record["runtime"].is_null() || record.get("tmux_runtime_never_launched").is_some() {
+        record["runtime"] = serde_json::json!({
+            "kind": "tmux", "tmux_session": name, "generation": 1,
+            "started_at": record["created_at"], "launch_id": format!("launch-{id}")
+        });
+        record
+            .as_object_mut()
+            .unwrap()
+            .remove("tmux_runtime_never_launched");
+        record.as_object_mut().unwrap().remove("startup");
+        fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+    let launch = record["runtime"]["launch_id"].as_str().unwrap().to_owned();
+    (
+        name,
+        [
+            ("AGENT_SESSION_ID", id),
+            ("AGENT_SESSION_STATE_DIR", state.display().to_string()),
+            ("AGENT_SESSION_RUNTIME_ID", launch),
+        ],
+    )
+}
+
+pub(super) fn seed_send(session: &Path, log: &Path) {
+    let (name, environment) = send_environment(session);
+    let markers: String = environment
+        .into_iter()
+        .map(|(key, value)| format!("{name}\t{key}\t{value}\n"))
+        .collect();
+    fs::write(log.with_added_extension("environments"), markers).unwrap();
+}
+
 /// A private tmux server with a fixture-owned socket.
 pub(crate) struct RealTmuxServer {
     pub(crate) wrapper: PathBuf,
@@ -752,21 +791,22 @@ impl RealTmuxServer {
     }
 
     pub(super) fn launch(&self, dir: &Path, name: &str, layout: &str, behavior: &str) -> PathBuf {
+        let session = super::write_session_record(
+            &dir.join("state"),
+            name.strip_prefix("hs-").unwrap(),
+            layout,
+            name,
+        );
+        let mut command = Command::new(&self.wrapper);
+        command.args(["new-session", "-d"]);
+        for (key, value) in send_environment(&session).1 {
+            command.arg("-e").arg(format!("{key}={value}"));
+        }
         let script = dir.join("fake-composer.py");
         fs::write(&script, super::FAKE_COMPOSER_TUI).expect("write fake composer");
         let log = dir.join(format!("{name}.submissions"));
-        let status = Command::new(&self.wrapper)
-            .args([
-                "new-session",
-                "-d",
-                "-s",
-                name,
-                "-x",
-                "100",
-                "-y",
-                "40",
-                "--",
-            ])
+        let status = command
+            .args(["-s", name, "-x", "100", "-y", "40", "--"])
             .arg("python3")
             .arg(&script)
             .args([layout, behavior])

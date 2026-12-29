@@ -1,5 +1,15 @@
 use super::*;
 
+pub(super) fn terminal_input(dir: &Path, id: &str) -> (CliContext, SessionRecord) {
+    let context = CliContext {
+        state_dir: dir.to_owned(),
+        host: None,
+    };
+    seed_session_with_runtime(dir, id, "codex", &format!("hs-codex-{id}"));
+    let record = load_session_record(&context, id).unwrap();
+    (context, record)
+}
+
 pub(in crate::serve) fn state(
     state_dir: &Path,
     token: Option<&str>,

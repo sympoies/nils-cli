@@ -5,10 +5,11 @@
 //! spawns must not inherit that variable from the calling shell.
 
 use nils_test_support::cmd::{CmdOptions, run_resolved};
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Command;
 
 /// Records the child environment and argv the CLI handed to tmux.
 const FAKE_TMUX: &str = r#"#!/bin/sh
@@ -123,10 +124,7 @@ fn attach_drops_tmux_from_the_spawned_client_environment() {
     );
 }
 
-#[test]
-fn nested_start_is_reachable_from_plain_attach_and_nested_commands() {
-    use std::process::Command;
-
+fn with_private_servers(check: impl FnOnce(&Path, &Path, &dyn Fn() -> Command)) {
     let (dir, socket) = nils_test_support::short_socket_path("caller.sock");
     let root = dir.path();
     let tmux = nils_common::process::find_in_path("tmux").expect("tmux required");
@@ -137,10 +135,11 @@ fn nested_start_is_reachable_from_plain_attach_and_nested_commands() {
         r#"#!/bin/sh
 root=${0%/*}
 case "$TMUX" in
-    "$root/caller.sock,"*) socket="$root/caller.sock" ;;
+    "$root/caller.sock,"*) touch "$root/probed-caller"; socket="$root/caller.sock" ;;
     "") socket="$root/session.sock" ;;
     *) exit 1 ;;
 esac
+if [ "$START_ON_CALLER" = 1 ]; then socket="$root/caller.sock"; fi
 if [ "$1" = attach-session ]; then set -- -C "$@"; fi
 exec "$REAL_TMUX" -S "$socket" -f /dev/null "$@"
 "#,
@@ -188,7 +187,7 @@ exec "$REAL_TMUX" -S "$socket" -f /dev/null "$@"
         &provider,
         "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\nexec cat\n",
     );
-    let run = |args: &[&str]| {
+    let command = || {
         let mut cmd = Command::new(nils_test_support::bin::resolve("agent-session"));
         cmd.env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -198,39 +197,149 @@ exec "$REAL_TMUX" -S "$socket" -f /dev/null "$@"
             .env("AGENT_SESSION_TMUX_BIN", &client)
             .env("REAL_TMUX", &tmux)
             .env("TMUX_TMPDIR", root)
+            .env("TMUX", &nested)
             .current_dir(root);
-        if args[0] != "attach" {
-            cmd.env("TMUX", &nested);
-        }
-        let output = cmd.args(args).output().unwrap();
-        assert!(
-            output.status.success(),
-            "command failed: {args:?} {output:?}"
-        );
-        String::from_utf8(output.stdout).unwrap()
+        cmd
     };
+    check(root, &tmux, &command);
+}
 
-    run(&[
-        "start",
-        "--id",
-        "routing",
-        "--agent",
-        "codex",
-        "--agent-bin",
-        provider.to_str().unwrap(),
-    ]);
-    assert!(run(&["attach", "routing"]).contains("%session-changed"));
-    run(&["send", "routing", "--text", "socket-probe"]);
-    assert!(run(&["logs", "routing"]).contains("socket-probe"));
-    // Stop just the tmux target, independent of host process inventory permissions.
-    run(&["delete", "routing", "--leave-processes"]);
-    let sessions = Command::new(&tmux)
-        .arg("-S")
-        .arg(root.join("session.sock"))
-        .args(["list-sessions", "-F", "#{session_name}"])
-        .output()
-        .unwrap();
-    assert!(sessions.status.success(), "{sessions:?}");
-    assert_eq!(sessions.stdout, b"caller\n");
-    assert!(!root.join("state/sessions/routing/session.json").exists());
+#[test]
+fn nested_start_is_reachable_from_plain_attach_and_nested_commands() {
+    with_private_servers(|root, tmux, command| {
+        let provider = root.join("provider");
+        let run = |args: &[&str]| {
+            let mut cmd = command();
+            if args[0] == "attach" {
+                cmd.env_remove("TMUX");
+            }
+            let output = cmd.args(args).output().unwrap();
+            assert!(
+                output.status.success(),
+                "command failed: {args:?} {output:?}"
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+
+        run(&[
+            "start",
+            "--id",
+            "routing",
+            "--agent",
+            "codex",
+            "--agent-bin",
+            provider.to_str().unwrap(),
+        ]);
+        assert!(run(&["attach", "routing"]).contains("%session-changed"));
+        run(&["send", "routing", "--text", "socket-probe"]);
+        assert!(run(&["logs", "routing"]).contains("socket-probe"));
+        // Stop just the tmux target, independent of host process inventory permissions.
+        run(&["delete", "routing", "--leave-processes"]);
+        let sessions = Command::new(tmux)
+            .arg("-S")
+            .arg(root.join("session.sock"))
+            .args(["list-sessions", "-F", "#{session_name}"])
+            .output()
+            .unwrap();
+        assert!(sessions.status.success(), "{sessions:?}");
+        assert_eq!(sessions.stdout, b"caller\n");
+        assert!(!root.join("state/sessions/routing/session.json").exists());
+    });
+}
+
+#[test]
+fn send_refuses_a_same_named_runtime_on_another_server() {
+    with_private_servers(|root, tmux, command| {
+        let start = |state: &str, on_caller: bool| {
+            let state = root.join(state);
+            let mut cmd = command();
+            if on_caller {
+                // Model a record created before the CLI stopped inheriting TMUX.
+                cmd.env("START_ON_CALLER", "1");
+            }
+            let output = cmd
+                .env("AGENT_SESSION_STATE_DIR", &state)
+                .args([
+                    "start",
+                    "--id",
+                    "routing",
+                    "--agent",
+                    "codex",
+                    "--agent-bin",
+                ])
+                .arg(root.join("provider"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let record = fs::read(state.join("sessions/routing/session.json")).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&record).unwrap()
+        };
+        let old = start("state", true);
+        let other = start("other", false);
+        assert_eq!(old["tmux_session"], other["tmux_session"]);
+        assert_ne!(old["runtime"]["launch_id"], other["runtime"]["launch_id"]);
+
+        let pane = || {
+            let output = Command::new(tmux)
+                .arg("-S")
+                .arg(root.join("session.sock"))
+                .args([
+                    "capture-pane",
+                    "-p",
+                    "-t",
+                    "hs-codex-routing:0.0",
+                    ";",
+                    "display-message",
+                    "-p",
+                    "-t",
+                    "hs-codex-routing:0.0",
+                    "#{cursor_x},#{cursor_y}",
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let refused = |state: &str, input: [&str; 2], code: &str| {
+            let before = pane();
+            let result = command()
+                .env("AGENT_SESSION_STATE_DIR", root.join(state))
+                .args(["send", "routing", "--format", "json"])
+                .args(input)
+                .output()
+                .unwrap();
+            assert_eq!(pane(), before);
+            assert!(!result.status.success(), "{result:?}");
+            let response: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(response["error"]["code"], code);
+            assert_eq!(response["error"]["details"]["pasted"], false);
+        };
+        for input in [["--text", "collision-probe"], ["--key", "enter"]] {
+            refused("state", input, "send-identity-mismatch");
+        }
+
+        // A matching launch is sufficient without a saved teardown snapshot.
+        let path = root.join("other/sessions/routing/session.json");
+        let mut record = other;
+        record
+            .as_object_mut()
+            .unwrap()
+            .remove("delete_tmux_identity");
+        write_private(&path, &record.to_string());
+        let matching = command()
+            .env("AGENT_SESSION_STATE_DIR", root.join("other"))
+            .args(["send", "routing", "--text", "matching-launch"])
+            .output()
+            .unwrap();
+        assert!(matching.status.success(), "{matching:?}");
+        assert!(pane().contains("matching-launch"));
+
+        record["runtime"]
+            .as_object_mut()
+            .unwrap()
+            .remove("launch_id");
+        write_private(&path, &record.to_string());
+        refused("other", ["--key", "enter"], "send-identity-unobservable");
+        assert!(!root.join("probed-caller").exists());
+    });
 }

@@ -5,6 +5,13 @@ managed terminal. The JSON envelope remains `cli.agent-session.send.v1`.
 [Session lifecycle operations](../runbooks/session-lifecycle.md) describes the
 existing unguarded input and submission behavior.
 
+Before writing text or keys, even without optional guards, the CLI checks the
+selected tmux session's ID, state directory and runtime launch ID against the
+record. A mismatch or missing launch ID refuses input. The process snapshot
+used for deletion is unnecessary for this check. The CLI never searches the
+calling shell's socket for a match. This observation and the write are separate
+tmux operations.
+
 ## Archive sender
 
 `send --sender LABEL` supplies the optional `who` label on a matching archived
@@ -74,8 +81,8 @@ agent-session send <id> --text-stdin --key enter --format json \
 
 Each option is independent:
 
-- `--expect-runtime` matches the persisted runtime launch ID. Guarded sends
-  also verify the live terminal's session and runtime environment markers.
+- `--expect-runtime` matches the persisted runtime launch ID in addition to the
+  live terminal checks.
 - `--expect-provider-session` matches the persisted provider resume session ID
   for the session's provider. An absent binding cannot match.
 - `--require-idle` requires no provider event ingestion queued behind the record
