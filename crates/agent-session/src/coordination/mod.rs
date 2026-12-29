@@ -37,6 +37,7 @@ mod receipt_compaction;
 mod receipt_retention;
 mod registry_read;
 mod registry_tmp_cleanup;
+pub(crate) mod remote_exclusion;
 pub use readiness::checkpoint_path_for_state;
 pub(crate) mod remote;
 mod remote_peer_exclusions;
@@ -116,7 +117,7 @@ const RECEIPT_TTL_SECS: i64 = 24 * 60 * 60;
 //
 // All three values are normative and restated in `Idempotency` in
 // docs/specs/session-coordination-v1.md; change them together.
-const MAX_RECEIPTS_PER_PRINCIPAL: usize = 4_096;
+pub(crate) const MAX_RECEIPTS_PER_PRINCIPAL: usize = 4_096;
 const MAX_RECEIPTS_GLOBAL: usize = 32_768;
 const MAX_RECEIPT_BYTES_PER_PRINCIPAL: u64 = 4 * 1024 * 1024;
 const TERMINAL_RETENTION_SECS: i64 = 5 * 60;
@@ -142,6 +143,7 @@ pub(crate) struct Registry {
     receipts: BTreeMap<String, IdempotencyReceipt>,
     receipt_evictions: BTreeMap<String, receipt_retention::ReceiptEviction>,
     receipt_fences: BTreeMap<String, receipt_compaction::ReceiptFence>,
+    exclusion_coverage: Option<remote_exclusion::Coverage>,
     notifications: BTreeMap<String, notification::NotificationReceipt>,
     wake_deferrals: Vec<wake_deferral::WakeDeferral>,
     advisory_acknowledgements: BTreeMap<String, advisory::AdvisoryAcknowledgement>,
@@ -1225,15 +1227,30 @@ fn lock_registry_within(
     })?;
     let holder = lock_holder::PublishedHolder::publish(&root, class);
     let path = root.join(REGISTRY_FILE);
-    let mut registry = registry_read::load(&path)?.map_or_else(
-        || Registry {
-            schema_version: REGISTRY_VERSION.to_string(),
-            ..Registry::default()
-        },
-        |snapshot| (*snapshot).clone(),
-    );
-    wake_deferral::overlay(&root, &mut registry);
     let now = now_epoch();
+    let mut registry = if let Some(snapshot) = registry_read::load(&path)? {
+        let mut registry = (*snapshot).clone();
+        registry.exclusion_coverage.get_or_insert_with(|| {
+            // Until a current writer saves coverage, use the last legacy write
+            // as the cutover. Observational requests must not extend it.
+            let last_write = path
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+                .unwrap_or(now);
+            remote_exclusion::Coverage::legacy(last_write)
+        });
+        registry
+    } else {
+        Registry {
+            schema_version: REGISTRY_VERSION.to_string(),
+            exclusion_coverage: Some(remote_exclusion::Coverage::default()),
+            ..Registry::default()
+        }
+    };
+    wake_deferral::overlay(&root, &mut registry);
     let mut renewed = if maintenance == RegistryMaintenance::Full {
         notification::normalize_registry(&mut registry, now)
     } else {
@@ -1599,13 +1616,16 @@ pub(crate) fn store_receipt(
         outcome,
         expires_at_epoch: now.saturating_add(RECEIPT_TTL_SECS),
     };
-    receipt_retention::make_room(
-        registry,
-        &candidate.principal,
-        &receipt_key,
-        candidate_receipt_bytes(&candidate),
-        now,
-    );
+    // Never discard delivery coverage in order to certify nondelivery.
+    if candidate.operation != remote_exclusion::OPERATION {
+        receipt_retention::make_room(
+            registry,
+            &candidate.principal,
+            &receipt_key,
+            candidate_receipt_bytes(&candidate),
+            now,
+        );
+    }
     let principal = &candidate.principal;
     if !registry.receipts.contains_key(&receipt_key) {
         let refuse = |quota, count, limit| {

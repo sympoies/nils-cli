@@ -112,3 +112,6 @@ pub(super) fn attach_input<'a>(context: &'a CliContext, tmux: &'a Path) -> Attac
         cache: Arc::default(),
     }
 }
+
+#[path = "remote_exclusion.rs"]
+mod remote_exclusion;

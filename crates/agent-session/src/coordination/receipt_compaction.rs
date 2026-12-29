@@ -87,7 +87,9 @@ fn finished(
     messages: &HashMap<&str, (&str, Option<i64>)>,
     now: i64,
 ) -> bool {
-    if receipt.expires_at_epoch > now.saturating_add(RECEIPT_TTL_SECS) {
+    if receipt.operation == super::remote_exclusion::OPERATION
+        || receipt.expires_at_epoch > now.saturating_add(RECEIPT_TTL_SECS)
+    {
         return false;
     }
     let Some(message_id) = receipt.outcome.get("message_id").and_then(Value::as_str) else {
@@ -158,9 +160,11 @@ pub(super) fn compact_finished(registry: &mut Registry, now: i64) -> bool {
     let fences_before = receipt_fences.len();
     receipt_fences.retain(|_, fence| fence.expires_at_epoch > now);
     let mut compacted: BTreeMap<String, u64> = BTreeMap::new();
+    let mut gap = super::remote_exclusion::Coverage::default();
     receipts.retain(|key, receipt| {
         let drop = finished(receipt, &messages, now);
         if drop {
+            gap.evicted(receipt, now);
             *compacted.entry(receipt.principal.clone()).or_default() += 1;
             if let Some(message_id) = receipt.outcome.get("message_id").and_then(Value::as_str) {
                 receipt_fences.insert(
@@ -203,6 +207,7 @@ pub(super) fn compact_finished(registry: &mut Registry, now: i64) -> bool {
         record.compacted = record.compacted.saturating_add(count);
         record.last_compacted_at_epoch = now;
     }
+    super::remote_exclusion::save_gap(registry, gap, now);
     true
 }
 
