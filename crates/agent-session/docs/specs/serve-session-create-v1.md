@@ -216,6 +216,14 @@ before sending notice metadata; the preceding release ignores those fields.
 at the same atomic persistence boundary as CLI starts. The request cannot
 override `admission.json` or evict a session.
 
+When the destination [requires a Claude account](../runbooks/session-lifecycle.md#requiring-a-claude-account),
+an unbound create returns HTTP `422` with `error.code` set to
+`claude-account-required` and `error.details` containing
+`{"session_created":false,"safe_to_retry":false}`. Select an account with
+`account` on a fresh Claude request or use a broker that selects
+`current_default`. A Console replay preserves the refusal. Submit a new
+operation after correcting the selection.
+
 The optional top-level `replaces` string names the exact session ID on the
 destination. Omit it for ordinary creation. A non-string (including `null`),
 empty string or invalid ID returns HTTP `400` with `invalid-session-id`.

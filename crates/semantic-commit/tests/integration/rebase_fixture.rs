@@ -1,12 +1,13 @@
 use nils_test_support::{
     StubBinDir,
     cmd::{CmdOptions, CmdOutput, run_with},
+    short_socket_path,
+    tempdir::ScopedTempDir,
 };
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -14,6 +15,7 @@ use std::{
 pub const CANARY: &str = "synthetic-replay-credential";
 pub struct Fixture {
     pub root: tempfile::TempDir,
+    keys: ScopedTempDir,
     pub repo: PathBuf,
     pub worktree: PathBuf,
     pub stubs: StubBinDir,
@@ -23,7 +25,7 @@ pub struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = Command::new("gpgconf")
-            .env("GNUPGHOME", self.root.path().join("keys"))
+            .env("GNUPGHOME", self.keys.path())
             .args(["--kill", "gpg-agent"])
             .output();
     }
@@ -38,7 +40,7 @@ impl Fixture {
             .with_env("XDG_CONFIG_HOME", root.join("config").to_str().unwrap())
             .with_env("XDG_STATE_HOME", root.join("state").to_str().unwrap())
             .with_env("AGENT_HOME", root.join("agent").to_str().unwrap())
-            .with_env("GNUPGHOME", root.join("keys").to_str().unwrap())
+            .with_env("GNUPGHOME", self.keys.path().to_str().unwrap())
             .with_env_remove_prefix("GIT_")
             .with_env("GIT_CONFIG_NOSYSTEM", "1")
             .with_env(
@@ -72,11 +74,11 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let repo = root.path().join("repo");
         fs::create_dir(&repo).unwrap();
-        let keys = root.path().join("keys");
-        fs::create_dir(&keys).unwrap();
-        fs::set_permissions(&keys, fs::Permissions::from_mode(0o700)).unwrap();
+        // gpg-agent binds its Unix sockets inside the keyring.
+        let (keys, _) = short_socket_path("S.gpg-agent");
         let mut f = Self {
             root,
+            keys,
             repo: repo.clone(),
             worktree: repo,
             stubs: StubBinDir::new(),

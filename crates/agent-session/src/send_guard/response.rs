@@ -107,9 +107,14 @@ struct Event {
 }
 
 fn identity(record: &SessionRecord) -> Option<String> {
-    let runtime = record.runtime.as_ref().filter(|r| r.kind == "tmux")?;
+    // A supported Codex app server still has a tmux TUI reading terminal keys.
+    let runtime = record.runtime.as_ref()?;
+    if runtime.kind != "tmux" && !crate::codex_app_server::runtime_is_supported(record) {
+        return None;
+    }
     Some(digest(
         &serde_json::to_vec(&(
+            &runtime.kind,
             &runtime.launch_id,
             runtime.generation,
             &record.agent,

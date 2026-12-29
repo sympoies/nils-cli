@@ -9,7 +9,8 @@ use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::Value;
 
 use super::coordination::{
-    capability, data, load_coordination_registry, seed_brokers, write_private_json,
+    capability, data, load_coordination_registry, rewrite_registry, seed_brokers,
+    write_private_json,
 };
 
 const BODY_CANARY: &str = "ANY-UNREAD-BODY-MUST-STAY-PRIVATE";
@@ -53,34 +54,36 @@ fn send(tmp: &Path, id: &str) -> String {
 
 fn send_at(tmp: &Path, id: &str, now_millis: i64) -> String {
     let state = tmp.join("state");
-    let now = now_millis / 1000;
-    let path = state.join("coordination/registry.json");
-    let mut registry: Value =
-        serde_json::from_slice(&fs::read(&path).expect("registry")).expect("registry JSON");
+    let mut registry = load_coordination_registry(&state);
     registry["messages"]
         .as_array_mut()
         .expect("message list")
-        .push(serde_json::json!({
-            "schema_version": "agent-session.message.v1",
-            "message_id": id,
-            "sender_session_id": "sender",
-            "sender_incarnation": "sender-incarnation",
-            "recipient_session_id": "recipient",
-            "recipient_incarnation": "recipient-incarnation",
-            "state": "unread",
-            "revision": 1,
-            "reply_to": null,
-            "reply_depth": 0,
-            "created_at": jiff::Timestamp::from_millisecond(now_millis).unwrap().to_string(),
-            "created_at_epoch": now,
-            "created_at_epoch_millis": now_millis,
-            "expires_at": jiff::Timestamp::from_second(now + 3600).unwrap().to_string(),
-            "expires_at_epoch": now + 3600,
-            "body_bytes": BODY_CANARY.len(),
-            "body": BODY_CANARY
-        }));
-    write_private_json(&path, &registry);
+        .push(unread_message(id, now_millis));
+    write_private_json(&state.join("coordination/registry.json"), &registry);
     id.to_string()
+}
+
+fn unread_message(id: &str, now_millis: i64) -> Value {
+    let now = now_millis / 1000;
+    serde_json::json!({
+        "schema_version": "agent-session.message.v1",
+        "message_id": id,
+        "sender_session_id": "sender",
+        "sender_incarnation": "sender-incarnation",
+        "recipient_session_id": "recipient",
+        "recipient_incarnation": "recipient-incarnation",
+        "state": "unread",
+        "revision": 1,
+        "reply_to": null,
+        "reply_depth": 0,
+        "created_at": jiff::Timestamp::from_millisecond(now_millis).unwrap().to_string(),
+        "created_at_epoch": now,
+        "created_at_epoch_millis": now_millis,
+        "expires_at": jiff::Timestamp::from_second(now + 3600).unwrap().to_string(),
+        "expires_at_epoch": now + 3600,
+        "body_bytes": BODY_CANARY.len(),
+        "body": BODY_CANARY
+    })
 }
 
 fn wait(tmp: &Path, cursor: Option<&str>) -> CmdOutput {
@@ -192,8 +195,12 @@ fn any_unread_wait_cursor_excludes_existing_mail_and_includes_new_arrival() {
 fn any_unread_wait_cursor_stays_valid_after_acknowledged_mail_is_replaced() {
     let tmp = fixture();
     let ids: Vec<_> = (0..256)
-        .map(|index| send(tmp.path(), &format!("cursor-churn-{index:04}")))
+        .map(|index| format!("cursor-churn-{index:04}"))
         .collect();
+    let now = jiff::Timestamp::now().as_millisecond();
+    rewrite_registry(&tmp.path().join("state"), |registry| {
+        registry["messages"] = Value::Array(ids.iter().map(|id| unread_message(id, now)).collect());
+    });
     let first = assert_arrival(&wait(tmp.path(), None), ids.last().unwrap());
     let cursor = first["cursor"].as_str().expect("full-batch cursor");
 

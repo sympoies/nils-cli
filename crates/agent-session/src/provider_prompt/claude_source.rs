@@ -64,9 +64,15 @@ fn known_source(root: &Path, session_id: &str) -> Result<Option<PathBuf>, ()> {
     let mut budget = ClaudeResumeScanBudget::from_env();
     let mut found = None;
     for project in fs::read_dir(root).map_err(|_| ())? {
-        if !budget.visit_entry() {
+        // Finish one bounded filename probe per project. A slow final read
+        // does not make a completed walk ambiguous, but another project
+        // beyond the slice would leave uniqueness unproven.
+        if budget.visited >= budget.max_entries
+            || (budget.visited > 0 && std::time::Instant::now() >= budget.deadline)
+        {
             return Err(());
         }
+        budget.visited += 1;
         let project = project.map_err(|_| ())?;
         if !project.file_type().map_err(|_| ())?.is_dir() {
             continue;
@@ -80,22 +86,18 @@ fn known_source(root: &Path, session_id: &str) -> Result<Option<PathBuf>, ()> {
             Ok(metadata) if !metadata.file_type().is_file() => return Err(()),
             Ok(_) => {}
         }
-        if !budget.visit_entry() {
+        if budget.visited >= budget.max_entries {
             return Err(());
         }
+        budget.visited += 1;
         let (_, metadata) = open_regular_file(&path).map_err(|_| ())?;
         if read_claude_session_cwd(&path, session_id).is_none()
             || !opened_file_still_current(&path, file_identity(&metadata))
-            || std::time::Instant::now() >= budget.deadline
             || found.is_some()
         {
             return Err(());
         }
         found = Some(path);
-    }
-    // A truncated project walk cannot prove that the source is unique.
-    if std::time::Instant::now() >= budget.deadline {
-        return Err(());
     }
     Ok(found)
 }

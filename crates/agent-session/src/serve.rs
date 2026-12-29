@@ -4983,6 +4983,13 @@ async fn history_resume_handler_inner(
             )),
             "codex" | "claude" => {
                 let agent = AgentKind::from_name(&history.provider).expect("matched provider");
+                // Profile readiness can run the provider. Require a name first, then
+                // validate that account on this host before importing the session.
+                let named = matches!(
+                    restored.account,
+                    crate::history_archive::ArchivedAccount::Named(_)
+                );
+                crate::admission::check_claude_account(&context, agent, named)?;
                 let profile =
                     history_resume::resolve_profile(&profiles, history.agent_profile.as_deref())?;
                 let known = !restored.account.is_unknown();
@@ -7073,7 +7080,17 @@ async fn resume_handler_inner(
     match tokio::task::spawn_blocking(move || {
         let _mutation = mutation;
         let _journal_owner = crate::lifecycle::ServeGuard::enter("resume");
-        validate_launch_profile_resume(&context, &id, &launch_profiles)?;
+        let record = load_session_record(&context, &id)?;
+        if crate::session_agent_profile(&record).is_some()
+            && let Err(error) = crate::admission::check_relaunch(&context, &record)
+            && !matches!(
+                crate::restart::resume_status(&tmux, &record),
+                crate::restart::ResumeStatus::Running
+            )
+        {
+            return Err(error);
+        }
+        validate_launch_profile_resume_record(&record, &launch_profiles)?;
         resume_session_by_id(&context, &id, &tmux)
     })
     .await
@@ -7084,34 +7101,12 @@ async fn resume_handler_inner(
     }
 }
 
-fn validate_launch_profile_resume(
-    context: &CliContext,
-    id: &str,
-    launch_profiles: &AgentLaunchProfiles,
-) -> Result<(), CliError> {
-    let record = load_session_record(context, id)?;
-    validate_launch_profile_resume_record(&record, launch_profiles)
-}
-
 fn validate_launch_profile_resume_record(
     record: &SessionRecord,
     launch_profiles: &AgentLaunchProfiles,
 ) -> Result<(), CliError> {
-    let Some(profile) = validate_launch_profile_context_record(record, launch_profiles)? else {
-        return Ok(());
-    };
-    if !profile.is_ready() {
-        return Err(unavailable_launch_profile(&profile.id));
-    }
-    Ok(())
-}
-
-fn validate_launch_profile_context_record<'a>(
-    record: &SessionRecord,
-    launch_profiles: &'a AgentLaunchProfiles,
-) -> Result<Option<&'a AgentLaunchProfile>, CliError> {
     let Some(profile_id) = crate::session_agent_profile(record) else {
-        return Ok(None);
+        return Ok(());
     };
     if launch_profiles.get(profile_id).is_none() {
         return Err(unavailable_launch_profile(profile_id));
@@ -7119,7 +7114,12 @@ fn validate_launch_profile_context_record<'a>(
     let Some(durable) = crate::durable_profile_resume_context(record)? else {
         return Err(crate::profile_metadata_unavailable(profile_id));
     };
-    validate_durable_launch_profile_context(&durable, launch_profiles)
+    if let Some(profile) = validate_durable_launch_profile_context(&durable, launch_profiles)?
+        && !profile.is_ready()
+    {
+        return Err(unavailable_launch_profile(&profile.id));
+    }
+    Ok(())
 }
 
 fn validate_durable_launch_profile_context<'a>(

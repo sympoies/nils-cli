@@ -715,6 +715,12 @@ pub(crate) fn cli(
 }
 
 #[cfg(test)]
+pub(crate) fn snapshot_for_test_at(context: &CliContext, machine: &str, at: &str) -> Value {
+    let now = at.parse::<jiff::Timestamp>().expect("audit snapshot time");
+    snapshot_at(context, machine, Query::default(), now.as_second()).unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use nils_common::fs::{SECRET_FILE_MODE, write_atomic};

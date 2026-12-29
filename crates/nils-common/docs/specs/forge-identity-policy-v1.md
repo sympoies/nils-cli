@@ -530,6 +530,15 @@ selectors and the executable environment remain operator-owned, like the
 identity policy's configuration selector. See
 [Git configuration scopes](https://git-scm.com/docs/git-config#SCOPES).
 
+On macOS, Apple Git 2.54.0 labels its bundled configuration `unknown`. The guard
+accepts that scope only for the active Xcode or Command Line Tools installation.
+It matches the file to Git's built-in `--exec-path` and checks the regular file
+and its parent directories for symlinks, ownership and write permissions. Only
+the root-owned `admin` group directory `/Applications` can be group-writable
+(mode `0775`). Other unknown origins and command scope refuse authorization.
+Refusals identify the scope and key, with URL and remote subsections redacted.
+The inspection requests key names only.
+
 The guard verifies the actor of that exact credential against the selected
 profile using the same human/App checks as other protected operations. A missing
 helper credential or mismatched actor refuses before transport with a fix hint;
