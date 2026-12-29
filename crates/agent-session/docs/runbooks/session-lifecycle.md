@@ -1345,9 +1345,10 @@ Use `start --agent agy --account NAME` locally or with `--via-console`. Install
 the access-only home on the destination before starting. The destination checks
 [account and usage admission](../specs/serve-session-create-v1.md#session-creation).
 
-An agy Console start carries `AGENT_SESSION_AGY_MODEL` from the caller unless
-an explicit `--env AGENT_SESSION_AGY_MODEL=MODEL` selects it. The destination
-checks the model against its local agy installation and applies it through ACP.
+For a fresh agy start, use `--model ID` locally or with `--via-console`, with or without
+`--account`. It overrides the caller's `AGENT_SESSION_AGY_MODEL`. Combining it with
+`--env AGENT_SESSION_AGY_MODEL=ID` returns `launch-env-key-duplicate`. Console forwards
+the effective switch. The destination verifies the listed model and its ACP confirmation.
 
 The daemon pins `PATH`, `CODEX_AUTH_PROFILE_NAMES`, `AGENT_SESSION_BIN`, and
 `AGENT_RUNTIME_TRUSTED_CLI_ROOT` into each new or resumed pane so a long-lived

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::lock::{IMPORT_WAIT, LIVE_WAIT, Lock};
+use crate::removed::refused;
 use crate::{ArchiveConfig, Cls, Row, zstd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +46,7 @@ impl Archive {
     pub fn append_turn(&self, mut rows: Vec<Row>, saved: impl FnOnce()) -> Vec<Outcome> {
         let mut outcomes = Vec::with_capacity(rows.len());
         let mut indices = Vec::with_capacity(rows.len());
+        let mut admission = None;
         rows.retain_mut(|row| {
             if !self.config.enabled(row) {
                 outcomes.push(Outcome::Disabled);
@@ -54,6 +56,14 @@ impl Archive {
                 outcomes.push(Outcome::Failed);
                 return false;
             }
+            // Keep the text of a removed row out of the spool as well. The
+            // month has its own check, under its lock.
+            admission
+                .get_or_insert_with(|| Lock::shared(admission_file(&self.config.dir)?, LIVE_WAIT));
+            if refused(&self.config.dir, std::slice::from_ref(row)).is_ok_and(|row| row[0]) {
+                outcomes.push(Outcome::Disabled);
+                return false;
+            }
             row.prepare();
             indices.push(outcomes.len());
             outcomes.push(Outcome::Failed);
@@ -61,7 +71,11 @@ impl Archive {
         });
         // A live helper may exit at its deadline while the month is still
         // being scanned. Save the redacted receipts first.
-        let mut pending = indices.into_iter().zip(self.spool(&mut rows));
+        let receipts = match admission {
+            Some(Ok(_held)) => self.spool(&mut rows),
+            _ => vec![None; rows.len()],
+        };
+        let mut pending = indices.into_iter().zip(receipts);
         saved();
         let mut stored = Vec::new();
         let mut appended = false;
@@ -73,12 +87,10 @@ impl Archive {
                 outcomes[index] = match &result {
                     Ok(written) => {
                         appended = true;
+                        // A removal needs the receipt of a removed row.
+                        let receipt = receipt.filter(|_| written[i] != Outcome::Disabled);
                         stored.extend(receipt.map(|receipt| (row.id.as_str(), receipt)));
-                        if written[i] {
-                            Outcome::Written
-                        } else {
-                            Outcome::Duplicate
-                        }
+                        written[i]
                     }
                     Err(_) if receipt.is_some() => Outcome::Spooled,
                     Err(_) => Outcome::Failed,
@@ -94,9 +106,7 @@ impl Archive {
     }
 
     fn spool_dir(&self) -> PathBuf {
-        let mut path = self.config.dir.as_os_str().to_owned();
-        path.push(".spool");
-        path.into()
+        spool_dir(&self.config.dir)
     }
 
     /// The receipt of each row, or `None` for a row that was not saved.
@@ -205,13 +215,9 @@ impl Archive {
             {
                 continue;
             }
-            if append_batch(
-                &self.config.dir,
-                std::slice::from_ref(&row),
-                false,
-                LIVE_WAIT,
-            )
-            .is_ok()
+            let row_alone = std::slice::from_ref(&row);
+            if append_batch(&self.config.dir, row_alone, false, LIVE_WAIT)
+                .is_ok_and(|written| written[0] != Outcome::Disabled)
             {
                 let receipt = (row.id.as_str(), &bytes[..]);
                 drained += self.remove_receipts([receipt].into_iter(), LIVE_WAIT);
@@ -222,7 +228,8 @@ impl Archive {
 
     /// Store every spooled row, without the limits of a hook: one lock, scan
     /// and append for each month. A row that is replaced meanwhile stays in
-    /// the spool, and so does one that cannot be read or stored.
+    /// the spool, and so does one that cannot be read or stored. A removed row
+    /// stays too: it can be all that a stopped removal has to continue.
     pub fn drain_whole_spool(&self, failures: &mut Vec<String>) -> Drained {
         let dir = self.spool_dir();
         let paths = match fs::read_dir(&dir).and_then(|entries| {
@@ -271,10 +278,13 @@ impl Archive {
         let mut drained = 0;
         for ((role, month, _), (rows, receipts)) in months {
             match append_batch(&self.config.dir, &rows, false, IMPORT_WAIT) {
-                Ok(_) => {
+                Ok(written) => {
                     let ids = rows.iter().map(|row| row.id.as_str());
-                    let receipts = receipts.iter().map(Vec::as_slice);
-                    drained += self.remove_receipts(ids.zip(receipts), IMPORT_WAIT);
+                    let receipts = ids.zip(receipts.iter().map(Vec::as_slice));
+                    let stored = receipts.zip(written);
+                    let stored = stored.filter(|(_, written)| *written != Outcome::Disabled);
+                    let stored = stored.map(|(receipt, _)| receipt);
+                    drained += self.remove_receipts(stored, IMPORT_WAIT);
                 }
                 Err(error) => failures.push(format!("{role}/{month}: {error}")),
             }
@@ -303,25 +313,46 @@ fn persist_new(
     }
 }
 
+pub(crate) fn spool_dir(archive: &Path) -> PathBuf {
+    let mut path = archive.as_os_str().to_owned();
+    path.push(".spool");
+    path.into()
+}
+
+/// The archive directory. A writer holds a shared lock on it from the check of
+/// the marks until its receipts are saved. A removal takes the exclusive lock
+/// once after it has marked. So it finds each receipt that was saved without a
+/// look at its marks.
+pub(crate) fn admission_file(archive: &Path) -> io::Result<File> {
+    match File::open(archive) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            private_dir(archive)?;
+            File::open(archive)
+        }
+        file => file,
+    }
+}
+
 /// Shared by everything that replaces or removes a spooled row.
-fn spool_lock(dir: &Path, wait: Duration) -> io::Result<Lock> {
+pub(crate) fn spool_lock(dir: &Path, wait: Duration) -> io::Result<Lock> {
     #[cfg(test)]
     tests::SPOOL_WAITS.set(tests::SPOOL_WAITS.get() + 1);
     Lock::on(File::open(dir)?, wait)
 }
 
-fn private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
 /// Every caller supplies a single prepared role/month/host group. Dry runs
-/// consult the same records without creating directories, locks or files.
+/// consult the same records without creating directories, locks or files. A
+/// removed row is `Disabled`.
 pub(crate) fn append_batch(
     root: &Path,
     rows: &[Row],
     dry: bool,
     wait: Duration,
-) -> io::Result<Vec<bool>> {
+) -> io::Result<Vec<Outcome>> {
     let row = &rows[0];
     let dir = root.join(&row.role);
     let base = dir.join(format!("{}.{}", &row.ts[..7], row.host));
@@ -336,6 +367,10 @@ pub(crate) fn append_batch(
         private_dir(&dir)?;
         Some(Lock::acquire(&path(".lock"), wait)?)
     };
+    let refused = refused(root, rows)?;
+    if refused.iter().all(|refused| *refused) {
+        return Ok(vec![Outcome::Disabled; rows.len()]);
+    }
     let closed = path(".jsonl.zst");
     let compressed = closed.try_exists()?;
     let mut known = Known::default();
@@ -366,7 +401,11 @@ pub(crate) fn append_batch(
         }
     }
     let mut outcome = Vec::with_capacity(rows.len());
-    for row in rows {
+    for (row, refused) in rows.iter().zip(refused) {
+        if refused {
+            outcome.push(Outcome::Disabled);
+            continue;
+        }
         let fresh = known.add(row);
         if fresh && !dry {
             let mut line = serde_json::to_vec(row)?;
@@ -383,7 +422,10 @@ pub(crate) fn append_batch(
                 return Err(io::Error::other("short archive write"));
             }
         }
-        outcome.push(fresh);
+        outcome.push(match fresh {
+            true => Outcome::Written,
+            false => Outcome::Duplicate,
+        });
     }
     Ok(outcome)
 }

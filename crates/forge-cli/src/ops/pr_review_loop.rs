@@ -24,7 +24,9 @@ mod acceptance_input;
 mod correction_input;
 mod extension_head;
 mod rebase_input;
+pub mod stats;
 mod supersession_input;
+mod tier;
 use correction_input::ObservationInput;
 
 const SCHEMA_INSPECT: &str = "pr.review-loop.inspect";
@@ -36,6 +38,8 @@ const EXTENSION_MARKER_PREFIX: &str = "<!-- forge-cli:review-loop-extension:v1 "
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PrReviewLoopPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<review_state::tier::TierEvidence>,
     pub provider: &'static str,
     pub number: u64,
     pub url: String,
@@ -510,9 +514,9 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         state_view.chain.tip_digest.as_deref(),
         resolved_expected_state(&args, state_view.chain.tip_digest.as_deref()),
     )?;
+    let tier = tier::observation(runner, &ctx, &repository, &state_view, &args)?;
     let previous = review_state::latest_review_loop_state(&state_view.chain);
-    let mut transition = match input.transition(runner, &ctx, &repository, &state_view.chain, &args)
-    {
+    let transition = match input.transition(runner, &ctx, &repository, &state_view.chain, &args) {
         Ok(transition) => transition,
         Err(error) if review_state::stop_budget_field(error.kind()).is_some() => {
             if let Some(stop) = previous
@@ -548,17 +552,19 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
                 .expect("recorded hard stop exists");
             // A hard stop is a failure receipt, never a delivery outcome, so
             // the outcome body is deliberately not attached here.
-            let appended = pr_review::append_review_loop_state(
+            let appended = pr_review::pr_review_append::append_with_tier(
                 runner,
                 &ctx,
-                pr_review::ReviewLoopAppend {
+                pr_review::ReviewStateAppend {
                     repository: &repository,
                     number: view.number,
                     expected_head: &args.expected_head,
                     expected_tip: state_view.chain.tip_digest.as_deref(),
-                    state: stopped,
+                    payload: review_state::ReviewStatePayload::ReviewLoop { state: stopped },
+                    policy_remote: None,
                     visible_outcome: None,
                 },
+                tier,
             )?;
             return Err(durable_hard_stop_error(
                 &error,
@@ -569,9 +575,12 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         Err(error) => return Err(error),
     };
 
-    transition.changed |= super::pr_review_handoff::latest(&state_view.chain).is_some()
-        && super::pr_review_handoff::owned_state(&state_view.chain).is_none();
-    if !transition.changed {
+    if !observation_should_append(
+        &transition,
+        &state_view.chain,
+        tier.as_ref(),
+        &args.expected_head,
+    ) {
         // The ledger is already current, so there is nothing to append and no
         // comment to carry an outcome. Posting the outcome on its own here would
         // reintroduce exactly the duplicate an identical retry must not create.
@@ -595,7 +604,7 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             format,
         );
     }
-    let appended = pr_review::append_review_state_payload(
+    let appended = pr_review::pr_review_append::append_with_tier(
         runner,
         &ctx,
         pr_review::ReviewStateAppend {
@@ -607,6 +616,7 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             visible_outcome: outcome_body.as_deref(),
             policy_remote: None,
         },
+        tier,
     )?;
     emit_state(
         &ctx,
@@ -618,6 +628,24 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         SCHEMA_OBSERVE,
         format,
     )
+}
+
+fn observation_should_append(
+    transition: &review_state::ReviewLoopTransition,
+    chain: &review_state::ReviewStateChain,
+    risk: Option<&review_state::tier::TierEvidence>,
+    head: &str,
+) -> bool {
+    transition.changed
+        // A receipt is single-use. Only an ordinary observation can append
+        // solely to refresh tier evidence or establish a new review interval.
+        || (transition.acceptance.is_none()
+            && transition.supersession.is_none()
+            && transition.correction.is_none()
+            && transition.rebase.is_none()
+            && ((super::pr_review_handoff::latest(chain).is_some()
+                && super::pr_review_handoff::owned_state(chain).is_none())
+                || tier::changed(chain, risk, head)))
 }
 
 /// Reads and validates the optional visible delivery outcome body.
@@ -1499,6 +1527,7 @@ fn emit_state(
     Ok(emit_success(
         schema_version_for(BINARY, schema, SCHEMA_VERSION),
         PrReviewLoopPayload {
+            tier: chain.last_tier().cloned(),
             provider: ctx.provider.as_str(),
             number,
             url,
@@ -1530,6 +1559,9 @@ fn emit_state(
                 appended = payload.appended,
                 outcome_posted = payload.outcome_posted,
             );
+            if let Some(risk) = &payload.tier {
+                tier::render(risk);
+            }
             if let Some(proposal) = &payload.ceiling_proposal {
                 println!(
                     "ceiling proposal: {}\napproval marker: {}",
@@ -1593,6 +1625,17 @@ fn evaluate_observe<R: BackendRunner>(
             match pr_review::read_review_loop_state_view(runner, ctx, &repository, view.number) {
                 Ok(state_view) => {
                     verdicts.push(RuleVerdict::from_result("review_state_chain", Ok(())));
+                    let risk = match tier::observation(runner, ctx, &repository, &state_view, args)
+                    {
+                        Ok(risk) => {
+                            verdicts.push(RuleVerdict::from_result("review_risk", Ok(())));
+                            risk
+                        }
+                        Err(error) => {
+                            verdicts.push(RuleVerdict::from_result("review_risk", Err(error)));
+                            None
+                        }
+                    };
                     if super::pr_review_handoff::is_assigned(&state_view.chain) {
                         verdicts.push(RuleVerdict::from_result(
                             "designated_review_writer",
@@ -1627,26 +1670,26 @@ fn evaluate_observe<R: BackendRunner>(
                             // unconditional verdict would wrongly fail the
                             // preflight of a legitimate no-op observation.
                             match transition {
-                                Ok(mut transition) => {
-                                    transition.changed |=
-                                        super::pr_review_handoff::latest(&state_view.chain)
-                                            .is_some()
-                                            && super::pr_review_handoff::owned_state(
-                                                &state_view.chain,
-                                            )
-                                            .is_none();
-                                    would_append = Some(transition.changed);
+                                Ok(transition) => {
+                                    let should_append = observation_should_append(
+                                        &transition,
+                                        &state_view.chain,
+                                        risk.as_ref(),
+                                        &args.expected_head,
+                                    );
+                                    would_append = Some(should_append);
                                     verdicts.push(RuleVerdict::from_result(
                                         "observation_transition",
                                         Ok(()),
                                     ));
-                                    if transition.changed {
+                                    if should_append {
                                         match plan_state_comment(
                                             &repository,
                                             view.number,
                                             &args.expected_head,
                                             &state_view.chain,
                                             transition.into_payload(),
+                                            risk.clone(),
                                             outcome_body.as_deref(),
                                         ) {
                                             Ok(planned) => {
@@ -1689,8 +1732,8 @@ fn evaluate_observe<R: BackendRunner>(
                                                 view.number,
                                                 &args.expected_head,
                                                 &state_view.chain,
-                                                previous,
                                                 &observations.observations,
+                                                risk,
                                                 &error,
                                             );
                                         }
@@ -1802,6 +1845,7 @@ fn plan_state_comment(
     expected_head: &str,
     chain: &review_state::ReviewStateChain,
     payload: review_state::ReviewStatePayload,
+    tier: Option<review_state::tier::TierEvidence>,
     outcome_body: Option<&str>,
 ) -> Result<PlannedStateComment, ForgeError> {
     let record = review_state::ReviewStateRecord::new(
@@ -1815,6 +1859,7 @@ fn plan_state_comment(
     .with_assignment_generation(
         super::pr_review_handoff::latest(chain).map(|h| h.assignment_generation),
     )?;
+    let record = record.with_tier(tier)?;
     let body = review_state::render_state_comment_body(&record, outcome_body)?;
     Ok(PlannedStateComment {
         visible_metadata: review_state::state_comment_visible_metadata(&record),
@@ -1831,12 +1876,12 @@ fn plan_hard_stop_comment(
     number: u64,
     expected_head: &str,
     chain: &review_state::ReviewStateChain,
-    previous: Option<&review_state::ReviewLoopState>,
     observations: &[review_state::ReviewFindingObservation],
+    tier: Option<review_state::tier::TierEvidence>,
     error: &ForgeError,
 ) -> Option<PlannedStateComment> {
     let stopped = review_state::record_review_loop_hard_stop(
-        previous?,
+        review_state::latest_review_loop_state(chain)?,
         expected_head,
         observations,
         chain.tip_digest.as_deref()?,
@@ -1849,6 +1894,7 @@ fn plan_hard_stop_comment(
         expected_head,
         chain,
         review_state::ReviewStatePayload::ReviewLoop { state: stopped },
+        tier,
         None,
     )
     .ok()
@@ -2138,6 +2184,28 @@ mod tests {
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
             self.calls.borrow_mut().push(argv.clone());
+            let configs = serde_json::json!({"full_name": REPO, "default_branch": "stable"});
+            let tip = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            let root = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+            let response = match argv.get(1).map(String::as_str) {
+                Some("repos/acme/widgets") => Some(configs),
+                Some("repos/acme/widgets/git/ref/heads/stable") => {
+                    Some(serde_json::json!({"ref":"refs/heads/stable","object":{"sha":tip}}))
+                }
+                Some("repos/acme/widgets/git/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") => {
+                    Some(serde_json::json!({"sha":tip,"tree":{"sha":root}}))
+                }
+                Some(
+                    "repos/acme/widgets/git/trees/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?recursive=1",
+                ) => Some(serde_json::json!({"sha":root,"truncated":false,"tree":[]})),
+                _ => None,
+            };
+            if let Some(metadata) = response {
+                return Ok(BackendSuccess {
+                    stdout: metadata.to_string(),
+                    stderr: String::new(),
+                });
+            }
 
             if argv.first().map(String::as_str) == Some("pr") {
                 return Ok(BackendSuccess {
@@ -2561,6 +2629,7 @@ mod tests {
     ) -> PrReviewLoopObserveArgs {
         PrReviewLoopObserveArgs {
             id: PR,
+            raise_tier: None,
             expected_head: expected_head.to_string(),
             findings_file: findings.to_string(),
             expected_state: expected_state.map(str::to_string),
