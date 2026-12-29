@@ -105,6 +105,13 @@ impl Admission<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubmitKind {
+    Direct,
+    StructuredText,
+    Image,
+}
+
 /// Observe throughout one empty-admitted send; normal Console delivery still
 /// receives its authoritative provider acknowledgement after the lock releases.
 pub(crate) fn submit_after_empty(
@@ -113,9 +120,10 @@ pub(crate) fn submit_after_empty(
     text: &str,
     tmux: &Path,
     deadline: Instant,
-    structured_text: bool,
+    kind: SubmitKind,
     mut enter: impl FnMut() -> Result<(), CliError>,
 ) -> Result<send_submit::SubmitReport, CliError> {
+    let structured_text = kind == SubmitKind::StructuredText;
     let navigation = Navigation {
         context,
         record,
@@ -281,6 +289,7 @@ pub(crate) fn submit_after_empty(
                     None,
                 ));
             }
+            attempted = true;
             enter().map(|()| false)
         },
     );
@@ -328,9 +337,11 @@ pub(crate) fn submit_after_empty(
     };
     let known =
         known.or_else(|| observe(record, tmux, Instant::now() + Duration::from_millis(2500)));
-    if let Some(label) = known {
-        let mut error = report_failure(context, record, tmux, text, failure, Some(&label));
-        if structured_text && !attempted {
+    // Plain text was admitted against an empty composer too. Once Enter
+    // was attempted, a matching line could be a new draft.
+    if known.is_some() || (kind == SubmitKind::Direct && !attempted) {
+        let mut error = report_failure(context, record, tmux, text, failure, known.as_deref());
+        if kind != SubmitKind::Image && !attempted {
             mark_cleared_before_enter(&mut error);
         }
         return Err(error);
@@ -579,5 +590,7 @@ pub(crate) fn report_failure(
         verify_composer: true,
         deadline: Instant::now() + Duration::from_millis(2500),
     };
-    admission.report_owned_input(error, text, true, label)
+    // Without an observed marker we have no earlier ownership proof.
+    // A matching prefix alone must never authorize deletion of mixed input.
+    admission.report_owned_input(error, text, label.is_some(), label)
 }

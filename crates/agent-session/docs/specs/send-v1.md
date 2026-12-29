@@ -57,6 +57,11 @@ returns to the endpoint. Repeated matching cursor reads allow redraws to settle.
 This proof rejects an owner suffix even when it is hidden by renderer padding.
 A changed marker or adjacent owner input refuses without Enter.
 
+If a plain send refuses before its first Enter, it checks the runtime and
+composer again, even without an idempotency key. Cleanup can remove an exact
+literal paste and must verify the result with a fresh read. A shared prefix
+alone cannot establish ownership of mixed input.
+
 The send uses bounded submission confirmation and never repeats the paste.
 If its placeholder remains unconfirmed, cleanup repeats the same ownership and
 navigation proof before one Backspace and verifies the resulting empty composer.
@@ -676,6 +681,19 @@ Observation refusals include the failed `guard` and `stage` (`admission`,
 session/runtime and I/O failure reasons still apply. A nonzero exit after
 claiming must never be treated as permission to resend the same delivery,
 except under a new key when the details report `not_sent: true` (see below).
+
+For a CLI refusal with `pasted: true`, read `error.details.draft_status`
+even when the command used no idempotency key. The error code and exit status
+describe the failure and do not tell you what remains in the composer.
+
+| `draft_status` | What cleanup verified | Caller action |
+| --- | --- | --- |
+| `empty` | The composer was empty on readback. Someone may already have submitted the prompt. | Check for `not_sent: true` before starting another delivery. |
+| `preserved` | Cleanup removed the owned prefix and verified the remaining suffix. | Leave the remaining draft for its author. |
+| `indeterminate` | Cleanup could not verify restoration. A draft may remain. | Do not resend or press Enter automatically. Inspect the composer and check whether the prompt was submitted. |
+
+Text output warns when cleanup is indeterminate. Only `not_sent: true` proves
+that this send withheld Enter and removed the paste from an empty baseline.
 
 A failure while the guarded send checks or presses its Enter adds
 `pasted: true`, `cleared` and `remaining_input` to its details. This includes

@@ -461,7 +461,7 @@ fn confirm_prompt_submission(
             text,
             tmux_bin,
             hold_started + guarded_hold_budget(record, false),
-            false,
+            send_guard::placeholder::SubmitKind::Direct,
             press_enter,
         );
     }
@@ -1105,6 +1105,25 @@ pub(crate) fn run(context: &CliContext, mut args: cli::SendArgs) -> i32 {
             &result,
             crate::render_send_text,
         ),
-        Err(error) => crate::render_error(crate::SEND_COMMAND, format, error),
+        Err(mut error) => {
+            if let Some(details) = error.0.details.as_mut()
+                && details["pasted"] == true
+            {
+                details["draft_status"] = match (
+                    details["cleared"].as_bool(),
+                    details["remaining_input"].as_str(),
+                ) {
+                    (Some(true), Some("empty")) => json!("empty"),
+                    (Some(true), Some("different_text" | "pasted_text")) => json!("preserved"),
+                    _ => {
+                        error.0.message.push_str(
+                            ". Cleanup is indeterminate and a draft may remain. Please do not resend automatically.",
+                        );
+                        json!("indeterminate")
+                    }
+                };
+            }
+            crate::render_error(crate::SEND_COMMAND, format, error)
+        }
     }
 }
