@@ -114,17 +114,30 @@ principal or identity activation mode.
 [review_handoff_publishers."github.com/example/project"]
 repository_id = "R_EXAMPLE"
 require = false
+user_actor_ids = [102]
 
 [[review_handoff_publishers."github.com/example/project".allow]]
 actor_id = 101
 app_id = 201
 ```
 
-Use the repository's GraphQL node ID and the GitHub REST numeric author and
-App IDs. Each allowlist row authorizes the pair for this repository. A
-matching pair also admits an otherwise untrusted, unedited ledger comment
-before chain parsing. The reader matches the comment ID, body and timestamps
-across GraphQL and REST. A login or `[bot]` suffix alone grants no such trust.
+Pin the repository's GraphQL node ID. Configure one or both publisher types
+using GitHub REST numeric IDs.
+
+- For a direct user comment, list the author's positive `user.id` once in
+  `user_actor_ids`. GitHub must report `user.type` as `User` and
+  `performed_via_github_app` as explicitly null. A missing field cannot
+  establish user publication.
+- For an App-attributed comment, each `allow` row must match both `actor_id`
+  and `app_id`, even if the author is also listed in `user_actor_ids`.
+
+Only list publishers independently verified as trusted for that repository.
+A pin authorizes unedited ledger comments before chain parsing, including
+during merge checks. The reader does not recheck membership. Remove a pin
+when the publisher loses authority. The reader matches the comment ID, body
+and timestamps across GraphQL and REST. A login or `[bot]` suffix alone
+grants no such trust.
+
 By default, unavailable provenance is reported by inspection and ordinary ledger
 admission continues. Set `require = true` only after every retained record on
 the affected handoff ledgers can be verified. A configured requirement refuses
