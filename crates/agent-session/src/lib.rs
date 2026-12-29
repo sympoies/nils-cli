@@ -1281,9 +1281,8 @@ pub struct SessionView {
     role: Option<String>,
 }
 
-pub use start_resume::StartView;
-
 pub(crate) use start_resume::ProviderResumeImportArgs;
+pub use start_resume::StartView;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct SessionRegistryFence {
@@ -1561,6 +1560,7 @@ fn start_session_inner_unjournaled(
         },
         initial_lineage,
         provider_plan.move_lineage,
+        args.replaces.as_deref(),
         Some(&tmux_bin),
     )?;
     created
@@ -1848,7 +1848,6 @@ fn start_run_session_unjournaled(
                 None,
             )
         })?;
-    let log_file = Some("output.log");
     let inherit = lineage::WorkRequest {
         inherit: true,
         ..lineage::WorkRequest::default()
@@ -1869,12 +1868,13 @@ fn start_run_session_unjournaled(
             explicit_id: args.id.as_deref(),
             cwd: &cwd,
             prompt: Some(&prompt),
-            log_file_name: log_file,
+            log_file_name: Some("output.log"),
             provider_resume: None,
             agent_args: args.agent_args.clone(),
             agent_bin: None,
         },
         Some(initial_lineage),
+        None,
         None,
         Some(&tmux_bin),
     )?;
@@ -2071,7 +2071,6 @@ fn start_resolved_provider_resume_session(
     let _worktree_lifecycle = acquire_worktree_lifecycle(context, &cwd)?;
     let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
     let agent_bin = resolve_agent_bin(args.agent, args.agent_bin.as_deref());
-    let initial_lineage = args.initial_lineage;
     let mut created = create_record_with_lineage(
         RecordRequest {
             context,
@@ -2088,8 +2087,9 @@ fn start_resolved_provider_resume_session(
             agent_args: args.agent_args,
             agent_bin: Some(display_path(&agent_bin)),
         },
-        Some(initial_lineage),
+        Some(args.initial_lineage),
         None,
+        args.replaces.as_deref(),
         Some(&tmux_bin),
     )?;
 
@@ -2461,7 +2461,7 @@ struct RecordRequest<'a> {
 
 #[cfg(test)]
 fn create_record(request: RecordRequest<'_>) -> Result<CreatedRecord, CliError> {
-    create_record_with_lineage(request, None, None, None)
+    create_record_with_lineage(request, None, None, None, None)
 }
 
 /// The lineage and work a new record is created with

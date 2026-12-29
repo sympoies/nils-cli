@@ -51,6 +51,32 @@ CLI exits and daemon restarts. Stopped/deleted sessions and failed or cancelled
 creates without a live runtime release capacity. An uncertain runtime remains
 counted until it is verified stopped; admission never kills another session.
 
+For a handover, use `agent-session start --replaces ID` with the full ID of
+the session to retire. Check that the new session works, move traffic, then
+close the old session yourself. If startup fails, the old session stays in
+place. The flag changes only admission. It grants no extra load, memory or
+quota allowance.
+
+At exactly the positive limit, one create may exceed it by one if that ID
+occupies a slot in the destination state root. The same occupancy rules apply
+to both participants, including uncertain liveness. Below the limit the create
+uses ordinary capacity. A prefix, an unknown ID, a stopped session or an ID
+only present elsewhere gives no extra capacity.
+
+Both slots count. While both participants occupy slots, an unrelated exit or
+a daemon restart cannot grant another exception. Ordinary starts still need
+occupancy below the limit. Under `session-admission.lock`, the creator records
+the pair in the private `coordination/session-replacement.json` before releasing
+the lock. Once either slot is released, a later grant can overwrite the stale
+pair. A creator that dies before writing its first record releases its lifecycle
+lock, so its empty directory no longer counts. No timer is required.
+
+While the host is over the limit, an in-place restart returns
+`session-capacity-exceeded` before asking the provider to exit. A queued
+Claude account switch stays queued, and authentication failover leaves the
+running session in place. Retry the restart once occupancy returns to the
+limit. A stopped session still needs a free slot to resume.
+
 Read the effective policy and current occupancy with:
 
 ```sh
@@ -65,7 +91,7 @@ values. This read-only snapshot does not create a state root, normalize registry
 state, change session records, or launch a provider; it may probe tmux liveness.
 Occupancy can change immediately after the snapshot.
 
-At capacity, CLI commands exit `1` with `error.code` set to
+On a capacity refusal, CLI commands exit `1` with `error.code` set to
 `session-capacity-exceeded`. The refusal's `error.details` contains
 `max_active_sessions`, `active_sessions`, `unknown_sessions` (the number
 counted because liveness could not be determined), `retryable: true`,

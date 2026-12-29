@@ -85,6 +85,15 @@ pub(super) async fn create_handler_inner(
     if let Some(resp) = deny_unauthorized(&state, &headers) {
         return resp;
     }
+    let replaces = match body
+        .replaces
+        .as_ref()
+        .map(crate::admission::replacement_id)
+        .transpose()
+    {
+        Ok(id) => id.map(str::to_owned),
+        Err(error) => return envelope_err(error),
+    };
     let Some(agent) = AgentKind::from_name(&body.agent) else {
         return envelope_err(CliError::usage(
             "invalid-agent",
@@ -248,6 +257,7 @@ pub(super) async fn create_handler_inner(
         let args = ProviderResumeImportArgs {
             history_account: None,
             ordinary_start: None,
+            replaces,
             launch_env: body.launch_env,
             title_mode: body.title_mode,
             agent,
@@ -361,6 +371,7 @@ pub(super) async fn create_handler_inner(
     let prompt = body.prompt;
     let deferred_prompt = selected_account.as_ref().and_then(|_| prompt.clone());
     let args = cli::StartArgs {
+        replaces,
         agy_account,
         resume: body.resume,
         move_id: None,
