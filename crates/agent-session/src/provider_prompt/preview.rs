@@ -130,9 +130,7 @@ impl PreviewMessages {
             let machine = provider == ProviderKind::Claude
                 && (crate::coordination::is_mailbox_reminder_prompt(&prompt.prompt)
                     || head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX)
-                    || CLAUDE_MACHINE_PROMPT_PREFIXES
-                        .iter()
-                        .any(|prefix| head.starts_with(prefix)));
+                    || is_machine_prompt(head));
             card.closed |= card.text.is_none() && !machine;
             return false;
         };
@@ -181,9 +179,7 @@ impl PreviewMessages {
                     let head = prompt.prompt.trim_start();
                     if crate::coordination::is_mailbox_reminder_prompt(&prompt.prompt)
                         || head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX)
-                        || CLAUDE_MACHINE_PROMPT_PREFIXES
-                            .iter()
-                            .any(|prefix| head.starts_with(prefix))
+                        || is_machine_prompt(head)
                     {
                         return None;
                     }
