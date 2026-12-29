@@ -1,6 +1,7 @@
 //! Delivery and provider ingress run in separate processes against private state.
 use super::archive_commands::{AGY, Host, hex, human_id};
 use super::archive_reconcile::serve;
+use super::conversation_archive::WAIT_FOR_ARCHIVE;
 use nils_test_support::cmd::run_resolved;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
@@ -19,7 +20,7 @@ pub(super) fn prompt(host: &Host, turn: &str, text: &str) {
         &json!({"hook_event_name":"UserPromptSubmit", "session_id":"provider",
             "prompt_id": turn, "prompt":text}),
         true,
-        &[],
+        &[WAIT_FOR_ARCHIVE],
     );
 }
 
@@ -36,7 +37,8 @@ fn codex_hook(host: &Host, turn: &str) {
     let options = host
         .options()
         .with_env("AGENT_SESSION_ID", "target")
-        .with_env("AGENT_SESSION_RUNTIME_ID", "target-launch");
+        .with_env("AGENT_SESSION_RUNTIME_ID", "target-launch")
+        .with_envs(&[WAIT_FOR_ARCHIVE]);
     let payload = json!({"hook_event_name":"UserPromptSubmit", "session_id":"provider",
         "turn_id":turn,"prompt":"same input"});
     let hook = run_resolved(
@@ -58,7 +60,8 @@ fn codex_notify(host: &Host, turn: &str) {
     let options = host
         .options()
         .with_env("AGENT_SESSION_ID", "target")
-        .with_env("AGENT_SESSION_RUNTIME_ID", "target-launch");
+        .with_env("AGENT_SESSION_RUNTIME_ID", "target-launch")
+        .with_envs(&[WAIT_FOR_ARCHIVE]);
     let notify = json!({"type":"agent-turn-complete","thread-id":"provider","turn-id":turn,
         "input-messages":["same input"],"last-assistant-message":"reply"});
     let sent = run_resolved(

@@ -14,6 +14,7 @@ use super::archive_batch::{close, live_rows, months};
 use super::archive_commands::{Host, hex, month_file, populated, succeeded, text, tree};
 use super::archive_origin::{host as sender_host, prompt, send_as};
 use super::archive_reconcile::{eventually, serve};
+use super::conversation_archive::WAIT_FOR_ARCHIVE;
 
 const TURN: [(&str, &str); 2] = [("ask", "QUESTION"), ("say", "ANSWER")];
 
@@ -40,7 +41,7 @@ fn without(host: &Host, session: &str) -> std::collections::BTreeMap<String, Vec
 fn stop(host: &Host, session: &str, provider: &str, turn: &str, answer: &str) {
     let event = json!({"hook_event_name": "Stop", "session_id": provider,
         "prompt_id": turn, "last_assistant_message": answer});
-    host.hook(session, &event, true, &[]);
+    host.hook(session, &event, true, &[WAIT_FOR_ARCHIVE]);
 }
 
 fn covered(value: &Value) -> Vec<&str> {
