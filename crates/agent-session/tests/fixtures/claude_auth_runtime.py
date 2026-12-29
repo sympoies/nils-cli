@@ -71,6 +71,12 @@ def versions():
     require(run("tmux", "-V") == "tmux 3.6", "version")
 
 
+def server_context():
+    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
 def tls(listener):
     run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key",
         "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", "ca.crt",
@@ -80,7 +86,7 @@ def tls(listener):
     Path("ext").write_text("subjectAltName=DNS:api.anthropic.com\nextendedKeyUsage=serverAuth\n")
     run("openssl", "x509", "-req", "-in", "server.csr", "-CA", "ca.crt", "-CAkey", "ca.key",
         "-CAcreateserial", "-out", "server.crt", "-days", "1", "-extfile", "ext")
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx = server_context()
     ctx.load_cert_chain("server.crt", "server.key")
     return ctx.wrap_socket(listener, server_side=True)
 

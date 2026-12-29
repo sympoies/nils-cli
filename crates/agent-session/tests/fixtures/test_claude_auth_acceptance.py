@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -87,6 +88,11 @@ class Broker(unittest.TestCase):
 
 
 class Acceptance(unittest.TestCase):
+    def test_listener_requires_modern_server_tls(self):
+        context = runtime.server_context()
+        self.assertEqual(context.protocol, ssl.PROTOCOL_TLS_SERVER)
+        self.assertGreaterEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
+
     def test_rejection_is_scoped_to_one_published_marker(self):
         with api.Listener(("127.0.0.1", 0)) as server:
             server.start()
