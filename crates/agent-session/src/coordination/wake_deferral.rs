@@ -36,17 +36,24 @@ struct SideFile {
 
 /// Lock-free read: the file is replaced atomically. Unreadable means none.
 pub(super) fn read_side_file(root: &Path) -> Vec<WakeDeferral> {
+    try_read_side_file(root).unwrap_or_default()
+}
+
+// A mutation must never replace an unreadable store with an empty one.
+fn try_read_side_file(root: &Path) -> Result<Vec<WakeDeferral>, CliError> {
     let path = root.join(SIDE_FILE);
-    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-        return Vec::new();
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(super::store_unavailable()),
     };
     if !metadata.is_file() || metadata.len() > MAX_SIDE_FILE_BYTES {
-        return Vec::new();
+        return Err(super::store_unavailable());
     }
-    std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<SideFile>(&bytes).ok())
-        .map_or_else(Vec::new, |side| side.deferrals)
+    let bytes = std::fs::read(path).map_err(|_| super::store_unavailable())?;
+    serde_json::from_slice::<SideFile>(&bytes)
+        .map(|side| side.deferrals)
+        .map_err(|_| super::store_corrupt())
 }
 
 /// The side file wins over whatever the registry JSON carried.
@@ -54,20 +61,21 @@ pub(super) fn overlay(root: &Path, registry: &mut Registry) {
     registry.wake_deferrals = read_side_file(root);
 }
 
-fn update_side_file(
+fn update_side_file<T>(
     context: &CliContext,
-    change: impl FnOnce(&mut Vec<WakeDeferral>),
-) -> Result<(), CliError> {
+    change: impl FnOnce(&mut Vec<WakeDeferral>) -> T,
+) -> Result<T, CliError> {
     let _lock = lock_private_store(context, SIDE_LOCK)?;
     let root = coordination_root(context)?;
-    let mut deferrals = read_side_file(&root);
-    change(&mut deferrals);
+    let mut deferrals = try_read_side_file(&root)?;
+    let result = change(&mut deferrals);
     let bytes = serde_json::to_vec(&SideFile { deferrals }).map_err(|_| super::store_corrupt())?;
     if bytes.len() as u64 > MAX_SIDE_FILE_BYTES {
         return Err(super::store_unavailable());
     }
     write_atomic(&root.join(SIDE_FILE), &bytes, SECRET_FILE_MODE)
-        .map_err(|_| super::store_unavailable())
+        .map_err(|_| super::store_unavailable())?;
+    Ok(result)
 }
 
 /// Refresh the registry's mirror from the side file (best effort).
@@ -140,10 +148,11 @@ fn insert(
     session: &str,
     incarnation: &str,
     owner: &str,
-    deadline_epoch: i64,
-) -> Result<(), CliError> {
+    deadline: impl FnOnce(i64) -> i64,
+) -> Result<i64, CliError> {
     update_side_file(context, |deferrals| {
         let now = now_epoch();
+        let deadline_epoch = deadline(now);
         deferrals.retain(|d| now < d.deadline_epoch && d.owner != owner);
         deferrals.push(WakeDeferral {
             session_id: session.to_string(),
@@ -151,6 +160,7 @@ fn insert(
             owner: owner.to_owned(),
             deadline_epoch,
         });
+        deadline_epoch
     })
 }
 
@@ -181,14 +191,22 @@ pub(super) fn command(
             return Err(conflict());
         }
         let holder = uuid::Uuid::new_v4().to_string();
-        let deadline = now_epoch() + i64::from(ttl);
-        insert(
+        let deadline = insert(
             context,
             session,
             incarnation,
             &format!("external:{holder}"),
-            deadline,
+            |now| now + i64::from(ttl),
         )?;
+        drop(authority);
+        refresh_mirror(context);
+        if now_epoch() >= deadline {
+            return Err(CliError::runtime(
+                "message-defer-wake-expired",
+                "wake deferral expired during acquisition",
+                None,
+            ));
+        }
         serde_json::json!({"holder": holder, "deadline_epoch": deadline})
     } else {
         // Cleanup can run after a relaunch. Never follow it or release a clear guard.
@@ -210,9 +228,9 @@ pub(super) fn command(
                 true
             });
         })?;
+        refresh_mirror(context);
         serde_json::json!({"released": released})
     };
-    refresh_mirror(context);
     Ok(result)
 }
 
@@ -231,7 +249,7 @@ impl<'a> Guard<'a> {
         deadline_epoch: i64,
     ) -> Result<Self, CliError> {
         let owner = uuid::Uuid::new_v4().to_string();
-        insert(context, session, incarnation, &owner, deadline_epoch)?;
+        insert(context, session, incarnation, &owner, |_| deadline_epoch)?;
         refresh_mirror(context);
         Ok(Self { context, owner })
     }
