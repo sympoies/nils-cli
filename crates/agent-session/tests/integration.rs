@@ -1,5 +1,7 @@
 #[path = "common/serve_fixture.rs"]
 mod serve_fixture;
+#[path = "common/serve_shutdown.rs"]
+mod serve_shutdown;
 
 #[path = "integration/activity_setup.rs"]
 mod activity_setup;
