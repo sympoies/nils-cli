@@ -6,18 +6,48 @@ pub(super) async fn run(
     state: &ServeState,
     headers: &HeaderMap,
     id: &str,
-    operation: &str,
-    dispatch: impl Future<Output = Response>,
+    operation: &'static str,
+    dispatch: impl Future<Output = Response> + Send + 'static,
 ) -> Response {
-    let (caller, before, response) = match deny_unauthorized(state, headers) {
-        Some(denial) => (Caller::Unauthenticated, None, denial),
-        None => {
-            let caller = authenticated(state, headers);
-            let before = load_session_record(&state.context, id).ok();
-            (caller, before, dispatch.await)
-        }
+    let context = state.context.clone();
+    let denial = deny_unauthorized(state, headers);
+    let (caller, id) = if denial.is_some() {
+        (Caller::Unauthenticated, refused_id(state, headers, id))
+    } else {
+        (authenticated(state, headers), id)
     };
-    crate::lifecycle::response(caller, &state.context, id, operation, before, response).await
+    let id = id.to_owned();
+    // Dropping the HTTP future detaches this task. The operation and its
+    // journal write must have the same lifetime, even during blocking work.
+    tokio::spawn(async move {
+        let (before, response) = match denial {
+            Some(response) => (None, response),
+            None => {
+                let before = load_session_record(&context, &id).ok();
+                (before, dispatch.await)
+            }
+        };
+        crate::lifecycle::response(caller, &context, &id, operation, before, response).await
+    })
+    .await
+    .unwrap_or_else(|_| join_err())
+}
+
+fn refused_id<'a>(state: &ServeState, headers: &HeaderMap, id: &'a str) -> &'a str {
+    let bearer = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    if id.len() > 128
+        || crate::validate_id(id).is_err()
+        || Some(id) == bearer
+        || Some(id) == state.token.as_deref()
+        || Some(id) == state.attested_create_token.as_deref()
+    {
+        "redacted"
+    } else {
+        id
+    }
 }
 
 // Only the authenticated machine operator can attest these audit labels.

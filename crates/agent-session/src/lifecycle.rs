@@ -257,6 +257,7 @@ fn record_with_caller(
         "result": outcome,
         "exit": exit,
     });
+    let refused = matches!(caller, Caller::Unauthenticated);
     match caller {
         Caller::Serve { edge, end } => {
             row["caller"]["principal"] = json!("machine-operator");
@@ -270,7 +271,13 @@ fn record_with_caller(
         Caller::Unauthenticated => row["caller"]["principal"] = json!("unauthenticated"),
         Caller::Other(_) => {}
     }
-    if append(context, id, &row).is_err() {
+    let written = if refused {
+        // The dot keeps this fixed directory outside the session ID namespace.
+        Journal::lock_dir(context, ".refusals").and_then(|journal| append_locked(&journal, &row))
+    } else {
+        append(context, id, &row)
+    };
+    if written.is_err() {
         eprintln!("warning: lifecycle-journal-unavailable");
     }
 }
@@ -391,10 +398,14 @@ struct Journal {
 impl Journal {
     fn lock(context: &CliContext, id: &str) -> Result<Self, CliError> {
         crate::validate_id(id)?;
+        Self::lock_dir(context, id)
+    }
+
+    fn lock_dir(context: &CliContext, name: &str) -> Result<Self, CliError> {
         fs::create_dir_all(&context.state_dir).map_err(|_| unavailable())?;
         let root = context.state_dir.join("lifecycle");
         private_dir(&root)?;
-        let dir = root.join(id);
+        let dir = root.join(name);
         private_dir(&dir)?;
         let lock = open(&dir.join("journal.lock"), true)?;
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {

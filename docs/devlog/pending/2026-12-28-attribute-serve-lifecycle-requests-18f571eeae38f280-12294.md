@@ -3,8 +3,9 @@
 
 ### Result
 
-- Lifecycle journal rows identify machine-operator requests, forwarded edge and
-  end principals, and unauthenticated refusals.
+- Lifecycle journal rows identify machine-operator requests and forwarded edge
+  and end principals. Bearer refusals rotate in one shared journal.
+- Serve finishes dispatch and records the result after a client disconnects.
 
 ### Why / context
 
@@ -14,7 +15,9 @@
 ### Evidence
 
 - Archive router tests exercise success, incarnation conflict, bearer refusal
-  and filtering of sensitive or ambiguous labels.
+  and filtering of sensitive or ambiguous labels. Rotation and unknown-ID tests
+  check journal isolation. A TCP disconnect test checks attribution while an
+  archive waits on the session record lock.
 
 ### Links
 

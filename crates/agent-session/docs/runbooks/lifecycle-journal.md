@@ -43,9 +43,20 @@ state-changing maintenance actions. Maintenance uses the requested action name,
 including `terminate_runtime_then_resume` and `terminate_runtime_then_delete`.
 A refusal records the request, without implying that a runtime stopped.
 
+After dispatch starts, serve finishes the operation and records its outcome even
+if the HTTP client disconnects.
+
+Failed bearer checks on session lifecycle routes share one private journal at
+`lifecycle/.refusals/` under the state directory. Read `previous.jsonl` then
+`current.jsonl` there. Each segment holds at most 256 KiB and rotates independently
+of session logs. These rows identify the caller as `unauthenticated` and ignore
+forwarded identity. The requested ID is an unverified label. Serve records
+`redacted` for IDs longer than 128 bytes, IDs containing anything outside ASCII
+letters, digits, hyphens and underscores, and IDs matching the supplied bearer
+or a configured server token.
+
 The daemon authenticates one machine bearer. Its `caller.principal` is
-`machine-operator`. For an existing session route, a failed bearer check
-records `unauthenticated` and ignores forwarded identity. A trusted edge must
+`machine-operator`. A trusted edge must
 strip incoming identity headers and set `X-Agent-Session-Edge-Principal` to its
 own name and optionally `X-Agent-Session-End-Principal` to its authenticated
 user. The journal stores these assertions as `caller.edge_principal` and
