@@ -204,6 +204,10 @@ fn fixture_with_unbound_native_and_comments(
         r#"#!/bin/sh
 echo "$*" >> "{log}"
 case "$1 $2" in
+  "api repos/acme/widgets") echo '{{"full_name":"acme/widgets","default_branch":"stable"}}'; exit 0 ;;
+  "api repos/acme/widgets/git/ref/heads/stable") echo '{{"ref":"refs/heads/stable","object":{{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}'; exit 0 ;;
+  "api repos/acme/widgets/git/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") echo '{{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree":{{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}}}'; exit 0 ;;
+  "api repos/acme/widgets/git/trees/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?recursive=1") echo '{{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","truncated":false,"tree":[]}}'; exit 0 ;;
   "pr view") if [ -n "${{TEST_PR_VIEW:-}}" ]; then cat "$TEST_PR_VIEW"; else cat <<'JSON'
 {view}
 JSON

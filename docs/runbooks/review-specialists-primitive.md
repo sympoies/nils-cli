@@ -64,6 +64,23 @@ review-specialists bundle --input findings.jsonl --out-dir target/review-special
 stack signals, test framework signals, suggested specialists, forced
 specialists, small-diff skip metadata, and red-team trigger metadata.
 
+In a checkout with remotes, `scope` reads the default commit advertised by the
+remote named by the base's remote-tracking ref, or by the sole configured remote
+for a local base. With multiple remotes, use a remote-tracking base such as
+`upstream/main` to identify the target repository. The advertised commit must be
+available locally. An ambiguous remote, unreadable tip or invalid
+`.forge-review-risk.toml` stops the command. An isolated fixture without a
+remote and a repository whose default tree lacks policy use the total-line trigger.
+
+With policy, `production_lines` excludes documentation, tests and generated
+files. A rename counts once if either endpoint is production. If Git cannot
+report a line count for a production change, scope returns
+`scope-evidence-incomplete`. Above 200 production
+lines, `red_team.suggested` is true. A high-risk endpoint on the same
+comparison makes it required. An explicit red-team request always requires
+the specialist. The merge of findings independently requires red team for
+any critical finding.
+
 `validate`, `merge`, and `bundle` default to advisory mode. Advisory mode keeps
 the compatibility behavior: it deduplicates by explicit `fingerprint` when
 present and otherwise computes one from `path`, `line`, `category`, and

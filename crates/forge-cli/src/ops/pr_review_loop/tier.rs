@@ -1,0 +1,97 @@
+//! Bind a provider classification and any requested increase to an observation.
+use super::*;
+use review_state::tier::{RaiseRole, RiskTier, TierEvidence, TierRaise};
+
+pub(super) fn observation<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repo: &str,
+    view: &pr_review::ReviewLoopStateView,
+    args: &PrReviewLoopObserveArgs,
+) -> Result<Option<TierEvidence>, ForgeError> {
+    let mut resolved = ctx.clone();
+    resolved.repo = Some(repo.to_string());
+    let requested = args
+        .raise_tier
+        .as_deref()
+        .map(|value| {
+            let request = match value {
+                "low" => RiskTier::Low,
+                "medium" => RiskTier::Medium,
+                "high" => RiskTier::High,
+                _ => return Err(crate::ops::review_risk::invalid("invalid tier raise")),
+            };
+            let login = &view.viewer_login;
+            let _scope = crate::identity::api_read_scope(&ctx.host, repo)?;
+            let author = super::super::pr_review_handoff::provider_pull_field(
+                runner,
+                &resolved,
+                args.id,
+                ".user.login",
+            )?;
+            let role = if login.trim().is_empty() || author.trim().is_empty() {
+                return Err(crate::ops::review_risk::invalid(
+                    "the tier raise lacks an authenticated author or reviewer",
+                ));
+            } else if login.eq_ignore_ascii_case(&author) {
+                RaiseRole::Author
+            } else if let Some(handoff) = super::super::pr_review_handoff::latest(&view.chain)
+                && !handoff.surrendered
+                && handoff.review_author.eq_ignore_ascii_case(login)
+            {
+                super::super::pr_review_handoff::ensure_observation(
+                    &view.chain,
+                    &args.expected_head,
+                )?;
+                RaiseRole::Reviewer
+            } else {
+                return Err(crate::ops::review_risk::invalid(
+                    "a tier increase requires the PR author or active designated reviewer",
+                ));
+            };
+            Ok(TierRaise {
+                requested: request,
+                role,
+                actor_digest: review_state::sha256_digest(login.to_ascii_lowercase().as_bytes()),
+            })
+        })
+        .transpose()?;
+    crate::ops::review_risk::assess(
+        runner,
+        &resolved,
+        args.id,
+        &args.expected_head,
+        view.chain.last_tier(),
+        requested,
+    )
+}
+
+pub(super) fn changed(
+    chain: &review_state::ReviewStateChain,
+    tier: Option<&TierEvidence>,
+    head: &str,
+) -> bool {
+    let Some(evidence) = tier else {
+        return false;
+    };
+    let last = chain.records.iter().rev().find(|row| row.tier.is_some());
+    let Some(row) = last else {
+        return true;
+    };
+    let mut previous = row.tier.clone().expect("selected a tier record");
+    // The original actor stays on the first immutable raise. A retry has
+    // no new escalation to write on an otherwise identical observation.
+    previous.raised = None;
+    row.expected_head != head || &previous != evidence
+}
+
+pub(super) fn render(evidence: &TierEvidence) {
+    println!(
+        "review tier={} calculated={} policy={} production_lines={} reason={}",
+        super::stats::tier_label(evidence.effective),
+        super::stats::tier_label(evidence.calculated),
+        evidence.policy_commit,
+        evidence.production_lines,
+        evidence.reason
+    );
+}

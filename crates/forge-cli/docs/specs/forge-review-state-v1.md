@@ -731,6 +731,32 @@ retained record.
 
 ### `pr review-loop inspect` / `observe` / `extend` / `validate`
 
+On a configured repository, `observe` binds the comparison and trusted default
+branch policy to the immutable record. The optional `tier` object contains the
+calculated and effective tiers, reason, production-line count, policy commit and
+digest, base and merge base. The highest effective tier persists across repairs,
+reassignment and recovery. The author or active designated reviewer can use
+`--raise-tier low|medium|high` above that floor. The record binds the actor digest
+and role. An identical retry consumes no round. `inspect` reports the latest
+evidence. Policy-free observations omit the field from both the marker and its
+digest input. Existing repair and no-progress budgets apply.
+
+#### Merged PR statistics
+
+`pr review-loop stats --limit 100` reads recent merged PRs. For a fixed cohort,
+supply `--pr 7,9` instead. Each PR contributes once. Repair rounds come from
+durable state and each distinct stop proposal counts once. Missing chains have
+unknown rounds, while a validated genesis has zero. Failed reads and invalid
+chains appear as unavailable.
+
+Use `--format json` for per-PR rows and coverage.
+`--replay` measures untiered comparisons against a built-in sample rubric.
+It records the rubric digest in the report and applies no admission exceptions.
+Replay uses the provider comparison available at measurement time. It never
+writes back or replaces a recorded tier.
+
+#### Review observations and extensions
+
 - These GitHub-only commands make the repair/re-review loop resumable from the
   append-only `forge-cli.review-loop.v1` chain. `inspect <id>` validates the
   complete chain and emits its typed latest state. `observe <id>
