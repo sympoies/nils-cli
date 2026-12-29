@@ -54,6 +54,7 @@ a draft ID. A retry of that same observation reuses the uncleared record and
 its original timestamp, including after a restart or interrupted metadata write.
 Successful cleanup marks that record cleared. Discarding the pending record
 resets the observation. Equal text in a later observation starts a new record.
+
 `injected.json` privately remembers the exact last
 notice paste and the runtime incarnation that typed it; it is ownership evidence,
 not a saved draft and is never projected. `saved/<draft-id>.json` is a durable event record
@@ -66,8 +67,8 @@ session and are not silently evicted.
 
 Each draft may contain at most 64 KiB of UTF-8 text. A session holds at most
 128 saved drafts and 8 MiB of serialized saved records. Reaching either store
-bound refuses a new save before any keys. A retry needs no new space. Recognized runtime
-residue does not consume saved-draft quota. Draft IDs are opaque UUIDs.
+bound refuses a new save before any keys. Reusing the pending record consumes no additional quota.
+Recognized runtime residue does not consume saved-draft quota. Draft IDs are opaque UUIDs.
 
 - `GET /sessions/{id}/drafts` returns `{ drafts: [...] }` in the usual serve
   envelope. Each entry contains `draft_id`, `saved_at` (the save timestamp),
