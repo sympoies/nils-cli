@@ -496,6 +496,17 @@ fn record(machine: &str, id: &str, incarnation: Option<&str>, messaging: bool) -
 fn view() -> Value {
     let mut own = record(MACHINE, SESSION, Some(INCARNATION), true);
     own["console_owner"] = json!("owner-a");
+    // The latest event remains on the row after the pane resumes working.
+    own["pane_response"] = json!({
+        "schema_version": "agent-session.pane-response.v1",
+        "event": "pane_unresponsive",
+        "operation": "submit",
+        "session_id": SESSION,
+        "session_incarnation": INCARNATION,
+        "started_at": "2030-01-01T00:01:00Z",
+        "observed_at": "2030-01-01T00:01:04Z",
+        "bound_seconds": 4
+    });
     let mut peer = record(
         "host-b",
         "20300101-000000-peer",
