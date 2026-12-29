@@ -9513,7 +9513,7 @@ fn verify_stopped_tmux_runtime(
                     ));
                 }
                 SessionTerminationFailure::ObservedProcessRunning(prior)
-            } else if tmux_status == "unknown" {
+            } else if !observed_tmux_stopped || process_status != ProcessGroupStatus::Unknown {
                 SessionTerminationFailure::TmuxStatusUnavailable
             } else if let Some(observation) = observation {
                 SessionTerminationFailure::ObservedProcessStatusUnavailable(observation)
