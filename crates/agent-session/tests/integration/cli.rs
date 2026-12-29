@@ -794,7 +794,7 @@ impl ServeGuard {
 
 impl Drop for ServeGuard {
     fn drop(&mut self) {
-        serve_command::stop_serve_group(&mut self.child);
+        crate::serve_shutdown::stop(&mut self.child);
     }
 }
 

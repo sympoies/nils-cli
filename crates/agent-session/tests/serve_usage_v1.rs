@@ -24,10 +24,13 @@
 
 #[path = "common/serve_fixture.rs"]
 mod serve_fixture;
+#[path = "common/serve_shutdown.rs"]
+mod serve_shutdown;
 
 use std::fs;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::thread;
@@ -161,7 +164,7 @@ fn alpha_credits(body: &Value) -> Value {
     body["data"]["usage"]["providers"][0]["reset_credits"]["available_count"].clone()
 }
 
-/// Kills its serve on drop, so a failed assertion cannot orphan a daemon.
+/// Stops its serve on drop, so a failed assertion cannot orphan a daemon.
 struct Serve {
     child: Child,
     addr: SocketAddr,
@@ -204,7 +207,7 @@ impl Serve {
                     ));
             },
         );
-        let mut child = command.spawn().expect("spawn serve");
+        let mut child = command.process_group(0).spawn().expect("spawn serve");
         let deadline = Instant::now() + Duration::from_secs(15);
         let addr = loop {
             let published = fs::read(&endpoint).ok().and_then(|raw| {
@@ -275,10 +278,7 @@ impl Serve {
 
 impl Drop for Serve {
     fn drop(&mut self) {
-        if self.child.try_wait().expect("poll serve").is_none() {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
+        serve_shutdown::stop(&mut self.child);
     }
 }
 
