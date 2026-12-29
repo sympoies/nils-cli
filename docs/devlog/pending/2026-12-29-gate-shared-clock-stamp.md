@@ -7,9 +7,10 @@
   increasing high-water mark allocated under admission.lock, instead of the
   per-interpreter monotonic_ns(), so same-priority waiters are served in
   arrival order across Python versions and wall-clock steps. Previous-version
-  tickets order by their file's creation time, which every writer records
-  under admission.lock, and queue age is computed from the same shared clock
-  (stamp for current tickets, file creation time for previous-version ones).
+  tickets order by their file's modification time, which every writer records
+  under admission.lock, and queue age is measured on CLOCK_MONOTONIC recorded
+  in the owner record when the ticket is created, with file modification time
+  as the fallback for previous-version tickets.
 
 ### Why / context
 

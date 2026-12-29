@@ -183,11 +183,26 @@ def try_lock(file):
         return False
 
 
+def steady_ns():
+    """Reading from the host-shared steady clock.
+
+    time.monotonic_ns() has a per-interpreter origin on macOS (Python 3.9
+    starts near zero), but CLOCK_MONOTONIC is shared by every process on the
+    host, so elapsed time measured against a recorded reading survives both
+    interpreter changes and wall-clock steps. Fall back to monotonic_ns()
+    where CLOCK_MONOTONIC is unavailable.
+    """
+    try:
+        return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+    except (AttributeError, ValueError, OSError):
+        return time.monotonic_ns()
+
+
 def write_owner(file, slice_name=None, priority='normal', **details):
     file.seek(0)
     file.truncate()
-    json.dump({**details, 'pid': os.getpid(), 'slice': slice_name, 'priority': priority, 'since': datetime.datetime.now(
-        datetime.timezone.utc).isoformat(timespec='seconds')}, file)
+    json.dump({**details, 'pid': os.getpid(), 'slice': slice_name, 'priority': priority, 'steady_ns': steady_ns(),
+               'since': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}, file)
     file.flush()
 
 
@@ -368,9 +383,9 @@ def ticket_arrival_ns(path):
     nanoseconds cannot be a wall-clock stamp for a live ticket (it predates
     2001), so it came from a previous version, which stamped tickets with the
     process-local monotonic clock; such stamps carry no order, but the ticket
-    file's creation time does, because every writer creates its ticket while
-    holding admission.lock. The stamp is the fallback when the file cannot be
-    stat'ed.
+    file's modification time does, because every writer creates its ticket
+    while holding admission.lock and nothing modifies it afterwards. The
+    stamp is the fallback when the file cannot be stat'ed.
     """
     stamp = ticket_stamp(path)
     if stamp is not None and stamp >= 10**18:
@@ -382,13 +397,19 @@ def ticket_arrival_ns(path):
 
 
 def ticket_age_seconds(path, owner):
-    """Waiting time for a ticket, from the host-shared clock in its stamp or file.
+    """Waiting time for a ticket, from the host-shared steady clock.
 
-    Current tickets age from their stamp and previous-version tickets from
-    their file's creation time, both on the shared wall clock. An owner
-    record's ISO arrival time is the last resort for a file whose metadata
-    cannot be read.
+    Tickets record a CLOCK_MONOTONIC reading in their owner record when they
+    are created, so age survives wall-clock steps. Tickets without that field
+    (written by a previous version, or fabricated) fall back to the shared
+    wall clock: their stamp when it is a wall-clock stamp, otherwise the
+    ticket file's modification time, which every writer records under
+    admission.lock. An owner record's ISO arrival time is the last resort for
+    a file whose metadata cannot be read.
     """
+    steady = owner.get('steady_ns') if isinstance(owner, dict) else None
+    if isinstance(steady, int):
+        return max(0, (steady_ns() - steady) // 10**9)
     stamp = ticket_stamp(path)
     if stamp is not None and stamp >= 10**18:
         return max(0, (time.time_ns() - stamp) // 10**9)

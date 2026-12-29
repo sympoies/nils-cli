@@ -306,9 +306,48 @@ class GateUnits(unittest.TestCase):
                     with self.assertRaisesRegex(InterruptedError, 'cancel clock-step fixture'):
                         resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
 
-    def test_legacy_ticket_age_comes_from_file_creation(self):
-        # A previous-version ticket's age is measured from when its file was
-        # created, not from its process-local monotonic stamp.
+    @also_on_a_slow_host
+    def test_queue_age_survives_wall_clock_steps(self):
+        # Age is measured on CLOCK_MONOTONIC recorded in the owner record, so
+        # a wall-clock step between ticket creation and the report does not
+        # change it.
+        base_wall = 1_700_000_000_000_000_000
+        steady_start = 112_000_000_000_000_000
+        cases = {
+            'wall clock steps back': base_wall - 60 * 10**9,
+            'wall clock steps forward': base_wall + 3600 * 10**9,
+        }
+        for label, stepped_wall in cases.items():
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                walls = iter([base_wall, stepped_wall])
+                wall = [stepped_wall]
+                def time_ns():
+                    try:
+                        wall[0] = next(walls)
+                    except StopIteration:
+                        pass
+                    return wall[0]
+                readings = iter([steady_start, steady_start + 120 * 10**9])
+                steady = [steady_start + 120 * 10**9]
+                def clock_gettime_ns(*args):
+                    try:
+                        steady[0] = next(readings)
+                    except StopIteration:
+                        pass
+                    return steady[0]
+                def inspect_age(_):
+                    self.assertIn('age=120s', resources.GateSemaphore(root, 1).holders())
+                    raise InterruptedError('cancel steady-age fixture')
+                with patch.object(resources.time, 'time_ns', side_effect=time_ns), \
+                     patch.object(resources.time, 'clock_gettime_ns', side_effect=clock_gettime_ns), \
+                     patch.object(resources.time, 'sleep', side_effect=inspect_age):
+                    with self.assertRaisesRegex(InterruptedError, 'cancel steady-age fixture'):
+                        resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
+
+    def test_legacy_ticket_age_comes_from_file_modification_time(self):
+        # A previous-version ticket's age is measured from its file's
+        # modification time, not from its process-local monotonic stamp.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             ticket = root / f'queue-{4500000:020d}-legacy-aged.lock'
@@ -319,10 +358,10 @@ class GateUnits(unittest.TestCase):
                 with patch.object(resources.time, 'time_ns', return_value=created + 120 * 10**9):
                     self.assertIn('age=120s', resources.GateSemaphore(root, 1).holders())
 
-    def test_legacy_ticket_order_follows_file_creation(self):
+    def test_legacy_ticket_order_follows_file_modification_time(self):
         # A previous-version ticket carries a process-local monotonic stamp
         # that says nothing about arrival, so queue order for legacy tickets
-        # follows when the ticket file was created, in both publication
+        # follows the ticket file's modification time, in both publication
         # orders: a late old writer must not overtake an earlier new one.
         cases = {
             'new ticket created first': (1_700_000_000, 1_700_000_010, True),
