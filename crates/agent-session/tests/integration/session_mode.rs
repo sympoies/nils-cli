@@ -541,7 +541,7 @@ fn create_without_session_mode_keeps_the_claude_launch_unchanged() {
     assert_eq!(claude_launch(&fixture, "golden"), GOLDEN_CLAUDE_LAUNCH);
 }
 
-/// Captured from the release before session modes.
+/// Default Claude launch, including the managed inbound message policy.
 const GOLDEN_CLAUDE_LAUNCH: &[&str] = &[
     "AGENT_SESSION_PRIVATE_PROVIDER_ENV=",
     "CLAUDE_CODE_MAX_CONTEXT_TOKENS=",
@@ -572,4 +572,6 @@ const GOLDEN_CLAUDE_LAUNCH: &[&str] = &[
     "<root>/provider",
     "--session-id",
     "<conversation>",
+    "--settings",
+    r#"{"crossSessionInbound":"refuse"}"#,
 ];
