@@ -37,6 +37,9 @@ mod fixed_retry;
 #[path = "pr_review_loop/rebase.rs"]
 mod rebase;
 
+#[path = "pr_review_loop/tier_retry.rs"]
+mod tier_retry;
+
 /// A `gh` stub that answers `pr view` with a fixed head and records every
 /// invocation, so a test can prove no mutation was attempted.
 fn gh_stub_with_head(stub: &StubEnv, head: &str) -> String {
@@ -252,8 +255,8 @@ fn ledger_comment_for_empty_findings(head: &str) -> (String, String) {
 fn review_tier_is_bound_by_the_immutable_record_digest() {
     use forge_cli::ops::review_state::*;
     let head = "1111111111111111111111111111111111111111";
-    let (legacy, digest) = empty_findings_ledger_comment(head, None);
-    let original = parse_state_marker(&legacy).unwrap().unwrap();
+    let (untiered, digest) = empty_findings_ledger_comment(head, None);
+    let original = parse_state_marker(&untiered).unwrap().unwrap();
     assert_eq!(original.compute_digest().unwrap(), digest);
     let mut value = serde_json::to_value(original).unwrap();
     assert!(value.get("tier").is_none());
@@ -345,8 +348,8 @@ fn stats_counts_a_merged_genesis_once_without_inventing_a_tier() {
 fn stats_separates_absent_and_corrupt_chains_from_recorded_rounds() {
     use forge_cli::ops::review_state::*;
     let head = "1".repeat(40);
-    let (legacy, _) = empty_findings_ledger_comment(&head, None);
-    let old = parse_state_marker(&legacy).unwrap().unwrap();
+    let (untiered, _) = empty_findings_ledger_comment(&head, None);
+    let old = parse_state_marker(&untiered).unwrap().unwrap();
     let evidence = tier::TierEvidence {
         calculated: tier::RiskTier::Low,
         effective: tier::RiskTier::High,
@@ -365,7 +368,7 @@ fn stats_separates_absent_and_corrupt_chains_from_recorded_rounds() {
     let marked = old.with_tier(Some(evidence)).unwrap().marker().unwrap();
     for (bodies, source) in [
         (vec![], "missing_ledger"),
-        (vec![legacy, marked.clone()], "unavailable"),
+        (vec![untiered, marked.clone()], "unavailable"),
         (vec![marked.clone(), marked], "recorded"),
     ] {
         let stub = StubEnv::new();
