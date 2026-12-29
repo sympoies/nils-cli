@@ -65,6 +65,8 @@ mod delete_guards;
 mod diagnose;
 #[path = "integration/doctor.rs"]
 mod doctor;
+#[path = "integration/gitlab_coordination.rs"]
+mod gitlab_coordination;
 #[path = "integration/input_origin.rs"]
 mod input_origin;
 #[path = "integration/lineage.rs"]

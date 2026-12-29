@@ -415,13 +415,13 @@ pub struct StartArgs {
     pub attest_role: bool,
 
     /// Work-mode program tracker issue this session belongs to, as
-    /// OWNER/REPO#N. Replaces the inherited program.
-    #[arg(long, value_name = "OWNER/REPO#N")]
+    /// OWNER/REPO#N or gitlab:GROUP[/SUBGROUP...]/PROJECT#N. Replaces the inherited program.
+    #[arg(long, value_name = "REF")]
     pub program: Option<String>,
 
-    /// Issue this session works on, as OWNER/REPO#N. Repeatable, at most 4;
+    /// Issue this session works on, as OWNER/REPO#N or gitlab:GROUP[/SUBGROUP...]/PROJECT#N. Repeatable, at most 4;
     /// replaces the inherited issues.
-    #[arg(long = "issue", value_name = "OWNER/REPO#N")]
+    #[arg(long = "issue", value_name = "REF")]
     pub issues: Vec<String>,
 
     /// Do not inherit the parent session's program and issues.
@@ -615,8 +615,8 @@ pub struct WorkContextSetArgs {
     /// Tracking work mode: direct, issue, program, or program/dispatch.
     #[arg(long, default_value = "direct")]
     pub tier: String,
-    /// Canonical owner/repository. Defaults to the current checkout's origin.
-    #[arg(long, value_name = "OWNER/REPO")]
+    /// Full repository path including any subgroups. Defaults to the current checkout's origin.
+    #[arg(long, value_name = "REPOSITORY")]
     pub repository: Option<String>,
     /// Repository-relative exact or prefix path to declare. Repeatable.
     #[arg(long = "path", value_name = "PATH")]
@@ -1346,16 +1346,12 @@ pub struct WorkSetArgs {
     #[arg(value_name = "ID")]
     pub id: String,
 
-    /// Program tracker issue as OWNER/REPO#N.
-    #[arg(long, value_name = "OWNER/REPO#N", conflicts_with = "clear_program")]
+    /// Program tracker issue as OWNER/REPO#N or gitlab:GROUP[/SUBGROUP...]/PROJECT#N.
+    #[arg(long, value_name = "REF", conflicts_with = "clear_program")]
     pub program: Option<String>,
 
-    /// Issue as OWNER/REPO#N. Repeatable, at most 4; replaces the issues.
-    #[arg(
-        long = "issue",
-        value_name = "OWNER/REPO#N",
-        conflicts_with = "clear_issues"
-    )]
+    /// Issue as OWNER/REPO#N or gitlab:GROUP[/SUBGROUP...]/PROJECT#N. Repeatable, at most 4; replaces the issues.
+    #[arg(long = "issue", value_name = "REF", conflicts_with = "clear_issues")]
     pub issues: Vec<String>,
 
     /// Remove the program.

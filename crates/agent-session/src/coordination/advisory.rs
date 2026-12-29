@@ -198,7 +198,7 @@ pub(crate) fn set(context: &CliContext, args: WorkContextSetArgs) -> Result<Valu
         .ok_or_else(|| {
             CliError::data(
                 "repository-unavailable",
-                "the current checkout origin could not be resolved; pass --repository owner/repo",
+                "the current checkout origin could not be resolved; pass --repository with the full project path",
                 None,
             )
         })?;

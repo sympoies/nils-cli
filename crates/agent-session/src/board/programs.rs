@@ -304,6 +304,33 @@ mod tests {
     }
 
     #[test]
+    fn gitlab_programs_with_the_same_suffix_have_distinct_keys_and_tracker_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let context = CliContext {
+            state_dir: tmp.path().join("state"),
+            host: None,
+        };
+        for group in ["alpha", "beta"] {
+            session_with_program(
+                &context,
+                group,
+                Some(json!({
+                    "provider": "gitlab", "repository": format!("{group}/sub/widget"), "number": 7
+                })),
+            );
+        }
+        let cache = ProgramCache::new(fake_forge(tmp.path()), Duration::from_secs(60));
+        let snapshot = cache.snapshot(&context, "fixture").unwrap();
+        assert_eq!(snapshot["programs"][0]["ref"], "gitlab:alpha/sub/widget#7");
+        assert_eq!(snapshot["programs"][1]["ref"], "gitlab:beta/sub/widget#7");
+        for group in ["alpha", "beta"] {
+            assert!(calls(tmp.path()).contains(&format!(
+                "--provider gitlab issue tracker show {group}/sub/widget#7 --format json"
+            )));
+        }
+    }
+
+    #[test]
     fn programs_are_read_once_per_ttl_and_kept_stale_when_a_refresh_fails() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let context = CliContext {
