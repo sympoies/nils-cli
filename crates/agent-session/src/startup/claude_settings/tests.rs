@@ -86,3 +86,23 @@ fn unusable_settings_fail_without_echoing_input() {
         assert!(!format!("{error:?}").contains("example"));
     }
 }
+
+#[test]
+fn repeated_settings_apply_the_default_only_to_the_last_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = record(dir.path());
+    let args = [
+        "--settings=unused.json",
+        "--settings",
+        r#"{"model":"last"}"#,
+    ]
+    .map(String::from);
+    let launch = launch_args(dir.path(), &session, &args);
+    assert!(launch.is_ok());
+    let launch = launch.unwrap();
+    assert_eq!(launch[..2], args[..2]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&launch[2]).unwrap(),
+        json!({"model":"last","crossSessionInbound":"refuse"})
+    );
+}

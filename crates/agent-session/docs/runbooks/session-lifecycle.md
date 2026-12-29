@@ -1105,7 +1105,8 @@ that attempt before creating another session.
 
 With Claude Code 2.1.224 or later, managed `start` and `run` sessions default
 to `crossSessionInbound: "refuse"`. Other Claude sessions cannot send native
-messages or idle notices to them. Use the coordination mailbox for messages
+messages or idle notices to them. A sender can see an initial success result
+before the refusal notice arrives. Use the coordination mailbox for messages
 that need a receipt. The launcher does not deny `SendMessage`, which Claude
 also uses for subagents and teammates. Unmanaged sessions are unchanged.
 
@@ -1117,6 +1118,7 @@ command. This opts into accepting messages that bypass the mailbox.
 ```
 
 If you already supply `--settings`, put the key in that JSON object or file.
+With repeated options, Claude Code 2.1.354 uses only the last source.
 An explicit `accept`, `hold` or `refuse` takes precedence over the launcher
 default. [Claude Code inbound controls](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
 can still enforce stricter project or local settings.

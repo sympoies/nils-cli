@@ -6,7 +6,7 @@ use std::{borrow::Cow, fs, os::unix::fs::OpenOptionsExt, path::Path};
 fn invalid_settings() -> CliError {
     CliError::usage(
         "invalid-claude-settings",
-        "provide one Claude --settings value as a JSON object or a readable JSON object file",
+        "provide the final Claude --settings value as a JSON object or a readable JSON object file",
         None,
     )
 }
@@ -19,12 +19,14 @@ pub(crate) fn launch_args<'a>(
     if record.agent != "claude" {
         return Ok(Cow::Borrowed(args));
     }
-    let mut flags = args
+    // Claude Code 2.1.354 reads only the last --settings source, even when
+    // an earlier file is missing. Leave shadowed options untouched.
+    let flags = args
         .iter()
         .enumerate()
         .take_while(|(_, arg)| *arg != "--")
         .filter(|(_, arg)| *arg == "--settings" || arg.starts_with("--settings="));
-    let Some((index, flag)) = flags.next() else {
+    let Some((index, flag)) = flags.last() else {
         let mut launch = vec![
             "--settings".into(),
             r#"{"crossSessionInbound":"refuse"}"#.into(),
@@ -32,9 +34,6 @@ pub(crate) fn launch_args<'a>(
         launch.extend_from_slice(args);
         return Ok(Cow::Owned(launch));
     };
-    if flags.next().is_some() {
-        return Err(invalid_settings());
-    }
     let (slot, prefix, raw) = match flag.strip_prefix("--settings=") {
         Some(raw) => (index, "--settings=", raw),
         None => (
