@@ -71,10 +71,8 @@ For `rewrite`, document:
   - Fails on deprecated-path leftovers (`deprecated_path_marker`) in the current inventory.
 - `bash scripts/ci/nils-cli-checks-entrypoint.sh --local-fast`
   - Default local validation before delivery.
-- GitHub required checks (non-doc changes):
-  - `test`
-  - `test_macos`
-  - `coverage`
+- GitHub required checks: see
+  [Required checks and migration](delivery-and-releases.md#required-checks-and-migration).
 - Coverage gate command used by CI:
   - `cargo llvm-cov nextest --profile ci --workspace --lcov --output-path target/coverage/lcov.info --fail-under-lines 85`
   - `scripts/ci/coverage-summary.sh target/coverage/lcov.info`
