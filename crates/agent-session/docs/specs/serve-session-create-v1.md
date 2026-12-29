@@ -48,6 +48,7 @@ before sending notice metadata; the preceding release ignores those fields.
   A five-hour row marked `disabled` is recognized only if the same model group reports
   exactly zero weekly quota. Missing usage, an unmatched `disabled` row or any other
   unknown row returns `agy-account-usage-unverified`, even in another group.
+
   With complete grouped usage, a `gemini-` ID uses `Gemini Models`, while `claude-` and
   `gpt-` IDs use `Claude and GPT models`. If the selected group is absent, usage is
   unverified. With no model, an unmapped ID or ungrouped windows, every window counts.
