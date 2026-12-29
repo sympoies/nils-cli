@@ -3287,6 +3287,7 @@ mod tests {
             .build()
             .unwrap()
             .block_on(crate::lifecycle::response(
+                crate::lifecycle::Caller::Other("serve"),
                 context,
                 id,
                 operation,
@@ -3317,9 +3318,15 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                let response =
-                    crate::lifecycle::response(context, &record.id, operation, None, response)
-                        .await;
+                let response = crate::lifecycle::response(
+                    crate::lifecycle::Caller::Other("serve"),
+                    context,
+                    &record.id,
+                    operation,
+                    None,
+                    response,
+                )
+                .await;
                 let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
                     .await
                     .unwrap();

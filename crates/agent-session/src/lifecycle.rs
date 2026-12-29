@@ -191,12 +191,45 @@ pub(crate) fn record(
     result: Result<(), &CliError>,
     exit: Option<Value>,
 ) {
+    record_with_caller(
+        context,
+        target,
+        id,
+        operation,
+        Caller::Other(caller),
+        result,
+        exit,
+    );
+}
+
+pub(crate) enum Caller<'a> {
+    Other(&'a str),
+    Serve {
+        edge: Option<String>,
+        end: Option<String>,
+    },
+    Unauthenticated,
+}
+
+fn record_with_caller(
+    context: &CliContext,
+    target: Option<&SessionRecord>,
+    id: &str,
+    operation: &str,
+    caller: Caller<'_>,
+    result: Result<(), &CliError>,
+    exit: Option<Value>,
+) {
     let id = target.map(|r| r.id.as_str()).unwrap_or(id);
     if crate::validate_id(id).is_err() {
         return;
     }
     let runtime = target.and_then(|r| r.runtime.as_ref());
-    let caller_session = if caller == "cli" {
+    let kind = match &caller {
+        Caller::Other(kind) => *kind,
+        _ => "serve",
+    };
+    let caller_session = if kind == "cli" {
         crate::non_empty_env("AGENT_SESSION_ID").filter(|id| crate::validate_id(id).is_ok())
     } else {
         None
@@ -213,17 +246,30 @@ pub(crate) fn record(
             outcome
         }
     };
-    let row = json!({
+    let mut row = json!({
         "schema_version": "agent-session.lifecycle.v1",
         "timestamp": jiff::Timestamp::now().to_string(),
         "operation": operation,
-        "caller": {"kind": caller, "session_id": caller_session, "binary_version": env!("CARGO_PKG_VERSION"), "binary_path": std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned())},
+        "caller": {"kind": kind, "session_id": caller_session, "binary_version": env!("CARGO_PKG_VERSION"), "binary_path": std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned())},
         "session_id": id,
         "session_incarnation": runtime.map(|r| &r.launch_id),
         "session_generation": runtime.map(|r| r.generation),
         "result": outcome,
         "exit": exit,
     });
+    match caller {
+        Caller::Serve { edge, end } => {
+            row["caller"]["principal"] = json!("machine-operator");
+            if let Some(edge) = edge {
+                row["caller"]["edge_principal"] = json!(edge);
+                if let Some(end) = end {
+                    row["caller"]["end_principal"] = json!(end);
+                }
+            }
+        }
+        Caller::Unauthenticated => row["caller"]["principal"] = json!("unauthenticated"),
+        Caller::Other(_) => {}
+    }
     if append(context, id, &row).is_err() {
         eprintln!("warning: lifecycle-journal-unavailable");
     }
@@ -524,6 +570,7 @@ pub(crate) fn stopped_activity_snapshot(
 pub(crate) struct ResponseSessionId(pub(crate) String);
 
 pub(crate) async fn response(
+    caller: Caller<'static>,
     context: &CliContext,
     id: &str,
     operation: &str,
@@ -548,8 +595,11 @@ pub(crate) async fn response(
     let operation = operation.to_owned();
     let refreshed = tokio::task::spawn_blocking(move || {
         let refreshed = apply_serve_auto_resume_default(&context, &operation, &target_id, &error);
-        let target = crate::load_session_record(&context, &target_id).ok();
-        record(
+        let target = match caller {
+            Caller::Unauthenticated => None,
+            _ => crate::load_session_record(&context, &target_id).ok(),
+        };
+        record_with_caller(
             &context,
             failed_close::journal_target(
                 &operation,
@@ -559,7 +609,7 @@ pub(crate) async fn response(
             ),
             &target_id,
             &operation,
-            "serve",
+            caller,
             error.as_ref().map_or(Ok(()), Err),
             None,
         );
@@ -843,7 +893,15 @@ mod tests {
                 .header("x-fixture", "retained")
                 .body(Body::from(bytes.clone()))
                 .unwrap();
-            let observed = response(&context, id, "resume", None, original).await;
+            let observed = response(
+                Caller::Other("serve"),
+                &context,
+                id,
+                "resume",
+                None,
+                original,
+            )
+            .await;
             assert_eq!(observed.status(), status);
             assert_eq!(observed.headers()["x-fixture"], "retained");
             assert_eq!(
@@ -866,7 +924,15 @@ mod tests {
                 std::io::Error::other("fixture body failure"),
             )])))
             .unwrap();
-        let observed = response(&context, "broken", "resume", None, broken).await;
+        let observed = response(
+            Caller::Other("serve"),
+            &context,
+            "broken",
+            "resume",
+            None,
+            broken,
+        )
+        .await;
         assert_eq!(observed.status(), StatusCode::OK);
         assert!(to_bytes(observed.into_body(), usize::MAX).await.is_err());
     }

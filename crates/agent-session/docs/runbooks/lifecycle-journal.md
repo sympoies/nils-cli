@@ -37,9 +37,25 @@ failed TUI request before the launcher has an exit status. The additive cause
 fields preserve details without changing the common record shape.
 
 Start/run, provider-history import, resume, delete/archive, account switch,
-broker adopt/reconcile and broker stop attempts are recorded. Authenticated
-serve create/import/resume/account/delete requests record the final HTTP outcome,
-including validation before engine entry. The HTTP error envelope preserves the
+broker adopt/reconcile and broker stop attempts are recorded. Serve records the final HTTP outcome for
+create, import, resume, history resume, account switch, archive, delete and
+state-changing maintenance actions. Maintenance uses the requested action name,
+including `terminate_runtime_then_resume` and `terminate_runtime_then_delete`.
+A refusal records the request, without implying that a runtime stopped.
+
+The daemon authenticates one machine bearer. Its `caller.principal` is
+`machine-operator`. For an existing session route, a failed bearer check
+records `unauthenticated` and ignores forwarded identity. A trusted edge must
+strip incoming identity headers and set `X-Agent-Session-Edge-Principal` to its
+own name and optionally `X-Agent-Session-End-Principal` to its authenticated
+user. The journal stores these assertions as `caller.edge_principal` and
+`caller.end_principal`. Only the machine bearer authenticates the assertions.
+They grant no permissions. Each name must be a single value of 1–64 ASCII
+letters, digits, dots, hyphens or underscores. An absent or invalid edge name
+suppresses both fields. Without forwarding, callers sharing the same bearer
+cannot be distinguished.
+
+The HTTP error envelope preserves the
 engine's original error code and message. The archive run before a delete,
 archive, clear, account switch or move stop is a separate `archive-reconcile`
 row; its failure does not mean that the operation failed. Failed runtime creation returns an

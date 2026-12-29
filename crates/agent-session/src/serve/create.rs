@@ -66,13 +66,14 @@ pub(super) async fn create_handler(
     };
     let context = state.context.clone();
     let before = load_session_record(&context, &id).ok();
+    let caller = lifecycle_request::authenticated(&state, &headers);
     let is_attested = attestation.is_some();
     let mut response =
         create_handler_inner(State(state), headers, Json(body), origin, attestation).await;
     if is_attested && response.status() == StatusCode::OK {
         *response.status_mut() = StatusCode::CREATED;
     }
-    crate::lifecycle::response(&context, &id, operation, before, response).await
+    crate::lifecycle::response(caller, &context, &id, operation, before, response).await
 }
 
 pub(super) async fn create_handler_inner(

@@ -70,7 +70,7 @@ pub(crate) enum MaintenanceActionId {
 }
 
 impl MaintenanceActionId {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::RetryResume => "retry_resume",
             Self::RetryDelete => "retry_delete",
@@ -92,7 +92,7 @@ impl MaintenanceActionId {
         )
     }
 
-    fn mutates_session_state(self) -> bool {
+    pub(crate) fn mutates_session_state(self) -> bool {
         !matches!(self, Self::RetryAttach | Self::Inspect)
     }
 

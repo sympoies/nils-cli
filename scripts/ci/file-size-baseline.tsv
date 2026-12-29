@@ -13,8 +13,8 @@ crates/agent-session/src/provider_history.rs	impl	2129
 crates/agent-session/src/retitle.rs	impl	3326
 crates/agent-session/src/retitle_v3.rs	impl	3624
 crates/agent-session/src/retitle_v3.rs	test	3635
-crates/agent-session/src/serve.rs	impl	9471
-crates/agent-session/src/serve/tests.rs	test	21426
+crates/agent-session/src/serve.rs	impl	9442
+crates/agent-session/src/serve/tests.rs	test	21359
 crates/agent-session/tests/integration/cli.rs	test	11333
 crates/agent-session/tests/integration/coordination.rs	test	4916
 crates/agent-workflow-primitives/src/heuristic_inbox.rs	impl	4085
