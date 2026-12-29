@@ -13,6 +13,7 @@ mod idle_failure_tests;
 pub(in crate::serve) mod observation_pace;
 pub(crate) mod owner_commands;
 mod reconcile;
+pub(super) use reconcile::wait_for_shell_input;
 pub(crate) mod reply_delivery;
 pub(in crate::serve) mod settle;
 pub(super) mod shell;

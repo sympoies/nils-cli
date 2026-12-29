@@ -44,7 +44,7 @@ the contract below describes implemented behavior.
   Managed Codex prompts submit supported session-owned image uploads as native
   app-server input. See [image input and limits](history-images-v1.md#native-codex-prompt-attachments).
 
-  On a Claude (pane-delivered) runtime, success means Claude's `UserPromptSubmit` hook started a new turn within the
+  For ordinary Claude prompts, success means Claude's `UserPromptSubmit` hook started a new turn within the
   acknowledgement wait, a newly appended provider queue record matches the complete prompt, or the complete
   whitespace-free prompt gains a pane queue sighting relative to a readable pre-submit snapshot.
   Acknowledgement snapshots are captured under the same session-record lock as their own paste, so concurrent
@@ -191,9 +191,10 @@ the contract below describes implemented behavior.
   `composer_cleanup` and reconcile the same request ID. Repeating that
   request sends neither another paste nor another Enter.
 
-  A Claude text prompt requires a new provider turn or matching queue evidence
-  for a submitted receipt. A cleared pane or a stopped runtime alone leaves
-  delivery unknown. Cleanup repeats the ownership proof before removing a marker.
+  During the POST wait an ordinary Claude prompt requires a new provider turn
+  or matching queue evidence. Keyed `!` replies require shell input instead.
+  A cleared pane or a stopped runtime alone leaves delivery unknown.
+  Cleanup repeats the ownership proof before removing a marker.
   Image labels and initial creation prompts keep their separate handling.
 
   The direct Claude route sends prompt text in a bracketed paste. An existing
@@ -332,6 +333,21 @@ the contract below describes implemented behavior.
   The baseline survives daemon restart even if the original result was never
   published. Lookup and replay send no input.
 
+  For a keyed Claude reply starting with `!`, the POST wait, receipt lookup,
+  same-key replay and settlement all check for one new
+  [shell input row](history-row-classes-v1.md#claude-shell-escape-rows)
+  after the dispatch baseline in the same conversation and incarnation.
+  The complete command must match the reply after removing exactly one
+  leading `!`. For example, `! echo hello` requires the space before `echo`.
+
+  A row marked as a human prompt, a hook, a queue entry or shell output
+  alone cannot confirm it. A busy session may enqueue the bare command.
+  The receipt stays `unknown` until an unambiguous input appears, even
+  after a recent Stop. The daemon reserves that row for one request and
+  reports `submitted` with `transcript_match` without waiting for output.
+  This proves delivery only. The shell history row keeps its display class
+  and carries no `prompt_request`.
+
   Only one request may bind a turn. Lookup and settle check later structured
   attempts in the same runtime, including resends without a request ID and
   attempts already confirmed by a hook. If a later attempt sent identical
@@ -350,12 +366,15 @@ the contract below describes implemented behavior.
   matching `queued_command` attachment before the candidate turn accounts
   for the earlier message. Later assistant output does not hide that evidence.
 
-  An earlier send competes only if the scan finds a matching enqueue or
-  the earlier send already has a queue confirmation. Missing or unreadable
-  history alone does not block a later direct delivery. An interrupted scan
-  cannot prove that a known queue entry drained.
+  For ordinary prompts an earlier send competes only if the scan finds a
+  matching enqueue or the earlier send already has a queue confirmation.
+  Missing or unreadable history alone does not block a later direct delivery.
+  An interrupted scan cannot prove that a known queue entry drained.
+  Each earlier identical shell attempt needs a distinct input before the
+  next dispatch.
+  A single input after two identical attempts leaves both ambiguous.
 
-  While the earlier message could still account for the turn, the later
+  While an earlier ordinary prompt could still account for the turn, the later
   request needs independent evidence. A fresh queue sighting can confirm
   the later paste without binding the ambiguous turn. Otherwise the receipt
   stays `unknown`. A reservation held by another attempt also prevents
@@ -730,7 +749,8 @@ lock before acting on the claim. A stale incarnation returns HTTP 409
 `session-incarnation-conflict`. Receipt GET still reads historical attempts.
 
 Settlement first reconciles the durable claim. It returns existing submitted,
-command-dispatched, refused or pending outcomes. For an unknown Claude attempt,
+command-dispatched, refused or pending outcomes. A Claude shell reply never
+gets a recovery Enter. For an ordinary unknown Claude attempt,
 an exact observation of the original owned composer and an unchanged turn
 baseline permit one recovery Enter. The daemon consumes that opportunity before
 writing the key and waits for provider acknowledgement. Repeated calls and
