@@ -3,6 +3,8 @@ use super::*;
 use pretty_assertions::assert_eq;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "direct_prompt/stale_codex.rs"]
+mod stale_codex;
 #[path = "direct_prompt/suggestion.rs"]
 mod suggestion;
 
@@ -46,12 +48,17 @@ impl DirectFixture {
                     handle,
                 },
             );
+            let messages = tmp.path().join("native-message");
             let count = dispatched.clone();
             tokio::spawn(async move {
                 while let Some(command) = commands.recv().await {
-                    let codex_app_server::ControlCommand::Prompt { response, .. } = command else {
+                    let codex_app_server::ControlCommand::Prompt {
+                        message, response, ..
+                    } = command
+                    else {
                         panic!("unexpected native command");
                     };
+                    fs::write(&messages, message).unwrap();
                     count.fetch_add(1, Ordering::SeqCst);
                     response.send(Ok("turn-direct".into())).unwrap();
                 }

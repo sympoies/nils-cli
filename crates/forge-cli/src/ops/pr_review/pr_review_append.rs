@@ -25,6 +25,15 @@ pub(crate) fn append_review_state_payload<R: BackendRunner>(
     ctx: &ProviderContext,
     append: ReviewStateAppend<'_>,
 ) -> Result<ReviewLoopAppendResult, ForgeError> {
+    append_with_tier(runner, ctx, append, None)
+}
+
+pub(crate) fn append_with_tier<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    append: ReviewStateAppend<'_>,
+    evidence: Option<review_state::tier::TierEvidence>,
+) -> Result<ReviewLoopAppendResult, ForgeError> {
     let ReviewStateAppend {
         repository,
         number,
@@ -90,6 +99,16 @@ pub(crate) fn append_review_state_payload<R: BackendRunner>(
             super::super::pr_review_handoff::latest(&before.chain).map(|h| h.assignment_generation)
         }
     };
+    if let Some(tier) = &evidence {
+        super::super::review_risk::ensure_current(
+            runner,
+            ctx,
+            repository,
+            number,
+            expected_head,
+            tier,
+        )?;
+    }
     let record = review_state::ReviewStateRecord::new(
         repository,
         number,
@@ -98,7 +117,9 @@ pub(crate) fn append_review_state_payload<R: BackendRunner>(
         before.chain.tip_digest.clone(),
         payload,
     )?
-    .with_assignment_generation(assignment_generation)?;
+    .with_assignment_generation(assignment_generation)?
+    .with_tier(evidence)?;
+    super::super::review_state::tier::check_floor(&before.chain, &record)?;
     let marker = record.marker()?;
     let body = review_state::render_state_comment_body(&record, visible_outcome)?;
     let append_result = runner.run(&build_issue_comment_call(ctx, number, &body));

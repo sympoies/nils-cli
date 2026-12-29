@@ -276,3 +276,14 @@ fn line_threshold_inputs_exclude_docs_tests_and_generated_output() {
         201
     );
 }
+
+#[test]
+fn overlapping_rules_keep_protected_paths_high_and_listed_sources_medium() {
+    let policy = TierPolicy::parse("medium = ['crates/*/src/**']\ntests = ['**']").unwrap();
+    let tiers = [
+        "crates/forge-cli/src/config/test_first.rs",
+        "crates/tool/src/tests.rs",
+    ]
+    .map(|path| policy.classify(&[change(path)], None).unwrap().tier);
+    assert_eq!(tiers, [RiskTier::High, RiskTier::Medium]);
+}

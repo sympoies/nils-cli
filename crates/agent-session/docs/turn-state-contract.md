@@ -1,5 +1,30 @@
 # Agent-session turn state contract
 
+## Section map
+
+| To find | Read |
+| --- | --- |
+| Schema versions and how consumers treat unknown fields | [Compatibility](#compatibility) |
+| Usage-limit failures and queued Codex account switches | [Usage exhaustion](#usage-exhaustion) |
+| Authentication incidents, owner notifications and Codex token refresh limits | [Provider authentication incidents](#provider-authentication-incidents) |
+| `auth_incident`, its notification receipts and `auth_detection_health` | [Authentication JSON fields](#authentication-json-fields) |
+| `clear`, provider `/resume` and `/new`, `rebind` and clear receipts | [Conversation transitions](#conversation-transitions) |
+| `activity event` input, Claude Stop reasons and `failure_reason` values | [Normalized turn event](#normalized-turn-event) |
+| agy turn outcomes, login expiry and interrupt | [agy bridge turn evidence](#agy-bridge-turn-evidence) |
+| Codex `activity notify` input | [Codex notification bridge](#codex-notification-bridge) |
+| What the conversation archive receives | [Conversation archive](#conversation-archive) |
+| Missed Codex start hooks and `codex_progress_quiet` | [Codex completion recovery and quiet projection](#codex-completion-recovery-and-quiet-projection) |
+| `turn_state` output: phases, fields and diagnostic reasons | [Turn state](#turn-state) |
+| `claude agents --json` sampling and the Codex interrupt marker | [Claude structured state source](#claude-structured-state-source) |
+| Which source may set or clear attention, and when a Claude Stop or Interrupt completes a turn | [Attention correlation authority](#attention-correlation-authority) |
+| What each event does to the phase | [Deterministic transition rules](#deterministic-transition-rules) |
+| Matching approvals to tool calls, the limits, and `idle_prompt` with a new prompt ID | [Approval and tool-call correlation](#approval-and-tool-call-correlation) |
+| Operator repair of a turn whose completion never arrived | [Missing authoritative completion reconciliation](#missing-authoritative-completion-reconciliation) |
+| How a client displays durable evidence | [Client presentation projection](#client-presentation-projection) |
+| Activity files, locking, replay window and mixed versions | [Persistence and concurrency](#persistence-and-concurrency) |
+| Data the schemas forbid and sampler bounds | [Privacy and provider adapter boundary](#privacy-and-provider-adapter-boundary) |
+| `activity setup` and `activity doctor` | [Setup and diagnostics](#setup-and-diagnostics) |
+
 ## Compatibility
 
 `agent-session.turn-event.v1` is the local ingestion contract and
@@ -568,6 +593,8 @@ Interrupt (`POST /sessions/{id}/interrupt`) sends ACP `session/cancel` for the
 active turn only and reports `interrupted`, `completed` or `failed` from the
 matching terminal response, or `no_active_turn` when idle. See the typed
 refusals in the [agy provider design](specs/agy-provider-design.md).
+
+### Codex notification bridge
 
 For the existing Codex tmux/TUI integration, the provider appends one bounded
 JSON argument to this owned command:

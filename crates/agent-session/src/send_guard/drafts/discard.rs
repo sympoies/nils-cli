@@ -14,6 +14,12 @@ pub(crate) fn discard(
         .position(|draft| draft.draft_id == id)
         .ok_or_else(|| CliError::runtime("draft-not-found", "saved draft was not found", None))?;
     drafts.remove(index);
+    let observation = root.join("observation.json");
+    let pending = observation.try_exists().map_err(|_| unavailable())?
+        && read_json::<Observation>(&observation, 1024)?
+            .pending_id
+            .as_deref()
+            == Some(id);
     // Keep the saved record if updating its projection fails.
     if let Some(newest) = drafts.last() {
         persist(&root.join("latest.json"), &newest.metadata(&record.id))?;
@@ -23,6 +29,14 @@ pub(crate) fn discard(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(unavailable()),
         }
+        fs::File::open(&root)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|_| unavailable())?;
+    }
+    // Retire the reservation before unlinking its copy. Otherwise a retry
+    // could recreate an explicitly discarded ID as an interrupted save.
+    if pending {
+        fs::remove_file(observation).map_err(|_| unavailable())?;
         fs::File::open(&root)
             .and_then(|dir| dir.sync_all())
             .map_err(|_| unavailable())?;
