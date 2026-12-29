@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Run the cargo-deny security-advisory and duplicate-version checks.
 #
-# This mirrors the `cargo-deny` GitHub Actions job and is the local entry point
-# for the same gate. Scope is intentionally limited to `advisories` (RUSTSEC)
-# and `bans` (duplicate-version control); see `deny.toml` for the policy.
+# The default is the full local, validation and release gate. CI sets
+# CARGO_DENY_MODE=warn only after proving dependency files are unchanged.
+# --report FILE exports confirmed advisories for the scheduled issue workflow.
+# Every mode rejects bans, tool errors and incomplete results.
 #
 # Requires the `cargo-deny` binary (`cargo install cargo-deny --locked`, or
 # `brew install cargo-deny`).
@@ -17,4 +18,4 @@ if ! command -v cargo-deny >/dev/null 2>&1; then
   exit 127
 fi
 
-exec cargo deny check advisories bans "$@"
+exec python3 scripts/ci/cargo-deny-audit.py "$@"

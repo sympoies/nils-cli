@@ -100,12 +100,10 @@ on an action ref other than the audited commit, a missing or mismatched toolchai
 input, and on a job that runs cargo without the pinned step. It runs in
 `--local-fast`, the scoped CI checks and the full checks. It sees cargo only as a command word in a `run:` block, so
 a job that reaches cargo only through a script (`cargo-deny-audit.sh`) is not detected.
-This is an accepted exception for the `cargo_deny` jobs in `ci.yml` and
-`full-validation.yml`: they install a prebuilt `cargo-deny` and run advisory and
-duplicate-version checks through Cargo metadata, without compiling workspace code.
-Their Cargo version comes from the runner rather than an explicit pinned setup
-step. Revisit the exception if either job starts compiling code; script-only Cargo
-discovery is outside this text audit, so review such changes explicitly.
+The audit jobs in `ci.yml`, `full-validation.yml`, `rustsec.yml` and the
+`release.yml` validation gate install a prebuilt `cargo-deny` and use Cargo
+metadata without compiling workspace code. They use the runner's Cargo.
+Revisit this exception if any of these jobs start compiling code.
 
 Bump the toolchain in one reviewed PR that does nothing else:
 
@@ -848,6 +846,8 @@ rest of the list and its order.
 - `python3 scripts/ci/tests/slow-test-ratchet.test.py` and `python3 scripts/ci/slow-test-ratchet.py --check-baseline`
   (advisory slow-test ratchet; `scripts/ci/slow-test-baseline.tsv` may only shrink)
 - `python3 scripts/ci/tests/delivery-workflow.test.py`
+- `python3 scripts/ci/tests/cargo-deny-audit.test.py`
+- `node scripts/ci/tests/rustsec.test.cjs`
 - `python3 scripts/ci/tests/macos-clippy.test.py` (queue scope and compile/lint-only contract)
 - `python3 scripts/ci/tests/macos-partition-slots.test.py`
 - `python3 scripts/ci/tests/macos-seat-cache.test.py`
@@ -941,25 +941,36 @@ Refresh improvements with `bash scripts/ci/docs-prose-audit.sh
 
 ## 4.1 Supply-chain audit (cargo-deny)
 
-A dedicated `cargo-deny` GitHub Actions job (`.github/workflows/ci.yml`) runs on
-every push and PR, independent of the Rust test jobs. Run the same gate locally
-with:
+The required `cargo-deny (advisories + bans)` check compares each PR or combined
+merge group with its base. Changes to `Cargo.lock`, any `Cargo.toml`, or
+`deny.toml` make all unaccepted RustSec vulnerabilities and unsound advisories
+blocking, even if the change involves a different dependency. Otherwise CI
+shows a warning and the change can merge. Missing or failed change detection
+selects the full blocking check. An unreadable audit or tool failure fails CI.
+
+A new duplicate crate version always blocks. The `[bans]` skip list records
+specific versions needed during upstream transitions. Each exception needs a
+reason. An advisory exception in `[advisories].ignore` needs an `id` and a
+`reason` ending in ` until YYYY-MM-DD`. It expires at midnight UTC at the
+start of that date. Full validation and the release gate enforce both checks.
+The release gate runs a fresh audit even when it reuses validation.
+
+Run the full audit locally with Python 3.11+ and `cargo-deny` installed
+(`cargo install cargo-deny --locked` or `brew install cargo-deny`).
 
 ```bash
-bash scripts/ci/cargo-deny-audit.sh   # cargo deny check advisories bans
+bash scripts/ci/cargo-deny-audit.sh
 ```
 
-It enforces two policies from the root `deny.toml`:
-
-- **advisories** — any RUSTSEC vulnerability / unsound advisory fails the build.
-- **bans** — `multiple-versions = "deny"`: a *new* duplicate crate version fails
-  the build. Duplicates that exist today only because of in-progress upstream
-  ecosystem transitions are recorded in the `deny.toml` `skip` list (a ratchet).
-
-Requires `cargo-deny` (`cargo install cargo-deny --locked` or `brew install
-cargo-deny`). When a new duplicate is unavoidable, add a `skip` entry with a
-`reason`; to temporarily accept an advisory, add an `ignore` entry with a
-`reason`.
+[The scheduled check](../../.github/workflows/rustsec.yml) audits `main` every
+six hours. A vulnerable version can remain on `main` while the fix is pending.
+For each new advisory the workflow opens one `priority::p1` issue with the
+package, fixed versions, affected workspace crates, CVSS severity and UTC
+deadline. Keep the issue marker when editing the description. Closed issues
+also count toward deduplication. High and Critical advisories are due
+**24 hours** after opening. All others, including unrated advisories, are due
+**72 hours** after opening. A maintainer decides what to do after the deadline.
+A failed check reports an error in the workflow run and its summary.
 
 ## 5. Additional checks when completion assets change
 

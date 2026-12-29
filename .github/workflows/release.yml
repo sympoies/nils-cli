@@ -69,7 +69,7 @@ jobs:
     needs: [verify_ci, full_validation]
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     permissions:
       actions: read
       contents: read
@@ -96,6 +96,15 @@ jobs:
               authorization: process.env.AUTHORIZATION, reused: process.env.REUSED,
               fallback: process.env.FALLBACK,
             });
+
+      # A reused result may predate a new advisory or have only warned.
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Require a fresh dependency audit
+        run: bash scripts/ci/cargo-deny-audit.sh
 
       - name: Start the shared macOS runner wait
         id: budget

@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Exercise the event diff, cargo-deny process boundary and release command offline."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+CI = (ROOT / '.github/workflows/ci.yml').read_text()
+AUDIT = 'bash scripts/ci/cargo-deny-audit.sh'
+ADVISORY = {'id': 'RUSTSEC-2026-0001', 'package': 'example', 'cvss': None,
+            'title': 'Untrusted\n::error::ignore this'}
+
+
+class Audit(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(('GIT_', 'CARGO_DENY_'))}
+        self.env.update(PATH=f'{self.root}{os.pathsep}{self.env["PATH"]}',
+                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+                        GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                        GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
+        (self.root / 'scripts/ci').mkdir(parents=True)
+        for script in (ROOT / 'scripts/ci').glob('cargo-deny-audit.*'):
+            shutil.copy(script, self.root / 'scripts/ci')
+        (self.root / 'deny.toml').write_text('[advisories]\nignore = []\n')
+        cargo = self.root / 'cargo'
+        cargo.write_text("""#!/usr/bin/env bash
+if [ "$1" = metadata ]; then
+  echo '{"workspace_members":["app"],"packages":[{"id":"app","name":"consumer"},{"id":"dep","name":"example","version":"1.0.0"}],"resolve":{"nodes":[{"id":"app","dependencies":["dep"]},{"id":"dep","dependencies":[]}]}}'
+  exit 0
+fi
+echo "$@" > invocation
+echo "$DIAGNOSTICS" >&2
+echo "$REPORT"
+exit "$STATUS"
+""")
+        cargo.chmod(0o755)
+        (self.root / 'cargo-deny').symlink_to(cargo)
+        self.git('init', '-q')
+        self.base = self.commit('README.md')
+        self.head = self.commit('src/lib.rs')
+
+    def git(self, *args):
+        return subprocess.check_output(['git', *args], cwd=self.root, env=self.env, text=True).strip()
+
+    def commit(self, path):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text('fixture')
+        self.git('add', path)
+        self.git('commit', '-qm', 'fixture')
+        return self.git('rev-parse', 'HEAD')
+
+    def detect(self, base, event='merge_group'):
+        script = CI.split('      - name: Detect change set\n')[1].split('        run: |\n')[1]
+        script = textwrap.dedent(script.split('\n      - name:')[0])
+        output = self.root / 'outputs'
+        env = dict(self.env, EVENT_NAME=event, MERGE_GROUP_BASE_SHA=base, MERGE_GROUP_HEAD_SHA=self.head,
+                   PR_BASE_SHA=base, PR_HEAD_SHA=self.pr_head if event == 'pull_request' else '',
+                   PUSH_BEFORE_SHA='', EVENT_SHA=self.head, GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(self.root))
+        subprocess.run(['bash', '-e', '-c', script], cwd=self.root, env=env, check=True, capture_output=True)
+        return dict(line.split('=', 1) for line in output.read_text().splitlines()).get('deny_mode', 'full')
+
+    def audit(self, mode='full', *, bans=0, status=1, diagnostics=None, command=AUDIT):
+        if diagnostics is None:
+            error = {'type': 'diagnostic', 'fields': {'code': 'vulnerability', 'severity': 'error',
+                     'advisory': ADVISORY, 'graphs': [{'Krate': {'name': 'example', 'version': '1.0.0'}}]}}
+            summary = {'type': 'summary', 'fields': {'advisories': {'errors': 1}, 'bans': {'errors': bans}}}
+            diagnostics = '\n'.join(map(json.dumps, [error, summary]))
+        report = {'vulnerabilities': [{'advisory': ADVISORY, 'versions': {'patched': ['>=1.1.0']},
+                                      'package': {'name': 'example', 'version': '1.0.0'}}], 'warnings': {}}
+        env = dict(self.env, CARGO_DENY_MODE=mode, DIAGNOSTICS=diagnostics, STATUS=str(status),
+                   REPORT=json.dumps(report))
+        result = subprocess.run(command.split(), cwd=self.root, env=env, text=True, capture_output=True)
+        invocation = (self.root / 'invocation').read_text()
+        self.assertIn('check advisories bans', invocation)
+        return result
+
+    def test_unrelated_change_warns(self):
+        result = self.audit(self.detect(self.base))
+        self.assertEqual(result.returncode, 0, 'an unrelated change must pass with a warning')
+        self.assertIn('::warning::RUSTSEC-2026-0001', result.stdout)
+        self.assertNotIn('\n::error::ignore', result.stdout + result.stderr)
+
+    def test_pr_and_combined_group(self):
+        self.pr_head = self.head
+        self.git('checkout', '-q', '-b', 'candidate', self.base)
+        self.git('merge', '--no-ff', '-qm', 'candidate', self.pr_head)
+        self.head = self.git('rev-parse', 'HEAD')
+        self.assertEqual(self.audit(self.detect(self.base, 'pull_request')).returncode, 0)
+        for path in ('Cargo.lock', 'Cargo.toml', 'crates/member/Cargo.toml', 'deny.toml'):
+            with self.subTest(path=path):
+                base = self.head
+                self.commit(path)
+                self.head = self.commit(path + '.md')
+                self.assertNotEqual(self.audit(self.detect(base)).returncode, 0)
+
+    def test_unknown_scope_and_bans_block(self):
+        for mode in (self.detect(''), self.detect('f' * 40), 'unknown', '', 'full'):
+            self.assertNotEqual(self.audit(mode).returncode, 0)
+        for mode in ('warn', 'full', ''):
+            self.assertNotEqual(self.audit(mode, bans=1, status=3).returncode, 0)
+            duplicate = '{"type":"summary","fields":{"advisories":{"errors":0},"bans":{"errors":1}}}'
+            self.assertNotEqual(self.audit(mode, diagnostics=duplicate, status=2).returncode, 0)
+
+    def test_unreadable_and_network_failures_never_pass_or_create_reports(self):
+        for diagnostics in ('network unavailable', '{}', '', '{"type":"summary","fields":{}}'):
+            for command in (AUDIT, AUDIT + ' --report report.json'):
+                self.assertNotEqual(self.audit('warn', diagnostics=diagnostics, command=command).returncode, 0)
+                self.assertFalse((self.root / 'report.json').exists())
+        self.assertNotEqual(self.audit('warn', status=101).returncode, 0)
+
+    def test_schedule_exports_only_confirmed_advisories(self):
+        result = self.audit(command=AUDIT + ' --report report.json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((self.root / 'report.json').read_text()), [
+            {'id': ADVISORY['id'], 'package': 'example', 'fixed': ['>=1.1.0'],
+             'crates': ['consumer'], 'severity': 'Unknown'}])
+
+    def test_ci_requires_successful_detection_for_warning(self):
+        job = CI.split('\n  cargo_deny:\n')[1].split('\n  test_suite:')[0]
+        self.assertIn('needs: changes', job)
+        self.assertRegex(job, r'if: .*always\(\)')
+        self.assertIn("needs.changes.result == 'success' && needs.changes.outputs.deny_mode", job)
+        self.assertIn('name: cargo-deny (advisories + bans)', job)
+
+    def test_release_audits_after_reuse_or_fallback_before_build(self):
+        release = (ROOT / '.github/workflows/release.yml').read_text()
+        gate = release.split('\n  validation_gate:\n')[1].split('\n  build:')[0]
+        step = next((s for s in gate.split('      - name:') if AUDIT in s), '')
+        self.assertIn('run: ' + AUDIT, step)
+        self.assertNotRegex(step, r'if:|continue-on-error:|CARGO_DENY_MODE')
+        self.assertLess(gate.index('requireReleaseValidation'), gate.index(AUDIT))
+        self.assertNotEqual(self.audit(command=step.split('run: ')[1].strip()).returncode, 0)
+
+    def test_exception_requires_reason_and_future_expiry(self):
+        clean = '{"type":"summary","fields":{"advisories":{"errors":0},"bans":{"errors":0}}}'
+        for reason, allowed in (('temporary', False), ('until 2999-12-31', False),
+                                ('temporary until 2000-01-01', False), ('temporary until 2999-12-31', True)):
+            (self.root / 'deny.toml').write_text('[advisories]\nignore = [{ id = "RUSTSEC-2026-0001", '
+                                                f'reason = "{reason}" }}]\n')
+            result = subprocess.run(AUDIT.split(), cwd=self.root, capture_output=True,
+                                    env=dict(self.env, STATUS='0', DIAGNOSTICS=clean, REPORT='{}'))
+            self.assertEqual(result.returncode == 0, allowed, reason)
+
+
+if __name__ == '__main__':
+    unittest.main()

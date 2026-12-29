@@ -5,7 +5,9 @@ groups also compile and lint affected packages on macOS, including test targets.
 Every published release must separately pass full Linux and macOS validation:
 a fresh run on its exact tagged commit, or verified reuse of a complete
 successful release-candidate merge-group full validation at the same commit or
-an identical tree. Ordinary PR or scoped queue checks do not authorize a release.
+an identical tree. Both routes require a fresh blocking
+[dependency audit](workspace-maintenance-reference.md#41-supply-chain-audit-cargo-deny)
+on the tag before builds start. Ordinary PR or scoped queue checks do not authorize a release.
 
 ## What runs
 
