@@ -46,6 +46,16 @@ pub struct Login {
     pub payload: Vec<u8>,
 }
 
+impl Login {
+    pub fn can_renew(&self) -> bool {
+        serde_json::from_slice::<Value>(&self.payload).is_ok_and(|value| {
+            value["token"]["refresh_token"]
+                .as_str()
+                .is_some_and(nils_common::provider_runtime::auth::is_real_refresh_token)
+        })
+    }
+}
+
 pub fn secret_dir() -> Option<PathBuf> {
     shared_env::env_non_empty(SECRET_DIR_ENV)
         .map(PathBuf::from)
@@ -298,7 +308,7 @@ pub fn match_live(
     dir: &Path,
     live: &Login,
     live_email: Option<&str>,
-) -> Option<(String, MatchMode, Option<String>)> {
+) -> Option<(String, MatchMode, Profile)> {
     let mut identity = None;
     for file in profile_files(dir) {
         let Ok(profile) = read_profile(&dir.join(&file)) else {
@@ -308,13 +318,13 @@ pub fn match_live(
             continue;
         }
         if profile.login.payload == live.payload {
-            return Some((file, MatchMode::Exact, profile.email));
+            return Some((file, MatchMode::Exact, profile));
         }
         if identity.is_none()
             && let (Some(a), Some(b)) = (profile.email.as_deref(), live_email)
             && a.eq_ignore_ascii_case(b)
         {
-            identity = Some((file, MatchMode::Identity, profile.email));
+            identity = Some((file, MatchMode::Identity, profile));
         }
     }
     identity

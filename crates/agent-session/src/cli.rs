@@ -307,6 +307,10 @@ pub struct StartArgs {
     #[arg(long, value_name = "TITLE")]
     pub title: Option<String>,
 
+    /// Full local session ID to replace at capacity. The caller closes it after cutover.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["reconcile", "check_resume", "move_id"])]
+    pub replaces: Option<String>,
+
     /// Short explicit session id. Usually auto-generated.
     #[arg(long, value_name = "ID")]
     pub id: Option<String>,

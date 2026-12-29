@@ -4,13 +4,13 @@
 //! later Stop, failure or idle notification can still settle the same turn.
 
 use super::{SessionRecord, ShadowDocument, TurnPhase, TurnState};
-use crate::activity::{ActivityDiagnosticView, Confidence, SourceKind};
+use crate::activity::{
+    ActivityDiagnosticView, AttentionCertainty, Confidence, SourceKind, timestamp_is_later,
+};
 
 pub(super) fn project(record: &SessionRecord, cached: &ShadowDocument, state: &mut TurnState) {
     if record.agent != "claude"
         || cached.activity_revision != Some(state.revision)
-        || cached.observation.rule_id != "claude_agents_idle"
-        || cached.observation.projection != "waiting"
         || !super::is_recent(
             &cached.observation.observed_at,
             super::SAMPLE_INTERVAL_SECONDS * 2,
@@ -23,13 +23,34 @@ pub(super) fn project(record: &SessionRecord, cached: &ShadowDocument, state: &m
     {
         return;
     }
-    state.phase = TurnPhase::Unknown;
-    // Preserve the semantic clock: repeated idle samples are not new turn
-    // transitions, and cannot generate duplicate stream wakeups.
+    let sample = &cached.observation;
+    let attention = state
+        .current_turn
+        .as_ref()
+        .and_then(|turn| turn.attention.as_ref());
+    // Busy describes the session. Keep the approval and the controller's
+    // phase intact until call-specific evidence releases the send guard.
+    if sample.rule_id == "claude_agents_busy"
+        && sample.projection == "working"
+        && state.phase == TurnPhase::NeedsInput
+        && attention.is_some_and(|request| {
+            request.kind == "approval"
+                && request.pending_count == 1
+                && request.certainty == AttentionCertainty::Exact
+                && timestamp_is_later(&sample.observed_at, &request.requested_at)
+        })
+    {
+        state.phase = TurnPhase::Working;
+    } else if sample.rule_id == "claude_agents_idle" && sample.projection == "waiting" {
+        state.phase = TurnPhase::Unknown;
+        state.diagnostic = Some(ActivityDiagnosticView {
+            reason: "claude_turn_outcome_unknown".into(),
+            extra: serde_json::Map::new(),
+        });
+    } else {
+        return;
+    }
+    // Preserve the semantic clock across repeated samples.
     state.source.kind = SourceKind::ConsoleObservation;
     state.source.confidence = Confidence::Observed;
-    state.diagnostic = Some(ActivityDiagnosticView {
-        reason: "claude_turn_outcome_unknown".into(),
-        extra: serde_json::Map::new(),
-    });
 }

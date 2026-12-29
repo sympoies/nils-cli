@@ -39,6 +39,18 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_pane(|_| {
+            Command::new("python3")
+                .args([
+                    "-c",
+                    "import os,signal,time; signal.signal(signal.SIGINT, signal.SIG_DFL); os.setsid(); time.sleep(60)",
+                ])
+                .spawn()
+                .unwrap()
+        })
+    }
+
+    fn with_pane(spawn: impl FnOnce(&std::path::Path) -> Child) -> Self {
         let (tmp, _) = nils_test_support::short_socket_path("socket");
         let state = tmp.path().join("state");
         let agent = fake_agent(tmp.path(), "claude");
@@ -63,15 +75,7 @@ impl Fixture {
             serde_json::to_vec(&record).unwrap(),
         )
         .unwrap();
-        let mut pane = Pane(
-            Command::new("python3")
-                .args([
-                    "-c",
-                    "import os,signal,time; signal.signal(signal.SIGINT, signal.SIG_DFL); os.setsid(); time.sleep(60)",
-                ])
-                .spawn()
-                .unwrap(),
-        );
+        let mut pane = Pane(spawn(tmp.path()));
         let deadline = Instant::now() + Duration::from_secs(3);
         while unsafe { libc::getsid(pane.0.id() as i32) } != pane.0.id() as i32 {
             assert!(Instant::now() < deadline);

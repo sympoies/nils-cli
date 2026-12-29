@@ -29,9 +29,6 @@ use structured_prompt::{StructuredPromptGuards, submit_structured_prompt_locked}
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 mod codex_quiet;
-use std::convert::Infallible;
-use std::ffi::CString;
-use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::net::SocketAddr;
@@ -45,6 +42,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
+use std::{convert::Infallible, ffi::CString, fmt};
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -4995,6 +4993,7 @@ async fn history_resume_handler_inner(
                     ProviderResumeImportArgs {
                         history_account,
                         ordinary_start: None,
+                        replaces: None,
                         launch_env: crate::launch_env::LaunchEnv::new(),
                         title_mode: restored.title_mode,
                         agent,
@@ -5059,7 +5058,7 @@ fn history_resume_catalog_error(error: HistoryError) -> CliError {
     match error {
         HistoryError::NotFound => CliError::data(
             "history-session-not-found",
-            "history session was not found",
+            "History session was not found or its ID matches both shared and private Claude settings.",
             None,
         ),
         HistoryError::InvalidCursor => CliError::data(

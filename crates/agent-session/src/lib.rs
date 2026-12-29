@@ -1281,9 +1281,8 @@ pub struct SessionView {
     role: Option<String>,
 }
 
-pub use start_resume::StartView;
-
 pub(crate) use start_resume::ProviderResumeImportArgs;
+pub use start_resume::StartView;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct SessionRegistryFence {
@@ -1561,6 +1560,7 @@ fn start_session_inner_unjournaled(
         },
         initial_lineage,
         provider_plan.move_lineage,
+        args.replaces.as_deref(),
         Some(&tmux_bin),
     )?;
     created
@@ -1848,7 +1848,6 @@ fn start_run_session_unjournaled(
                 None,
             )
         })?;
-    let log_file = Some("output.log");
     let inherit = lineage::WorkRequest {
         inherit: true,
         ..lineage::WorkRequest::default()
@@ -1869,12 +1868,13 @@ fn start_run_session_unjournaled(
             explicit_id: args.id.as_deref(),
             cwd: &cwd,
             prompt: Some(&prompt),
-            log_file_name: log_file,
+            log_file_name: Some("output.log"),
             provider_resume: None,
             agent_args: args.agent_args.clone(),
             agent_bin: None,
         },
         Some(initial_lineage),
+        None,
         None,
         Some(&tmux_bin),
     )?;
@@ -2071,7 +2071,6 @@ fn start_resolved_provider_resume_session(
     let _worktree_lifecycle = acquire_worktree_lifecycle(context, &cwd)?;
     let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
     let agent_bin = resolve_agent_bin(args.agent, args.agent_bin.as_deref());
-    let initial_lineage = args.initial_lineage;
     let mut created = create_record_with_lineage(
         RecordRequest {
             context,
@@ -2088,8 +2087,9 @@ fn start_resolved_provider_resume_session(
             agent_args: args.agent_args,
             agent_bin: Some(display_path(&agent_bin)),
         },
-        Some(initial_lineage),
+        Some(args.initial_lineage),
         None,
+        args.replaces.as_deref(),
         Some(&tmux_bin),
     )?;
 
@@ -2461,7 +2461,7 @@ struct RecordRequest<'a> {
 
 #[cfg(test)]
 fn create_record(request: RecordRequest<'_>) -> Result<CreatedRecord, CliError> {
-    create_record_with_lineage(request, None, None, None)
+    create_record_with_lineage(request, None, None, None, None)
 }
 
 /// The lineage and work a new record is created with
@@ -6606,7 +6606,7 @@ fn cleanup_session_delete_tombstones(context: &CliContext, limit: usize) -> io::
     Ok(removed)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum SessionTerminationFailure {
     GracefulShutdownIncomplete,
     KillFailed,
@@ -6622,7 +6622,8 @@ enum SessionTerminationFailure {
     RuntimeIdentityMismatch,
     RuntimeIdentityUnavailable,
     ProcessIdentityUnavailable,
-    ProcessSessionMemberCgroupMismatch,
+    #[cfg(target_os = "linux")]
+    ProcessSessionMemberCgroupMismatch(String),
     VerificationFailed,
     TmuxStatusUnavailable,
     ProcessStatusUnavailable,
@@ -6679,7 +6680,7 @@ pub fn stop_session_runtime_locked_unjournaled(
 }
 
 impl SessionTerminationFailure {
-    fn reason(self) -> &'static str {
+    fn reason(&self) -> &'static str {
         match self {
             Self::GracefulShutdownIncomplete => "graceful-shutdown-incomplete",
             Self::KillFailed => "kill-failed",
@@ -6688,9 +6689,9 @@ impl SessionTerminationFailure {
             Self::StillRunning | Self::ObservedTmuxRunning(_) => "session-still-running",
             Self::ProcessStillRunning | Self::ObservedProcessRunning(_) => "process-still-running",
             Self::RuntimeIdentityChanged => "runtime-identity-changed",
-            Self::RuntimeIdentityMismatch | Self::ProcessSessionMemberCgroupMismatch => {
-                "runtime-identity-mismatch"
-            }
+            Self::RuntimeIdentityMismatch => "runtime-identity-mismatch",
+            #[cfg(target_os = "linux")]
+            Self::ProcessSessionMemberCgroupMismatch(_) => "runtime-identity-mismatch",
             Self::RuntimeIdentityUnavailable
             | Self::ProcessIdentityUnavailable
             | Self::ObservedProcessUnavailable(_) => "runtime-identity-unavailable",
@@ -6701,7 +6702,7 @@ impl SessionTerminationFailure {
         }
     }
 
-    fn message(self) -> &'static str {
+    fn message(&self) -> &'static str {
         match self {
             Self::GracefulShutdownIncomplete => {
                 "the launch profile's graceful shutdown did not reach a verified stop"
@@ -6724,7 +6725,8 @@ impl SessionTerminationFailure {
             Self::RuntimeIdentityUnavailable => {
                 "the recorded tmux runtime identity could not be established"
             }
-            Self::ProcessSessionMemberCgroupMismatch => {
+            #[cfg(target_os = "linux")]
+            Self::ProcessSessionMemberCgroupMismatch(_) => {
                 "process-session member is outside the pane's recorded cgroup; termination was refused before signaling"
             }
             Self::VerificationFailed => "tmux session termination could not be verified",
@@ -6740,28 +6742,18 @@ impl SessionTerminationFailure {
         }
     }
 
-    fn retryable(self) -> bool {
+    fn retryable(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::ProcessSessionMemberCgroupMismatch(_)) {
+            return false;
+        }
         !matches!(
             self,
             Self::RuntimeIdentityMismatch
                 | Self::RuntimeIdentityUnavailable
                 | Self::ProcessIdentityUnavailable
                 | Self::ObservedProcessUnavailable(_)
-                | Self::ProcessSessionMemberCgroupMismatch
         )
-    }
-
-    fn action(self, operation: SessionTerminationOperation) -> &'static str {
-        match self {
-            Self::ProcessSessionMemberCgroupMismatch => {
-                "inspect-processes-or-delete-with-leave-processes"
-            }
-            Self::RuntimeIdentityMismatch => "resolve-runtime-identity-mismatch",
-            Self::RuntimeIdentityUnavailable
-            | Self::ProcessIdentityUnavailable
-            | Self::ObservedProcessUnavailable(_) => "manual-runtime-verification-required",
-            _ => operation.retry_action(),
-        }
     }
 }
 
@@ -6973,7 +6965,11 @@ fn terminate_verified_process_runtime_transaction(
     identity.control_group_members = process_runtime_identities(&pinned_runtime);
     let prior_identities = persisted_prior_tmux_runtime_identities(record)?;
     persist_tmux_runtime_identities(record, identity, &prior_identities)?;
-    set_tmux_termination_state(record, TmuxTerminationState::Pending { thaw_on_recovery })?;
+    set_tmux_termination_state_with_split_scope_mode(
+        record,
+        TmuxTerminationState::Pending { thaw_on_recovery },
+        recover_split_cgroup,
+    )?;
     write_session_record(context, record)
         .map_err(|_| SessionTerminationFailure::RuntimeIdentityUnavailable)?;
     verify_process_runtime_frozen(&pinned_runtime)?;
@@ -7940,9 +7936,10 @@ fn recover_interrupted_tmux_termination_locked_at_cgroup_root(
     };
     #[cfg(target_os = "linux")]
     let different_boot = {
-        let recover_split_cgroup = runtime_teardown::split_scope::persisted_recovery_mode(record)?;
-        let identity = persisted_tmux_runtime_identity(record)?
+        let mut identity = persisted_tmux_runtime_identity(record)?
             .ok_or(SessionTerminationFailure::RuntimeIdentityUnavailable)?;
+        let recover_split_cgroup =
+            runtime_teardown::split_scope::prepare_replay(record, &mut identity, state)?;
         let different_boot = if let Some(control_group) = identity.control_group.as_ref() {
             matches!(
                 recover_persisted_linux_control_group_at_root(
@@ -8404,6 +8401,8 @@ fn verify_stopped_process_runtime(
 struct PinnedProcessRuntime {
     #[cfg(target_os = "linux")]
     processes: Vec<PinnedLinuxProcess>,
+    #[cfg(target_os = "linux")]
+    outside: Vec<PinnedLinuxProcess>,
     #[cfg(target_os = "linux")]
     control_group: Option<PinnedLinuxControlGroup>,
     #[cfg(target_os = "macos")]
@@ -9173,23 +9172,6 @@ fn pin_linux_process(
 }
 
 #[cfg(target_os = "linux")]
-fn signal_pinned_process_runtime(
-    pinned_runtime: &PinnedProcessRuntime,
-    signal: libc::c_int,
-) -> Result<(), SessionTerminationFailure> {
-    if pinned_runtime.processes.is_empty() {
-        return Err(SessionTerminationFailure::RuntimeIdentityUnavailable);
-    }
-    for process in &pinned_runtime.processes {
-        if process.identity.pid <= 1 {
-            return Err(SessionTerminationFailure::RuntimeIdentityUnavailable);
-        }
-        pidfd_send_signal(&process.pidfd, signal, true)?;
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
 fn verify_stopped_pinned_process_runtime(
     pinned_runtime: &PinnedProcessRuntime,
     timeout: Duration,
@@ -9202,7 +9184,11 @@ fn verify_stopped_pinned_process_runtime(
     loop {
         let mut any_running = false;
         let mut observed_identity = None;
-        for process in &pinned_runtime.processes {
+        for process in pinned_runtime
+            .processes
+            .iter()
+            .chain(&pinned_runtime.outside)
+        {
             let mut poll_fd = libc::pollfd {
                 fd: process.pidfd.as_raw_fd(),
                 events: libc::POLLIN,
@@ -9405,6 +9391,8 @@ fn pidfd_send_signal(
     signal: libc::c_int,
     allow_exited: bool,
 ) -> Result<(), SessionTerminationFailure> {
+    #[cfg(test)]
+    runtime_teardown::split_scope::signal_tests::observe(signal);
     let result = unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,

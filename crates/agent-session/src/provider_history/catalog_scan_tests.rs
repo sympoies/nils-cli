@@ -361,3 +361,91 @@ impl Drop for FrozenScanClock {
         FROZEN_SCAN_CLOCK.with(|frozen| frozen.set(false));
     }
 }
+
+#[test]
+fn local_claude_history_skips_untrusted_roots() {
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    let parent = state.join("local-claude");
+    let private = |dir: &Path| fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    private(&parent);
+    let next = || parent.join(uuid::Uuid::new_v4().to_string());
+    let other = parent.join("not-a-session");
+    private(&other);
+    source(other.join("projects"), None);
+    symlink(&other, next()).unwrap();
+    let linked = next();
+    private(&linked);
+    symlink(other.join("projects"), linked.join("projects")).unwrap();
+    let public = next();
+    private(&public);
+    fs::set_permissions(&public, fs::Permissions::from_mode(0o755)).unwrap();
+    source(public.join("projects"), None);
+    let catalog = HistoryCatalog::new(vec![], archive_root(state), star_root(state))
+        .with_session_state_dir(state.to_owned());
+    let empty = || {
+        catalog.invalidate();
+        for query in [None, Some(PROVIDER_ID)] {
+            assert!(
+                catalog
+                    .list("fixture", query, None, None, 10)
+                    .unwrap()
+                    .sessions
+                    .is_empty()
+            );
+        }
+    };
+    empty();
+
+    let valid = next();
+    private(&valid);
+    source(valid.join("projects"), None);
+    catalog.invalidate();
+    let page = catalog.list("fixture", None, None, None, 10).unwrap();
+    assert_eq!(page.sessions.len(), 1);
+    let outside = state.join("outside");
+    fs::rename(&parent, &outside).unwrap();
+    symlink(&outside, &parent).unwrap();
+    // A cached row must not authorize a read through the replacement link.
+    assert!(matches!(
+        catalog.messages(
+            &page.sessions[0].id,
+            None,
+            10,
+            HistoryMessageDirection::Forward
+        ),
+        Err(HistoryError::NotFound)
+    ));
+    empty();
+}
+
+#[test]
+fn local_claude_history_pinned_transcript_gets_the_managed_scan_budget() {
+    use std::os::unix::fs::DirBuilderExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    let dir = state
+        .join("local-claude")
+        .join(uuid::Uuid::new_v4().to_string());
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .unwrap();
+    let record = registry_record(state);
+    let mut value: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    value["runtime"] = serde_json::json!({
+        "kind":"tmux", "tmux_session":"fixture","generation":1,
+        "started_at":"2026-01-01T00:00:00Z","launch_id":"fixture","local_claude_config_dir":dir
+    });
+    fs::write(record, value.to_string()).unwrap();
+    let local = source(dir.join("projects"), None);
+    let catalog = HistoryCatalog::new(vec![], archive_root(state), star_root(state))
+        .with_session_state_dir(state.to_owned());
+    EXPIRE_AFTER_MANAGED_PROBES.with(|expire| expire.set(true));
+    let page = catalog.list("fixture", None, None, None, 10).unwrap();
+    assert!(page.truncated);
+    assert_eq!(page.sessions.len(), 1);
+    assert!(page.sessions[0].transcript_path.starts_with(local.root));
+}

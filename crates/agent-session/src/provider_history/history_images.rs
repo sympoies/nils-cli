@@ -1037,6 +1037,9 @@ impl HistoryCatalog {
                     ImageReadError::Deleted
                 })?
         };
+        self.check_claude_source(session)
+            .and_then(|()| self.local_source(session))
+            .map_err(|_| ImageReadError::Unavailable)?;
         let mut file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

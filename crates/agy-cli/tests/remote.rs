@@ -1137,6 +1137,83 @@ fn unified_pull_rejects_untrusted_layout_metadata_before_installing() {
 }
 
 #[test]
+fn switch_from_access_only_replica_preserves_a_saved_unified_login() {
+    check_replica_switch(true);
+}
+
+#[test]
+fn switch_from_access_only_replica_preserves_a_saved_original_login() {
+    check_replica_switch(false);
+}
+
+fn check_replica_switch(unified: bool) {
+    let env = Env::new();
+    let source = if unified {
+        unified_login()
+    } else {
+        authority_login()
+    };
+    // The stub confirms the same synthetic identity at save and switch.
+    script(
+        &env.dir.path().join("bin/agy"),
+        r#"#!/bin/sh
+case "$1" in
+  --version) echo 1.6.4 ;;
+  login) printf 'Signed in as %s (synthetic).\n' "$TEST_IDENTITY" ;;
+  usage) echo '{}' ;;
+esac
+"#,
+    );
+    let identity = source["id_token_email"].as_str().unwrap();
+    let run = |args: &[&str]| env.run_env("replica", args, &[("TEST_IDENTITY", identity)]);
+    env.login("replica", &json!({"other":true}));
+    assert_eq!(env.run("replica", &["auth", "save", "other"]).0, 0);
+    for home in ["authority", "replica"] {
+        env.login(home, &source);
+        if unified {
+            select_unified(&env.token(home));
+        }
+    }
+    assert_eq!(run(&["auth", "save", "slot"]).0, 0);
+    let saved = env.dir.path().join("replica/.config/agy_secrets/slot.json");
+    let before = fs::read(&saved).unwrap();
+    let original = env.token("replica");
+    let selected = if unified {
+        original.with_file_name("antigravity-oauth-token-unified")
+    } else {
+        original
+    };
+    let renewable = fs::read(&selected).unwrap();
+    assert!(
+        source["token"]["refresh_token"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    assert_eq!(env.run("replica", &PULL).0, 0);
+    let access: Value = serde_json::from_slice(&fs::read(&selected).unwrap()).unwrap();
+    assert!(access["token"].get("refresh_token").is_none());
+    let (code, out, _) = run(&["auth", "current", "--format", "json"]);
+    assert_eq!(code, 0);
+    let current: Value = serde_json::from_str(&out).unwrap();
+    assert!(current["result"]["match_mode"] == "identity");
+    let (code, _, warning) = run(&["auth", "use", "other"]);
+    assert!(code == 0 && !warning.contains("auth save"));
+    assert!(fs::read(&saved).unwrap() == before);
+    assert_eq!(run(&["auth", "use", "slot"]).0, 0);
+    assert!(fs::read(&selected).unwrap() == renewable);
+
+    // A genuine renewal with the same identity still needs to sync back.
+    let mut renewed = source.clone();
+    renewed["token"]["expiry"] = json!("2099-01-02T00:00:00Z");
+    let bytes = serde_json::to_vec(&renewed).unwrap();
+    fs::write(&selected, &bytes).unwrap();
+    assert_eq!(run(&["auth", "use", "other"]).0, 0);
+    assert_eq!(run(&["auth", "use", "slot"]).0, 0);
+    assert!(fs::read(&selected).unwrap() == bytes);
+}
+
+#[test]
 fn unified_saved_profile_transfers_to_a_second_home_and_restores_the_original() {
     let env = Env::new();
     let saved = |home: &str| env.dir.path().join(home).join(".config/agy_secrets");
