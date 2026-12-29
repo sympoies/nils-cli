@@ -329,12 +329,12 @@ Acceptance commits the reply, the parent's `reply_sent_at_epoch` marker and
 the idempotency receipt together. A retained receipt binds the original request
 and exact destination.
 An authenticated replay of the identical committed request returns that receipt
-even after rollover, with no new delivery. A refused reply leaves the parent
+even after rollover or a scope downgrade, with no new delivery. A refused reply leaves the parent
 unchanged and creates no reply or success receipt.
 
 ### Credential-scoped inbox
 
-A service polls its own inbox through the owning daemon. Each
+A service with `mailbox` scope polls its own inbox through the owning daemon. Each
 `message service-inbox`, `service-show`, and `service-ack` operation uses
 `--service ID --service-generation GENERATION --credential-file FILE` and
 direct loopback service authentication. Each admitted principal has a distinct
@@ -365,7 +365,14 @@ A retired or superseded generation can never be reused.
 
 The local reply contract uses `agent-session.mailbox-services.v2` with required
 `services` and `retired` arrays. Each `services` entry contains `service_id`,
-`service_generation` and `credential_file`. An ID has at most one active entry.
+`service_generation`, `credential_file` and an optional `scope`. Only an omitted
+scope defaults to `mailbox`. The two valid strings are `mailbox` and
+`board-read-only`. Both permit [service board queries](session-board-v1.md#service-board-relay).
+Only `mailbox` permits submission, polling and new reply delivery. Changing
+scope preserves stored messages and receipts. Restoring `mailbox` permits
+new replies to the same generation again.
+
+An ID has at most one active entry.
 Each `retired` entry contains only `service_id` and `service_generation`, and
 those pairs are unique. The exact same pair in both arrays invalidates the
 document. A marker for an older generation can coexist with a different active
@@ -382,6 +389,7 @@ fixed, content-free code with `retryable: false` for each recipient refusal.
 | --- | --- |
 | `mailbox-service-recipient-unknown` | The ID has no trusted identity evidence. A verified local service-origin parent supplies that evidence. |
 | `mailbox-service-recipient-unadmitted` | A known ID has no current admission, for example after removal of its entry. |
+| `mailbox-service-recipient-scope-denied` | The generation now has `board-read-only` scope and no longer accepts mail. |
 | `mailbox-service-recipient-retired` | The requested identity is explicitly retired. |
 | `mailbox-service-recipient-generation-conflict` | The ID has an active entry with a different generation and the requested generation has no retirement marker. |
 
