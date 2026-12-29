@@ -9,7 +9,7 @@ pub(super) async fn create_handler(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    let (body, attestation) = if attested::selected(&headers) {
+    let (mut body, attestation) = if attested::selected(&headers) {
         match attested::admit(&state, &headers, request).await {
             Ok((body, verified)) => (body, Some(verified)),
             Err(response) => return response,
@@ -22,6 +22,22 @@ pub(super) async fn create_handler(
     };
     if let Some(response) = deny_unauthorized(&state, &headers) {
         return response;
+    }
+    if let Some(model) = body.model.take() {
+        if body.agent != "agy" || body.resume.is_some() || body.provider_resume_id.is_some() {
+            return envelope_err(crate::agy::model_unsupported());
+        }
+        if body
+            .launch_env
+            .insert(crate::agy::MODEL_ENV.into(), model)
+            .is_some()
+        {
+            return envelope_err(CliError::usage(
+                "launch-env-key-duplicate",
+                "select the agy model only once",
+                None,
+            ));
+        }
     }
     if body.resume.is_some() || body.resume_account_explicit.is_some() {
         return envelope_err(crate::start_resume::refusal("resume-unsupported"));
@@ -373,6 +389,7 @@ pub(super) async fn create_handler_inner(
     let args = cli::StartArgs {
         replaces,
         agy_account,
+        model: None,
         resume: body.resume,
         move_id: None,
         check_resume: false,

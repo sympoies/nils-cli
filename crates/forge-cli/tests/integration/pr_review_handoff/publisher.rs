@@ -11,6 +11,23 @@ const REPOSITORY: &str = "REPO_EXAMPLE";
 const OWNER: &str = "ORG_EXAMPLE";
 
 fn install_policy(stub: &StubEnv, require: bool) {
+    install_publishers(
+        stub,
+        require,
+        &format!(
+            r#"
+[[review_handoff_publishers."github.com/acme/widgets".allow]]
+actor_id = {ACTOR}
+app_id = {APP}"#
+        ),
+    );
+}
+
+fn install_user_policy(stub: &StubEnv, require: bool) {
+    install_publishers(stub, require, &format!("user_actor_ids = [{ACTOR}]"));
+}
+
+fn install_publishers(stub: &StubEnv, require: bool, publishers: &str) {
     let dir = stub.tempdir.path().join("xdg-config/forge-cli");
     fs::create_dir_all(&dir).unwrap();
     let identity = fs::read_to_string(dir.join("identity.toml")).unwrap_or_else(|_| {
@@ -24,10 +41,7 @@ fn install_policy(stub: &StubEnv, require: bool) {
 [review_handoff_publishers.\"github.com/acme/widgets\"]
 repository_id = \"{REPOSITORY}\"
 require = {require}
-
-[[review_handoff_publishers.\"github.com/acme/widgets\".allow]]
-actor_id = {ACTOR}
-app_id = {APP}
+{publishers}
 "
         ),
     )
@@ -58,10 +72,11 @@ fn publisher_fixture(
                 "body": body
             });
             rest_ids(index, &mut row);
+            let login = row["user"]["login"].clone();
             rest.push(row);
             json!({
                 "fullDatabaseId": id.to_string(),
-                "author": {"login": "review-app[bot]"},
+                "author": {"login": login},
                 "authorAssociation": "OWNER",
                 "body": body,
                 "createdAt": time,
@@ -85,11 +100,29 @@ fn publisher_fixture(
 root=${0%/*}
 case "$*" in
   "api graphql "*'comments(first:'*) exec cat "$root/publisher-ledger.json" ;;
-  'api repos/acme/widgets/issues/7/comments?per_page=100&page=1') exec cat "$root/publisher-rest.json" ;;
+  'api repos/acme/widgets/issues/7/comments?per_page=100&page=1')
+    if [ -f "$root/deny-publisher-read" ]; then
+      echo 'HTTP 403: Resource not accessible by integration' >&2
+      exit 1
+    fi
+    exec cat "$root/publisher-rest.json" ;;
 esac
 exec "$root/gh-inner" "$@"
 "#,
     )
+}
+
+fn set_reader(stub: &StubEnv, viewer: &str, association: &str) {
+    let path = stub.tempdir.path().join("publisher-ledger.json");
+    let mut ledger: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    ledger["data"]["viewer"]["login"] = json!(viewer);
+    for node in ledger["data"]["repository"]["pullRequest"]["comments"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+    {
+        node["authorAssociation"] = json!(association);
+    }
+    fs::write(path, ledger.to_string()).unwrap();
 }
 
 #[test]
@@ -117,13 +150,7 @@ fn unassociated_records_need_the_exact_repository_actor_and_app() {
                 "edited" => row["updated_at"] = json!("2026-07-21T00:00:00Z"),
                 _ => {}
             });
-            let path = stub.tempdir.path().join("publisher-ledger.json");
-            let ledger = fs::read_to_string(&path).unwrap();
-            fs::write(
-                path,
-                ledger.replace("\"OWNER\"", &format!("\"{association}\"")),
-            )
-            .unwrap();
+            set_reader(&stub, "example-reader", association);
             if case != "no-policy" {
                 install_policy(&stub, false);
             }
@@ -300,37 +327,61 @@ fn assert_unavailable_output(out: super::super::support::CmdOutput) {
 
 #[test]
 fn read_only_app_and_user_see_the_same_reviewed_generation() {
+    compare_readers(true);
+}
+
+#[test]
+fn app_verifies_user_comments_when_membership_is_hidden() {
+    compare_readers(false);
+}
+
+fn compare_readers(app_attributed: bool) {
     let seeded = records(handoff(None), Some(HEAD));
     let stub = publisher_fixture(&seeded, REPOSITORY, |_, row| {
         row["user"]["login"] = json!("example-publisher");
         row["user"]["type"] = json!("User");
+        if !app_attributed {
+            row["performed_via_github_app"] = Value::Null;
+        }
     });
-    let path = stub.tempdir.path().join("publisher-ledger.json");
-    let mut ledger: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    for node in ledger["data"]["repository"]["pullRequest"]["comments"]["nodes"]
-        .as_array_mut()
-        .unwrap()
-    {
-        node["author"]["login"] = json!("example-publisher");
-        node["authorAssociation"] = json!("NONE");
+    if app_attributed {
+        set_reader(&stub, "example-publisher", "NONE");
+    } else {
+        set_reader(&stub, "example-reader", "MEMBER");
     }
-    ledger["data"]["viewer"]["login"] = json!("example-publisher");
-    fs::write(&path, ledger.to_string()).unwrap();
     let user = inspect_handoff(&stub);
     assert_eq!(user.code, 0, "{}", user.stdout);
     let user = &parse_envelope(&user.stdout)["data"];
     assert_eq!(user["status"], "reviewed");
     assert_eq!(user["handoff"]["assignment_generation"], 1);
 
-    ledger["data"]["viewer"]["login"] = json!("review-app[bot]");
-    fs::write(path, ledger.to_string()).unwrap();
+    set_reader(&stub, "review-app[bot]", "NONE");
     let stub = super::app_assignment::with_app(stub);
     assert_unavailable(&stub);
-    install_policy(&stub, true);
+    if app_attributed {
+        install_policy(&stub, true);
+    } else {
+        install_user_policy(&stub, true);
+    }
     let app = inspect_handoff(&stub);
     assert_eq!(app.code, 0, "{}", app.stdout);
     let app = &parse_envelope(&app.stdout)["data"];
-    for field in ["status", "handoff", "head_sha", "state_tip_digest"] {
+    if !app_attributed {
+        for row in app["publisher_provenance"]["records"].as_array().unwrap() {
+            assert_eq!(row["publisher"], "available");
+            assert_eq!(row["actor_id"], ACTOR);
+            assert_eq!(row["actor_type"], "User");
+            assert!(row.get("app_id").is_none());
+            assert!(row.get("installation_basis").is_none());
+        }
+    }
+    for field in [
+        "status",
+        "handoff",
+        "head_sha",
+        "handoff_digest",
+        "state_tip_digest",
+    ] {
         assert_eq!(app[field], user[field], "{field}");
     }
     let root = stub.tempdir.path();
@@ -341,6 +392,49 @@ fn read_only_app_and_user_see_the_same_reviewed_generation() {
             .all(|scope| scope == "read")
     );
     assert!(!root.join("reader-calls").exists());
+}
+
+#[test]
+fn user_binding_rejects_forged_or_unverifiable_comments() {
+    let seeded = records(handoff(None), None);
+    for case in [
+        "outsider",
+        "bot",
+        "app",
+        "missing-attribution",
+        "repository",
+        "denied",
+    ] {
+        let repo = if case == "repository" {
+            "OTHER"
+        } else {
+            REPOSITORY
+        };
+        let stub = publisher_fixture(&seeded, repo, |_, row| {
+            row["user"] = json!({"id": ACTOR, "login": "example-publisher", "type": "User"});
+            if case != "app" {
+                row["performed_via_github_app"] = Value::Null;
+            }
+            match case {
+                "outsider" => row["user"]["id"] = json!(ACTOR + 1),
+                "bot" => row["user"]["type"] = json!("Bot"),
+                "missing-attribution" => {
+                    row.as_object_mut()
+                        .unwrap()
+                        .remove("performed_via_github_app");
+                }
+                _ => {}
+            }
+        });
+        set_reader(&stub, "review-app[bot]", "NONE");
+        if case == "denied" {
+            fs::write(stub.tempdir.path().join("deny-publisher-read"), "").unwrap();
+        }
+        let stub = super::app_assignment::with_app(stub);
+        install_user_policy(&stub, false);
+        assert_unavailable(&stub);
+        assert!(!stub.tempdir.path().join("reader-calls").exists(), "{case}");
+    }
 }
 
 #[test]

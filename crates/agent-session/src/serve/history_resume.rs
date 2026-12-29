@@ -112,6 +112,7 @@ pub(super) fn start_agy(
         ));
     }
     let args = cli::StartArgs {
+        model: None,
         session_mode: None,
         replaces: None,
         agy_account: None,

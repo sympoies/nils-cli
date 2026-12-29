@@ -226,6 +226,9 @@ pub struct StartArgs {
     /// Internal: saved nickname whose isolated home a fresh agy session runs under.
     #[arg(skip)]
     pub agy_account: Option<String>,
+    /// Select a listed model for a fresh agy start, overriding AGENT_SESSION_AGY_MODEL.
+    #[arg(long, value_name = "ID")]
+    pub model: Option<String>,
     /// Resume this exact provider conversation in a new managed record.
     #[arg(long, value_name = "PROVIDER_SESSION_ID")]
     pub resume: Option<String>,

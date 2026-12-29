@@ -145,7 +145,12 @@ pub(super) fn access_expiry(home: &Path) -> Option<Timestamp> {
 }
 
 /// Probe the installed access-only login, never the authority's saved profile.
-pub(super) fn verify_usage(binary: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> {
+pub(super) fn verify_usage(
+    binary: &Path,
+    cwd: &Path,
+    home: &Path,
+    model: Option<&str>,
+) -> Result<(), CliError> {
     let unverified = || {
         refuse(
             "agy-account-usage-unverified",
@@ -164,9 +169,19 @@ pub(super) fn verify_usage(binary: &Path, cwd: &Path, home: &Path) -> Result<(),
         return Err(unverified());
     }
     let raw: Value = serde_json::from_slice(&output.stdout).map_err(|_| unverified())?;
-    let (windows, unknown) = nils_common::rate_limits::agy::windows(&raw);
+    let (mut windows, unknown) = nils_common::rate_limits::agy::windows(&raw);
     if !raw["error"].is_null() || windows.is_empty() || unknown != 0 {
         return Err(unverified());
+    }
+    // Only narrow a completely parsed, grouped reply. Structured windows
+    // without group labels still require capacity in every window.
+    if let Some(group) = model.and_then(quota_group)
+        && windows.iter().all(|window| window.model.is_some())
+    {
+        windows.retain(|window| window.model.as_deref() == Some(group));
+        if windows.is_empty() {
+            return Err(unverified());
+        }
     }
     if windows.iter().any(|window| window.remaining_percent == 0) {
         return Err(refuse(
@@ -175,6 +190,14 @@ pub(super) fn verify_usage(binary: &Path, cwd: &Path, home: &Path) -> Result<(),
         ));
     }
     Ok(())
+}
+
+fn quota_group(model: &str) -> Option<&'static str> {
+    match model.split_once('-')?.0 {
+        "gemini" => Some("Gemini Models"),
+        "claude" | "gpt" => Some("Claude and GPT models"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -363,7 +386,7 @@ printf '%s\n' '{"windows":[{"label":"Weekly","used_percent":20,"remaining_percen
         )
         .unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        let admitted = verify_usage(&binary, dir.path(), dir.path());
+        let admitted = verify_usage(&binary, dir.path(), dir.path(), None);
         assert_eq!(admitted.map_err(|error| error.code().to_owned()), Ok(()));
     }
 }

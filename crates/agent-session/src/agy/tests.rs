@@ -12,12 +12,12 @@ pub(crate) struct Tmux(pub(crate) PathBuf);
 
 impl Drop for Tmux {
     fn drop(&mut self) {
-        // Each fixture owns a private socket. Target only its remaining sessions.
-        if let Ok(output) = Command::new(&self.0)
+        // Only target sessions on this fixture's private socket.
+        if let Ok(list) = Command::new(&self.0)
             .args(["list-sessions", "-F", "#{session_id}"])
             .output()
         {
-            for id in String::from_utf8_lossy(&output.stdout).lines() {
+            for id in String::from_utf8_lossy(&list.stdout).lines() {
                 let _ = Command::new(&self.0)
                     .args(["kill-session", "-t", id])
                     .output();
