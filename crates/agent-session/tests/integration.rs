@@ -13,6 +13,8 @@ mod archive_codex_files;
 mod archive_commands;
 #[path = "integration/archive_dropped_links.rs"]
 mod archive_dropped_links;
+#[path = "integration/archive_machine_prompts.rs"]
+mod archive_machine_prompts;
 #[path = "integration/archive_origin.rs"]
 mod archive_origin;
 #[path = "integration/archive_reconcile.rs"]
