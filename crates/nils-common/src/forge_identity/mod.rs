@@ -334,7 +334,7 @@ impl LoadedPolicy {
         };
         let mut _flight = None;
         let hit = verified_cache::lookup(&auth).or_else(|| {
-            _flight = Some(verified_cache::single_flight());
+            _flight = Some(verified_cache::single_flight(&auth));
             verified_cache::lookup(&auth)
         });
         if let Some((actor, verification)) = hit {
