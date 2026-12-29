@@ -49,16 +49,37 @@ fn refuse(code: &'static str, message: &'static str) -> CliError {
     CliError::data(code, message, None)
 }
 
-/// The isolated HOME for `nickname` under the configured root.
-pub(super) fn home_for(nickname: &str) -> Result<PathBuf, CliError> {
+/// The configured account root. Unset and relative values refuse with the
+/// create path's codes; [`home_for`] and the `agy_create_account` capability
+/// share this check, so they cannot disagree.
+pub(super) fn configured_root() -> Result<PathBuf, CliError> {
     let root = crate::non_empty_env(ROOT_ENV).ok_or_else(|| {
         refuse(
             "agy-account-root-unset",
             "AGENT_SESSION_AGY_ACCOUNT_ROOT is not configured",
         )
     })?;
+    let root = PathBuf::from(root);
+    if !root.is_absolute() {
+        return Err(refuse(
+            "agy-account-root-invalid",
+            "AGENT_SESSION_AGY_ACCOUNT_ROOT must be an absolute path",
+        ));
+    }
+    Ok(root)
+}
+
+/// Whether a fresh agy create may bind an account: the root is configured.
+/// This reads only the environment; it never lists nicknames or reads logins.
+pub(crate) fn root_configured() -> bool {
+    configured_root().is_ok()
+}
+
+/// The isolated HOME for `nickname` under the configured root.
+pub(super) fn home_for(nickname: &str) -> Result<PathBuf, CliError> {
+    let root = configured_root()?;
     home_in(
-        Path::new(&root),
+        &root,
         nickname,
         nils_common::fs::home_dir().as_deref(),
     )

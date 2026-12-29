@@ -64,15 +64,60 @@ fn serve_advertises_agy_create_and_creates_a_fresh_agy_session() {
 }
 
 fn capabilities_for(provider: &str) -> Value {
+    capabilities_with_env(provider, &[])
+}
+
+fn capabilities_with_env(provider: &str, extra: &[(&str, &std::path::Path)]) -> Value {
     let h = harness_with(provider);
     let binary = h.home().join("fake-agy");
-    let (_daemon, url) = launch_serve_with_env(
-        &h.context,
-        &h.tmux,
-        h.home(),
-        &[("AGENT_SESSION_AGY_BIN", binary.as_path())],
-    );
+    let mut env: Vec<(&str, &std::path::Path)> = vec![("AGENT_SESSION_AGY_BIN", binary.as_path())];
+    env.extend_from_slice(extra);
+    let (_daemon, url) = launch_serve_with_env(&h.context, &h.tmux, h.home(), &env);
     sessions(&url)["data"]["capabilities"].clone()
+}
+
+#[test]
+fn serve_advertises_agy_create_account_with_an_absolute_root() {
+    // The capability checks only that the root is absolute; it never reads it.
+    let capabilities = capabilities_with_env(
+        PROVIDER,
+        &[(
+            "AGENT_SESSION_AGY_ACCOUNT_ROOT",
+            std::path::Path::new("/agy-accounts"),
+        )],
+    );
+    assert_eq!(capabilities["agy_create"], true);
+    assert_eq!(capabilities["agy_create_account"], true);
+}
+
+#[test]
+fn serve_withholds_agy_create_account_without_a_root() {
+    let capabilities = capabilities_for(PROVIDER);
+    assert_eq!(capabilities["agy_create"], true);
+    assert_eq!(capabilities["agy_create_account"], false);
+}
+
+#[test]
+fn serve_withholds_agy_create_account_for_a_relative_root() {
+    let capabilities = capabilities_with_env(
+        PROVIDER,
+        &[("AGENT_SESSION_AGY_ACCOUNT_ROOT", std::path::Path::new("relative-accounts"))],
+    );
+    assert_eq!(capabilities["agy_create"], true);
+    assert_eq!(capabilities["agy_create_account"], false);
+}
+
+#[test]
+fn serve_withholds_agy_create_account_when_create_is_refused() {
+    let capabilities = capabilities_with_env(
+        &PROVIDER.replace("  --stdio  Run", "  --other  Run"),
+        &[(
+            "AGENT_SESSION_AGY_ACCOUNT_ROOT",
+            std::path::Path::new("/agy-accounts"),
+        )],
+    );
+    assert_eq!(capabilities["agy_create"], false);
+    assert_eq!(capabilities["agy_create_account"], false);
 }
 
 #[test]

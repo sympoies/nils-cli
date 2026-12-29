@@ -273,6 +273,7 @@ pub(super) async fn session_capabilities(
         "session_retitle_v3_receipts": true,
         "session_account_field": true,
         "agy_create": agy.create(),
+        "agy_create_account": agy.create() && crate::agy::account_root_configured(),
         "agy_version": agy.version,
         "agy_create_refusal": crate::agy::create_refusal(&agy),
         "session_modes": crate::session_mode::advertised(context, crate::agy::mode_reason(&agy)),

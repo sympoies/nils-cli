@@ -5,6 +5,7 @@
 
 mod account;
 pub(crate) use account::bound;
+pub(crate) use account::root_configured as account_root_configured;
 pub(super) use account::select as select_account;
 mod approval;
 #[cfg(test)]
