@@ -44,6 +44,12 @@ before paste, including a plain send or a send carrying only a runtime guard.
 A pre-existing paste placeholder refuses with `observation: "paste-placeholder"`;
 owner input is preserved. Text-only composer editing keeps its existing behavior.
 
+Before a plain send presses Enter on a multi-row literal, it checks the visible
+rows for conflicting input and reads the logical lines with `capture-pane -J`.
+A soft wrap can submit when those lines match the paste. If the joined read
+fails or an extra line remains, the send refuses with `send-composer-mismatch`
+and withholds Enter. The send never infers a soft wrap from row width alone.
+
 For [structured Claude text](serve-prompt-v1.md), the physical and joined
 captures can each reveal a conflicting edit, including after a blank line.
 A drawn wrap or blank line alone permits the first Enter after empty admission.
@@ -60,7 +66,9 @@ A changed marker or adjacent owner input refuses without Enter.
 If a plain send refuses before its first Enter, it checks the runtime and
 composer again, even without an idempotency key. Cleanup can remove an exact
 literal paste and must verify the result with a fresh read. A shared prefix
-alone cannot establish ownership of mixed input.
+alone cannot establish ownership of mixed input. If the recheck no longer
+matches and cursor navigation cannot prove ownership, cleanup sends no
+Backspace.
 
 The send uses bounded submission confirmation and never repeats the paste.
 If its placeholder remains unconfirmed, cleanup repeats the same ownership and
@@ -694,6 +702,10 @@ describe the failure and do not tell you what remains in the composer.
 
 Text output warns when cleanup is indeterminate. Only `not_sent: true` proves
 that this send withheld Enter and removed the paste from an empty baseline.
+
+A plain send that returns `send-submit-stuck` after attempting Enter leaves
+the input in place. It reports `pasted: true` and `draft_status: "indeterminate"`
+and warns against automatic resend.
 
 A failure while the guarded send checks or presses its Enter adds
 `pasted: true`, `cleared` and `remaining_input` to its details. This includes

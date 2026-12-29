@@ -86,6 +86,31 @@ fn multiline_layout(fixture: &Fixture, rows: &[&str]) {
 }
 
 #[test]
+fn direct_send_preserves_a_second_line_added_before_enter() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer", "draft-after-exact"]);
+    std::fs::write(fixture.root().join("draft-text"), "\nhuman edit").unwrap();
+    multiline_layout(&fixture, &["synthetic prompt", "human edit"]);
+    let output = fixture.send_text(Some("synthetic prompt"), &[]);
+    assert_eq!(enter_presses(&fixture), 0);
+    assert!(submissions(&fixture).is_empty());
+    assert_eq!(composer(&fixture), "synthetic prompt\nhuman edit");
+    let result = fixture.refused(&output, "send-composer-mismatch");
+    assert_eq!(result["error"]["details"]["draft_status"], "indeterminate");
+}
+
+#[test]
+fn direct_send_withholds_enter_when_the_wrap_cannot_be_verified() {
+    let fixture = Fixture::new("claude");
+    live(&fixture, &["bare-composer", "fail-joined-after-paste"]);
+    wrapped_layout(&fixture, 80, TEXT);
+    let output = fixture.send_text(Some(TEXT), &[]);
+    assert_eq!(enter_presses(&fixture), 0);
+    assert!(submissions(&fixture).is_empty());
+    fixture.refused(&output, "send-composer-mismatch");
+}
+
+#[test]
 fn wrapped_composer_holding_the_pasted_text_submits_once() {
     let fixture = Fixture::new("claude");
     live(&fixture, &["bare-composer"]);

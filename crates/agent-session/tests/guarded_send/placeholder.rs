@@ -378,3 +378,28 @@ fn direct_refusal_requires_a_verified_deletion() {
         assert!(details.get("not_sent").is_none());
     }
 }
+
+#[test]
+fn direct_cleanup_stops_when_the_recheck_sees_an_edit() {
+    let fixture = Fixture::new("claude");
+    // Classification, failed submit, marker lookup, then the first cleanup read.
+    fs::write(fixture.root().join("fail-post-paste-capture-once"), "2").unwrap();
+    fs::write(fixture.root().join("draft-after-capture"), "4").unwrap();
+    fs::write(fixture.root().join("draft-text"), "X").unwrap();
+    let output = fixture.send_text(Some("e\u{301}"), &[]);
+    let result = fixture.refused(&output, "send-composer-unobservable");
+    assert_eq!(long_paste::enter_count(&fixture), 0);
+    assert!(
+        fixture
+            .calls()
+            .iter()
+            .all(|call| call.last().is_none_or(|key| key != "BSpace"))
+    );
+    assert_eq!(live_composer::composer(&fixture), "e\u{301}X");
+    assert_eq!(
+        result["error"]["details"]["remaining_input"],
+        "different_text"
+    );
+    assert_eq!(result["error"]["details"]["draft_status"], "indeterminate");
+    assert!(result["error"]["details"].get("not_sent").is_none());
+}

@@ -279,10 +279,23 @@ pub(crate) fn submit_after_empty(
                     "paste placeholder changed or has adjacent input",
                     None,
                 ));
-            } else if let Ok(input) = send_submit::direct_composer_observation("claude", &pane)
-                && !input.is_empty()
-                && !send_submit::composer_holds("claude", &input, text)
-            {
+            } else if match send_submit::direct_composer_observation("claude", &pane) {
+                Ok(input) => {
+                    !input.is_empty() && !send_submit::composer_holds("claude", &input, text)
+                }
+                Err(send_submit::Unobserved::RegionNotSingleRow) if kind == SubmitKind::Direct => {
+                    // A visible edit vetoes Enter. Only tmux can distinguish a
+                    // soft wrap from an extra newline at the same position.
+                    super::readable_conflict(&pane, text)
+                        || super::capture_joined(tmux, &target, navigation.remaining())
+                            .as_deref()
+                            .and_then(send_submit::claude_rendered_input)
+                            .is_none_or(|(input, _)| {
+                                !send_submit::composer_holds("claude", &input, text)
+                            })
+                }
+                Err(_) => false,
+            } {
                 return Err(CliError::runtime(
                     "send-composer-mismatch",
                     "composer contains different input",

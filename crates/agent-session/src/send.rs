@@ -397,6 +397,7 @@ fn send_observing(
                 "id": record.id,
                 "outcome": report.outcome,
                 "enter_presses": report.enter_presses,
+                "pasted": true,
             })),
         ));
     }
