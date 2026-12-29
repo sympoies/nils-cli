@@ -70,6 +70,16 @@ impl Owners {
         claims.or_default().owner = None;
     }
 
+    /// The conversations that `session` ran, each with all sessions that did.
+    pub fn conversations_of<'a>(
+        &'a self,
+        session: &'a str,
+    ) -> impl Iterator<Item = (Harness, &'a str, &'a HashSet<String>)> {
+        let claimed = self.0.iter();
+        let claimed = claimed.filter(move |(_, claims)| claims.sessions.contains(session));
+        claimed.map(|((harness, id), claims)| (*harness, id.as_str(), &claims.sessions))
+    }
+
     /// Whether `session` ran any conversation.
     pub fn names(&self, session: &str) -> bool {
         let mut claims = self.0.values();

@@ -6,8 +6,9 @@ use super::unchanged::Unchanged;
 use super::{Harness, NoticeParser, Owner, Owners, Parsed, Root, Row, Source, parse_source};
 use super::{VersionCounts, VersionRange, WithoutRole};
 use crate::lock::IMPORT_WAIT;
+use crate::removed::Marks;
 use crate::row::{UNASSIGNED, sanitize_role};
-use crate::writer::append_batch;
+use crate::writer::{Outcome, append_batch};
 use crate::{ArchiveConfig, Cls};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -79,6 +80,8 @@ pub struct Report {
     /// Rows from before `since` that the archive does not have. A reconcile run
     /// has no first date and would store them.
     pub missing_before_since: usize,
+    /// Rows that were removed, and rows of removed sessions.
+    pub removed: usize,
     /// Transcripts that were not read, because nothing had changed.
     pub unchanged: usize,
 }
@@ -140,6 +143,14 @@ fn run(
     mut failures: Vec<String>,
 ) -> Result<Report, Incomplete> {
     let mut report = Report::default();
+    let marks = match Marks::load(&options.config.dir) {
+        Ok(marks) => marks,
+        Err(error) => {
+            failures.push(format!("the marks of removed rows: {error}"));
+            let report = Box::new(report);
+            return Err(Incomplete { report, failures });
+        }
+    };
     // (role, month) -> rows, and the source of each
     let mut groups: BTreeMap<(String, String), Vec<(Row, usize)>> = BTreeMap::new();
     let mut held = HeldRows::default();
@@ -271,6 +282,10 @@ fn run(
                 }
                 continue;
             }
+            if marks.hold(&row) {
+                report.removed += usize::from(!early(&row));
+                continue;
+            }
             let answer = row.cls == Cls::Final && !early(&row);
             report.answers_without_prompt += usize::from(answer && !prompted.contains(&turn(&row)));
             let key = (row.role.clone(), row.ts[..7].to_string());
@@ -319,7 +334,8 @@ fn run(
         if !before.is_empty() {
             match append_batch(&options.config.dir, &before, true, IMPORT_WAIT) {
                 Ok(missing) => {
-                    report.missing_before_since += missing.iter().filter(|new| **new).count();
+                    let missing = missing.iter().filter(|row| **row == Outcome::Written);
+                    report.missing_before_since += missing.count();
                 }
                 Err(error) => failures.push(format!("{role}/{month}: {error}")),
             }
@@ -343,7 +359,7 @@ fn run(
                 .counts
                 .entry((role.clone(), row.harness.clone(), month.clone()))
                 .or_default();
-            if written {
+            if written == Outcome::Written {
                 counts.written += 1;
             } else {
                 counts.skipped += 1;
