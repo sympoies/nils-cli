@@ -3,7 +3,21 @@ use super::{capture_styled, send_submit};
 use crate::{CliError, PANE_OBSERVATION_COMMAND_TIMEOUT, SessionRecord};
 use send_submit::Unobserved;
 use serde_json::json;
-use std::path::Path;
+use std::{path::Path, time::Duration};
+
+pub(super) fn draft_text<'a>(
+    agent: &str,
+    input: &'a str,
+    tmux: &Path,
+    target: &str,
+    timeout: Duration,
+) -> Option<&'a str> {
+    if agent != "codex" || !input.ends_with(' ') {
+        return Some(input);
+    }
+    let (pane, cursor) = super::observation::pane_and_cursor(tmux, target, timeout)?;
+    send_submit::codex_draft_text(input, &pane, cursor)
+}
 
 pub(crate) fn require_empty_composer(
     context: &crate::CliContext,
@@ -26,8 +40,17 @@ pub(crate) fn require_empty_composer_within(
     let input = capture_styled(tmux_bin, &target, PANE_OBSERVATION_COMMAND_TIMEOUT)
         .ok_or(Unobserved::CaptureFailed)
         .and_then(|pane| send_submit::direct_composer_observation(&record.agent, &pane));
-    let stale = super::drafts::observe(context, record, input.as_deref().ok())?;
-    if let Ok(text) = &input
+    let draft = input.as_deref().ok().and_then(|text| {
+        draft_text(
+            &record.agent,
+            text,
+            tmux_bin,
+            &target,
+            PANE_OBSERVATION_COMMAND_TIMEOUT,
+        )
+    });
+    let stale = super::drafts::observe(context, record, draft)?;
+    if let Some(text) = draft
         && !text.is_empty()
         && stale
         && super::drafts::clear_observed(

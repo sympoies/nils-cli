@@ -28,6 +28,21 @@ The reader's existing limits remain: it may reject multiline or ambiguous panes,
 and Claude layout padding is excluded from its observation. The fallback does
 not infer hidden text; a cleanup that cannot prove emptiness refuses delivery.
 
+Codex CLI 0.180.0 can leave blank cells from a previous hint after a shorter
+draft. A single captured row cannot distinguish those cells from typed ASCII
+spaces. For a single row between matching horizontal rules, admission pairs
+a fresh matching row with its cursor when blanks follow the text. Only the
+blanks up to the cursor enter the candidate draft. A cursor inside the visible
+text, outside the row, or beyond its captured blanks leaves that padded draft
+ineligible. A whitespace-only row stays occupied.
+
+The cursor alone cannot prove the end. For example, it may be inside a run of
+typed spaces, or the terminal may omit trailing spaces entirely. The saved
+copy can only represent the observed candidate. Cleanup compares the full
+rendered row throughout navigation and verifies the logical end by moving
+Right then Left and back again. An unproven endpoint prevents deletion and
+delivery.
+
 Once the observed text has remained unchanged longer than the bound, admission
 checks [runtime residue ownership](session-notices-v1.md#saved-draft-residue-recognition).
 Runtime residue is cleared without a saved draft; other text is persisted
