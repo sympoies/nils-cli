@@ -207,7 +207,10 @@ pub(super) async fn submit_structured_prompt_locked(
                     &fence.candidate.target_session_id,
                     &fence.candidate.target_incarnation,
                 )?;
-                if eligible && let Some(condition) = quiescence.notification_block(false) {
+                if eligible
+                    && let Some(condition) =
+                        quiescence.codex_notification_block(&lock_context, false)
+                {
                     return Err(CliError::unavailable(
                         crate::coordination::NOTIFICATION_NOT_QUIESCENT_CODE,
                         "the recipient is not quiescent for a notification",
@@ -432,24 +435,46 @@ pub(super) async fn finish_claude_ack(
     unknown_status: StatusCode,
     request_id: Option<&str>,
 ) -> Response {
-    match claude_prompt_ack::await_claude_prompt_ack(
-        state,
-        record,
-        &delivery.turn_baseline,
-        delivery.prompt_tail,
-        delivery.queue_before.as_deref(),
-        (
-            &delivery.acknowledgement_text,
-            delivery
-                .stranded_evidence
-                .as_ref()
-                .map(|input| input.attempt_id()),
-            delivery.image_caption,
-        ),
-        acknowledgement_wait,
-    )
-    .await
-    {
+    let shell_key = request_id.filter(|_| delivery.acknowledgement_text.starts_with('!'));
+    let ack = if let Some(key) = shell_key {
+        if prompt_receipts::wait_for_shell_input(
+            &state.context,
+            &record.id,
+            &delivery.session_incarnation,
+            key,
+            acknowledgement_wait,
+        )
+        .await
+        {
+            confirm_claude_stranded(state, record, delivery.stranded_evidence).await;
+            return envelope_ok(json!({
+                "machine": state.machine,
+                "submitted": true,
+                "delivery_proof": prompt_receipts::DeliveryProof::TranscriptMatch,
+                "session_incarnation": delivery.session_incarnation,
+            }));
+        }
+        Ok(claude_prompt_ack::ClaudePromptAck::Unknown)
+    } else {
+        claude_prompt_ack::await_claude_prompt_ack(
+            state,
+            record,
+            &delivery.turn_baseline,
+            delivery.prompt_tail,
+            delivery.queue_before.as_deref(),
+            (
+                &delivery.acknowledgement_text,
+                delivery
+                    .stranded_evidence
+                    .as_ref()
+                    .map(|input| input.attempt_id()),
+                delivery.image_caption,
+            ),
+            acknowledgement_wait,
+        )
+        .await
+    };
+    match ack {
         Ok(claude_prompt_ack::ClaudePromptAck::Turn) => {
             confirm_claude_stranded(state, record, delivery.stranded_evidence).await;
             return envelope_ok(json!({

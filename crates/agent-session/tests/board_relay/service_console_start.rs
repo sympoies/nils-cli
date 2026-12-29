@@ -483,20 +483,21 @@ fn service_start_credentials_are_never_shared_with_other_authorities() {
     // A mailbox service credential grants no Console start.
     let shared = Admission::with(&fixture, MAILBOX_TOKEN, json!({}));
     let mailbox = fixture.root.join("mailbox-services.json");
-    private_file(
-        &mailbox,
-        &serde_json::to_vec(&json!({
-            "schema_version": "agent-session.mailbox-services.v2",
-            "retired": [],
-            "services": [{
-                "service_id": "reporter",
-                "service_generation": GENERATION,
-                "credential_file": shared.credential
-            }]
-        }))
-        .unwrap(),
-    );
-    {
+    for scope in ["mailbox", "board-read-only"] {
+        private_file(
+            &mailbox,
+            &serde_json::to_vec(&json!({
+                "schema_version": "agent-session.mailbox-services.v2",
+                "retired": [],
+                "services": [{
+                    "service_id": "reporter",
+                    "service_generation": GENERATION,
+                    "credential_file": shared.credential,
+                    "scope": scope
+                }]
+            }))
+            .unwrap(),
+        );
         let _serve = fixture.serve(
             &[
                 "--console-start-services-file",

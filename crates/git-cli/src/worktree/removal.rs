@@ -109,6 +109,18 @@ pub(super) fn probe_error_reason(error: &anyhow::Error) -> String {
     "local process supervision failed".into()
 }
 
+fn probe_failure(mut refusal: CliError, error: &anyhow::Error) -> CliError {
+    let mut details = json!({"reason": probe_error_reason(error)});
+    if let Some(failure) = error
+        .downcast_ref::<lease::DirtyCheckoutError>()
+        .and_then(|error| error.worker_failure.as_ref())
+    {
+        details["cause"] = json!(failure.cause);
+        refusal = refusal.with_hint(format!("{}: {}", failure.cause, failure.remedy));
+    }
+    refusal.with_details(details)
+}
+
 pub(super) fn git_error_reason(output: &Output) -> String {
     // Never project arbitrary stderr: Git filters/signers can include paths,
     // identities or credentials. Only recognized causes get a fixed summary.
@@ -161,11 +173,13 @@ fn local_git_command(cwd: &Path) -> Command {
 
 fn run_probe(command: &mut Command) -> Result<Output, CliError> {
     lease::removal_probe(command).map_err(|error| {
-        refused(
-            "removal-proof-unavailable",
-            "bounded local probe could not complete",
+        probe_failure(
+            refused(
+                "removal-proof-unavailable",
+                "bounded local probe could not complete",
+            ),
+            &error,
         )
-        .with_details(json!({"reason": probe_error_reason(&error)}))
     })
 }
 

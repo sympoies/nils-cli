@@ -839,18 +839,23 @@ host/tmux restarts require a new explicit Open.
 
 ## Admit a local mailbox service
 
-Mailbox service admission is opt-in. It grants submission of bounded private
-messages to current managed recipients through this daemon. The
-[service recipient contract](../specs/coordination-mailbox-v1.md#service-recipients)
-also covers polling the exact service generation's own inbox. The credential grants no session creation, prompt,
-shell, session mailbox access or session capability.
+Choose the least privilege each active service generation needs.
+
+- Use `"scope": "board-read-only"` for unattended board readers such as
+  periodic snapshot exporters. They can query the federated board only.
+- Use `"scope": "mailbox"` for services that also send bounded private
+  messages to managed sessions and poll their [own inbox](../specs/coordination-mailbox-v1.md#service-recipients).
+  Omitting `scope` grants `mailbox`. A null or unknown scope invalidates the document.
+
+Neither scope grants session creation, prompt, shell, session mailbox access
+or session capability.
 Use a dedicated credential, never an operator bearer, federation token, or a
 borrowed session capability. `serve --mailbox-services-file FILE` (fallback:
 `AGENT_SESSION_MAILBOX_SERVICES_FILE`) references the admission document.
 Omission disables mailbox service admission. This setting is separate from
 `serve --config` and from the submitting job's CLI arguments.
 
-A service may also read the federated board with this same admission:
+Both scopes use the same board command:
 
 ```bash
 agent-session --state-dir "$DAEMON_STATE_DIR" board \
@@ -860,8 +865,10 @@ agent-session --state-dir "$DAEMON_STATE_DIR" board \
 
 Enable the daemon board and federation, and configure a compatible aggregator
 service-board grant for the service, exact generation, permitted source
-machines, and explicit target owners and machines. The grant is independent of
-Console-start admission; a grant mismatch returns `board-service-denied`.
+machines, and explicit target owners and machines. For a board reader, grant
+only the service-board route at the relay. Remove any separate service
+discovery and message delivery grants. Local admission cannot change relay
+permissions. A board grant mismatch returns `board-service-denied`.
 
 Machines configured inactive are omitted from the view, as are machines outside
 the grant; callers cannot distinguish those cases from the view alone. Granted
@@ -908,7 +915,8 @@ Operator activation is a separate deployment decision:
        {
          "service_id": "reporter",
          "service_generation": "generation-2",
-         "credential_file": "/absolute/private/reporter.credential"
+         "credential_file": "/absolute/private/reporter.credential",
+         "scope": "board-read-only"
        }
      ],
      "retired": [
@@ -924,8 +932,9 @@ Operator activation is a separate deployment decision:
    add `--mailbox-services-file "$SERVICE_ADMISSION_FILE"` to its existing
    invocation. Continue supplying its independent operator bearer through
    `--token-stdin`. This feature does not restart or configure a running daemon.
-5. Configure the job with the same state root, its own credential reference,
-   service ID/generation, and the current full recipient session ID:
+5. Run the board command above and verify `data.mode` is `federated`.
+   For a job that also needs mail, set its scope to `mailbox` and configure
+   the current full recipient session ID before sending.
 
    ```bash
    agent-session --state-dir "$DAEMON_STATE_DIR" message service-send \
@@ -947,6 +956,20 @@ body reads after two seconds. Admission and credential references are read and
 validated at authorization and again before persistence, including retries.
 Unknown, removed, stale-generation, unsafe-file, and incorrect-token callers
 are denied with `mailbox-service-unauthorized` and no path, token, or body.
+
+To downgrade a running generation, preserve the ID, generation, credential
+reference and retirement markers. Set its active entry's `scope` to
+`board-read-only` in a private file and atomically replace the admission file.
+The daemon rechecks it without a restart. Update relay grants separately.
+Verify the board query succeeds and `message service-inbox` fails with
+`mailbox-service-scope-denied` (HTTP 403, CLI exit 65). This non-retryable
+error also covers local and remote sends, show, ack and service retries.
+
+Sessions receive `mailbox-service-recipient-scope-denied` for new replies
+to earlier messages. The daemon stores nothing for those attempts. Identical
+replays of committed session replies return the original receipt. Existing
+mail and committed outbox entries follow their usual lifecycle. Restoring
+`mailbox` for the same generation allows new replies again.
 
 Revoke admission by atomically replacing the document without the active
 entry or removing its credential file. For explicit retirement, remove the

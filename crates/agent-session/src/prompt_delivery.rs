@@ -130,7 +130,11 @@ fn paste_prompt_file_observing(
                 represented_text.as_deref().unwrap_or(text),
                 tmux_bin,
                 Instant::now() + send::guarded_hold_budget(record, false),
-                !image,
+                if image {
+                    send_guard::placeholder::SubmitKind::Image
+                } else {
+                    send_guard::placeholder::SubmitKind::StructuredText
+                },
                 || {
                     send_guard::response::watch(
                         context,

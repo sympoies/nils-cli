@@ -396,6 +396,9 @@ impl Admission<'_> {
                             stage,
                         ));
                     }
+                    if self.record.agent == "codex" && pasted_text.is_none() {
+                        crate::send::codex_switch::admit(pane, stage)?;
+                    }
                     reason = send_submit::exact_composer_observation(&self.record.agent, pane)
                         .err()
                         .unwrap_or(send_submit::Unobserved::PasteNotVerified);

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "history_audio.rs"]
+mod history_audio;
+
 #[path = "history_changes.rs"]
 mod history_changes;
 
@@ -13,6 +16,7 @@ struct HistoryMessagesQuery {
 
 pub(super) fn routes() -> Router<Arc<ServeState>> {
     Router::new()
+        .merge(history_audio::routes())
         .merge(history_changes::routes())
         .route(
             "/history/sessions/{id}/messages",

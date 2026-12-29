@@ -416,8 +416,8 @@ fn run_logs(context: &CliContext, args: cli::LogsArgs) -> i32 {
 
 fn run_resume(context: &CliContext, args: cli::ResumeArgs) -> i32 {
     let format = args.format;
-    let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
-    match resume_session_by_id(context, &args.id, &tmux_bin) {
+    let tmux = resolve_tmux_bin(args.tmux_bin.as_deref());
+    match resume_session::resume_expecting(context, &args.id, &tmux, args.expected_incarnation) {
         Ok(result) => render_single_success(
             RESUME_COMMAND,
             format,
@@ -9513,7 +9513,7 @@ fn verify_stopped_tmux_runtime(
                     ));
                 }
                 SessionTerminationFailure::ObservedProcessRunning(prior)
-            } else if tmux_status == "unknown" {
+            } else if !observed_tmux_stopped || process_status != ProcessGroupStatus::Unknown {
                 SessionTerminationFailure::TmuxStatusUnavailable
             } else if let Some(observation) = observation {
                 SessionTerminationFailure::ObservedProcessStatusUnavailable(observation)

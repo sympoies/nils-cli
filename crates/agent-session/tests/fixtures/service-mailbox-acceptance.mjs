@@ -27,6 +27,7 @@ const address = host => ({ machine: host.machine, session_id: host.session, sess
 const origin = () => ({ machine: source.machine, service_id: service.id, service_generation: service.generation });
 const checks = [];
 let edge, heartbeat, hold = false, dropOnce = false, discoveryDenied = false, oldRelay = false, serviceDiscoveryRefusal = null;
+let serviceDiscoveries = 0, downgradeOnDiscovery = false;
 const serviceEntry = principal => ({
   service_id: principal.id, service_generation: principal.generation, credential_file: principal.credential,
 });
@@ -119,6 +120,14 @@ try {
     if (!host) { res.writeHead(401); res.end(JSON.stringify({ error: { code: 'unauthorized' } })); return; }
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/coordination/peers/v1') {
+      if (url.searchParams.has('source_service_id')) {
+        serviceDiscoveries++;
+        // Change admission after the request arrives but before returning a valid peer.
+        if (downgradeOnDiscovery) {
+          downgradeOnDiscovery = false;
+          admission([{ ...serviceEntry(service), scope: 'board-read-only' }]);
+        }
+      }
       if (discoveryDenied) { res.writeHead(503); res.end(JSON.stringify({ error: { code: 'remote-messaging-unavailable' } })); return; }
       if (serviceDiscoveryRefusal && url.searchParams.has('source_service_id')) { res.writeHead(serviceDiscoveryRefusal); res.end(JSON.stringify({ error: { code: serviceDiscoveryRefusal === 400 ? 'invalid-request' : 'origin-forbidden', message: 'PRIVATE-RELAY-DIAGNOSTIC-CANARY', details: { token: service.token } } })); return; }
       if (url.searchParams.has('source_service_id')) { assert.equal(url.searchParams.get('source_service_id'), service.id); assert.equal(url.searchParams.get('source_service_generation'), service.generation); } else { assert.equal(url.searchParams.get('source_session_id'), source.session); assert.equal(url.searchParams.get('source_incarnation'), source.incarnation); }
@@ -180,7 +189,7 @@ try {
   const reply = await replyCases.postReply(source, local.message_id, revision, 'local-service-reply');
   assert.equal(reply.ok, true, `local service reply must succeed (received ${reply.error?.code ?? 'no error code'})`);
   const localReply = reply.data.coordination;
-  await replyCases.exerciseLocalPolling(local.message_id, revision, localReply);
+  const ackReceipt = await replyCases.exerciseLocalPolling(local.message_id, revision, localReply);
   checks.push('local-reply-forms-and-isolated-service-polling');
   assert.equal(local.sender.service_generation, service.generation); assert(!JSON.stringify(local).includes(row.body)); checks.push('explicit-local-service-origin');
   await submit(payload('abbreviated-recipient', { to_session: 'alpha' }), 404);
@@ -228,6 +237,37 @@ try {
   const cliRemote = await serviceCli('cli-remote-route-restored', ['--to-machine', target.machine], 0, target.session);
   await waitFor(() => registry(target).messages.some(m => m.message_id === cliRemote.message_id), 'remote service CLI after relay admission');
   checks.push('typed-service-relay-route-errors-preserve-managed-remote-and-local-service');
+  const remoteSelectors = { to_machine: target.machine, to_session: target.session };
+  const denied = {
+    code: 'mailbox-service-scope-denied',
+    message: 'service scope does not permit mailbox operations',
+    details: { retryable: false, next_action: 'request_service_admission', recovery: { kind: 'operator' } },
+  };
+  const before = registry(source);
+  const discoveries = serviceDiscoveries;
+  downgradeOnDiscovery = true;
+  assert.deepEqual((await submit(payload('downgrade-in-flight', remoteSelectors), 403)).error, denied);
+  assertNoRemoteOperation('downgrade-in-flight');
+  assert.equal(serviceDiscoveries, discoveries + 1);
+  assert.deepEqual((await submit(payload('wrong-on-downgrade'), 401, wrongCredential)).error, obsolete.error);
+  for (const [key, selectors] of [
+    ['local-send', {}], ['denied-local', {}],
+    ['cli-remote-route-restored', remoteSelectors], ['denied-remote', remoteSelectors],
+  ]) {
+    assert.deepEqual((await submit(payload(key, selectors), 403)).error, denied);
+    const args = selectors.to_machine ? ['--to-machine', target.machine] : [];
+    assert.deepEqual((await serviceCli(key, args, 65, selectors.to_session)).error, denied);
+  }
+  assert.equal(serviceDiscoveries, discoveries + 1);
+  assertNoRemoteOperation('denied-remote');
+  assert.deepEqual(registry(source).messages, before.messages);
+  assert.deepEqual(registry(source).receipts, before.receipts);
+  await replyCases.exerciseBoardOnly(local.message_id, revision, localReply, denied, ackReceipt);
+  const replayed = await serviceCli('cli-remote-route-restored', ['--to-machine', target.machine], 0, target.session);
+  assert.equal(replayed.message_id, cliRemote.message_id);
+  assert.equal(serviceDiscoveries, discoveries + 1);
+  checks.push('board-only-live-downgrade-blocks-mail-including-retries-and-in-flight-send');
+
   admission([]); await submit(payload('revoked'), 401); await submit(payload('local-send'), 401); admission();
   chmodSync(service.credential, 0o644); await submit(payload('unsafe-credential'), 401); chmodSync(service.credential, 0o600);
   const saved = service.credential; service.credential = join(root, 'symlink-credential'); symlinkSync(saved, service.credential); admission(); await submit(payload('symlink'), 401); service.credential = saved; admission();

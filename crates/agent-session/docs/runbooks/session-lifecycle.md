@@ -460,7 +460,11 @@ and press Enter at most once; the retry behavior below applies to unguarded
 sends.
 
 `--text`/`--text-stdin` followed by exactly `--key enter` is a prompt
-submission. `send` reads the pane back and reports
+submission. For a Codex read-only conflict or an app-server `/resume <id>`,
+see [Codex conversation switches](../specs/send-v1.md#codex-conversation-switches).
+Automatic mailbox wakes wait while the sender confirms the switch. They
+resume against the active binding on success, timeout or sender exit.
+Otherwise, `send` reads the pane back and reports
 `data.submission = { outcome, enter_presses }`:
 
 - `submitted` means the text left the Claude Code or Codex composer, or an
@@ -605,6 +609,28 @@ metadata. A running or replaced generation omits the prior exit.
 
 Resume still uses all existing locking, exact identity, profile, and stopped
 runtime checks below. A recovery offer is not proof that those checks will pass.
+
+## Bind a resume or restart to an inspected runtime
+
+Read `session_incarnation` for the target session from
+`agent-session list --format json`. Pass that value to either command when
+the recovery decision applies only to the inspected runtime.
+
+```bash
+agent-session resume <id> --expected-incarnation <incarnation> --format json
+agent-session restart <id> --expected-incarnation <incarnation> --format json
+```
+
+Both commands recheck the recorded launch ID under the session lock, even
+for a running resume or a forced restart. A missing or different ID returns
+`session-incarnation-conflict` (exit 65) before any provider input, stop or
+launch. JSON `error.details` includes `id`, `expected_session_incarnation`
+and `actual_session_incarnation` (null if unavailable). Inspect the session
+again before deciding whether to retry.
+
+A match preserves the usual lifecycle checks. A stopped session can resume
+using its last recorded ID. A successful relaunch assigns a new ID. Omit
+the option for manual operation without a prior observation.
 
 ## Resume a stopped runtime
 
