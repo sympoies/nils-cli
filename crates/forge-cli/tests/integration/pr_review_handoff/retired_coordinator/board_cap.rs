@@ -92,7 +92,8 @@ fn capped_board_recovers_older_coordinator_and_reads_again_before_append() {
     let queries = fs::read_to_string(stub.tempdir.path().join("board-reads")).unwrap();
     let reads: Vec<_> = queries.lines().collect();
     assert_eq!(reads.len(), 10, "{queries}");
-    for proof in reads.chunks_exact(5) {
+    let (proofs, _) = reads.as_chunks::<5>();
+    for proof in proofs {
         assert_eq!(proof[0], "all *");
         let mut shards = proof[1..4].to_vec();
         shards.sort_unstable();
