@@ -76,6 +76,14 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     {
         return render_error(start_command, format, error);
     }
+    if let Some(model) = args.model.take() {
+        if args.agent != AgentKind::Agy || args.resume.is_some() || args.console_operation.reconcile
+        {
+            return render_error(start_command, format, agy::model_unsupported());
+        }
+        // The shared flag parser checks duplicates and the allowlist before relay or launch.
+        args.launch_env.push(format!("{}={model}", agy::MODEL_ENV));
+    }
     if let Err(error) = agy::select_account(&mut args) {
         return render_error(start_command, format, error);
     }

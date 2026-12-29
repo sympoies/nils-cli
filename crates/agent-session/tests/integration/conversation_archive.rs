@@ -11,8 +11,10 @@ use serde_json::{Value, json};
 
 use super::cli::{data, fake_agent, fake_tmux, run};
 
-// Keep the production deadline for the slow and blocked storage probes.
-const WAIT_FOR_ARCHIVE: (&str, &str) = ("NILS_AGENT_SESSION_TEST_WAIT_FOR_ARCHIVE", "1");
+/// The hook stops after 150 ms, also when its row is not stored yet. A debug
+/// build with this waits for the row. Keep the production deadline for the slow
+/// and blocked storage probes.
+pub(super) const WAIT_FOR_ARCHIVE: (&str, &str) = ("NILS_AGENT_SESSION_TEST_WAIT_FOR_ARCHIVE", "1");
 
 struct Session {
     tmp: tempfile::TempDir,

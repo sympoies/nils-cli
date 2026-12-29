@@ -370,6 +370,32 @@ fn provider_proof_rejects_divergence_unsigned_and_truncated_results_without_writ
 }
 
 #[test]
+fn supersession_retry_is_read_only_after_default_tip_advances() {
+    let stub = StubEnv::new();
+    let (mut records, findings) = stopped_fixture();
+    let input = serde_json::json!({
+        "schema_version": "forge-cli.review-loop-supersession.v1",
+        "supersession": {
+            "superseded_record": records[2].record_digest,
+            "reason": "signed-fast-forward",
+        },
+        "findings": findings,
+    });
+    let receipt = ReviewStateRecord::new(
+        "acme/widgets",
+        7,
+        B,
+        3,
+        Some(records[2].record_digest.clone()),
+        recover(&records, &findings).into_payload(),
+    )
+    .unwrap();
+    records.push(tier_retry::with_original_tier(receipt));
+    let script = compare_stub(&stub, &records);
+    tier_retry::assert_read_only(stub, &script, &input, records.last().unwrap());
+}
+
+#[test]
 fn live_supersession_appends_once_readback_keeps_original_stop_and_retry_is_noop() {
     live_supersession_with_commits(&[B.into()]);
 }

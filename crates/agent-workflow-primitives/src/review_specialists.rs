@@ -1,3 +1,5 @@
+mod scope;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
@@ -1113,6 +1115,7 @@ fn red_team_from_findings(findings: &[MergedFinding]) -> RedTeamTrigger {
         } else {
             Vec::new()
         },
+        suggested: None,
         diff_lines_gt_200: false,
         critical_finding: critical_count > 0,
         forced: false,
@@ -1580,27 +1583,21 @@ fn write_text(path: &Path, body: &str) -> Result<(), CliError> {
 fn detect_scope(args: &ScopeArgs) -> Result<ScopeResult, CliError> {
     let repo = find_git_repo(&absolute_path(&args.repo)?)?;
     verify_ref(&repo, &args.base)?;
-    let changed_files = git_lines(
-        &repo,
-        &[
-            "diff",
-            "--name-only",
-            "--diff-filter=ACMRTUXB",
-            &args.base,
-            "--",
-        ],
-    )?;
-    let diff_lines = git_numstat_lines(&repo, &args.base)?;
+    let scope::ScopeDiff {
+        files: changed_files,
+        total: diff_lines,
+        production: production_lines,
+        high,
+    } = scope::read(&repo, &args.base)?;
     let signals = ScopeSignals::from_files(&changed_files);
     let forced = forced_specialists(args);
     let suggested = suggested_specialists(diff_lines, &changed_files, &signals, &forced);
-    let red_team = RedTeamTrigger {
-        required: diff_lines > 200 || forced.contains("red-team"),
-        reasons: red_team_reasons(diff_lines, forced.contains("red-team")),
-        diff_lines_gt_200: diff_lines > 200,
-        critical_finding: false,
-        forced: forced.contains("red-team"),
-    };
+    let red_team = scope::trigger(
+        diff_lines,
+        production_lines,
+        high,
+        forced.contains("red-team"),
+    );
     let small_diff_skip = diff_lines < 50 && forced.is_empty() && suggested.is_empty();
 
     Ok(ScopeResult {
@@ -1608,6 +1605,7 @@ fn detect_scope(args: &ScopeArgs) -> Result<ScopeResult, CliError> {
         repo: display_path(&repo),
         base: args.base.clone(),
         diff_lines,
+        production_lines,
         changed_files,
         stack: signals.stack,
         test_framework: signals.test_framework,
@@ -1661,47 +1659,6 @@ fn verify_ref(repo: &Path, base: &str) -> Result<(), CliError> {
         ));
     }
     Ok(())
-}
-
-fn git_lines(repo: &Path, args: &[&str]) -> Result<Vec<String>, CliError> {
-    let output = ProcessCommand::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .map_err(|err| {
-            CliError::runtime("git-failed", format!("failed to run git: {err}"), None)
-        })?;
-    if !output.status.success() {
-        return Err(CliError::runtime(
-            "git-failed",
-            format!("git {} failed", args.join(" ")),
-            Some(json!({ "stderr": String::from_utf8_lossy(&output.stderr).trim() })),
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(ToOwned::to_owned)
-        .collect())
-}
-
-fn git_numstat_lines(repo: &Path, base: &str) -> Result<u64, CliError> {
-    let lines = git_lines(repo, &["diff", "--numstat", base, "--"])?;
-    let mut total = 0_u64;
-    for line in lines {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        for value in parts.iter().take(2) {
-            if let Ok(count) = value.parse::<u64>() {
-                total += count;
-            }
-        }
-    }
-    Ok(total)
 }
 
 fn forced_specialists(args: &ScopeArgs) -> BTreeSet<String> {
@@ -1767,17 +1724,6 @@ fn suggested_specialists(
         .filter(|specialist| selected.contains(**specialist))
         .map(|specialist| (*specialist).to_string())
         .collect()
-}
-
-fn red_team_reasons(diff_lines: u64, forced: bool) -> Vec<String> {
-    let mut reasons = Vec::new();
-    if diff_lines > 200 {
-        reasons.push(format!("diff_lines {diff_lines} > 200"));
-    }
-    if forced {
-        reasons.push("red-team forced".to_string());
-    }
-    reasons
 }
 
 fn safe_relative_path(path: &str) -> bool {
@@ -2256,6 +2202,8 @@ struct SpecialistStat {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct RedTeamTrigger {
     required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suggested: Option<bool>,
     reasons: Vec<String>,
     diff_lines_gt_200: bool,
     critical_finding: bool,
@@ -2324,6 +2272,8 @@ struct ScopeResult {
     repo: String,
     base: String,
     diff_lines: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    production_lines: Option<u64>,
     changed_files: Vec<String>,
     stack: Vec<String>,
     test_framework: Vec<String>,
@@ -2341,11 +2291,18 @@ struct ScopeResult {
 impl ScopeResult {
     fn text_summary(&self) -> String {
         format!(
-            "review-specialists: changed_files={} diff_lines={} suggested={} small_diff_skip={}",
+            "review-specialists: changed_files={} diff_lines={} suggested={} small_diff_skip={}{}",
             self.changed_files.len(),
             self.diff_lines,
             self.suggested_specialists.join(","),
-            self.small_diff_skip
+            self.small_diff_skip,
+            self.production_lines
+                .map(|count| format!(
+                    " production_lines={count} red_team_required={} red_team_suggested={}",
+                    self.red_team.required,
+                    self.red_team.suggested.unwrap_or_default()
+                ))
+                .unwrap_or_default()
         )
     }
 }
@@ -2859,6 +2816,7 @@ mod tests {
             red_team: RedTeamTrigger {
                 required: false,
                 reasons: vec![],
+                suggested: None,
                 diff_lines_gt_200: false,
                 critical_finding: false,
                 forced: false,
@@ -2940,6 +2898,7 @@ mod tests {
             red_team: RedTeamTrigger {
                 required: true,
                 reasons: vec!["forced via flag".to_string()],
+                suggested: None,
                 diff_lines_gt_200: false,
                 critical_finding: false,
                 forced: true,

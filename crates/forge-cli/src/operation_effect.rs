@@ -286,6 +286,9 @@ pub(crate) fn classify(cli: &Cli) -> (&'static str, Effect, ProviderEffect, Vec<
                     ProviderEffect::LocalRead,
                     vec!["local_inputs"],
                 ),
+                PrReviewLoopCommand::Stats(_) => {
+                    ("pr.review-loop.stats", read, network, vec!["provider"])
+                }
                 PrReviewLoopCommand::Inspect(_) => {
                     ("pr.review-loop.inspect", read, network, vec!["provider"])
                 }

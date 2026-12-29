@@ -21,6 +21,8 @@ mod archive_machine_prompts;
 mod archive_origin;
 #[path = "integration/archive_reconcile.rs"]
 mod archive_reconcile;
+#[path = "integration/archive_remove.rs"]
+mod archive_remove;
 #[path = "integration/archive_roles.rs"]
 mod archive_roles;
 #[path = "integration/archive_transition.rs"]

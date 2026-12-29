@@ -6,6 +6,7 @@ pub(crate) mod dispatch;
 pub(crate) mod drafts;
 pub(crate) mod lifecycle_decide;
 mod message_audit;
+mod message_defer_wake;
 mod message_send;
 pub(crate) mod message_transfer;
 pub(crate) mod operator_rules;
@@ -16,6 +17,7 @@ mod service_mailbox;
 
 pub use delete::DeleteArgs;
 pub use message_audit::MessageAuditArgs;
+pub use message_defer_wake::MessageDeferWakeArgs;
 pub use message_send::MessageSendArgs;
 pub use service_mailbox::{
     MessageServiceAckArgs, MessageServiceInboxArgs, MessageServiceShowArgs,
@@ -224,6 +226,9 @@ pub struct StartArgs {
     /// Internal: saved nickname whose isolated home a fresh agy session runs under.
     #[arg(skip)]
     pub agy_account: Option<String>,
+    /// Select a listed model for a fresh agy start, overriding AGENT_SESSION_AGY_MODEL.
+    #[arg(long, value_name = "ID")]
+    pub model: Option<String>,
     /// Resume this exact provider conversation in a new managed record.
     #[arg(long, value_name = "PROVIDER_SESSION_ID")]
     pub resume: Option<String>,
@@ -950,6 +955,8 @@ pub enum MessageCommand {
     Peers(MessagePeersArgs),
     /// Inspect the delivery state of a local or federated message.
     Delivery(MessageDeliveryArgs),
+    /// Hold mailbox wakes for a bounded interval or release one hold (operator only).
+    DeferWake(MessageDeferWakeArgs),
     /// Send one bounded private message and schedule an eventual fixed notification.
     ///
     /// Default: notify all categories. The destination operator owns the private
