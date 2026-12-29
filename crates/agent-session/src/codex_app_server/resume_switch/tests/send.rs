@@ -1,0 +1,153 @@
+use super::*;
+use crate::SpecialKey;
+use crate::send::{send_to_session, unguarded_args};
+use pretty_assertions::assert_eq;
+
+impl Fixture {
+    fn send_args(&self, text: &str, pane: &str) -> crate::cli::SendArgs {
+        let tmux = self._tmp.path().join("tmux");
+        nils_test_support::fs::write_executable(
+            &tmux,
+            r#"#!/bin/sh
+case "$1" in
+  show-environment)
+    echo AGENT_SESSION_ID=tui-switch
+    echo "AGENT_SESSION_STATE_DIR=${0%/*}/state"
+    echo AGENT_SESSION_RUNTIME_ID=runtime-tui-switch ;;
+  capture-pane) cat "$0.pane" ;;
+  paste-buffer) echo pasted >> "$0.pasted" ;;
+  send-keys)
+    echo enter >> "$0.keys"
+    if [ -f "$0.after" ]; then cat "$0.after" > "$0.pane"; fi ;;
+esac
+"#,
+        );
+        fs::write(tmux.with_extension("pane"), pane).unwrap();
+        unguarded_args(
+            self.record.id.clone(),
+            Some(text.into()),
+            vec![SpecialKey::Enter],
+            false,
+            tmux,
+        )
+    }
+
+    fn keys(&self) -> std::path::PathBuf {
+        self._tmp.path().join("tmux.keys")
+    }
+}
+
+async fn refuses_conflict(app_server: bool) {
+    let mut session = fixture();
+    let _capability = if app_server {
+        session.add_owner();
+        session.refused_resume(1, OTHER).await;
+        Some(begin_proxy_capability(&session.context, &session.record).unwrap())
+    } else {
+        session.record.runtime.as_mut().unwrap().kind = "tmux".into();
+        crate::write_session_record(&session.context, &session.record).unwrap();
+        None
+    };
+    let pane = if app_server {
+        "  🔒  This conversation is open in another app      r to retry\n      Close it there and press R to continue here.\n\n   r retry   f fork"
+    } else {
+        "  🔒  This conversation is open\n  in another app\n  r to retry\n      Close it there and press R\n      to continue here.\n\n   r retry   f fork"
+    };
+    let args = session.send_args("a prompt", pane);
+    let result = send_to_session(&session.context, args);
+    assert_eq!(
+        result.as_ref().err().map(|e| e.code()),
+        Some("session-terminal-input-read-only")
+    );
+    let error = result.unwrap_err().into_inner();
+    assert_eq!(error.exit_code, 1);
+    let details = error.details.unwrap();
+    assert_eq!(details["submitted"], false);
+    assert_eq!(details["retryable"], false);
+    assert_eq!(details["next_action"], "use_owning_session");
+    assert!(!details.to_string().contains("a prompt"));
+    assert!(!session._tmp.path().join("tmux.pasted").exists());
+    assert!(!session.keys().exists());
+}
+
+#[tokio::test]
+async fn app_server_refuses_read_only_input() {
+    refuses_conflict(true).await;
+}
+
+#[tokio::test]
+async fn tmux_refuses_read_only_input_without_a_proxy_observation() {
+    refuses_conflict(false).await;
+}
+
+#[tokio::test]
+async fn guarded_send_recognizes_the_styled_conflict_during_admission() {
+    let session = fixture();
+    let mut args = session.send_args(
+        "a prompt",
+        "  🔒  \x1b[1mThis conversation is open in another app\x1b[0m     r to retry\n",
+    );
+    args.guards.require_empty_composer = true;
+    let error = send_to_session(&session.context, args).unwrap_err();
+    assert_eq!(error.code(), "session-terminal-input-read-only");
+    assert!(!session._tmp.path().join("tmux.pasted").exists());
+    assert!(!session.keys().exists());
+}
+
+#[tokio::test]
+async fn resume_waits_for_the_proxy_to_bind_before_reporting_success() {
+    let mut session = fixture();
+    let _capability = begin_proxy_capability(&session.context, &session.record).unwrap();
+    let args = session.send_args("/resume other-thread", "› /resume other-thread\n");
+    let context = session.context.clone();
+    let send = tokio::task::spawn_blocking(move || send_to_session(&context, args));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !session.keys().exists() && !send.is_finished() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The proxy must acquire the record lock before it can forward the
+    // response. Until then the TUI still displays the original command.
+    session.resume(1, json!({"id": OTHER})).await;
+    session.assert_bound(OTHER);
+    let result = send.await.unwrap();
+    assert_eq!(result.as_ref().err().map(|e| e.code()), None);
+    let result = result.unwrap();
+    let report = result.submission.unwrap();
+    assert_eq!(report.outcome, crate::send_submit::SubmitOutcome::Submitted);
+    assert_eq!(report.enter_presses, 1);
+    assert_eq!(fs::read_to_string(session.keys()).unwrap(), "enter\n");
+}
+
+#[tokio::test]
+async fn resume_without_a_switch_does_not_replay_or_claim_delivery() {
+    let session = fixture();
+    let _capability = begin_proxy_capability(&session.context, &session.record).unwrap();
+    let args = session.send_args("/resume other-thread", "› /resume other-thread\n");
+    let error = send_to_session(&session.context, args).unwrap_err();
+    assert_eq!(error.code(), "send-submit-unconfirmed");
+    assert_eq!(fs::read_to_string(session.keys()).unwrap(), "enter\n");
+    let details = error.details().unwrap();
+    assert_eq!(details["outcome"], "unverified");
+    assert_eq!(details["retryable"], false);
+    assert_eq!(details["recovery"]["safe_to_retry"], false);
+    assert!(!details.to_string().contains(OTHER));
+    session.assert_bound(OLD);
+}
+
+#[tokio::test]
+async fn writable_composer_after_conflict_keeps_ordinary_submission_results() {
+    let session = fixture();
+    let _capability = begin_proxy_capability(&session.context, &session.record).unwrap();
+    fs::write(session._tmp.path().join("tmux.after"), "› \n").unwrap();
+    for text in ["hello", "/clear", "/new"] {
+        let pane =
+            format!("  🔒  This conversation is open in another app   r to retry\n› {text}\n");
+        let args = session.send_args(text, &pane);
+        let report = send_to_session(&session.context, args)
+            .unwrap()
+            .submission
+            .unwrap();
+        assert_eq!(report.outcome, crate::send_submit::SubmitOutcome::Submitted);
+        assert_eq!(report.enter_presses, 1);
+    }
+}

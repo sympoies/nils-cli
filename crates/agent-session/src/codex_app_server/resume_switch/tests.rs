@@ -349,3 +349,5 @@ async fn a_switch_is_shown_while_another_operation_holds_the_record_lock() {
         assert_eq!(session.view()["conversation_switch"], Value::Null);
     }
 }
+
+mod send;
