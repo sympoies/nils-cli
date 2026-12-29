@@ -426,7 +426,12 @@ fn restart_expecting(
     let _clock = test_control::enter(context);
     let started_at = now();
     let tmux = crate::resolve_tmux_bin(args.tmux_bin.as_deref());
-    let expected = load_session_record(context, &args.id)?;
+    let observed = load_session_record(context, &args.id)?;
+    let (record_lock, mut expected) = crate::session_record::lock_for_relaunch(
+        context,
+        &observed,
+        args.expected_incarnation.as_deref(),
+    )?;
     let plan = launch_plan(context, &expected)?;
     let agent = plan.agent;
     let provider_session_id = plan.conversation;
@@ -455,8 +460,16 @@ fn restart_expecting(
             &expected,
         ));
     }
-    let (exit_requested, _fence) =
-        request_provider_exit(context, &expected, agent, &old_launch, &tmux, args.force)?;
+    let (exit_requested, _fence) = request_provider_exit_locked(
+        context,
+        &mut expected,
+        agent,
+        &old_launch,
+        &tmux,
+        args.force,
+    )?;
+    // Provider exit hooks need the record lock. Revalidate after the wait.
+    drop(record_lock);
     let mut receipt = Receipt {
         schema_version: SCHEMA_VERSION,
         id: expected.id.clone(),
@@ -797,35 +810,32 @@ pub(crate) fn await_retained_exit(
 /// once the incarnation's input is fenced. Returns whether it was sent and the
 /// fence, held until the old runtime is stopped. Without `force` an unverified
 /// session is refused before anything is typed or stopped.
-fn request_provider_exit(
+fn request_provider_exit_locked(
     context: &CliContext,
-    expected: &SessionRecord,
+    current: &mut SessionRecord,
     agent: AgentKind,
     launch: &str,
     tmux: &Path,
     force: bool,
 ) -> Result<(bool, RestartFence), CliError> {
-    let _record_lock = crate::acquire_session_record_lock(context, &expected.id)?;
-    let mut current = load_session_record(context, &expected.id)?;
-    crate::ensure_same_session_identity(expected, &current)?;
     let _activity_lock = crate::activity::acquire_coordination_activity_lock(context, &current.id)?;
-    let fresh = fresh_startup(context, &current);
-    let status = crate::session_status(context, tmux, &current);
-    if launch_id(&current).as_deref() != Some(launch)
+    let fresh = fresh_startup(context, current);
+    let status = crate::session_status(context, tmux, current);
+    if launch_id(current).as_deref() != Some(launch)
         || (status != "running" && !(fresh && status == "stopped"))
     {
         return Err(refusal(
             "session-not-running",
             "restart requires a running session; use resume for a stopped one",
-            &current,
+            current,
         ));
     }
     if fresh && status == "stopped" {
-        return Ok((false, RestartFence::acquire(context, &current, launch)?));
+        return Ok((false, RestartFence::acquire(context, current, launch)?));
     }
     // --force overrides idle quiescence only, never the conversation.
-    crate::conversation::unfollowed::ensure_followed(context, &current, tmux)?;
-    ensure_relaunchable(context, &current, tmux)?;
+    crate::conversation::unfollowed::ensure_followed(context, current, tmux)?;
+    ensure_relaunchable(context, current, tmux)?;
     let guards = GuardArgs {
         expect_runtime: Some(launch.to_string()),
         require_idle: !fresh,
@@ -836,7 +846,7 @@ fn request_provider_exit(
     let admission = Admission {
         stopped_idle: &Default::default(),
         context,
-        record: &current,
+        record: current,
         args: &guards,
         tmux_bin: tmux,
         verify_composer: false,
@@ -863,18 +873,18 @@ fn request_provider_exit(
         }
     };
     if agent == AgentKind::Claude && !force {
-        claude_exit::require_no_background_work(tmux, &current, deadline)?;
+        claude_exit::require_no_background_work(tmux, current, deadline)?;
     }
-    let fence = RestartFence::acquire(context, &current, launch)?;
+    let fence = RestartFence::acquire(context, current, launch)?;
     if fresh {
         if crate::activity::pending::event_pending(context, &current.id)? {
             return Err(refusal(
                 "restart-session-not-idle",
                 "provider event ingestion is pending",
-                &current,
+                current,
             ));
         }
-        crate::codex_app_server::verify_startup_quiescent(&current, admission.deadline).map_err(
+        crate::codex_app_server::verify_startup_quiescent(current, admission.deadline).map_err(
             |cause| {
                 CliError::runtime(
                     "restart-session-not-idle",
@@ -883,16 +893,16 @@ fn request_provider_exit(
                 )
             },
         )?;
-        crate::codex_account::authorize_restart_exit_locked(context, &mut current)?;
+        crate::codex_account::authorize_restart_exit_locked(context, current)?;
         return Ok((false, fence));
     }
     // Admission already refuses every provider without an observable prompt.
     if !admitted || !matches!(agent, AgentKind::Claude | AgentKind::Codex) {
         return Ok((false, fence));
     }
-    crate::codex_account::authorize_restart_exit_locked(context, &mut current)?;
+    crate::codex_account::authorize_restart_exit_locked(context, current)?;
     crate::auto_resume::cancel_for_manual_input_locked(context, &current.id, &now())?;
-    send_provider_exit(context, &current, tmux, None)?;
+    send_provider_exit(context, current, tmux, None)?;
     Ok((true, fence))
 }
 
@@ -908,7 +918,8 @@ pub(crate) fn test_request_provider_exit(
         .expect("fixture runtime")
         .launch_id
         .as_str();
-    request_provider_exit(context, record, AgentKind::Codex, launch, tmux, false)
+    let (_lock, mut current) = crate::session_record::lock_for_relaunch(context, record, None)?;
+    request_provider_exit_locked(context, &mut current, AgentKind::Codex, launch, tmux, false)
         .map(|(sent, _fence)| sent)
 }
 

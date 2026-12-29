@@ -94,18 +94,24 @@ exec {} "$@"
     }
 
     fn resume(&self, persistent: bool) -> CmdOutput {
+        self.lifecycle("resume", &[], persistent)
+    }
+
+    fn lifecycle(&self, command: &str, options: &[&str], persistent: bool) -> CmdOutput {
+        let mut args = vec![
+            "--state-dir",
+            self.state.to_str().unwrap(),
+            command,
+            "resume-fixture",
+            "--tmux-bin",
+            self.tmux.to_str().unwrap(),
+            "--format",
+            "json",
+        ];
+        args.extend_from_slice(options);
         run(
             self.tmp.path(),
-            &[
-                "--state-dir",
-                self.state.to_str().unwrap(),
-                "resume",
-                "resume-fixture",
-                "--tmux-bin",
-                self.tmux.to_str().unwrap(),
-                "--format",
-                "json",
-            ],
+            &args,
             &[
                 ("AGENT_SESSION_FAKE_TMUX_LOG", self.log.to_str().unwrap()),
                 ("AGENT_SESSION_FAKE_TMUX_ABSENT_BEFORE_LAUNCH", "1"),
@@ -116,6 +122,36 @@ exec {} "$@"
                 ),
             ],
         )
+    }
+
+    fn assert_conflict(&self, expected: &str, actual: Option<&str>) {
+        let snapshot = || {
+            let dir = self.record.parent().unwrap();
+            ["session.json", "resume.json", "activity.json"]
+                .map(|name| fs::read(dir.join(name)).ok())
+        };
+        let before = snapshot();
+        let calls = tmux_calls(&self.log);
+        for (command, force) in [("resume", false), ("restart", false), ("restart", true)] {
+            let mut options = vec!["--expected-incarnation", expected];
+            if force {
+                options.push("--force");
+            }
+            let result = self.lifecycle(command, &options, false);
+            assert_eq!(result.code, 65, "{command}: {}", result.stdout_text());
+            let error = &result.stdout_json()["error"];
+            assert_eq!(error["code"], "session-incarnation-conflict");
+            assert_eq!(
+                error["details"],
+                json!({
+                    "id": "resume-fixture",
+                    "expected_session_incarnation": expected,
+                    "actual_session_incarnation": actual,
+                })
+            );
+            assert_eq!(snapshot(), before);
+            assert_eq!(tmux_calls(&self.log), calls);
+        }
     }
 
     fn arm_unknown(&self) {
@@ -189,6 +225,50 @@ exec {} "$@"
 }
 
 #[test]
+fn lifecycle_rejects_replaced_incarnation_before_runtime_effects() {
+    let fixture = Fixture::new("claude");
+    let first = fixture.stored();
+    let old = first["runtime"]["launch_id"].as_str().unwrap();
+    fixture.kill();
+    fixture.stop_broker();
+    let resumed = fixture.lifecycle("resume", &["--expected-incarnation", old], false);
+    assert_eq!(resumed.code, 0, "{}", resumed.stdout_text());
+    let replacement = fixture.stored();
+    let current = replacement["runtime"]["launch_id"].as_str().unwrap();
+    assert_ne!(old, current);
+    fixture.assert_conflict(old, Some(current));
+    let running = fixture.lifecycle("resume", &["--expected-incarnation", current], false);
+    assert_eq!(running.code, 0, "{}", running.stdout_text());
+    assert_eq!(fixture.launches(), 2);
+    fixture.kill();
+    fixture.stop_broker();
+    fixture.assert_conflict(old, Some(current));
+}
+
+#[test]
+fn lifecycle_refuses_an_unavailable_incarnation() {
+    let fixture = Fixture::new("claude");
+    let initial = fixture.stored();
+    let old = initial["runtime"]["launch_id"].as_str().unwrap();
+    fixture.kill();
+    fixture.stop_broker();
+    for empty_id in [false, true] {
+        for name in ["session.json", "resume.json"] {
+            let path = fixture.record.with_file_name(name);
+            let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            doc["runtime"] = initial["runtime"].clone();
+            if empty_id {
+                doc["runtime"]["launch_id"] = json!("");
+            } else {
+                doc["runtime"] = Value::Null;
+            }
+            fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        }
+        fixture.assert_conflict(old, None);
+    }
+}
+
+#[test]
 fn resume_status_recovers_immediately_after_runtime_kill_with_broker_cleanup() {
     for agent in ["codex", "claude"] {
         let fixture = Fixture::new(agent);
@@ -233,7 +313,8 @@ fn resume_status_persistent_unknown_is_bounded_and_retryable() {
     let before = fixture.stored();
     fixture.arm_unknown();
     let started = Instant::now();
-    let resumed = fixture.resume(true);
+    let launch = before["runtime"]["launch_id"].as_str().unwrap();
+    let resumed = fixture.lifecycle("resume", &["--expected-incarnation", launch], true);
     assert!(started.elapsed() < Duration::from_secs(8));
     assert_eq!(resumed.code, 1);
     let error = &resumed.stdout_json()["error"];

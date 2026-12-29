@@ -80,6 +80,32 @@ impl ResumeMoveLineage {
     }
 }
 
+/// Reload under the canonical record lock. Check the caller's observation
+/// first so replacement during lock acquisition also reports the actual ID.
+pub(crate) fn lock_for_relaunch(
+    context: &crate::CliContext,
+    observed: &SessionRecord,
+    expected: Option<&str>,
+) -> Result<(crate::SessionRecordLock, SessionRecord), CliError> {
+    let lock = crate::acquire_session_record_lock(context, &observed.id)?;
+    let record = crate::load_session_record(context, &observed.id)?;
+    if let Some(expected) = expected
+        && record.launch_id() != Some(expected)
+    {
+        return Err(CliError::data(
+            "session-incarnation-conflict",
+            "session runtime does not match the expected incarnation",
+            Some(serde_json::json!({
+                "id": record.id,
+                "expected_session_incarnation": expected,
+                "actual_session_incarnation": record.launch_id(),
+            })),
+        ));
+    }
+    crate::ensure_same_session_identity(observed, &record)?;
+    Ok((lock, record))
+}
+
 impl SessionRecord {
     pub(crate) fn launch_id(&self) -> Option<&str> {
         self.runtime

@@ -1555,6 +1555,10 @@ pub struct ResumeArgs {
     #[arg(value_name = "ID")]
     pub id: String,
 
+    /// Require this recorded session incarnation under the lifecycle lock.
+    #[arg(long, value_name = "ID")]
+    pub expected_incarnation: Option<String>,
+
     /// tmux binary override.
     #[arg(long = "tmux-bin", value_name = "PATH", value_hint = ValueHint::FilePath)]
     pub tmux_bin: Option<PathBuf>,
@@ -1569,6 +1573,10 @@ pub struct RestartArgs {
     /// Session id.
     #[arg(value_name = "ID")]
     pub id: String,
+
+    /// Require this recorded session incarnation under the lifecycle lock.
+    #[arg(long, value_name = "ID")]
+    pub expected_incarnation: Option<String>,
 
     /// Restart a session that is not verified idle; one that cannot take the
     /// provider's exit command is terminated instead.
