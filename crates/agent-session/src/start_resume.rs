@@ -755,6 +755,10 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         account_explicit,
         args.agent_bin.as_deref(),
     )?;
+    if args.agent == AgentKind::Claude {
+        // Refuse before materialization or settling a source's pending account switch.
+        startup::claude_settings::prepare(&admitted.cwd, &args.agent_args, None)?;
+    }
     let selected_account = admitted.account.clone();
     args.cwd = Some(admitted.cwd.clone());
     request.cwd = args.cwd.clone();

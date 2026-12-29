@@ -1103,8 +1103,9 @@ that attempt before creating another session.
 
 ## Claude native messages
 
-With Claude Code 2.1.224 or later, managed `start` and `run` sessions default
-to `crossSessionInbound: "refuse"`. Other Claude sessions cannot send native
+With Claude Code 2.1.224 or later, managed sessions default to
+`crossSessionInbound: "refuse"` when no settings file is supplied. With
+`refuse`, other Claude sessions cannot send native
 messages or idle notices to them. A sender can see an initial success result
 before the refusal notice arrives. Use the coordination mailbox for messages
 that need a receipt. The launcher does not deny `SendMessage`, which Claude
@@ -1117,17 +1118,28 @@ command. This opts into accepting messages that bypass the mailbox.
 --agent-arg=--settings --agent-arg='{"crossSessionInbound":"accept"}'
 ```
 
-If you already supply `--settings`, put the key in that JSON object or file.
-With repeated options, Claude Code 2.1.354 uses only the last source.
-An explicit `accept`, `hold` or `refuse` takes precedence over the launcher
-default. [Claude Code inbound controls](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
+With repeated `--settings` options, Claude Code 2.1.354 uses only the last
+source. The launcher adds `refuse` to inline JSON if the key is missing.
+An explicit `accept`, `hold` (queue messages until accepted) or `refuse`
+takes precedence over the default. [Claude Code inbound controls](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
 can still enforce stricter project or local settings.
 
-Resume and restart apply the same default to the original arguments. Clear
-keeps the running process. Relative file paths resolve from the session
-working directory. When adding the default to a file, the launcher writes a
-private merged copy in the session directory and leaves the source intact.
-Keep the source available for relaunch and keep secrets out of the settings.
+A settings file must specify `crossSessionInbound` itself. The launcher passes
+the original path unchanged because Claude resolves [permission rules such
+as `Read(/private/**)`](https://code.claude.com/docs/en/permissions) from the
+file's directory. Relative paths resolve from the session working directory.
+Keep the file available and unchanged during launch. After an upgrade, an
+existing session keeps running. If its file lacks the key, add it before
+restart or resume. Restart refuses before stopping the session. A refused
+relaunch leaves the record intact. Clear keeps the running process.
+
+Claude can ignore an entire invalid settings source in print mode. For
+`run` with caller settings, the launcher checks the effective source with
+the selected provider's [`doctor` command](https://code.claude.com/docs/en/cli-reference)
+before starting the prompt, even for an explicit `refuse`. Invalid settings
+or an unrecognized diagnostic report stop the run. This check requires a
+compatible doctor report (verified with Claude Code 2.1.354). Keep secrets
+out of settings.
 
 ## Local Claude settings
 

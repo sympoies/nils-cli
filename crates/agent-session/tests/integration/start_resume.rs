@@ -577,3 +577,24 @@ mod codex;
 
 #[path = "start_resume/stale_stop.rs"]
 mod stale_stop;
+
+#[test]
+fn claude_settings_refusal_preserves_pending_switch_on_import() {
+    let f = Fixture::new();
+    let path = f.record_path("source");
+    let mut source: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    source["claude_account_next"] = json!({
+        "schema_version":"agent-session.claude-account-next.v1",
+        "account":"other", "revision":2, "state":"queued",
+        "updated_at":"2026-01-01T00:00:00Z"
+    });
+    let before = source.to_string();
+    fs::write(&path, &before).unwrap();
+    fs::write(f.tmp.path().join("rules.json"), "{}").unwrap();
+    let result = f.run(&["--account", "original", "--agent-arg=--settings=rules.json"]);
+    assert_eq!(
+        result.stdout_json()["error"]["code"],
+        "invalid-claude-settings"
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+}

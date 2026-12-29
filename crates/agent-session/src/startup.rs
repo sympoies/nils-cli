@@ -159,7 +159,7 @@ pub(super) fn start_interactive_tmux(
             command.args(provider_launch_args);
         }
     }
-    let launch = claude_settings::launch_args(state_dir, record, agent_args)?;
+    let launch = claude_settings::launch_args(record, agent_args, None)?;
     run_tmux_new_session(command, &launch, record)
 }
 
@@ -194,7 +194,7 @@ pub(super) fn start_resume_tmux(
     {
         command.arg("--plugin-dir").arg(module);
     }
-    let launch = claude_settings::launch_args(state_dir, record, &record.agent_args)?;
+    let launch = claude_settings::launch_args(record, &record.agent_args, None)?;
     run_tmux_new_session(command, &launch, record)
 }
 

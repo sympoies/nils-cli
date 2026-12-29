@@ -75,6 +75,8 @@ pub(crate) fn launch_plan(
     }
     crate::session_config_dir::local_claude::validate(&context.state_dir, record)?;
     let (resume, agent) = crate::validate_resume_metadata(record)?;
+    // Shared by restart before provider exit and resume before runtime retirement.
+    crate::startup::claude_settings::launch_args(record, &record.agent_args, None)?;
     Ok(LaunchPlan {
         agent,
         args: resume.resume_args.clone(),
