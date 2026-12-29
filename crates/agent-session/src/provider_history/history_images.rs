@@ -13,9 +13,11 @@ pub(super) mod history_parts;
 #[path = "compact_tests.rs"]
 mod compact_tests;
 
+pub(crate) mod audio;
 mod image_provenance;
 mod incremental;
 mod row_classes;
+mod selector;
 mod upload_ownership;
 use crate::provider_prompt::row_classes::shell_command::ShellCommand;
 use crate::provider_prompt::row_classes::{Compaction, RowClass};
@@ -50,6 +52,10 @@ pub(crate) struct HistoryMessage {
     pub(crate) timestamp: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) images: Vec<HistoryImage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) audio: Vec<audio::HistoryAudio>,
+    #[serde(skip)]
+    pub(crate) audio_row: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) parts: Option<Vec<history_parts::HistoryPart>>,
     #[serde(skip)]
@@ -258,6 +264,8 @@ pub(super) fn read_messages(
             history_turn_id: projected_history_turn_id(&session.provider, &value, &role),
             prompt_request: None,
             role,
+            audio_row: audio::row_identity(human_prompt, &text, &value),
+            audio: Vec::new(),
             text,
             row_class,
             compaction: None,
@@ -441,6 +449,8 @@ fn push_incremental_message_with_notices(
         history_turn_id: projected_history_turn_id(&session.provider, &value, &role),
         prompt_request: None,
         role,
+        audio_row: audio::row_identity(human_prompt, &text, &value),
+        audio: Vec::new(),
         text,
         row_class,
         compaction: None,
@@ -548,6 +558,8 @@ pub(super) fn push_reverse_message(
         history_turn_id: projected_history_turn_id(&session.provider, &value, &role),
         prompt_request: None,
         role,
+        audio_row: audio::row_identity(human_prompt, &text, &value),
+        audio: Vec::new(),
         text,
         row_class,
         compaction: None,
@@ -934,7 +946,7 @@ fn descriptors(session: &HistorySession, offset: u64, value: &Value) -> Vec<Hist
         .iter()
         .enumerate()
         .map(|(index, _)| HistoryImage {
-            id: format!("{segment}.{offset}.{index}.{row}"),
+            id: selector::format_id(&segment, offset, index, &row),
             origin: origins.get(index).copied().flatten(),
             attachment_ref: None,
             original_name: None,
@@ -992,81 +1004,23 @@ impl HistoryCatalog {
         history_id: &str,
         image_id: &str,
     ) -> Result<ImageBytes, ImageReadError> {
-        let parts: Vec<_> = image_id.split('.').collect();
-        if parts.len() != 4
-            || parts[0].len() != 16
-            || parts[3].len() != 32
-            || !parts[0]
-                .bytes()
-                .chain(parts[3].bytes())
-                .all(|b| b.is_ascii_hexdigit())
-        {
-            return Err(ImageReadError::Unavailable);
-        }
-        let offset = parts[1]
-            .parse::<u64>()
-            .map_err(|_| ImageReadError::Unavailable)?;
-        let index = if parts[2].starts_with('u') {
+        let selector = selector::Selector::parse(image_id)?;
+        let index = if selector.source.starts_with('u') {
             None
         } else {
             Some(
-                parts[2]
+                selector
+                    .source
                     .parse::<usize>()
                     .ok()
                     .filter(|index| *index < MAX_IMAGES)
                     .ok_or(ImageReadError::Unavailable)?,
             )
         };
-        let direct = self.direct_session(history_id);
-        let matched_direct = direct
-            .as_ref()
-            .filter(|session| segment_key(session) == parts[0]);
-        let snapshot = matched_direct.is_none().then(|| self.snapshot());
-        let session = if let Some(session) = matched_direct {
-            session
-        } else {
-            snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot.incremental_segments.get(history_id))
-                .ok_or(ImageReadError::Unavailable)?
-                .iter()
-                .find(|s| segment_key(s) == parts[0])
-                .ok_or(if direct.is_some() {
-                    ImageReadError::Unavailable
-                } else {
-                    ImageReadError::Deleted
-                })?
-        };
-        self.check_claude_source(session)
-            .and_then(|()| self.local_source(session))
-            .map_err(|_| ImageReadError::Unavailable)?;
-        let mut file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&session.transcript_path)
-            .map_err(image_io_error)?;
-        let metadata = file.metadata().map_err(image_io_error)?;
-        if !metadata.is_file() || offset >= metadata.len() {
-            return Err(ImageReadError::Deleted);
-        }
-        if offset > 0 {
-            file.seek(SeekFrom::Start(offset - 1))
-                .map_err(image_io_error)?;
-            let mut boundary = [0];
-            file.read_exact(&mut boundary).map_err(image_io_error)?;
-            if boundary != *b"\n" {
-                return Err(ImageReadError::Deleted);
-            }
-        }
-        file.seek(SeekFrom::Start(offset)).map_err(image_io_error)?;
-        let mut line = Vec::new();
-        if read_image_line(&mut BufReader::new(file), &mut line).map_err(image_io_error)?
-            != BoundedLine::Line
-        {
-            return Err(ImageReadError::Unavailable);
-        }
+        let session = &selector.session(self, history_id)?;
+        let line = selector.line(session)?;
         let value: Value = serde_json::from_slice(&line).map_err(|_| ImageReadError::Deleted)?;
-        if row_key(&value) != parts[3]
+        if row_key(&value) != selector.digest
             || normalize_message(
                 &session.provider,
                 &session.provider_session_id,
@@ -1078,7 +1032,7 @@ impl HistoryCatalog {
             return Err(ImageReadError::Deleted);
         }
         let Some(index) = index else {
-            return self.read_upload_reference(session, &value, &parts[2][1..]);
+            return self.read_upload_reference(session, &value, &selector.source[1..]);
         };
         let sources = image_sources(&value);
         match sources.get(index).ok_or(ImageReadError::Deleted)? {
@@ -1561,6 +1515,8 @@ mod image_tests {
             text: "text".to_string(),
             timestamp: None,
             images: Vec::new(),
+            audio: Vec::new(),
+            audio_row: None,
             parts: Some(Vec::new()),
             human_prompt: true,
         };

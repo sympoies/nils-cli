@@ -130,6 +130,7 @@ impl HistoryCatalog {
         }?;
         notices.check()?;
         history_images::notice_batch::expand_rows(&mut page.messages);
+        self.project_audio_references(session, &mut page.messages);
         self.project_upload_references(session, &mut page.messages, include_parts);
         if self.session_state_dir.is_some() {
             let conversation = format!("{}:{}", session.provider, session.provider_session_id);
