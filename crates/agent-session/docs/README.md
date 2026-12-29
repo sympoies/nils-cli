@@ -20,7 +20,9 @@ or integrating a specific subsystem.
   identity readback, and verified deletion.
 - [Authentication quarantine fixture acceptance](runbooks/auth-quarantine-acceptance.md):
   headless Claude and Codex recovery checks using synthetic credentials, with
-  repaired/admitted and unrepaired/refused outcomes.
+  repaired/admitted and unrepaired/refused outcomes. The [installed Claude
+  fixture](runbooks/auth-quarantine-acceptance.md#installed-two-account-fixture)
+  covers two synthetic accounts in an offline guest.
 - [Native notice acceptance](runbooks/native-notice-acceptance.md): disposable
   installed-producer and history checks for Claude Code and Codex CLI.
 - [Work coordination](runbooks/work-coordination.md): coordination modes,
