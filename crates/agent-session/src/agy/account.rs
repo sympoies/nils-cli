@@ -78,11 +78,7 @@ pub(crate) fn root_configured() -> bool {
 /// The isolated HOME for `nickname` under the configured root.
 pub(super) fn home_for(nickname: &str) -> Result<PathBuf, CliError> {
     let root = configured_root()?;
-    home_in(
-        &root,
-        nickname,
-        nils_common::fs::home_dir().as_deref(),
-    )
+    home_in(&root, nickname, nils_common::fs::home_dir().as_deref())
 }
 
 pub(super) fn home_in(

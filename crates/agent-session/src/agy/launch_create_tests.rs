@@ -101,7 +101,10 @@ fn serve_withholds_agy_create_account_without_a_root() {
 fn serve_withholds_agy_create_account_for_a_relative_root() {
     let capabilities = capabilities_with_env(
         PROVIDER,
-        &[("AGENT_SESSION_AGY_ACCOUNT_ROOT", std::path::Path::new("relative-accounts"))],
+        &[(
+            "AGENT_SESSION_AGY_ACCOUNT_ROOT",
+            std::path::Path::new("relative-accounts"),
+        )],
     );
     assert_eq!(capabilities["agy_create"], true);
     assert_eq!(capabilities["agy_create_account"], false);
