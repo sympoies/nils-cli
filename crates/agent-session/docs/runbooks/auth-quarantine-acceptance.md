@@ -1,7 +1,8 @@
 # Authentication quarantine fixture acceptance
 
 Use this headless recipe for [#3005](https://github.com/sympoies/nils-cli/issues/3005)
-when live credentials cannot be revoked or altered. It exercises the existing
+for offline recovery tests. For the installed two-account check, see the
+[guest fixture](#installed-two-account-fixture). The offline suite exercises the existing
 recovery implementations with disposable state, synthetic credentials and fake
 provider/control responses. It requires no account login, running session,
 daemon, desktop or provider connection.
@@ -109,7 +110,7 @@ Person/watchdog notification transport is also separate; see the
 The `publication_acceptance` module adds an offline publisher-to-recovery
 harness for [#2954](https://github.com/sympoies/nils-cli/issues/2954). Its Python
 broker is under `tests/fixtures/auth-publication/` in this crate. It accepts only
-the synthetic account `alpha` and a caller-supplied disposable root. It stages
+two synthetic accounts and a caller-supplied disposable root. It stages
 synthetic credential/configuration files, then reads back their contents and
 permissions before emitting completed publication/store receipts. It never
 reads a real account, contacts a provider or edits incident/registry authority.
@@ -121,12 +122,12 @@ Run from the repository root with Rust **1.100.0**, `cargo-nextest`, Python 3,
 ```bash
 source scripts/dev-env.sh
 export CARGO_BUILD_JOBS=4
-systemd-run --user --scope -p MemoryMax=6G -p MemorySwapMax=0 \
+python3 scripts/ci/gate-resources.py -- \
   cargo +1.100.0 build --locked -p nils-agent-session -p nils-agent-hook --bins
-systemd-run --user --scope -p MemoryMax=6G -p MemorySwapMax=0 \
+python3 scripts/ci/gate-resources.py -- \
   cargo +1.100.0 nextest run --locked -p nils-agent-session --lib \
   auth_recovery_tests --no-capture
-systemd-run --user --scope -p MemoryMax=6G -p MemorySwapMax=0 \
+python3 scripts/ci/gate-resources.py -- \
   cargo +1.100.0 nextest run --locked --workspace --lib \
   synthetic_publication_ --no-capture
 bash scripts/ci/nils-cli-checks-entrypoint.sh --local-fast
@@ -138,21 +139,24 @@ draft/readiness protection and unknown-effect non-replay. Its shared-account
 fixture uses the built `agent-hook` dispatcher and `agent-session activity event`
 to verify one late recovery per revoked sibling, the publication deadline,
 wrong-account rejection, and the subagent exclusion. The local-fast gate
-owns its resource admission and memory budget; do not nest it in the 6 GiB
-scope. If sccache reports a socket path that is too long, repeat only the failed
+owns its resource admission and memory budget. Run each command separately.
+If sccache reports a socket path that is too long, repeat only the failed
 command with `TMPDIR=/tmp`. Temporary stores and fake pane process groups are
 owned by the fixture teardown, including on assertion failure.
 
-| Acceptance row | Synthetic evidence | Live status |
-| --- | --- | --- |
-| Incident and quarantine | Normal main-thread structured hook ingress, typed `auth-quarantined`, no paste/submission | UNRUN |
-| Publication prerequisite | Advertised `credential_state_v1`; runtime-bound launch checkpoint; matching identity/epoch; newer generation and different snapshot; incomplete stores cannot restart; completed verified stores can | UNRUN |
-| Recovery and identity | Existing stop/resume/readiness controller; stable managed session/conversation, advanced runtime incarnation/generation; fresh guarded submission | UNRUN |
-| Initial refusal prevention | Publication completed before launch; synthetic launch store and checkpoint both use generation 2; fresh input admitted without an incident | UNRUN |
-| Wake outcomes/history | Existing `inspection_retains_wake_deferral_after_a_later_generation_is_submitted` checks eight bounded reason/timestamp entries after a newer submitted notification; submission is not consumption | UNRUN |
-| Draft, auth and unknown effects | Existing recovery guards plus the harness's retained unknown operations, no replay and one fresh guarded send | UNRUN |
-| Registry writer fence/readers | Existing `notification_history_registry_fences_older_writers_and_preserves_its_version` preserves the v5 history fence and matching reader admission; later registry features may require a stronger fence | UNRUN |
-| Cleanup | Temporary-root and fake-pane ownership; existing restart fixture teardown tests | UNRUN |
+The offline harness alone leaves every installed-provider row **UNRUN**.
+See the [guest run](#installed-two-account-fixture) for independent results.
+
+| Acceptance row | Synthetic evidence |
+| --- | --- |
+| Incident and quarantine | Normal main-thread structured hook ingress, typed `auth-quarantined`, no paste/submission |
+| Publication prerequisite | Advertised `credential_state_v1`; runtime-bound launch checkpoint; matching identity/epoch; newer generation and different snapshot; incomplete stores cannot restart; completed verified stores can |
+| Recovery and identity | Existing stop/resume/readiness controller; stable managed session/conversation, advanced runtime incarnation/generation; fresh guarded submission |
+| Initial refusal prevention | Publication completed before launch; synthetic launch store and checkpoint both use generation 2; fresh input admitted without an incident |
+| Wake outcomes/history | Existing `inspection_retains_wake_deferral_after_a_later_generation_is_submitted` checks eight bounded reason/timestamp entries after a newer submitted notification; submission is not consumption |
+| Draft, auth and unknown effects | Existing recovery guards plus the harness's retained unknown operations, no replay and one fresh guarded send |
+| Registry writer fence/readers | Existing `notification_history_registry_fences_older_writers_and_preserves_its_version` preserves the v5 history fence and matching reader admission; later registry features may require a stronger fence |
+| Cleanup | Temporary-root and fake-pane ownership; existing restart fixture teardown tests |
 
 The initial-prevention case models a publication-before-launch barrier. It does
 not establish resident credential reread acknowledgement, provider overlap,
@@ -166,7 +170,7 @@ The [explicit endpoint probe](https://github.com/sympoies/nils-cli/issues/2954#i
 [default endpoint probe](https://github.com/sympoies/nils-cli/issues/2954#issuecomment-8106881503) used Claude Code **2.1.354** with
 `agent-session` and `agent-hook` **1.47.17** on Linux. The default endpoint probe
 bound a synthetic account and completed the first turn. The idle switch stopped
-at runtime teardown. The tester's account-switch row remains open.
+at runtime teardown. See the [subsequent guest check](#installed-two-account-fixture) for the working mount layout.
 
 #### Repeat the two probes
 
@@ -242,9 +246,8 @@ To repeat the authentication failure, reject the first interactive turn and
 all retries. Inspect `GET /sessions` for the incident. The installed hooks
 reported `auth_incident.status=auth_failed` with `source=claude_stop_failure`
 after 23 matching requests over about 186 seconds. A 35-second check expired
-during retries. The recipe below allows 30 seconds to trigger a failure.
-This version exceeded that budget.
-The guarded prompt refusal on a supported account still needs a separate check.
+during retries. The guest recipe allows for the observed retry window and checks guarded
+refusal separately on a bound account.
 
 **Default endpoint.** Omit endpoint and direct authentication overrides from
 the launch. In the sandbox alone, resolve only `api.anthropic.com` to loopback
@@ -265,230 +268,164 @@ release, [Linux process capture](https://github.com/sympoies/nils-cli/blob/v1.47
 returns no control group when the pane shares the observer's cgroup.
 [Runtime teardown](https://github.com/sympoies/nils-cli/blob/v1.47.17/crates/agent-session/src/runtime_teardown/split_scope.rs#L343)
 requires a distinct control group and returns that reason when it is missing.
-The same reason can also indicate missing process-session identity. A rerun
-with a separate scope is needed to confirm the diagnosis.
+The same reason can also indicate missing process-session identity. The later guest check changed both the scope and the mount layout, so
+it cannot isolate the original cause.
 
-**UNRUN** — idle switch completion and a fresh target answer, busy-turn
+**UNRUN in the initial probes** — idle switch completion and a fresh target answer, busy-turn
 switching, bound-account quarantine and release after publication, draft
 preservation, and the tester's acceptance run. Probe cleanup found no surviving
 workers, sockets, certificates, keys or temporary scripts.
 
-#### Offline guest for the switch check
+### Installed two-account fixture
 
-**Untested provisioning plan.** Start with a disposable unprivileged LXD
-system container. Use a disposable VM if the container cannot give each pane
-its own scope. Both need a guest-local user manager and a delegated cgroup-v2
-hierarchy. Keep the host's manager, cgroup tree and home directories outside
-the guest.
+Run this opt-in check only inside a disposable, unprivileged offline Linux guest.
+It exercises the installed Claude Code terminal. The API, both accounts and
+all credentials are synthetic. Never mount a user home, provider store, agent
+registry, host runtime socket or host cgroup tree into the guest. Never sign
+in, copy credentials, change a registry or disable a lifecycle guard.
 
-- Target Ubuntu 26.04 LTS on x86-64 with systemd 259, `systemd-sysv`,
-  `libpam-systemd`, `dbus-user-session`, `iproute2`, Bash, coreutils, procps,
-  Git, Python 3.14, OpenSSL 3.5, Bubblewrap 0.11 and util-linux 2.41.
-  Use tmux **3.6** with systemd scope support. Check the actual pane paths
-  even when the package version matches.
-- Plan for 4 vCPUs, 16 GiB memory, zero swap and 20 GiB free disk. Run one
-  probe at a time with prebuilt tools. Compile and run workspace CI outside
-  the guest. For this smaller dedicated guest set
-  `NILS_CLI_GATE_MIN_AVAILABLE_GIB=8` and `NILS_CLI_GATE_MEMORY_MAX_GIB=6`.
-  Verify the gate receipt reports a 6 GiB cap and zero swap. Check that the
-  guest can bind loopback port 443 in the isolated network namespace.
-- Install Claude Code **2.1.354** and the matching `agent-session` and
-  `agent-hook` binaries from the same release. The probe used **1.47.17**.
-  Record the new release's actual versions and checksums before testing.
-  Include the matching shared libraries, CA certificates, shell utilities,
-  `systemd-run`, `systemctl`, SHA-256 tools and the release's CLI dependencies.
-  Transfer a clean source snapshot, packages, binaries and checksums with
-  `lxc file push` or a read-only virtual ISO. Verify them in the guest.
-  Remove every network adapter, including inherited devices, before handoff.
-  Generate all synthetic state and certificate material in the guest.
-- Create a disposable unprivileged user and group named `fixture`, both
-  numeric ID 1000 in a fresh image. Run `loginctl enable-linger fixture`
-  during guest provisioning so the manager stays available between execs.
-  Confirm the user bus, runtime directory and delegated cgroup-v2 subtree
-  are available. Add the release bin directory to the clean guest PATH.
+#### Prepare the guest
 
-From the host, use [LXD exec](https://canonical.com/lxd/docs/latest/reference/manpages/lxc/exec/)
-with the guest ID in `guest`. For a VM without an exec agent, use its local
-console as the same user. The commands below are untested in either guest.
+Use a clean source tree, a credential-free non-root guest user, a working
+systemd user manager with a delegated cgroup v2 subtree and the following
+tested versions.
+
+| Component | Tested version or setting |
+| --- | --- |
+| Ubuntu x86-64 | 26.04, systemd 259, Python 3.14, Bubblewrap 0.11, OpenSSL 3.5 |
+| tmux | 3.6 with per-pane systemd scopes |
+| Claude Code | 2.1.354 |
+| agent-session and agent-hook | 1.47.19 from the same release |
+| Resources | Four vCPUs, 16 GiB guest memory, one run at a time. The repository gate requires 8 GiB available, caps the slice at 6 GiB and disables swap. |
+
+Install the three release binaries in `/usr/local/bin`. Include Bash, coreutils,
+Git, iproute2, util-linux, CA certificates, the user bus and the matching shared
+libraries. Enable lingering for the disposable user. The guest must allow nested
+unprivileged user namespaces. The tested guest required the AppArmor profile
+`bwrap-userns-restrict` to be disabled **inside the disposable guest only**.
+Leave the host policy unchanged. Remove all guest network adapters, including
+inherited devices, before starting the check.
+
+From a clean shell in the guest checkout, run the following preflight. Expect
+only `lo` up, no default routes and one cgroup2 mount rooted at `/` at
+`/sys/fs/cgroup`. Use only the guest hierarchy. The test user must have no
+writable cgroup paths outside its own delegation.
 
 ```bash
-lxc exec "$guest" --user 1000 --group 1000 --cwd /tmp -- /usr/bin/env -i \
-  USER=fixture LOGNAME=fixture PATH=/usr/bin:/bin TERM=xterm-256color \
-  XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
-  /bin/bash --noprofile --norc -c '
-    set -eu
-    umask 077
-    HOME=$(mktemp -d)
-    export HOME
-    cd "$HOME"
-    exec /bin/bash --noprofile --norc -i
-  '
+source scripts/dev-env.sh
+ip -br link
+ip -4 route show default
+ip -6 route show default
+grep ' - cgroup2 ' /proc/self/mountinfo
+systemctl --user is-system-running
+sha256sum /usr/local/bin/{agent-session,agent-hook,claude}
 ```
 
-Run these checks as the guest user before launching Claude. Require a working
-user bus, exactly one interface (`lo`, up), no default routes and two distinct
-leaf scopes. A server scope alone cannot establish pane isolation. Allow up
-to five seconds per pane for tmux to move it into its own scope.
+The supervisor starts the repository gate with an empty environment plus an
+allowlist. It creates a private network namespace, brings up loopback and
+passes an already-bound HTTPS socket to Bubblewrap. The worker uses the
+guest user's UID and PID view. It checks unreachable IPv4 and IPv6 test
+destinations and connects to loopback using the normal API name before
+launching Claude. A disposable CA is trusted only by the synthetic profiles.
+The private tmux server keeps an anchor session alive while the managed pane
+is replaced. A second bind under the cgroup mount invalidates the saved mount
+identity and can leave a vanished scope unverifiable.
+
+#### Run one row
+
+Start from the guest checkout. Use a fresh setup for each row. The supervisor
+runs in the foreground. The commands below pass one row on standard input.
+For interactive use, run the setup line without the pipe and enter `probe`,
+one `exercise` command and `cleanup` on separate lines.
 
 ```bash
-(
-  set -euo pipefail
-  test "$(id -un)" = fixture
-  test -O "$HOME"
-  test -S "$XDG_RUNTIME_DIR/systemd/private"
-  test -S "$XDG_RUNTIME_DIR/bus"
-  systemd-run --user --scope --quiet /usr/bin/true
-  test "$(ip -o link show | awk '{print $2}')" = 'lo:'
-  ip -o link show lo | grep -q '<[^>]*UP[,>]'
-  routes4=$(ip -4 route show default)
-  routes6=$(ip -6 route show default)
-  test -z "$routes4$routes6"
-  unset TMUX TMUX_PANE
-  root=$(mktemp -d "$HOME/panes.XXXXXXXX")
-  socket="$root/server.sock"
-  cleanup() {
-    local status=$?
-    tmux -S "$socket" kill-server || status=$?
-    rm -f "$socket"
-    rmdir "$root"
-    exit "$status"
-  }
-  trap cleanup EXIT
-  tmux -S "$socket" -f /dev/null new-session -d -s check 'sleep 60'
-  tmux -S "$socket" split-window -d -t check 'sleep 60'
-  panes=$(tmux -S "$socket" list-panes -t check -F '#{pane_pid}')
-  previous=
-  count=0
-  for pid in $panes; do
-    deadline=$((SECONDS + 5))
-    while :; do
-      path=$(sed -n 's/^0:://p' "/proc/$pid/cgroup")
-      [[ ${path##*/} =~ ^tmux-spawn-[[:xdigit:]-]{36}\.scope$ ]] && break
-      (( SECONDS < deadline )) || exit 1
-      sleep 0.1
-    done
-    [[ $path == /* && $path != "$previous" ]]
-    group="/sys/fs/cgroup$path"
-    test -r "$group/cgroup.freeze"
-    test -w "$group/cgroup.freeze"
-    test -w "$group/cgroup.kill"
-    test -r "$group/cgroup.events"
-    children=$(find "$group" -mindepth 1 -type d -print -quit)
-    test -z "$children"
-    previous=$path
-    count=$((count + 1))
-  done
-  test "$count" = 2
-)
+source scripts/dev-env.sh
+fixture=crates/agent-session/tests/fixtures/claude-auth-acceptance.py
+printf 'probe\nexercise idle\ncleanup\n' | env -i PATH=/usr/bin:/bin python3 -IB "$fixture" setup
+printf 'probe\nexercise busy\ncleanup\n' | env -i PATH=/usr/bin:/bin python3 -IB "$fixture" setup
+printf 'probe\nexercise draft\ncleanup\n' | env -i PATH=/usr/bin:/bin python3 -IB "$fixture" setup
+printf 'probe\nexercise release\ncleanup\n' | env -i PATH=/usr/bin:/bin python3 -IB "$fixture" setup
 ```
 
-Set `AGENT_SESSION_TMUX_SCOPE=1` for the managed launch. Check the real
-pane and daemon memberships again before the switch. Retain the guest's
-[runtime identity checks](session-lifecycle.md#recover-a-stopped-runtime-with-a-populated-cgroup).
-Destroy the guest and writable disk after collecting content-free results.
+Budget ten minutes per run, including teardown. Allow up to 245 seconds
+for Claude's authentication retries and up to 135 seconds for the automatic
+controller to finish its attempt. A row passes only with exit zero,
+`PASS setup`, `PASS launch-checkpoint`, its own `PASS exercise` result and
+`PASS verify-clean`. Record `UNRUN` and the reported reason for missing
+prerequisites. A failed assertion or timeout is a failure. Stop at the
+first failure and retain only the typed result, versions and timing.
 
-### Live fixture owner prerequisites
+| Row | Required observations |
+| --- | --- |
+| `idle` | Both publications complete before launch. The guarded account PUT immediately replaces a waiting source. |
+| `busy` | A real request waits at the listener. The target queues with `turn_busy`, the source remains bound and finishes the held turn before replacement. |
+| `release` | The installed main-thread StopFailure hook establishes a current `auth_failed` incident. Admission stays closed through pending publication. The same-account PUT reports `restarted` after verified generation 2. |
+| `draft` | A guarded text-only send places a draft before quarantine. The same-account PUT defers with `composer_not_empty`. The exact draft, runtime and quarantine survive. Use a separate empty-composer run for release. |
 
-The resident tester must receive all of the following before any live row runs:
+Both quarantine rows require `409 auth-quarantined` with a keyed refused
+receipt and a separate direct guarded refusal with `pasted=false` and
+`submitted=false`. Both use `/prompt/v2`. The keyed envelope projects
+only the receipt. The broker stages the new account marker before completing
+the publication and verifies the on-disk stores under a lock.
 
-- An exact supported provider binary version, profile and isolated setup command.
-  Claude Code **2.1.317** is the recovery contract's audited adapter version,
-  not a verified disposable fixture. The earlier placeholder/401 attempt on
-  **2.1.296** did not emit the required structured event. Neither is a claim
-  that a working live fixture exists.
-- A fixture-owner executable, referred to below as `FIXTURE`, with a private
-  manifest and bounded commands for setup, launch, failure, publication,
-  observations and cleanup. The owner must map these operations to supported
-  provider/runtime interfaces; they are a handoff interface, not shipped CLI
-  commands. Missing operations leave the corresponding row UNRUN.
-- Fixture-owned broker argv, disposable account nickname, host/authority/epoch
-  identity domain and isolated provider config/state/tmux ownership. No real
-  account, copied authentication file or production broker store is permitted.
-- A supported way to produce a **main-thread structured** authentication failure
-  through the installed provider's normal hook path. A loopback 401 alone is
-  insufficient. The owner supplies the trigger command and compatible profile;
-  the tester must not write an incident or registry record to simulate it.
-- A supported publisher that advertises `credential_state_v1` and exposes
-  `credential-state --provider claude --account <fixture-account> --format json`.
-  It must complete the same-identity/epoch higher generation with a different
-  snapshot, matching target/authority/last-published versions, policy and
-  publication timestamps, no failure, and every required store verified.
-- Content-free observation commands for admission, launch checkpoint, incident
-  and recovery receipts, runtime/conversation identity, notification reasons
-  and timestamps, submission versus consumption, and actual fresh provider
-  request outcome. Raw credential, pane, conversation and provider payloads
-  must not enter retained evidence.
-- Tester-owned disposable attachment/composer controls, unique message/request
-  keys, fixture-only unknown-effect probes and process/state cleanup. Initial
-  refusal prevention additionally needs an actual supported overlap/request
-  barrier or version-bound resident-adoption proof; publication alone cannot
-  demonstrate it.
+Every successful replacement must advance runtime generation by one, change
+incarnation, preserve managed session and provider conversation, clear the
+queued intent, reject a stale incarnation and complete a fresh authenticated
+turn carrying the earlier exchange. The fixture checks the recorded assistant
+answer for each required turn in the same temporary conversation. The private
+listener answers only the two synthetic identities. It retains counters and drops request content.
 
-### Bounded live recipe for the resident tester
+An optional trusted, self-contained guest observer can be passed to setup
+with `--consumer /absolute/path/to/observer`. It runs inside the sandbox
+after quarantine, before publication, with a 15-second bound. It receives a
+JSON object with `url`, `token`, `session` and `incarnation` on stdin.
+Inspect the session read-only, retain no input, and exit zero for success.
 
-Run only after release and resource scheduling. `FIXTURE` must be an absolute
-executable supplied and reviewed by the fixture owner. Its manifest binds the
-exact released CLI/provider versions, broker argv, disposable root and cleanup
-ownership. The commands below define the required owner handoff interface;
-until that executable/manifest exists, this recipe is **UNRUN**, not runnable
-with the repository's synthetic broker substituted for a live publisher.
+#### Installed results
+
+With the pinned versions, `idle` and `busy` passed in 22 and 41 seconds
+including setup and cleanup. Allow about four minutes each for `draft` and
+`release`. Quarantine, guarded refusals, verified publication, draft
+preservation and cleanup passed. A second setup was refused while the
+first was active. Interrupting the first also passed cleanup.
+
+**FAIL** — [#5505](https://github.com/sympoies/nils-cli/issues/5505) blocks
+operator release. With no draft entered, the installed client displayed a
+native failure hint. The guarded PUT returned HTTP 422
+`claude-account-recheck-refused`, `restart_deferred`, `composer_not_empty`.
+The fixture exits nonzero. On this row the replacement, conversation
+continuity, renewed admission and fresh answer remain **UNRUN** because
+there was no restart. Do not clear the hint or bypass the guard.
+
+#### Cleanup and evidence
+
+`cleanup` or EOF ends the foreground run. The repository gate reaps the
+private slice even on interrupted or partial runs. The supervisor checks
+the private network namespace and socket, removes the temporary tree with
+the CA, broker, registry and histories, and checks its absence. Require
+`PASS verify-clean`. On a cleanup failure discard the disposable guest
+before another attempt. Do not target a default tmux server.
+
+Automatic provider verification is **UNRUN** on this image. It lacks the
+independent network-backed `claude-cli diag rate-limits` prerequisite.
+No synthetic helper response is used. Operator Re-verify, automatic
+verification, notification consumption and the tester's separate
+[#3032](https://github.com/sympoies/nils-cli/issues/3032) row are distinct.
+The following installed checks remain **UNRUN**.
+
+- Notification deferrals, later history, consumption and writer compatibility
+  need separate mailbox and reader controls. Never start an old writer.
+- Initial refusal prevention needs a resident adoption or overlap barrier.
+  A completed publication and a successful restart cannot establish it.
+- Unknown-effect replay needs an independent interrupted operation. The
+  offline regression suite covers this case with a fake runtime.
+- The scheduled tester owns the consumer integration and #3032. A guarded
+  refusal preserving a draft does not prove a restart through a draft.
+
+For offline contract checks, run from the checkout without starting Claude.
 
 ```bash
-# All paths are supplied by the fixture owner; evidence is content-free.
-: "${FIXTURE:?fixture owner executable required}"
-: "${FIXTURE_MANIFEST:?reviewed private manifest required}"
-: "${EVIDENCE_DIR:?allocated private evidence directory required}"
-"$FIXTURE" setup --manifest "$FIXTURE_MANIFEST" --timeout-seconds 30
-"$FIXTURE" verify-publication --generation baseline --timeout-seconds 2
-"$FIXTURE" launch --timeout-seconds 30
-"$FIXTURE" observe --row launch-checkpoint --timeout-seconds 2
-"$FIXTURE" fail-auth --timeout-seconds 30
-"$FIXTURE" observe --row quarantine --timeout-seconds 15
-"$FIXTURE" stage-publication --generation newer --timeout-seconds 15
-"$FIXTURE" observe --row incomplete-publication-refused --timeout-seconds 15
-"$FIXTURE" publish --generation newer --timeout-seconds 15
-"$FIXTURE" verify-publication --generation newer --timeout-seconds 2
-"$FIXTURE" observe --row recovery-and-identity --timeout-seconds 120
-"$FIXTURE" fresh-guarded-request --timeout-seconds 30
-"$FIXTURE" observe --row no-replay --timeout-seconds 2
-"$FIXTURE" export-redacted --directory "$EVIDENCE_DIR" --timeout-seconds 5
-"$FIXTURE" cleanup --timeout-seconds 30
-"$FIXTURE" verify-clean --timeout-seconds 5
+source scripts/dev-env.sh
+CARGO_BUILD_JOBS=4 python3 scripts/ci/gate-resources.py -- \
+  python3 -IB crates/agent-session/tests/fixtures/test_claude_auth_acceptance.py
 ```
-
-Every operation must stop at its deadline and return a typed outcome. On any
-failure, stop that row, export only redacted metadata, then run cleanup and
-verify-clean before another run. Each run has an overall **10-minute deadline**;
-the fixture owner must install cleanup on exit/signals and supervise its owned
-processes. Verify no process, pane, broker, store or disposable directory
-survives. Cleanup refusal or unknown ownership blocks another run and goes to
-the fixture owner; never broaden deletion targets.
-
-Before publication, require an observed `auth_failed` incident on the exact
-current runtime and an actual guarded refusal with `pasted: false` and
-`submitted: false`. Preserve that prerequisite proof before evaluating wakes.
-After publication, require the full completion proof, an advanced runtime
-incarnation/generation, unchanged session/account/conversation, readiness and a
-separate successful fresh provider request. Record monotonic event times for
-failure, publication, adoption, submission and response; readiness/submission
-must not be reported as provider success.
-
-For wake acceptance, repeat with **fresh disposable state** for attached,
-detached+empty, detached+nonempty and detached+unobservable composers. The fixture
-owner must supply supported controls for these states. Use normal authenticated
-mailbox delivery: attached/nonempty/unobservable cases preserve drafts and
-record their fixed deferral reasons; detached+empty may submit only after all
-normal guards admit it. Then deliver a different message/generation and inspect
-the prior bounded reason/timestamp history. Authenticate the intended runtime
-for broker status and use its normal mailbox read/ack path to prove consumption
-separately from `prompt_submitted`. Check the v5-or-stronger writer fence and
-compatible readers **without starting an old writer** against the registry.
-
-For initial-refusal prevention, start another disposable run: complete the
-newer publication and the owner's supported barrier/adoption operation before
-the first fresh request. Require zero structured authentication refusals and a
-successful provider response. If the owner supplies only restart/readiness,
-mark prevention UNRUN even when recovery passes. Record unknown-effect probes
-as historical evidence and prove no automatic resubmission or replay. Do not
-use raw terminal input, `--force`, guard bypasses or production credentials to
-fill a missing row.

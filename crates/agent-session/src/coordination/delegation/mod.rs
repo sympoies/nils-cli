@@ -21,10 +21,14 @@ pub(super) fn registry_version_supported(version: &str) -> bool {
                 | nils_common::coordination_projection::NOTIFICATION_HISTORY_REGISTRY_VERSION
                 | nils_common::coordination_projection::COALESCING_REGISTRY_VERSION
                 | nils_common::coordination_projection::QUOTA_REGISTRY_VERSION
+                | nils_common::coordination_projection::EXCLUSION_REGISTRY_VERSION
         )
 }
 
 pub(super) fn fence_registry(registry: &mut Registry) {
+    if registry.schema_version == nils_common::coordination_projection::EXCLUSION_REGISTRY_VERSION {
+        return;
+    }
     let delegated = nils_common::coordination_projection::DELEGATION_REGISTRY_VERSION;
     let notification_history =
         nils_common::coordination_projection::NOTIFICATION_HISTORY_REGISTRY_VERSION;

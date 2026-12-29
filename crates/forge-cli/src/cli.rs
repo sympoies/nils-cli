@@ -1071,6 +1071,9 @@ pub struct PrDeliverArgs {
     /// Stop after `pr.wait-checks` — do not promote to ready or merge.
     #[arg(long = "no-merge", action = ArgAction::SetTrue)]
     pub no_merge: bool,
+    /// Request a verified review exemption for an allowlisted exact-head change.
+    #[arg(long, conflicts_with = "allow_no_checks")]
+    pub no_review: bool,
     /// Skip the post-merge linked-issue closeout. By default, after a
     /// successful merge the macro deterministically closes any still-open
     /// issue referenced by a `Closes/Fixes #N` closing keyword (GitHub

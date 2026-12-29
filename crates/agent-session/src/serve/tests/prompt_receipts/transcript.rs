@@ -418,3 +418,6 @@ async fn a_later_identical_paste_cannot_lend_its_turn_to_the_lost_attempt() {
 
 #[path = "ownership.rs"]
 mod ownership;
+
+#[path = "shell_escape.rs"]
+mod shell_escape;

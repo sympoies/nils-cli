@@ -377,6 +377,12 @@ fn observe_input(agent: &str, pane: &str, allow_queued_hint: bool) -> Result<Str
     {
         return Err(Unobserved::PastePlaceholder);
     }
+    if agent == "claude"
+        && input == "Once fixed, send a message"
+        && pane.lines().nth(row).is_some_and(claude_failure_hint)
+    {
+        return Ok(String::new());
+    }
     // Native suggestions are dynamic, not limited to the startup hint wording.
     // Every hint word must carry dim styling; plain, partially dim and blank
     // drafts retain their text. Never infer emptiness from grey color alone.
@@ -389,6 +395,21 @@ fn observe_input(agent: &str, pane: &str, allow_queued_hint: bool) -> Result<Str
         return Err(Unobserved::SuggestionLiteralUnstyled);
     }
     Ok(input.to_string())
+}
+
+/// Claude Code 2.1.354 draws its authentication hint with a reverse cursor
+/// over the first letter. Require the exact tmux row: a one-character draft
+/// followed by dim completion text could otherwise look like an empty box.
+fn claude_failure_hint(row: &str) -> bool {
+    let row = row.strip_prefix("\x1b[39m").unwrap_or(row);
+    let Some(input) = row
+        .strip_prefix("❯\u{a0}")
+        .or_else(|| row.strip_prefix("❯ "))
+    else {
+        return false;
+    };
+    let input = input.strip_prefix("\x1b[39m").unwrap_or(input);
+    input.starts_with("\x1b[7mO\x1b[0;2mnce fixed, send a message")
 }
 
 /// Claude styles each suggestion word separately, so the spaces between words

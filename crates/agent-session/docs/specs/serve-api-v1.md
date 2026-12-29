@@ -268,6 +268,7 @@ usual serve error envelope:
 | `GET /sessions/{id}/messages/{message_id}/delivery/v1` | Current local sender capability | Source delivery projection; no body |
 | `POST /coordination/messages/wake-status/v1` | Operator bearer plus dedicated ingress header | [Message-scoped wake status](coordination-federation-v1.md#wake-status) |
 | `POST /coordination/messages/receive/v1` | Operator bearer plus dedicated ingress header | Destination persistence receipt |
+| `POST /coordination/messages/exclude/v1` | Operator bearer plus dedicated ingress header | [Destination exclusion or delivery evidence](coordination-federation-v1.md#destination-exclusion) |
 | `POST /sessions/{id}/console-start/v1` | Current local session capability | `agent-session.console-start.v1`, HTTP 201; see [owned child sessions](session-coordination-v1.md#owned-child-sessions-v1) |
 
 The source submit JSON has `to_machine`, `to_session`, `body`, `idempotency_key`,

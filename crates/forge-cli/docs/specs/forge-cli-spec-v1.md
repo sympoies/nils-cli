@@ -713,6 +713,10 @@ See [publication and administration](forge-publication-admin-v1.md#issue-tracker
 
 ## Macro: `pr deliver`
 
+Use `--no-review` to request a trusted exact-head delivery exception. The flag
+requires an active allowlist, an authenticated delivery owner and successful
+required checks. See [eligibility and merge verification](forge-merge-v1.md#review-exceptions).
+
 `pr deliver` is the canonical end-to-end flow agent-runtime-kit's
 `deliver-{feature,bug}-pr` skills compose today. It is implemented in
 Rust so behaviour is fixed at the type level and identical across
@@ -732,6 +736,7 @@ forge-cli pr deliver \
   [--timeout <duration>] \
   [--review-convergence[=<true|false>]] \
   [--no-merge]        # stop after wait-checks; useful in CI
+  [--no-review]       # request an exact-head, owner-verified exception
 ```
 
 Steps:

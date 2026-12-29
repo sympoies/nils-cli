@@ -32,7 +32,14 @@ pub(super) fn ensure_merge_ready<R: BackendRunner>(
     explicit_convergence: Option<bool>,
     admitted: &mut Option<TestChangeComparison>,
 ) -> Result<Option<MergeReviewGate>, ForgeError> {
-    if explicit_convergence == Some(false) {
+    let required_tip = super::pr_review_handoff::no_review::required_tip(
+        runner,
+        ctx,
+        pr_url,
+        number,
+        expected_head,
+    )?;
+    if required_tip.is_none() && explicit_convergence == Some(false) {
         let repository = github_repo_slug_from_url(pr_url).ok_or_else(|| {
             ForgeError::software(
                 "cli.forge-cli.pr.merge.v1",
@@ -60,8 +67,9 @@ pub(super) fn ensure_merge_ready<R: BackendRunner>(
     // whenever an observation exists; default and explicit-true are unchanged.
     // Explicit opt-out has already observed a ledger here, so a second read
     // cannot downgrade it to optional absence if the observation disappears.
-    let require_ledger = require_ledger || explicit_convergence == Some(false);
-    pr_review_loop::ensure_merge_ready(
+    let require_ledger =
+        require_ledger || required_tip.is_some() || explicit_convergence == Some(false);
+    let gate = pr_review_loop::ensure_merge_ready(
         runner,
         ctx,
         pr_url,
@@ -69,8 +77,12 @@ pub(super) fn ensure_merge_ready<R: BackendRunner>(
         expected_head,
         require_ledger,
         admitted,
-    )
-    .map(|gate| gate.map(MergeReviewGate::Observed))
+    )?;
+    check_tip(
+        required_tip.as_deref(),
+        gate.as_ref().map(|gate| gate.state_tip_digest.as_str()),
+    )?;
+    Ok(gate.map(MergeReviewGate::Observed))
 }
 
 /// Retain the initial trusted-chain tip even when opt-out permits no observation.
@@ -85,6 +97,18 @@ pub(super) fn recheck_merge_ready<R: BackendRunner>(
     previous: &MergeReviewGate,
     admitted: &mut Option<TestChangeComparison>,
 ) -> Result<MergeReviewGate, ForgeError> {
+    let required_tip = super::pr_review_handoff::no_review::required_tip(
+        runner,
+        ctx,
+        pr_url,
+        number,
+        expected_head,
+    )?;
+    let previous_tip = match previous {
+        MergeReviewGate::Observed(gate) => Some(gate.state_tip_digest.as_str()),
+        MergeReviewGate::Unobserved { .. } => None,
+    };
+    check_tip(required_tip.as_deref(), previous_tip)?;
     match previous {
         MergeReviewGate::Observed(gate) => pr_review_loop::recheck_merge_ready(
             runner,
@@ -124,4 +148,16 @@ pub(super) fn recheck_merge_ready<R: BackendRunner>(
             })
         }
     }
+}
+
+fn check_tip(assessed: Option<&str>, observed: Option<&str>) -> Result<(), ForgeError> {
+    if assessed.is_some() && assessed != observed {
+        return Err(ForgeError::validation(
+            "cli.forge-cli.pr.merge.v1",
+            "review_state_conflict",
+            "the trusted tier and admitted review state have different tips",
+            None,
+        ));
+    }
+    Ok(())
 }

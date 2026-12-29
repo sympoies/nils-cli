@@ -366,6 +366,17 @@ impl Admission<'_> {
             } else {
                 let pane = capture_styled(self.tmux_bin, target, timeout);
                 if let Some(pane) = &pane {
+                    if stage == "readiness"
+                        && self.record.agent == "codex"
+                        && !crate::restart::codex_prompt_ready(pane)
+                    {
+                        return Err(self.refusal(
+                            "send-session-not-idle",
+                            "Codex has not finished drawing the resumed prompt",
+                            "idle",
+                            stage,
+                        ));
+                    }
                     reason = send_submit::exact_composer_observation(&self.record.agent, pane)
                         .err()
                         .unwrap_or(send_submit::Unobserved::PasteNotVerified);
@@ -661,6 +672,18 @@ impl Admission<'_> {
             ));
         }
         let state = activity::state_for_view(self.context, self.record);
+        // A resumed tmux Codex emits no idle hook before its first turn.
+        // Only restart observes the empty composer without sending input.
+        // Check startup on both sides of the pane read, without recording idle.
+        if stage == "readiness"
+            && self.args.require_empty_composer
+            && self.record.agent == "codex"
+            && state.as_ref().is_some_and(|state| {
+                state.phase == activity::TurnPhase::Starting && state.current_turn.is_none()
+            })
+        {
+            return Ok(());
+        }
         if state.as_ref().is_some_and(|state| {
             state.phase == activity::TurnPhase::Unknown
                 && activity::state_view::completion_uncertainty::claude_stalled(

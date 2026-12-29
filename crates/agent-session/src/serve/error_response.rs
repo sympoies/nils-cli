@@ -3,11 +3,19 @@ use super::*;
 
 /// Fail closed on authenticated endpoints with a missing or invalid bearer.
 pub(super) fn deny_unauthorized(state: &ServeState, headers: &HeaderMap) -> Option<Response> {
+    operator_auth_error(state, headers).map(|error| {
+        let status = status_for(&error);
+        let error = error.into_inner();
+        status_json(status, &error.code, &error.message)
+    })
+}
+
+pub(super) fn operator_auth_error(state: &ServeState, headers: &HeaderMap) -> Option<CliError> {
     let Some(expected) = state.token.as_deref() else {
-        return Some(status_json(
-            StatusCode::SERVICE_UNAVAILABLE,
+        return Some(CliError::runtime(
             "token-not-configured",
             "server has no token configured; authenticated endpoints are disabled",
+            None,
         ));
     };
     let provided = headers
@@ -16,10 +24,10 @@ pub(super) fn deny_unauthorized(state: &ServeState, headers: &HeaderMap) -> Opti
         .and_then(|value| value.strip_prefix("Bearer "));
     match provided {
         Some(token) if constant_time_eq(token, expected) => None,
-        _ => Some(status_json(
-            StatusCode::UNAUTHORIZED,
+        _ => Some(CliError::runtime(
             "unauthorized",
             "missing or invalid bearer token",
+            None,
         )),
     }
 }

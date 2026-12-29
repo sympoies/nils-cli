@@ -44,6 +44,7 @@ pub struct TierPolicy {
     docs: Vec<String>,
     tests: Vec<String>,
     generated: Vec<String>,
+    pub generated_check: Option<String>,
     high: Vec<String>,
     medium: Vec<String>,
     devlog_fold: Vec<String>,
@@ -80,7 +81,12 @@ impl TierPolicy {
             &policy.devlog_fold,
             &policy.release_bump,
         ];
-        if groups.iter().all(|group| group.is_empty())
+        if policy.generated_check.as_ref().is_some_and(|name| {
+            policy.generated.is_empty()
+                || name.is_empty()
+                || name.trim() != name
+                || name.chars().any(char::is_control)
+        }) || groups.iter().all(|group| group.is_empty())
             || groups.into_iter().flatten().any(|pattern| {
                 pattern.trim() != pattern
                     || pattern.contains(['\\', '\0'])

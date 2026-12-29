@@ -301,7 +301,14 @@ pub(crate) fn capture(tmux: &Path) -> Option<Option<String>> {
     Some(
         root.join("running")
             .exists()
-            .then(|| std::fs::read_to_string(root.join("screen")).ok())
+            .then(|| {
+                let pane = std::fs::read_to_string(root.join("screen")).ok()?;
+                std::fs::write(root.join("last-capture"), &pane).unwrap();
+                if root.join("next-screen").exists() {
+                    std::fs::rename(root.join("next-screen"), root.join("screen")).unwrap();
+                }
+                Some(pane)
+            })
             .flatten(),
     )
 }

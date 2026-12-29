@@ -388,19 +388,73 @@ stable notice ID and retained ingress receipt prevent duplication after restart
 or acknowledgement; unavailable notice persistence is retried without changing
 the original terminal delivery state or replaying its remote envelope.
 
-Destination receipts are retained until 24 hours after envelope expiry (maximum seven days),
-up to 4096 receipts. At capacity the oldest receipts of acknowledged, expired,
-or pruned messages are evicted first; capacity rejects instead of evicting the
-deduplication ID of an unread or read message.
-An exact retained receipt is returned before expiry, current recipient incarnation
-or mailbox admission checks, without re-entering the inbox. Same-ID changed-content retries
-are rejected. Remote senders retain machine/session/incarnation separately from
-local sender identity; local controller guidance does not adopt remote origins.
-Remote replies preserve the original sender incarnation and existing revision
-and maximum-depth (16) checks.
+Destination delivery receipts have a retention deadline 24 hours after
+envelope expiry. When the receive principal reaches its receipt budget, the
+oldest receipts of finished deliveries can be evicted first. Ordinary mail can
+still be admitted when no receipt slot is available. An exact retained receipt
+replays before expiry, current recipient incarnation, or mailbox checks.
+Same-ID changed-content retries conflict. For new deliveries, the destination
+checks expiry again under the final registry lock. Remote replies preserve the
+original sender incarnation and the existing revision and maximum-depth (16)
+checks.
 
-Federation preserves the local coordination registry schema unless destination notification policy admits
-suppressed mail; it never changes session runtime. Source envelopes live in the private
+### Destination exclusion
+
+`POST /coordination/messages/exclude/v1` requires the operator bearer and the
+dedicated `X-Agent-Session-Relay-Token` header used by receive ingress. The
+authenticated relay owns verification of source identity and ownership before
+forwarding. The receiver accepts exactly these request fields.
+
+| Field | Value |
+| --- | --- |
+| `schema_version` | `agent-session.remote-exclusion.v1` |
+| `message_id` | Original message UUID |
+| `from`, `to` | Original address tuples, each with `machine`, `session_id`, and `session_incarnation` |
+| `envelope_sha256` | 64 lowercase hexadecimal characters for the SHA-256 of the receiver's compact serialization of the original envelope |
+| `created_at_epoch`, `expires_at_epoch` | Original integer Unix timestamps |
+
+HTTP 200 returns raw JSON with schema `agent-session.remote-exclusion-receipt.v1`,
+the six original binding fields, and the following outcome fields.
+
+| `state` | `reason` | `persisted_at_epoch` | `retain_until_epoch` |
+| --- | --- | --- | --- |
+| `excluded` | `recipient-retired` or `recipient-unknown` | Exclusion commit time | Original expiry plus 24 hours |
+| `delivered` | `already-delivered` | Original delivery commit time | `null` |
+
+A retired recipient has the exact saved incarnation and verified stopped
+state. An unknown recipient has no record for that session ID. The receiver
+locks the recipient record and then the registry. An earlier admission returns
+its delivered evidence. An earlier exclusion blocks subsequent admission of
+the original message UUID, including changed content or recipient recreation.
+Retained exact outcomes replay before the expiry and recipient checks.
+
+A refusal returns `ok: false` and an `error` object with `code`, `message`,
+and `details`. It creates no exclusion.
+
+| HTTP | `error.code`                                  | `details.reason`        | Condition                                               |
+| ---- | --------------------------------------------- | ----------------------- | ------------------------------------------------------- |
+| 409  | `remote-exclusion-ineligible`                 | `coverage-gap`          | Incomplete delivery evidence for the request period     |
+| 409  | `remote-exclusion-ineligible`                 | `evidence-storage-full` | No room to save an exclusion                            |
+| 409  | `remote-exclusion-ineligible`                 | `expired`               | The envelope expired and no matching result is retained |
+| 409  | `remote-exclusion-ineligible`                 | `recipient-active`      | The original incarnation is not proven stopped          |
+| 409  | `remote-exclusion-ineligible`                 | `recipient-restarted`   | The exact session ID has a different incarnation        |
+| 409  | `idempotency-key-conflict`                    |                         | The message UUID is bound to a different request        |
+| 400  | `invalid-json-body`                           |                         | The body is malformed or contains an unknown field      |
+| 422  | `remote-message-invalid`                      |                         | A parsed field value is invalid                         |
+| 401  | `unauthorized` or `coordination-unauthorized` |                         | Operator bearer or ingress token refused                |
+| 503  | `remote-messaging-unavailable`                |                         | The receiver cannot read or save authoritative state    |
+
+The receiver saves a coverage gap in the registry transaction that loses
+delivery evidence, including when capacity prevents keeping the receipt for
+new mail. Gaps survive restart and compaction. A gap remains effective through
+the latest retention deadline of the evidence it covers. Existing registries
+have incomplete coverage for envelopes from before the upgrade. Exclusions
+are body-free, share the receive principal's receipt budget, and are retained
+through the deadline even under capacity pressure. The registry uses
+`agent-session.coordination-registry.v8` after it records an exclusion or
+loses delivery evidence, so an older writer cannot discard the fence.
+
+Source envelopes live in the private
 `coordination/federation-journal.json`, with supported schemas `agent-session.federation-journal.v2`
 through v8. The v2 schema adds `retained` alongside `remote_outbox`, v3 retains category/forwarding
 metadata, v4 retains audit timestamps, and v5 retains quota refusal details as described in [Mail audit
@@ -480,8 +534,8 @@ and senders ask the recipient to do this; they cannot ACK another recipient's
 mail. Keep unread and archived evidence. The guidance does not promise that
 ACKing current-incarnation mail resolves every historical-incarnation quota.
 
-Destination inbox, notification and deduplication receipt share one existing
-registry commit. Authoritative sender identity is the existing
+Destination inbox, notification, and the delivery receipt or coverage gap
+share one registry commit. Authoritative sender identity is the existing
 `sender_session_id` string: `remote:` followed by a canonical JSON tuple of
 machine and session ID. Colon is forbidden by the local session ID validator, so
 this representation cannot collide with a local session or controller. The
@@ -492,17 +546,16 @@ local sender. Malformed reserved identities never route locally.
 
 Receive receipts use the existing receipt schema and quota, with reserved
 principal `remote:receive`, incarnation `v1`, operation
-`remote-message-receive`, and the globally unique message UUID as key. The
-receipt digest covers the full envelope and its TTL is extended through envelope
-expiry plus 24 hours. Old receipt sweepers preserve this exact expiry field.
-Same-ID local-message collisions also reject before mutation. This keeps inbox,
-origin, deduplication and notification atomic without a two-file recovery gap.
+`remote-message-receive`, and the globally unique message UUID as key.
+Exclusion records use `remote-message-exclude` with the same principal,
+incarnation, and message UUID. The receive receipt digest covers the full
+envelope. Same-ID local-message collisions also reject before mutation.
 
-Rollback disables federation values and retains the journal. Older local writers
-continue to operate unchanged registry schemas; pending remote deliveries pause
-until a federation-capable daemon resumes. Existing sessions and pinned broker
-and hook helpers do not require recreation. Never delete the journal to roll back
-or reinterpret an opaque remote sender as a local session.
+Rollback disables federation values and retains the journal and registry.
+Keep registry writers on a release that supports v8 once exclusion or gap
+state has been persisted. Pending remote delivery pauses until a
+federation-capable daemon resumes. Existing sessions and pinned broker and
+hook helpers do not require recreation.
 
 ## Service-origin submission
 
