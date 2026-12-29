@@ -7,9 +7,31 @@ use super::{
     write_zero_required_checks_stub,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use pretty_assertions::{assert_eq, assert_ne};
+use serde_json::json;
 use sha1::{Digest, Sha1};
 
+enum Scenario {
+    Generated,
+    MissingFlag,
+    Outside,
+    DeletedOutside,
+    RenameIn,
+    RenameOut,
+    ModeChange,
+    MovedHead,
+}
+
 fn run_case(policy: &str, viewer: &str, checks: &str) -> (StubEnv, CmdOutput) {
+    run_scenario(policy, viewer, checks, Scenario::Generated)
+}
+
+fn run_scenario(
+    policy: &str,
+    viewer: &str,
+    checks: &str,
+    scenario: Scenario,
+) -> (StubEnv, CmdOutput) {
     let repo = make_git_repo();
     let stub = StubEnv::new();
     let head = "1".repeat(40);
@@ -39,26 +61,58 @@ fn run_case(policy: &str, viewer: &str, checks: &str) -> (StubEnv, CmdOutput) {
         .unwrap()
         .replace("fixture-head", &head);
     let receipt = stub.tempdir.path().join("receipt");
+    let generated = "dist/index.json";
+    let outside = "src/index.json";
+    let (old, new, mode, status) = match scenario {
+        Scenario::Outside => (None, outside, "100644", "added"),
+        Scenario::DeletedOutside => (Some(outside), outside, "100644", "removed"),
+        Scenario::RenameIn => (Some(outside), generated, "100644", "renamed"),
+        Scenario::RenameOut => (Some(generated), outside, "100644", "renamed"),
+        Scenario::ModeChange => (Some(generated), generated, "100755", "modified"),
+        _ => (None, generated, "100644", "added"),
+    };
+    let policy_blob =
+        json!({"path":".forge-review-risk.toml","mode":"100644","type":"blob","sha":hash});
+    let mut base_tree = vec![policy_blob.clone()];
+    let mut file = json!({"filename":new,"status":status,"sha":blob,"additions":u8::from(old.is_none()),"deletions":0});
+    if let Some(previous) = old {
+        base_tree.push(json!({"path":previous,"mode":"100644","type":"blob","sha":blob}));
+        if previous != new {
+            file["previous_filename"] = previous.into();
+        }
+    }
+    let base_tree = json!(base_tree);
+    let head_tree = if matches!(scenario, Scenario::DeletedOutside) {
+        file["deletions"] = 1.into();
+        json!([policy_blob])
+    } else {
+        json!([policy_blob, {"path":new,"mode":mode,"type":"blob","sha":blob}])
+    };
+    let append_head = if matches!(scenario, Scenario::MovedHead) {
+        "3".repeat(40)
+    } else {
+        head.clone()
+    };
     let before = format!(
         r#"
 case "$1 $2" in
   "api repos/{slug}") echo '{{"full_name":"{slug}","default_branch":"main"}}'; exit 0 ;;
   "api repos/{slug}/git/ref/heads/main") echo '{{"ref":"refs/heads/main","object":{{"sha":"{tip}"}}}}'; exit 0 ;;
   "api repos/{slug}/git/commits/"*) id="$(basename "$2")"; echo '{{"sha":"'"$id"'","tree":{{"sha":"'"$id"'"}}}}'; exit 0 ;;
-  "api repos/{slug}/git/trees/{tip}?recursive=1") echo '{{"sha":"{tip}","truncated":false,"tree":[{{"path":".forge-review-risk.toml","mode":"100644","type":"blob","sha":"{hash}"}}]}}'; exit 0 ;;
+  "api repos/{slug}/git/trees/{tip}?recursive=1") echo '{{"sha":"{tip}","truncated":false,"tree":{base_tree}}}';exit 0 ;;
   "api repos/{slug}/contents/.forge-review-risk.toml?ref={tip}") echo '{{"type":"file","size":{size},"sha":"{hash}"}}';exit 0 ;;
   "api repos/{slug}/git/blobs/{hash}") echo '{{"sha":"{hash}","size":{size},"content":"{content}","encoding":"base64"}}';exit 0 ;;
   "api repos/{slug}/pulls/123") case "$*" in
     *"changed_files"*) echo '{{"head":"{head}","base":"{base}","author":"publisher","body":"","changed_files":1}}' ;;
     *".user.login"*) echo 'publisher' ;;
     *".base.sha"*) echo '{base}' ;;
-    *".head.sha"*) echo '{head}' ;;
+    *".head.sha"*) echo '{append_head}' ;;
     *) exit 99 ;;
     esac; exit 0 ;;
   "api repos/{slug}/collaborators/publisher/permission") echo '{{"user":{{"login":"publisher"}},"permission":"write"}}'; exit 0 ;;
-  "api repos/{slug}/pulls/123/files?per_page=100&page=1") echo '[{{"filename":"dist/index.json","status":"added","sha":"{blob}","additions":1,"deletions":0}}]';exit 0 ;;
+  "api repos/{slug}/pulls/123/files?per_page=100&page=1") echo '[{file}]';exit 0 ;;
   "api repos/{slug}/compare/{base}...{head}") echo '{{"sha":"{base}"}}';exit 0 ;;
-  "api repos/{slug}/git/trees/{head}?recursive=1") echo '{{"sha":"{head}","truncated":false,"tree":[{{"path":".forge-review-risk.toml","mode":"100644","type":"blob","sha":"{hash}"}},{{"path":"dist/index.json","type":"blob","mode":"100644","sha":"{blob}"}}]}}';exit 0 ;;
+  "api repos/{slug}/git/trees/{head}?recursive=1") echo '{{"sha":"{head}","truncated":false,"tree":{head_tree}}}';exit 0 ;;
   "api repos/{slug}/issues/123/comments") for field in "$@"; do case "$field" in body=*) printf '%s' "$field" >> "{receipt}" ;; esac; done; echo "https://github.com/{slug}/issues/123#issuecomment-7"; exit 0 ;;
   "api graphql") case "$*" in
     *"authorAssociation body createdAt"*)
@@ -72,15 +126,13 @@ esac
     let (first, rest) = provider.split_once('\n').unwrap();
     fs::write(&path, format!("{first}\n{before}\n{rest}")).unwrap();
     let stub = stub.env("FORGE_CLI_GH_BIN", path.to_string_lossy());
-    let args = &[
+    let mut args = vec![
         "--provider",
         "github",
         "--format",
         "json",
         "pr",
         "deliver",
-        "--no-review",
-        "--no-merge",
         "--kind",
         "feature",
         "--title",
@@ -94,6 +146,13 @@ esac
         "--timeout",
         "1s",
     ];
+    if !matches!(scenario, Scenario::MissingFlag) {
+        args.push("--no-review");
+    }
+    if matches!(scenario, Scenario::Generated) {
+        args.push("--no-merge");
+    }
+    let args = args.as_slice();
     let root = repo.path().join("repo");
     let out = run_in_repo(&stub, &root, args);
     if out.code == 0 {
@@ -246,4 +305,79 @@ fn required_success_must_include_the_pinned_reproducer_name() {
         out.stdout
     );
     assert!(!stub.tempdir.path().join("receipt").exists());
+}
+
+fn assert_refused(scenario: Scenario, code: &str) {
+    let (stub, out) = run_scenario(GENERATED, "publisher", FIXTURE_CHECKS_JSON, scenario);
+    assert_eq!(out.code, 65, "{} {}", out.stdout, out.stderr);
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        code,
+        "{}",
+        out.stdout
+    );
+    for name in ["receipt", "ready-called", "merge-called"] {
+        assert!(
+            !stub.tempdir.path().join(name).exists(),
+            "unexpected {name}"
+        );
+    }
+}
+
+#[test]
+fn generated_output_without_the_flag_requires_review_evidence() {
+    assert_refused(Scenario::MissingFlag, "review_tier_missing");
+}
+
+#[test]
+fn a_green_reproducer_cannot_admit_an_unlisted_path() {
+    assert_refused(Scenario::Outside, "review_exception_ineligible");
+}
+
+#[test]
+fn renaming_into_the_allowlist_cannot_publish_an_exemption() {
+    assert_refused(Scenario::RenameIn, "review_exception_ineligible");
+}
+
+#[test]
+fn renaming_out_of_the_allowlist_cannot_publish_an_exemption() {
+    assert_refused(Scenario::RenameOut, "review_exception_ineligible");
+}
+
+#[test]
+fn a_mode_only_change_cannot_publish_an_exemption() {
+    assert_refused(Scenario::ModeChange, "review_exception_ineligible");
+}
+
+#[test]
+fn a_head_change_after_green_checks_prevents_publication() {
+    assert_refused(Scenario::MovedHead, "review_risk_incomplete");
+}
+
+#[test]
+fn deleting_an_unlisted_file_cannot_publish_an_exemption() {
+    assert_refused(Scenario::DeletedOutside, "review_exception_ineligible");
+}
+
+#[test]
+fn skipped_or_neutral_reproduction_is_not_a_successful_comparison() {
+    for conclusion in ["skipped", "neutral"] {
+        let mut checks: serde_json::Value = serde_json::from_str(FIXTURE_CHECKS_JSON).unwrap();
+        let test = checks
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["name"] == "test")
+            .unwrap();
+        test["bucket"] = conclusion.into();
+        test["conclusion"] = conclusion.into();
+        let (stub, out) = run_case(GENERATED, "publisher", &checks.to_string());
+        assert_eq!(
+            parse_envelope(&out.stdout)["error"]["code"],
+            "review_exception_checks_required",
+            "{}",
+            out.stdout
+        );
+        assert!(!stub.tempdir.path().join("receipt").exists());
+    }
 }
