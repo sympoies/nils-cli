@@ -6,6 +6,7 @@ use nils_common::fs::{SECRET_FILE_MODE, write_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::remote_exclusion as exclusion;
 use super::{authenticate_token, digest_bytes, incarnation, lock_registry, now_epoch, timestamp};
 use crate::{CliContext, CliError};
 
@@ -45,9 +46,9 @@ const REFUSAL_HEADROOM_BYTES: u64 =
 pub(super) const MAX_JOURNAL_BYTES: u64 = 32 * 1024 * 1024 + REFUSAL_HEADROOM_BYTES;
 /// Submit leaves room for drain's bookkeeping and bounded refusal diagnostics.
 const JOURNAL_HEADROOM_BYTES: u64 = 256 * 1024 + REFUSAL_HEADROOM_BYTES;
-const RECEIVE_PRINCIPAL: &str = "remote:receive";
-const RECEIVE_INCARNATION: &str = "v1";
-const RECEIVE_OPERATION: &str = "remote-message-receive";
+pub(super) const RECEIVE_PRINCIPAL: &str = "remote:receive";
+pub(super) const RECEIVE_INCARNATION: &str = "v1";
+pub(super) const RECEIVE_OPERATION: &str = "remote-message-receive";
 const ENVELOPE_VERSION: &str = "agent-session.remote-message.v1";
 const ENVELOPE_V2: &str = "agent-session.remote-message.v2";
 const ENVELOPE_V3: &str = "agent-session.remote-message.v3";
@@ -561,14 +562,14 @@ pub(super) fn recipient_not_discovered_message() -> String {
     )
 }
 
-fn unavailable() -> CliError {
+pub(crate) fn unavailable() -> CliError {
     CliError::runtime(
         "remote-messaging-unavailable",
         "remote mailbox service is unavailable",
         None,
     )
 }
-fn invalid() -> CliError {
+pub(super) fn invalid() -> CliError {
     CliError::data(
         "remote-message-invalid",
         "remote message envelope is invalid",
@@ -1562,6 +1563,7 @@ fn receive_admitted(
     admission_millis: &dyn Fn() -> i64,
 ) -> Result<Value, CliError> {
     let now = now_epoch();
+    let id = exclusion::message_key(&envelope.message_id).ok_or_else(invalid)?;
     if envelope.schema_version != transfer::expected_schema(&envelope)
         || envelope.expect_label.as_ref().is_some_and(|label| {
             !label.sendable(
@@ -1569,7 +1571,6 @@ fn receive_admitted(
                 envelope.forwarding.is_some() || envelope.reply_to.is_some(),
             )
         })
-        || uuid::Uuid::parse_str(&envelope.message_id).is_err()
         || envelope.to.machine != machine
         || envelope.body.is_empty()
         || envelope.body.len() > super::mailbox::BODY_MAX_BYTES
@@ -1613,22 +1614,17 @@ fn receive_admitted(
         if let Some(prior) = local_replay(&locked.registry, source)? {
             return Ok(prior);
         }
-        if let Some(prior) = receive_replay(&locked.registry, &envelope, &digest)? {
+        if let Some(prior) = receive_replay(&locked.registry, &envelope, &id, &digest)? {
             return Ok(prior);
         }
     }
-    if envelope.created_at_epoch > now.saturating_add(60) || envelope.expires_at_epoch <= now {
+    if envelope.created_at_epoch > now.saturating_add(exclusion::FUTURE_SKEW_SECS)
+        || envelope.expires_at_epoch <= now
+    {
         return Err(invalid());
     }
     let _session_lock = crate::acquire_session_record_lock(context, &envelope.to.session_id)?;
-    let recipient = crate::load_session_record(context, &envelope.to.session_id)?;
-    if matches!(envelope.from, Origin::Service(_)) && recipient.id != envelope.to.session_id {
-        return Err(CliError::data(
-            "message-not-found",
-            "service recipient requires an exact session id",
-            None,
-        ));
-    }
+    let recipient = crate::load_session_record(context, &envelope.to.session_id);
     let mut locked = lock_registry(context)?;
     authorize()?;
     if let Some(prior) = local_replay(&locked.registry, source)? {
@@ -1637,8 +1633,16 @@ fn receive_admitted(
     if let Some(source) = source {
         reject_remote_key(context, source)?;
     }
-    if let Some(prior) = receive_replay(&locked.registry, &envelope, &digest)? {
+    if let Some(prior) = receive_replay(&locked.registry, &envelope, &id, &digest)? {
         return Ok(prior);
+    }
+    let recipient = recipient?;
+    if matches!(envelope.from, Origin::Service(_)) && recipient.id != envelope.to.session_id {
+        return Err(CliError::data(
+            "message-not-found",
+            "service recipient requires an exact session id",
+            None,
+        ));
     }
     if incarnation(&recipient)? != envelope.to.session_incarnation {
         return Err(CliError::data(
@@ -1652,12 +1656,10 @@ fn receive_admitted(
     if let Some(label) = &envelope.expect_label {
         label.admit(&recipient, &envelope.to.session_id)?;
     }
-    if locked
-        .registry
-        .messages
-        .iter()
-        .any(|message| message.message_id == envelope.message_id)
-    {
+    if locked.registry.messages.iter().any(|message| {
+        message.message_id == id
+            || exclusion::message_key(&message.message_id).as_deref() == Some(&id)
+    }) {
         return Err(CliError::data(
             "idempotency-key-conflict",
             "message ID already exists",
@@ -1687,6 +1689,10 @@ fn receive_admitted(
         .ok_or_else(unavailable)?;
     let recipient_incarnation = broker.incarnation.clone();
     let now_millis = admission_millis();
+    let now = now_epoch();
+    if envelope.expires_at_epoch <= now {
+        return Err(invalid());
+    }
     let alert_percent = super::mailbox_quota::admit_remote(
         context,
         &mut locked,
@@ -1743,30 +1749,6 @@ fn receive_admitted(
         now,
         &mut local_outcome,
     );
-    super::store_receipt(
-        &mut locked.registry,
-        envelope.message_id.clone(),
-        RECEIVE_PRINCIPAL.into(),
-        RECEIVE_INCARNATION.into(),
-        RECEIVE_OPERATION.into(),
-        digest,
-        receipt.clone(),
-        now,
-    )?;
-    // All existing writers retain this exact field and prune by it. Keep the
-    // receipt beyond every valid envelope replay even when inbox is acknowledged.
-    let key = super::receipt_key(
-        RECEIVE_PRINCIPAL,
-        RECEIVE_INCARNATION,
-        RECEIVE_OPERATION,
-        &envelope.message_id,
-    );
-    locked
-        .registry
-        .receipts
-        .get_mut(&key)
-        .expect("just inserted")
-        .expires_at_epoch = envelope.expires_at_epoch.saturating_add(86400);
     if let Some(source) = source {
         super::store_receipt(
             &mut locked.registry,
@@ -1779,8 +1761,25 @@ fn receive_admitted(
             now,
         )?;
     }
+    exclusion::record_delivery(
+        &mut locked.registry,
+        &id,
+        &envelope.from,
+        digest,
+        envelope.created_at_epoch,
+        envelope.expires_at_epoch,
+        &receipt,
+        now,
+    )?;
     authorize()?;
-    locked.save()?;
+    if let Err(error) = locked.save() {
+        if error.code() != "quota-exceeded"
+            || !exclusion::drop_delivery_for_space(&mut locked.registry, &id, now)
+        {
+            return Err(error);
+        }
+        locked.save()?;
+    }
     Ok(if source.is_some() {
         local_outcome
     } else {
@@ -1941,23 +1940,41 @@ pub(crate) fn reply_replay(
 fn receive_replay(
     registry: &super::Registry,
     envelope: &Envelope<Origin>,
+    id: &str,
     digest: &str,
 ) -> Result<Option<Value>, CliError> {
-    super::idempotency_replay(
-        registry,
-        &envelope.message_id,
-        RECEIVE_PRINCIPAL,
-        RECEIVE_INCARNATION,
-        RECEIVE_OPERATION,
-        digest,
-    )
-    .map_err(|_| {
-        CliError::data(
-            "idempotency-key-conflict",
-            "message ID has different content",
-            None,
+    exclusion::check_admission(registry, id, now_epoch())?;
+    let replay = |key| {
+        super::idempotency_replay(
+            registry,
+            key,
+            RECEIVE_PRINCIPAL,
+            RECEIVE_INCARNATION,
+            RECEIVE_OPERATION,
+            digest,
         )
-    })
+    };
+    let prior = replay(id).and_then(|prior| {
+        if prior.is_none() && id != envelope.message_id {
+            replay(&envelope.message_id)
+        } else {
+            Ok(prior)
+        }
+    });
+    prior
+        .map(|mut prior| {
+            if let Some(receipt) = &mut prior {
+                exclusion::remove_delivery_binding(receipt);
+            }
+            prior
+        })
+        .map_err(|_| {
+            CliError::data(
+                "idempotency-key-conflict",
+                "message ID has different content",
+                None,
+            )
+        })
 }
 
 #[cfg(test)]

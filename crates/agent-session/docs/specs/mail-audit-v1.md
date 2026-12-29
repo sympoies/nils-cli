@@ -153,8 +153,9 @@ exists and keeps its existing refusal reason.
 
 For `recipient-coordination-not-quiescent` it names the blocking condition:
 `active-claim` (the in-turn route only), `active-operation`,
-`uncertain-operation`, `broker-not-authoritative`, `auth-quarantined`, or
-`restart-fenced`.
+`uncertain-operation`, `broker-not-authoritative`, `auth-quarantined`,
+`restart-fenced`, or `resume-fenced` (Codex app-server is confirming a
+terminal conversation switch).
 
 For `provider-not-ready` it names the branch that deferred:
 
@@ -198,8 +199,9 @@ For `provider-not-ready` it names the branch that deferred:
   A stable refusal code from a fixed list of known codes follows as
   `prompt-submission-refused:<code>`; any other code is reported as plain
   `prompt-submission-refused`.
-- `notice-attempt-not-admitted`: the guarded notice send did not admit the
-  attempt.
+- `notice-attempt-not-admitted` means the guarded notice send refused the
+  attempt before writing. This includes a Codex wake claimed before a terminal
+  resume and refused at the native write.
 - `send-idle-unobservable:<native_idle_reason>`: a native idle observation
   refused the notice before an attempt. The suffix is one of the fixed
   [Send v1 native idle reasons](send-v1.md#observation-limits); unknown suffixes

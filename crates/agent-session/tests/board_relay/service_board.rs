@@ -5,13 +5,13 @@ const SERVICE: &str = "board-service";
 const GENERATION: &str = "generation-1";
 const TOKEN: &str = "fixture-mailbox-service-credential-00000001";
 
-fn admission(f: &Fixture) -> (PathBuf, PathBuf) {
+fn admission(f: &Fixture, scope: &str) -> (PathBuf, PathBuf) {
     let credential = f.root.join("service-credential");
     private_file(&credential, TOKEN.as_bytes());
     let file = f.root.join("mailbox-services.json");
     private_file(&file, &serde_json::to_vec(&json!({
         "schema_version": "agent-session.mailbox-services.v2",
-        "services": [{"service_id": SERVICE, "service_generation": GENERATION, "credential_file": credential}],
+        "services": [{"service_id": SERVICE, "service_generation": GENERATION, "credential_file": credential, "scope": scope}],
         "retired": []
     })).unwrap());
     (file, credential)
@@ -38,7 +38,7 @@ fn board(f: &Fixture, credential: &Path, generation: &str) -> CmdOutput {
 fn service_reads_federated_view_and_reports_unavailable_machine() {
     let f = Fixture::new();
     let a = Aggregator::start();
-    let (file, credential) = admission(&f);
+    let (file, credential) = admission(&f, "board-read-only");
     let _serve = f.serve(
         &["--board", "--mailbox-services-file", file.to_str().unwrap()],
         Some(&a),
@@ -92,6 +92,13 @@ fn service_reads_federated_view_and_reports_unavailable_machine() {
     a.reply_json(200, &result);
     let partial = board(&f, &credential, GENERATION).stdout_json();
     assert_eq!(partial["data"]["board"]["machines"][1]["available"], false);
+    // Mailbox access also includes the board for the same generation.
+    admission(&f, "mailbox");
+    a.reply_json(200, &result);
+    assert_eq!(
+        board(&f, &credential, GENERATION).stdout_json()["data"]["mode"],
+        "federated"
+    );
     let seen = a.seen();
     assert_eq!(seen[0].path(), "/api/coordination/board/service/v1");
     assert_eq!(
@@ -114,7 +121,7 @@ fn service_reads_federated_view_and_reports_unavailable_machine() {
 fn service_rejects_bad_generation_and_revocation_without_local_fallback() {
     let f = Fixture::new();
     let a = Aggregator::start();
-    let (file, credential) = admission(&f);
+    let (file, credential) = admission(&f, "mailbox");
     let _serve = f.serve(
         &["--board", "--mailbox-services-file", file.to_str().unwrap()],
         Some(&a),
@@ -150,7 +157,7 @@ fn service_rejects_bad_generation_and_revocation_without_local_fallback() {
 #[test]
 fn service_query_never_falls_back_when_federation_is_disabled_or_view_is_invalid() {
     let f = Fixture::new();
-    let (file, credential) = admission(&f);
+    let (file, credential) = admission(&f, "board-read-only");
     {
         let _serve = f.serve(
             &["--board", "--mailbox-services-file", file.to_str().unwrap()],
@@ -167,6 +174,13 @@ fn service_query_never_falls_back_when_federation_is_disabled_or_view_is_invalid
     let _serve = f.serve(
         &["--board", "--mailbox-services-file", file.to_str().unwrap()],
         Some(&a),
+    );
+    a.reply("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{".into());
+    let interrupted = board(&f, &credential, GENERATION);
+    assert_ne!(interrupted.code, 0);
+    assert_eq!(
+        interrupted.stdout_json()["error"]["code"],
+        "board-relay-unavailable"
     );
     let mut invalid = view();
     invalid["machines"][0]
@@ -186,7 +200,7 @@ fn service_query_never_falls_back_when_federation_is_disabled_or_view_is_invalid
 fn aggregator_denial_is_typed_and_never_falls_back() {
     let f = Fixture::new();
     let a = Aggregator::start();
-    let (file, credential) = admission(&f);
+    let (file, credential) = admission(&f, "board-read-only");
     let _serve = f.serve(
         &["--board", "--mailbox-services-file", file.to_str().unwrap()],
         Some(&a),

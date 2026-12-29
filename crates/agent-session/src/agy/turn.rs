@@ -701,6 +701,10 @@ impl<'a> Turns<'a> {
         self.tracker.take_request_id()
     }
 
+    pub(super) fn active_request(&self) -> Option<u64> {
+        self.tracker.active.as_ref().map(|turn| turn.request)
+    }
+
     pub(super) async fn next_command(&mut self) -> Option<Command> {
         self.commands.recv().await
     }

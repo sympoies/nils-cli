@@ -41,6 +41,7 @@ pub(crate) fn ensure_relaunchable(
     record: &SessionRecord,
     tmux: &Path,
 ) -> Result<(), CliError> {
+    crate::admission::check_relaunch(context, record)?;
     // A replacement may already fill the limit even without this session.
     // Never hold the host admission lock across provider exit or teardown.
     drop(crate::admission::reserve(
@@ -75,6 +76,7 @@ pub(crate) fn launch_plan(
     }
     crate::session_config_dir::local_claude::validate(&context.state_dir, record)?;
     let (resume, agent) = crate::validate_resume_metadata(record)?;
+    crate::admission::check_relaunch(context, record)?;
     // Shared by restart before provider exit and resume before runtime retirement.
     crate::startup::claude_settings::launch_args(record, &record.agent_args, None)?;
     Ok(LaunchPlan {

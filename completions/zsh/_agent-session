@@ -653,6 +653,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ;;
 (resume)
 _arguments "${_arguments_options[@]}" : \
+'--expected-incarnation=[Require this recorded session incarnation under the lifecycle lock]:ID:_default' \
 '--tmux-bin=[tmux binary override]:PATH:_files' \
 '--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
@@ -785,6 +786,7 @@ esac
 ;;
 (restart)
 _arguments "${_arguments_options[@]}" : \
+'--expected-incarnation=[Require this recorded session incarnation under the lifecycle lock]:ID:_default' \
 '--stop-timeout=[Bound the wait for the provider to exit, in seconds]:STOP_TIMEOUT:_default' \
 '--ready-timeout=[Bound the wait for the relaunched provider'\''s ready prompt, in seconds]:READY_TIMEOUT:_default' \
 '--tmux-bin=[tmux binary override]:PATH:_files' \

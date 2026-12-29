@@ -442,6 +442,7 @@ impl HistoryCatalog {
         if !crate::same_runtime_identity(runtime.as_ref(), current.as_ref()) {
             return Err(HistoryError::NotFound);
         }
+        self.project_audio_references(session, &mut page.messages);
         Ok(page)
     }
 }
@@ -676,6 +677,7 @@ pub(super) fn project(
         id,
         paging_offset: offset,
         role: role.into(),
+        audio_row: history_images::audio::row_identity(role == "user", &text, &row),
         text,
         timestamp,
         parts,

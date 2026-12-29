@@ -6,25 +6,23 @@ pub(super) fn resume_session_by_id(
     id: &str,
     tmux_bin: &Path,
 ) -> Result<SessionView, CliError> {
-    crate::lifecycle::attempt(context, id, "resume", || {
-        resume_session_by_id_unjournaled(context, id, tmux_bin)
-    })
+    resume_expecting(context, id, tmux_bin, None)
 }
 
-fn resume_session_by_id_unjournaled(
+pub(super) fn resume_expecting(
     context: &CliContext,
     id: &str,
     tmux_bin: &Path,
+    expected: Option<String>,
 ) -> Result<SessionView, CliError> {
-    // Serialize the entire launch and rollback against record writers.
-    let observed = load_session_record(context, id)?;
-    let canonical_id = observed.id.clone();
-    let _record_lock = acquire_session_record_lock(context, &canonical_id)?;
-    let record = load_session_record(context, &canonical_id)?;
-    ensure_same_session_identity(&observed, &record)?;
-    let outcome = resume_session_locked(context, record, tmux_bin)?;
-    restart::release_bootstrap(outcome.bootstrap, _record_lock);
-    Ok(outcome.session)
+    crate::lifecycle::attempt(context, id, "resume", || {
+        let observed = load_session_record(context, id)?;
+        let (lock, record) =
+            session_record::lock_for_relaunch(context, &observed, expected.as_deref())?;
+        let outcome = resume_session_locked(context, record, tmux_bin)?;
+        restart::release_bootstrap(outcome.bootstrap, lock);
+        Ok(outcome.session)
+    })
 }
 
 pub(super) struct ResumeSessionOutcome {

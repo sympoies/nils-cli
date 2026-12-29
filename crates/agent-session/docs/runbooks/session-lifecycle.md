@@ -20,6 +20,39 @@ It is read on each create, so it takes effect without restarting the daemon.
 Existing sessions keep their mode. The values, the refusals and the creates that
 ignore the setting are in [session modes](../specs/serve-session-modes-v1.md).
 
+## Requiring a Claude account
+
+To require a bound account for managed Claude launches, set this boolean in
+`admission.json` under the destination's `--state-dir` or
+`AGENT_SESSION_STATE_DIR`. It can share the file with `max_active_sessions`.
+
+```json
+{"require_claude_account": true}
+```
+
+The destination reads the file on each admission. A missing file, omitted key
+or `false` leaves account selection unchanged. A non-boolean value, including
+`null`, gives `session-admission-config-invalid`.
+
+An unbound launch returns `claude-account-required` (exit 65, HTTP 422) before
+creating a session or starting tmux or the provider. For a fresh start, use
+`agent-session start --agent claude --via-console --account ACCOUNT` or select
+an account in the [create request](../specs/serve-session-create-v1.md).
+A broker-selected `current_default` also counts. Fresh direct starts and
+one-shot runs have no account selector. A launch profile, a custom endpoint
+or a configuration directory alone cannot supply a binding.
+
+Conversation resume can reuse a verified original account. Stopped sessions
+keep their saved account and queued switch rules. Without a binding, restart
+refuses before stopping the runtime, and history import cannot substitute a
+broker default. A named archived account counts as bound once the destination
+broker verifies it. An unavailable name returns HTTP 503
+`history-resume-account-unavailable` without falling back to another account.
+An unknown account or a recorded host login returns HTTP 422
+`claude-account-required` before profile readiness when the policy is enabled.
+Resuming an already-running session remains a no-op.
+Other providers and the standalone `claude` command are unaffected.
+
 ## Active-session admission
 
 To limit concurrent sessions sharing a local state root, put `admission.json`
@@ -427,7 +460,11 @@ and press Enter at most once; the retry behavior below applies to unguarded
 sends.
 
 `--text`/`--text-stdin` followed by exactly `--key enter` is a prompt
-submission. `send` reads the pane back and reports
+submission. For a Codex read-only conflict or an app-server `/resume <id>`,
+see [Codex conversation switches](../specs/send-v1.md#codex-conversation-switches).
+Automatic mailbox wakes wait while the sender confirms the switch. They
+resume against the active binding on success, timeout or sender exit.
+Otherwise, `send` reads the pane back and reports
 `data.submission = { outcome, enter_presses }`:
 
 - `submitted` means the text left the Claude Code or Codex composer, or an
@@ -573,6 +610,28 @@ metadata. A running or replaced generation omits the prior exit.
 Resume still uses all existing locking, exact identity, profile, and stopped
 runtime checks below. A recovery offer is not proof that those checks will pass.
 
+## Bind a resume or restart to an inspected runtime
+
+Read `session_incarnation` for the target session from
+`agent-session list --format json`. Pass that value to either command when
+the recovery decision applies only to the inspected runtime.
+
+```bash
+agent-session resume <id> --expected-incarnation <incarnation> --format json
+agent-session restart <id> --expected-incarnation <incarnation> --format json
+```
+
+Both commands recheck the recorded launch ID under the session lock, even
+for a running resume or a forced restart. A missing or different ID returns
+`session-incarnation-conflict` (exit 65) before any provider input, stop or
+launch. JSON `error.details` includes `id`, `expected_session_incarnation`
+and `actual_session_incarnation` (null if unavailable). Inspect the session
+again before deciding whether to retry.
+
+A match preserves the usual lifecycle checks. A stopped session can resume
+using its last recorded ID. A successful relaunch assigns a new ID. Omit
+the option for manual operation without a prior observation.
+
 ## Resume a stopped runtime
 
 `resume` recreates a missing tmux runtime only when the session has exact
@@ -697,7 +756,10 @@ agent-session restart <id> --force --stop-timeout 30 --ready-timeout 60
   cannot be proven stale is waited out for a bounded time.
 - The relaunch resumes the exact provider resume metadata, then waits up to
   `--ready-timeout` seconds, every observation included, for the provider to
-  report an idle prompt.
+  report an idle prompt. In plain tmux mode, Codex can show an empty composer
+  before the first turn hook. Restart waits for the resume indicator to clear
+  and the replacement to show an empty composer with a status footer. It
+  sends no prompt and leaves turn state unchanged.
 - A failed Codex startup without provider resume metadata can instead restart
   fresh when an explicit replacement account is queued and activity remains
   `starting` without a current turn or attached identity. A running startup

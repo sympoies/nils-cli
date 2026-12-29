@@ -181,9 +181,18 @@ impl Baseline {
             if row_classes::claude_boundary(&value) {
                 return None;
             }
-            if let Some(text) = claude_enqueued_text(&value, &self.conversation)
-                && matches_queue(&text, self.image_caption.as_ref(), &matches)
-            {
+            if let Some(text) = claude_enqueued_text(&value, &self.conversation) {
+                if !matches_queue(&text, self.image_caption.as_ref(), |candidate| {
+                    !candidate.starts_with('!') && matches(candidate)
+                }) {
+                    // A shell enqueue normally lacks the leading bang. Either
+                    // spelling can block refusal, but neither proves delivery.
+                    observed.saw_queue_match |= queue_text(&text).is_some_and(|candidate| {
+                        (candidate.starts_with('!') && matches(candidate))
+                            || matches(&format!("!{candidate}"))
+                    });
+                    continue;
+                }
                 let queue =
                     QueuedPrompt::new(&value, &self.conversation, text.into_owned(), offset);
                 observed.saw_queue_match = true;
@@ -206,8 +215,7 @@ impl Baseline {
                     break;
                 }
             }
-            // Shell and other user rows can prove activity without carrying
-            // whole prompt text that can be bound to this receipt.
+            // Even an output row rules out a negative observation.
             observed.saw_user_row |=
                 value["type"] == "user" && value["isMeta"] != true && value["isSidechain"] != true;
             let Some(text) = whole_user_text(&value) else {
@@ -252,7 +260,12 @@ impl Baseline {
 fn whole_user_text(value: &Value) -> Option<String> {
     let content = value.pointer("/message/content")?;
     text_only(content).then_some(())?;
-    claude_user_message_text(value).filter(|text| row_classes::human_user_text("claude", text))
+    let text = claude_user_message_text(value)?;
+    if let Some(command) = row_classes::shell_command::input_command(&text) {
+        // A tagged human prompt can contain the literal markup.
+        return (!claude_prompt_is_human_submitted(value)).then(|| format!("!{command}"));
+    }
+    (!text.starts_with('!') && row_classes::human_user_text("claude", &text)).then_some(text)
 }
 
 fn text_only(content: &Value) -> bool {

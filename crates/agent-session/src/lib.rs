@@ -416,8 +416,8 @@ fn run_logs(context: &CliContext, args: cli::LogsArgs) -> i32 {
 
 fn run_resume(context: &CliContext, args: cli::ResumeArgs) -> i32 {
     let format = args.format;
-    let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
-    match resume_session_by_id(context, &args.id, &tmux_bin) {
+    let tmux = resolve_tmux_bin(args.tmux_bin.as_deref());
+    match resume_session::resume_expecting(context, &args.id, &tmux, args.expected_incarnation) {
         Ok(result) => render_single_success(
             RESUME_COMMAND,
             format,
@@ -1476,7 +1476,7 @@ fn start_session(
     args: cli::StartArgs,
     failure_disposition: StartFailureDisposition,
 ) -> Result<StartView, CliError> {
-    start_session_inner(context, args, failure_disposition, None)
+    start_session_with_claude_account(context, args, failure_disposition, None)
 }
 
 /// Daemon-selected Claude account for a fresh session: nickname plus its
@@ -1492,19 +1492,11 @@ pub(crate) fn start_session_with_claude_account(
     failure_disposition: StartFailureDisposition,
     claude_account: Option<InitialClaudeAccount>,
 ) -> Result<StartView, CliError> {
-    start_session_inner(context, args, failure_disposition, claude_account)
-}
-
-fn start_session_inner(
-    context: &CliContext,
-    args: cli::StartArgs,
-    failure_disposition: StartFailureDisposition,
-    claude_account: Option<InitialClaudeAccount>,
-) -> Result<StartView, CliError> {
     session_mode::admit_start(context, &args)?;
     if args.resume.is_some() {
         return start_resume::start(context, args);
     }
+    admission::check_claude_account(context, args.agent, claude_account.is_some())?;
     let journal_id = lifecycle::start_id(
         context,
         args.id.as_deref(),
@@ -1822,6 +1814,7 @@ fn start_session_inner_unjournaled(
 }
 
 fn start_run_session(context: &CliContext, args: cli::RunArgs) -> Result<StartView, CliError> {
+    admission::check_claude_account(context, args.agent, false)?;
     let journal_id = lifecycle::start_id(
         context,
         args.id.as_deref(),
@@ -1984,6 +1977,11 @@ pub(crate) fn start_provider_resume_session(
     if args.ordinary_start.is_some() {
         return start_provider_resume_session_unjournaled(context, args);
     }
+    let bound = matches!(
+        args.history_account,
+        Some(history_archive::ResumeAccount::Claude(..))
+    );
+    admission::check_claude_account(context, args.agent, bound)?;
     let _conversation =
         start_resume::conversation_lock(context, args.agent, &args.provider_resume_id)?;
     let _sources = start_resume::guard_other_writers(

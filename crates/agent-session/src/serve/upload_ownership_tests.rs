@@ -44,6 +44,38 @@ async fn assert_refused(fixture: &Fixture, path: &Path) {
 }
 
 #[tokio::test]
+async fn history_audio_oversize_is_never_read() {
+    let f = Fixture::new();
+    let path = f.upload("own", "voice.ogg", b"fixture").await;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    let mut watch = AccessWatch::new(&path, libc::IN_ACCESS);
+    f.append(json!([{"type":"input_text","text":format!("'{}'",path.display())}]));
+    let page = f.refresh().await;
+    let id = &page["data"]["messages"][0]["audio"][0]["id"];
+    assert!(id.is_string());
+    let response = super::super::super::router(f.state.clone())
+        .oneshot(
+            Request::get(format!(
+                "/history/sessions/{}/audio/{}",
+                f.history,
+                id.as_str().unwrap()
+            ))
+            .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(watch.events(), 0);
+}
+
+#[tokio::test]
 async fn upload_ownership_refuses_over_size_before_reading() {
     for extension in ["txt", "png"] {
         let fixture = Fixture::new();

@@ -874,7 +874,8 @@ an omitted `--since` means the full retained window of the source.
 
 ### Service board relay
 
-A mailbox-admitted service can query the federated view with `--service`,
+Both `board-read-only` and `mailbox` service generations can query the
+federated view with `--service`,
 `--service-generation`, and `--credential-file`. The local daemon requires a
 direct loopback request and checks the mailbox admission and exact generation.
 It forwards only the service selectors and filters to
@@ -883,7 +884,7 @@ credential never leaves the daemon.
 
 The aggregator must bind those selectors to the relay machine and a service
 admission, scope the view to its permitted owners and target machines, and return the board v1 view. The grant is separate
-from Console-start admission and is refused by default. It binds service ID,
+from mailbox relay and Console-start grants and is refused by default. It binds service ID,
 exact generation, and permitted source machines to the relay bearer.
 
 Machines configured inactive are omitted from both `machines` and `records`;

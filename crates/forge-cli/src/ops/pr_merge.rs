@@ -549,6 +549,18 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
     // deliver` seeds it with the comparison its delivery gate already
     // admitted, so the merge does not run the comparison a second time.
     let mut admitted = carried;
+    if ctx.provider == Provider::GitHub && pr.head_sha.is_none() && !settings.review_policy.require
+    {
+        let repo = super::pr_comments::github_repo_slug_from_url(&pr.url)
+            .ok_or_else(|| super::review_risk::invalid("repository missing in review admission"))?;
+        let mut scoped = ctx.clone();
+        scoped.repo = Some(repo.clone());
+        if super::pr_review_handoff::no_review::is_active(runner, &scoped, &repo)? {
+            return Err(super::review_risk::invalid(
+                "tier admission needs an exact provider head",
+            ));
+        }
+    }
     let mut review_loop = if ctx.provider == Provider::GitHub
         && (pr.head_sha.is_some() || settings.review_policy.require)
     {

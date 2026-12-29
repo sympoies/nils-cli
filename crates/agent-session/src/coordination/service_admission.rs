@@ -32,6 +32,34 @@ struct Entry {
     service_id: String,
     service_generation: String,
     credential_file: PathBuf,
+    #[serde(default)]
+    scope: Scope,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Scope {
+    #[default]
+    Mailbox,
+    BoardReadOnly,
+}
+
+impl<'de> Deserialize<'de> for Scope {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match String::deserialize(deserializer)?.as_str() {
+            "mailbox" => Ok(Self::Mailbox),
+            "board-read-only" => Ok(Self::BoardReadOnly),
+            _ => Err(serde::de::Error::custom("invalid service scope")),
+        }
+    }
+}
+
+impl Scope {
+    fn require_mailbox(self) -> Result<(), CliError> {
+        match self {
+            Self::Mailbox => Ok(()),
+            Self::BoardReadOnly => Err(super::scope_denied()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -127,7 +155,9 @@ pub(crate) fn authenticate(
     token: &str,
     forbidden: &[&str],
 ) -> Result<(), CliError> {
-    authenticate_inbox(file, service_id, generation, token, forbidden).map_err(|_| unauthorized())
+    authenticated_scope(file, service_id, generation, token, forbidden)
+        .map_err(|_| unauthorized())?
+        .require_mailbox()
 }
 
 pub(crate) fn authenticate_inbox(
@@ -137,6 +167,26 @@ pub(crate) fn authenticate_inbox(
     token: &str,
     forbidden: &[&str],
 ) -> Result<(), CliError> {
+    authenticated_scope(file, service_id, generation, token, forbidden)?.require_mailbox()
+}
+
+pub(crate) fn authenticate_board(
+    file: Option<&Path>,
+    service_id: &str,
+    generation: &str,
+    token: &str,
+    forbidden: &[&str],
+) -> Result<(), CliError> {
+    authenticated_scope(file, service_id, generation, token, forbidden).map(|_| ())
+}
+
+fn authenticated_scope(
+    file: Option<&Path>,
+    service_id: &str,
+    generation: &str,
+    token: &str,
+    forbidden: &[&str],
+) -> Result<Scope, CliError> {
     if !valid_selector(service_id)
         || !valid_selector(generation)
         || !(32..=256).contains(&token.len())
@@ -157,7 +207,7 @@ pub(crate) fn authenticate_inbox(
     if !crate::serve::constant_time_eq(token, &expected) {
         return Err(unauthorized());
     }
-    Ok(())
+    Ok(entry.scope)
 }
 
 pub(in crate::coordination) fn require_recipient(
@@ -170,6 +220,12 @@ pub(in crate::coordination) fn require_recipient(
     admission
         .unique_credential(entry)
         .map_err(|_| unadmitted())?;
+    if entry.scope == Scope::BoardReadOnly {
+        return Err(refusal(
+            "mailbox-service-recipient-scope-denied",
+            "service recipient no longer accepts mail",
+        ));
+    }
     Ok(())
 }
 

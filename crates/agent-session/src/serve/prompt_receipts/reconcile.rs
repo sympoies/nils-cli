@@ -258,6 +258,26 @@ fn confirm(context: &CliContext, original: ResultRecord) -> ResultRecord {
     confirmed().unwrap_or(original)
 }
 
+/// Shell input starts no model turn. Use the same locked reconciliation as
+/// lookup and settlement while waiting, without holding the lock across polls.
+pub(in crate::serve) async fn wait_for_shell_input(
+    context: &CliContext,
+    session: &str,
+    incarnation: &str,
+    key: &str,
+    wait: Duration,
+) -> bool {
+    let receipt = Receipt::unknown(session.into(), incarnation.into(), key.into());
+    let deadline = Instant::now() + wait;
+    loop {
+        let result = attempt(context, ResultRecord::unknown(receipt.clone())).await;
+        if result.receipt.outcome != Outcome::Unknown || Instant::now() >= deadline {
+            return result.receipt.delivery_proof == Some(DeliveryProof::TranscriptMatch);
+        }
+        tokio::time::sleep(CLAUDE_STRUCTURED_PROMPT_ACK_POLL_INTERVAL).await;
+    }
+}
+
 fn confirm_by_transcript(
     context: &CliContext,
     original: ResultRecord,

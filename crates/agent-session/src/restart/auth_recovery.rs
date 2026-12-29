@@ -67,6 +67,7 @@ pub(crate) fn same_account(
 ) -> Result<Option<String>, CliError> {
     let args = RestartArgs {
         id: id.to_string(),
+        expected_incarnation: None,
         force: false,
         stop_timeout: DEFAULT_STOP_TIMEOUT_SECS,
         ready_timeout: DEFAULT_READY_TIMEOUT_SECS,

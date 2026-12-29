@@ -213,7 +213,6 @@ if [[ "$mode" == "e" ]]; then
     echo "sops: missing filename override" >&2
     exit 1
   fi
-
   if [[ "${SOPS_ASSERT_OUTPUT_MODE:-0}" == "1" ]]; then
     shopt -s nullglob
     output_files=(
@@ -224,6 +223,7 @@ if [[ "$mode" == "e" ]]; then
       echo "sops: expected one private encryption output, found ${#output_files[@]}" >&2
       exit 1
     fi
+    stat() { command -p stat "$@"; }
     case "$(uname -s)" in
       Darwin|FreeBSD) output_mode="$(stat -f '%Lp' "${output_files[0]}" 2>/dev/null || true)" ;;
       *) output_mode="$(stat -Lc '%a' "${output_files[0]}" 2>/dev/null || true)" ;;

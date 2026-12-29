@@ -237,7 +237,9 @@ fn claude(
     let Some(observed) = observed else {
         return Ok(Decision::Return(Box::new(original)));
     };
-    if observed.saw_user_row
+    // A missing shell input is never permission to execute the draft.
+    if text.starts_with('!')
+        || observed.saw_user_row
         || observed.saw_queue_match
         || activity::state_for_view(context, &record).is_none()
         || activity::prompt_turn_started_since(context, &record, &evidence.turn)

@@ -235,6 +235,8 @@ fn matching_tool_results_set_call_status() {
         text: String::new(),
         timestamp: None,
         images: Vec::new(),
+        audio: Vec::new(),
+        audio_row: None,
         parts: Some(vec![HistoryPart::ToolCall {
             id: "tool-1".to_string(),
             call_id: Some("tool-1".to_string()),

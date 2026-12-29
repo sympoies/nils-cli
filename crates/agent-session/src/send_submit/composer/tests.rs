@@ -9,6 +9,51 @@ fn claude(input: &str, rows: &str, footer: &str) -> String {
 }
 
 #[test]
+fn claude_native_failure_hint_recognizes_only_the_reverse_cursor_rendering() {
+    let hint = "\x1b[7mO\x1b[0;2mnce fixed, send a message";
+    let pane = claude(hint, "", "status");
+    let native = pane.replace('❯', "\x1b[39m❯");
+    assert_eq!(exact_composer_input("claude", &native).as_deref(), Some(""));
+    assert_eq!(exact_composer_input("claude", &pane).as_deref(), Some(""));
+    assert_eq!(direct_composer_input("claude", &pane).as_deref(), Some(""));
+    let bold = pane.replace('❯', "\x1b[1m❯");
+    assert_eq!(
+        exact_composer_input("claude", &bold).as_deref(),
+        Some("Once fixed, send a message")
+    );
+    let padded = claude(&format!("\x1b[39m{hint}\x1b[0m   "), "", "status");
+    assert_eq!(exact_composer_input("claude", &padded).as_deref(), Some(""));
+    assert_eq!(
+        exact_composer_input("codex", &codex(hint, "", "status")).as_deref(),
+        Some("Once fixed, send a message")
+    );
+}
+
+#[test]
+fn claude_native_failure_hint_requires_more_than_a_reverse_first_character() {
+    for input in [
+        "Once fixed, send a message",
+        "\x1b[7mO\x1b[0mnce fixed, send a message",
+        "\x1b[7mO\x1b[0m",
+        "\x1b[1m\x1b[7mO\x1b[0;2mnce fixed, send a message",
+        "\x1b[7mO\x1b[0;2mther completion",
+        "O\x1b[0;2mnce fixed, send a message",
+        "\x1b[7mX\x1b[0;2mnce fixed, send a message",
+        "\x1b[2mO\x1b[0;7mn\x1b[0;2mce fixed, send a message",
+        "\x1b[7mO\x1b[0;2mnce fixed, send a messag\x1b[0me",
+        "\x1b[7mO\x1b[0;2mnce fixed, send a message\x1b[0m!",
+    ] {
+        let pane = claude(input, "", "status");
+        for observed in [
+            exact_composer_input("claude", &pane),
+            direct_composer_input("claude", &pane),
+        ] {
+            assert!(observed.is_some_and(|text| !text.is_empty()));
+        }
+    }
+}
+
+#[test]
 fn known_multiline_notice_rows_are_verified_exactly() {
     let expected = "<!-- agent-notice:v1 kind=mailbox source=scheduler -->\n\nBody";
     let claude = "────────────────────\n❯\u{a0}<!-- agent-notice:v1 kind=mailbox source=scheduler -->\n\nBody\n────────────────────\n  status";

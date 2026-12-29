@@ -464,3 +464,184 @@ fn late_retries_after_compaction_replay_instead_of_delivering_twice() {
     assert_eq!(ack().expect("late ack retry")["message_id"], json!(id));
     assert_eq!(lock_registry(&context).unwrap().registry.messages.len(), 1);
 }
+
+#[test]
+fn expiry_while_waiting_for_session_lock_prevents_admission() {
+    use std::cell::Cell;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (_temp, context) = tests::fixture();
+    let mut message = tests::envelope();
+    message.expires_at_epoch = now_epoch() + 2;
+    let expiry = message.expires_at_epoch;
+    let session = crate::acquire_session_record_lock(&context, "recipient").unwrap();
+    let (checked, reached) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let context = &context;
+        let worker = scope.spawn(move || {
+            let checkpoints = Cell::new(0);
+            receive_admitted(
+                context,
+                "destination",
+                message.into_origin(),
+                None,
+                &|| {
+                    checkpoints.set(checkpoints.get() + 1);
+                    if checkpoints.get() == 2 {
+                        checked.send(()).unwrap();
+                    }
+                    Ok(())
+                },
+                &super::super::mailbox::now_epoch_millis,
+            )
+        });
+        reached.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(
+            now_epoch() < expiry,
+            "fixture reached the early replay check before expiry"
+        );
+        while now_epoch() < expiry {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(session);
+        let result = worker
+            .join()
+            .unwrap()
+            .map_err(|error| error.code().to_owned());
+        assert_eq!(
+            result,
+            Err("remote-message-invalid".to_owned()),
+            "expiry under the final lock"
+        );
+    });
+    assert!(
+        lock_registry(&context)
+            .unwrap()
+            .registry
+            .messages
+            .is_empty()
+    );
+}
+
+fn exclusion_request(message: &Envelope) -> exclusion::Request {
+    let digest = digest_bytes(&serde_json::to_vec(&message.clone().into_origin()).unwrap());
+    serde_json::from_value(json!({
+        "schema_version": "agent-session.remote-exclusion.v1",
+        "message_id": message.message_id, "from": message.from, "to": message.to,
+        "envelope_sha256": digest, "created_at_epoch": message.created_at_epoch,
+        "expires_at_epoch": message.expires_at_epoch,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn exclusion_committed_between_admission_replay_checks_wins() {
+    use std::cell::Cell;
+    use std::sync::mpsc;
+
+    let (_temp, context) = tests::fixture();
+    let message = tests::envelope();
+    let request = exclusion_request(&message);
+    let id = message.message_id.clone();
+    let session = crate::acquire_session_record_lock(&context, "recipient").unwrap();
+    let (early_read, reached) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let target = &context;
+        let receiver = scope.spawn(move || {
+            let calls = Cell::new(0);
+            receive_admitted(
+                target,
+                "destination",
+                message.into_origin(),
+                None,
+                &|| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == 2 {
+                        early_read.send(()).unwrap();
+                    }
+                    Ok(())
+                },
+                &super::super::mailbox::now_epoch_millis,
+            )
+        });
+        reached.recv_timeout(Duration::from_secs(10)).unwrap();
+        let digest = {
+            let mut locked = lock_registry(&context).unwrap();
+            let broker = locked.registry.brokers.get_mut("recipient").unwrap();
+            broker.state = "stopped".into();
+            let digest = std::mem::take(&mut broker.capability_digest);
+            locked.save().unwrap();
+            digest
+        };
+        let exclusion =
+            exclusion::exclude_session_locked(&context, request, &id, &session).unwrap();
+        assert_eq!(exclusion["state"], "excluded");
+        {
+            // Make the original envelope admissible again except for the exclusion.
+            let mut locked = lock_registry(&context).unwrap();
+            let broker = locked.registry.brokers.get_mut("recipient").unwrap();
+            broker.state = "ready".into();
+            broker.capability_digest = digest;
+            locked.save().unwrap();
+        }
+        drop(session);
+        let refused = receiver.join().unwrap().unwrap_err().into_inner();
+        assert_eq!(refused.code, "idempotency-key-conflict");
+        assert_eq!(refused.message, "message ID is excluded");
+    });
+    assert!(
+        lock_registry(&context)
+            .unwrap()
+            .registry
+            .messages
+            .is_empty()
+    );
+}
+
+#[test]
+fn exclusion_waiting_on_admission_returns_delivered_evidence() {
+    use std::cell::Cell;
+    use std::sync::mpsc;
+
+    let (_temp, context) = tests::fixture();
+    let message = tests::envelope();
+    let request = exclusion_request(&message);
+    let (final_lock, locked) = mpsc::channel();
+    let (contending, started) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let target = &context;
+        let receiver = scope.spawn(move || {
+            let calls = Cell::new(0);
+            receive_admitted(
+                target,
+                "destination",
+                message.into_origin(),
+                None,
+                &|| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == 3 {
+                        final_lock.send(()).unwrap();
+                        started.recv_timeout(Duration::from_secs(10)).unwrap();
+                    }
+                    Ok(())
+                },
+                &super::super::mailbox::now_epoch_millis,
+            )
+        });
+        locked.recv_timeout(Duration::from_secs(10)).unwrap();
+        let claimant = scope.spawn(move || {
+            contending.send(()).unwrap();
+            exclusion::exclude(target, "destination", request)
+        });
+        let delivered = receiver.join().unwrap().unwrap();
+        let evidence = claimant.join().unwrap().unwrap();
+        assert_eq!(evidence["state"], "delivered");
+        assert_eq!(evidence["reason"], "already-delivered");
+        assert_eq!(
+            evidence["persisted_at_epoch"],
+            delivered["persisted_at_epoch"]
+        );
+    });
+    assert_eq!(lock_registry(&context).unwrap().registry.messages.len(), 1);
+}

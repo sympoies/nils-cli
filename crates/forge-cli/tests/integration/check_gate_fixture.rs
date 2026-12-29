@@ -55,7 +55,30 @@ fi
 "#;
     let shim = shim.replace("@POLL_REPLY@", POLL_REPLY);
     let (first, rest) = body.split_once('\n').expect("shell fixture shebang");
-    format!("{first}\n{shim}\n{rest}")
+    without_review_policy(&format!("{first}\n{shim}\n{rest}"))
+}
+
+pub fn without_review_policy(body: &str) -> String {
+    let (first, rest) = body.split_once('\n').expect("shell fixture shebang");
+    // Ordinary gate fixtures model a verified, policy-free default tree.
+    // Explicit policy fixtures provide the entire read sequence themselves.
+    let trusted_tree = if body.contains("/git/ref/heads/") {
+        ""
+    } else {
+        r#"
+if [ "$1" = api ]; then
+  tip=1111111111111111111111111111111111111111
+  case "$2" in
+    repos/*/*/git/ref/heads/main) echo '{"ref":"refs/heads/main","object":{"sha":"'"$tip"'"}}'; exit 0 ;;
+    repos/*/*/git/commits/$tip) echo '{"sha":"'"$tip"'","tree":{"sha":"'"$tip"'"}}'; exit 0 ;;
+    repos/*/*/git/trees/$tip\?recursive=1) echo '{"sha":"'"$tip"'","truncated":false,"tree":[]}'; exit 0 ;;
+    repos/*/*/*) ;;
+    repos/*/*) printf '{"full_name":"%s","default_branch":"main"}\n' "${2#repos/}"; exit 0 ;;
+  esac
+fi
+"#
+    };
+    format!("{first}\n{trusted_tree}\n{rest}")
 }
 
 pub fn assert_no_all_check_call_after_required(calls: &str) {

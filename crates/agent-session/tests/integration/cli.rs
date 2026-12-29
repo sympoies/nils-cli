@@ -11257,19 +11257,19 @@ fn send_fails_when_the_prompt_stays_in_the_composer_through_real_tmux() {
     write_session_record(&state_dir, "stuck", "claude", "hs-stuck");
     let log = server.launch(tmp.path(), "hs-stuck", "claude", "never");
 
-    let output = real_tmux_send(
-        tmp.path(),
-        &server,
-        "stuck",
-        "this never leaves\nthe composer",
-    );
-
-    assert_ne!(output.code, 0, "a stuck prompt must fail the send");
+    let text = "this never leaves\nthe composer";
+    let output = real_tmux_send(tmp.path(), &server, "stuck", text);
+    assert_eq!(output.code, 1, "a stuck prompt must fail the send");
     let value = output.stdout_json();
     assert_eq!(value["ok"], false, "{value}");
     assert_eq!(value["error"]["code"], "send-submit-stuck", "{value}");
     assert_eq!(value["error"]["details"]["outcome"], "stuck", "{value}");
     assert_eq!(value["error"]["details"]["enter_presses"], 2, "{value}");
+    let details = &value["error"]["details"];
+    assert_eq!(details["draft_status"], "indeterminate", "{value}");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(message.contains("a draft may remain"), "{message}");
+    assert!(message.contains("do not resend automatically"), "{message}");
     assert_no_secret(&output, "this never leaves");
     assert!(submissions(&log).is_empty());
     assert!(

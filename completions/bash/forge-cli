@@ -7975,7 +7975,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__deliver)
-            opts="-h --kind --title --body --body-file --head --base --method --reviewer --label --label-catalog --strict-labels --test-first-evidence --timeout --no-merge --no-issue-closeout --allow-non-default-base --allow-unresolved-threads --allow-unresolved-threads-reason --review-convergence --allow-unchecked-tasks --allow-unchecked-tasks-reason --allow-no-checks --allow-no-checks-reason --allow-private-terms --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            opts="-h --kind --title --body --body-file --head --base --method --reviewer --label --label-catalog --strict-labels --test-first-evidence --timeout --no-merge --no-review --no-issue-closeout --allow-non-default-base --allow-unresolved-threads --allow-unresolved-threads-reason --review-convergence --allow-unchecked-tasks --allow-unchecked-tasks-reason --allow-no-checks --allow-no-checks-reason --allow-private-terms --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

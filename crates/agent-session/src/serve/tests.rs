@@ -3,7 +3,7 @@ mod origin_tests;
 include!("../serve_claude_completion_tests.rs");
 include!("../serve_codex_idle_notification_tests.rs");
 include!("../serve_retitle_tests.rs");
-#[path = "tests/interrupt_tests.rs"]
+mod claude_admission;
 mod interrupt_tests;
 use axum::body::Body;
 use axum::http::Request;
@@ -6223,81 +6223,8 @@ async fn history_routes_enrich_titles_previews_and_latest_older_pages() {
     assert_eq!(older["data"]["messages"][1]["text"], "message 2");
 }
 
-#[tokio::test]
-async fn archive_is_incarnation_fenced_and_preserves_history_metadata() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let tmux = executable(
-        &tmp.path().join("archive-tmux"),
-        "#!/usr/bin/env sh\ncase \"$1\" in\n  display-message|has-session) printf '%s\\n' \"can't find session: archive-me\" >&2; exit 1 ;;\n  *) exit 42 ;;\nesac\n",
-    );
-    // The fake tmux is a shell script whose launch cannot guarantee fitting
-    // the termination probe's bounded startup budget under load, so pin the
-    // probe outcome it models: the session is gone (sympoies/nils-cli#2131).
-    let _probe =
-        crate::tmux_probe_fixture::install(&tmux, crate::tmux_probe_fixture::Probe::Stopped);
-    seed_resumable_session(
-        tmp.path(),
-        "archive-me",
-        "codex",
-        "hs-codex-archive-me",
-        tmp.path(),
-        &["resume", "resume-session-id"],
-    );
-    let st = state(tmp.path(), Some(TOKEN), tmux);
-
-    let (status, body) = call(
-        router(st.clone()),
-        post_json(
-            "/sessions/archive-me/archive",
-            Some(TOKEN),
-            json!({ "expected_session_incarnation": "replacement" }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "body={body}");
-    assert!(
-        tmp.path()
-            .join("sessions/archive-me/session.json")
-            .is_file()
-    );
-
-    let (status, body) = call(
-        router(st),
-        post_json(
-            "/sessions/archive-me/archive",
-            Some(TOKEN),
-            json!({ "expected_session_incarnation": "never-launched-fixture" }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(
-        body["data"]["archived"]["provider_session_id"],
-        "resume-session-id"
-    );
-    // History resume reuses this id so peers addressing it still reach it.
-    assert_eq!(body["data"]["archived"]["session_id"], "archive-me");
-    assert!(!tmp.path().join("sessions/archive-me").exists());
-    let archive = tmp.path().join("history/archives").join(format!(
-        "{}.json",
-        body["data"]["archived"]["history_id"].as_str().unwrap()
-    ));
-    assert!(archive.is_file());
-    assert_eq!(
-        std::fs::metadata(archive).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    // Only the successful archive removed the record: one closed entry.
-    let context = CliContext {
-        state_dir: tmp.path().to_path_buf(),
-        host: None,
-    };
-    assert_eq!(
-        crate::board::closed_reasons_for_test(&context),
-        vec![("archive-me".to_string(), "archived".to_string())]
-    );
-    assert_serve_lifecycle(tmp.path(), "archive-me", &[("archive", 2)]);
-}
+#[path = "tests/archive_caller.rs"]
+mod archive_caller;
 
 #[tokio::test]
 async fn archive_termination_failure_retains_session_without_history_metadata() {
@@ -11159,6 +11086,12 @@ async fn retired_external_runtime_maintenance_and_delete_preserve_durable_state(
                     }),
                 )).await;
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+            let journal = crate::lifecycle::read(&st.context, &record.id, 100).unwrap();
+            let rows = journal["records"].as_array().unwrap();
+            let last = rows.last().unwrap();
+            assert_eq!(last["operation"], action);
+            assert_eq!(last["caller"]["principal"], "machine-operator");
+            assert_eq!(last["result"]["ok"], false);
             assert_eq!(body["error"]["code"], "session-maintenance-failed");
             assert_eq!(
                 body["error"]["details"]["kind"],
@@ -19389,12 +19322,12 @@ async fn mail_audit_owner_endpoint_is_body_free_read_only_and_authenticates_oper
     ] {
         assert!(!body.to_string().contains(canary), "{canary}");
     }
-    let local = crate::coordination::audit::snapshot(
+    // Reuse the handler's instant so unread ages match across second boundaries.
+    let local = crate::coordination::audit::snapshot_for_test_at(
         &st.context,
         &st.machine,
-        crate::coordination::audit::Query::default(),
-    )
-    .unwrap();
+        body["data"]["snapshot_at"].as_str().unwrap(),
+    );
     assert_eq!(body["data"]["records"], local["records"]);
     assert_eq!(
         before,
@@ -21166,7 +21099,7 @@ mod notification_reconciliation {
     include!("tests/notification_reconciliation.rs");
 }
 
-mod terminal_mailbox {
+pub(crate) mod terminal_mailbox {
     include!("tests/terminal_mailbox.rs");
 }
 
