@@ -155,10 +155,10 @@ async fn remote_exclusion_handler(
 }
 
 fn exclusion_error(error: CliError) -> Response {
-    let status = if error.code() == "remote-exclusion-ineligible" {
-        StatusCode::CONFLICT
-    } else {
-        super::error_response::status_for(&error)
+    let status = match error.code() {
+        "remote-exclusion-ineligible" => StatusCode::CONFLICT,
+        "remote-messaging-unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+        _ => super::error_response::status_for(&error),
     };
     let data = error.clone().into_inner();
     let mut response = (

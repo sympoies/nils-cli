@@ -218,6 +218,19 @@ async fn post(app: &Router, route: &str, body: &Value) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
+async fn exclusion_returns_service_unavailable_for_unreadable_registry() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::create_dir_all(registry_path(root)).unwrap();
+
+    let (status, response) = post(&app(root), ROUTE, &binding(epoch())).await;
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["error"]["code"], "remote-messaging-unavailable");
+    assert_eq!(response["error"]["details"], Value::Null);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
 async fn delivery_wins_before_recipient_retirement_and_replays_after_restart() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -302,6 +315,50 @@ async fn exclusion_distinguishes_active_restarted_and_retired_recipient() {
 }
 
 #[tokio::test]
+async fn compacting_expired_deliveries_keeps_intervening_live_mail_eligible() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    session(root, "original", "ready");
+    let ingress = app(root);
+    let now = epoch();
+    for created in [now - 900, now - 700] {
+        let mut delivery = binding(created);
+        delivery["expires_at_epoch"] = json!(now + 60);
+        let message = envelope(&mut delivery);
+        let (status, response) =
+            post(&ingress, "/coordination/messages/receive/v1", &message).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+    }
+
+    // Age both acknowledged deliveries past envelope expiry but inside receipt retention.
+    let version = registry(root)["schema_version"].clone();
+    update_registry(root, |registry| {
+        for message in registry["messages"].as_array_mut().unwrap() {
+            message["state"] = json!("acknowledged");
+            message["terminal_at_epoch"] = json!(now - 600);
+            message["expires_at_epoch"] = json!(now - 60);
+        }
+        for receipt in registry["receipts"].as_object_mut().unwrap().values_mut() {
+            receipt["expires_at_epoch"] = json!(now - 60 + 86_400);
+        }
+    });
+    session(root, "original", "stopped");
+    let compacted = registry(root);
+    assert_eq!(
+        compacted["receipt_evictions"]["remote:receive"]["compacted"],
+        2
+    );
+
+    let mut live = binding(now - 800);
+    live["expires_at_epoch"] = json!(now + 60);
+    let (status, response) = post(&ingress, ROUTE, &live).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["state"], "excluded");
+    assert_eq!(compacted["schema_version"], version);
+    assert_eq!(compacted["exclusion_coverage"]["gap"], Value::Null);
+}
+
+#[tokio::test]
 async fn capacity_eviction_persists_coverage_gap_and_preserves_live_exclusion() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -355,9 +412,12 @@ async fn capacity_eviction_persists_coverage_gap_and_preserves_live_exclusion() 
         .save()
         .unwrap();
 
+    let state = registry(root);
+    assert_eq!(state["receipt_evictions"]["remote:receive"]["evicted"], 1);
     let restarted = app(root);
     let (status, response) = post(&restarted, ROUTE, &no_room).await;
     assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    assert_eq!(response["error"]["code"], "remote-exclusion-ineligible");
     assert_eq!(response["error"]["details"]["reason"], "coverage-gap");
     let (status, response) = post(&restarted, ROUTE, &protected).await;
     assert_eq!(status, StatusCode::OK, "{response}");

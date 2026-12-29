@@ -146,6 +146,10 @@ impl Coverage {
             return false;
         }
         let expires = receipt.expires_at_epoch.saturating_sub(RETENTION_SECS);
+        // Without a retained result, expired envelopes are already ineligible.
+        if expires <= now {
+            return false;
+        }
         let created = receipt.outcome[DELIVERY_BINDING]["created_at_epoch"].as_i64();
         self.dropped_delivery(
             created.unwrap_or_else(|| expires.saturating_sub(super::mailbox::MAX_EXPIRY_SECS)),
