@@ -462,6 +462,11 @@ Every writer checks the marks two times:
   the file of the month. A removal lists the months after it has marked. A month
   that has only a lock file counts, so the first row of a month is found too.
 
+A writer that finds a mark for a row in the spool does not store the row and
+leaves its spool file. This file can be all that leads a repeated removal to a
+conversation or an answer. Only a removal under the role of the row deletes it,
+and until then the text stays in the spool.
+
 When a writer cannot read them, it stores nothing: a live row waits in the spool,
 and an import or a reconcile run fails.
 

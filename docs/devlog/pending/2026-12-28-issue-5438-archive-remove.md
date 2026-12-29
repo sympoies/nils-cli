@@ -19,6 +19,7 @@
   also holds the conversations that the session ran.
 - A message of a speaker is removed after its answer. The marks do not say whose
   row they hold, so only the message can lead a repeated removal to the answer.
+  For the same reason no writer deletes the spool file of a removed row.
 
 ### Evidence
 

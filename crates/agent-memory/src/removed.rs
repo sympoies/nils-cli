@@ -301,18 +301,12 @@ impl Stored<'_> {
             }
             false
         };
-        {
-            // A writer that sees the mark drops a spooled row. This lock keeps
-            // the row until it was read here.
-            let spool = spool_dir(archive);
-            private_dir(&spool)?;
-            let _lock = spool_lock(&spool, IMPORT_WAIT)?;
-            for session in sessions {
-                mark(archive, &session.id, &session.conversations)?;
-            }
-            wait_for_writers(archive)?;
-            self.remove_spooled(&mut look, false)?;
+        for session in sessions {
+            mark(archive, &session.id, &session.conversations)?;
         }
+        wait_for_writers(archive)?;
+        // A writer leaves a marked row in the spool, or has it in a month.
+        self.remove_spooled(&mut look, false)?;
         let mut readable = Vec::new();
         for month in self.months()? {
             // The lock of the month waits for a writer that saw no mark.
@@ -373,7 +367,8 @@ pub fn remove(
         Selection::Speaker(_) => row["id"].as_str().is_some_and(|id| ids.contains(id)),
     };
     // Only the prompt of a speaker shows whose answer is left. So the answers go
-    // first, and a removal that stopped can be repeated.
+    // first, and a removal that stopped can be repeated. No writer drops a marked
+    // prompt from the spool.
     let steps: &[bool] = match selection {
         Selection::Speaker(_) if execute => &[true, false],
         _ => &[false],

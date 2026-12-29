@@ -8,7 +8,7 @@ use super::{VersionCounts, VersionRange, WithoutRole};
 use crate::lock::IMPORT_WAIT;
 use crate::removed::Marks;
 use crate::row::{UNASSIGNED, sanitize_role};
-use crate::writer::append_batch;
+use crate::writer::{Outcome, append_batch};
 use crate::{ArchiveConfig, Cls};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -334,7 +334,8 @@ fn run(
         if !before.is_empty() {
             match append_batch(&options.config.dir, &before, true, IMPORT_WAIT) {
                 Ok(missing) => {
-                    report.missing_before_since += missing.iter().filter(|new| **new).count();
+                    let missing = missing.iter().filter(|row| **row == Outcome::Written);
+                    report.missing_before_since += missing.count();
                 }
                 Err(error) => failures.push(format!("{role}/{month}: {error}")),
             }
@@ -358,7 +359,7 @@ fn run(
                 .counts
                 .entry((role.clone(), row.harness.clone(), month.clone()))
                 .or_default();
-            if written {
+            if written == Outcome::Written {
                 counts.written += 1;
             } else {
                 counts.skipped += 1;

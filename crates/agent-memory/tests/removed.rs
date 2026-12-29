@@ -202,10 +202,7 @@ fn a_removal_waits_for_the_first_row_of_a_new_month() {
         let archive = archive.clone();
         move || remove_session(&archive, &[]).unwrap()
     });
-    let mark = dir.path().join("archive.removed/s.json");
-    while !mark.exists() {
-        thread::sleep(Duration::from_millis(1));
-    }
+    wait_for(dir.path().join("archive.removed/s.json"));
     // Enough for a removal that does not wait.
     thread::sleep(Duration::from_millis(100));
     write(&archive, "r", "2026-12", &[ran("p", "first")]);
@@ -259,10 +256,7 @@ fn a_removal_finds_the_receipt_of_a_writer_that_checked_before() {
         let archive = archive.clone();
         move || remove_session(&archive, &[]).unwrap()
     });
-    let mark = dir.path().join("archive.removed/s.json");
-    while !mark.exists() {
-        thread::sleep(Duration::from_millis(1));
-    }
+    wait_for(dir.path().join("archive.removed/s.json"));
     thread::sleep(Duration::from_millis(100));
     let receipt = spool(&archive, &ran("p", "late"));
     drop(writer);
@@ -287,6 +281,83 @@ fn a_writer_saves_no_receipt_while_a_removal_excludes_it() {
         drop(removal);
         remove_session(&archive, &[]).unwrap();
     });
-    assert_eq!(outcomes, [Outcome::Duplicate]);
+    assert_eq!(outcomes, [Outcome::Disabled]);
     assert!(!file(&archive, "r", "2026-12").exists());
+}
+
+fn drain(archive: &Path) -> usize {
+    let mut config = ArchiveConfig::with_dir(archive);
+    config.roles.push("r".into());
+    let mut failures = Vec::new();
+    let drained = Archive::new(config).drain_whole_spool(&mut failures);
+    assert_eq!(failures, Vec::<String>::new());
+    drained.kept
+}
+
+fn wait_for(mark: PathBuf) {
+    while !mark.exists() {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Another process drains the spool after the first mark. Then the removal fails.
+#[test]
+fn a_repeat_finds_a_conversation_that_only_the_spool_names() {
+    // SAFETY: geteuid has no preconditions. Root can write to every directory.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("archive");
+    write(&archive, "r", "2026-11", &[]);
+    let lock = File::create(archive.join(format!("r/2026-11.{HOST}.lock"))).unwrap();
+    lock.lock().unwrap();
+    spool(&archive, &ran("p", "waits"));
+    let removal = thread::spawn({
+        let archive = archive.clone();
+        move || remove_session(&archive, &[])
+    });
+    let marks = dir.path().join("archive.removed");
+    wait_for(marks.join("s.json"));
+    fs::set_permissions(&marks, fs::Permissions::from_mode(0o500)).unwrap();
+    assert_eq!(drain(&archive), 1);
+    drop(lock);
+    let stopped = removal.join().unwrap();
+    fs::set_permissions(&marks, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(stopped.is_err());
+
+    assert_eq!(remove_session(&archive, &[]).unwrap().spooled.unwrap(), 1);
+    let mark = fs::read_to_string(marks.join("s.json")).unwrap();
+    assert!(mark.contains(r#"["claude","p"]"#), "{mark}");
+}
+
+#[test]
+fn a_repeat_finds_the_answer_to_a_prompt_that_only_the_spool_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("archive");
+    let prompt = row(Cls::Human, "1", Some("a"), "from a");
+    let answer = row(Cls::Final, "1", None, "answer");
+    let ids = [&prompt, &answer].map(|row| row["id"].as_str().unwrap().to_owned());
+    spool(&archive, &prompt);
+    write(&archive, "r", "2027-01", &[answer]);
+    let writer = File::open(&archive).unwrap();
+    writer.lock_shared().unwrap();
+    let removal = thread::spawn({
+        let archive = archive.clone();
+        move || remove_speaker(&archive, "a")
+    });
+    for id in ids {
+        wait_for(dir.path().join("archive.removed/rows").join(id));
+    }
+    assert_eq!(drain(&archive), 1);
+    let lock = archive.join(format!("r/2027-01.{HOST}.lock"));
+    fs::create_dir(&lock).unwrap();
+    drop(writer);
+    assert_eq!(removal.join().unwrap().removal.failures.len(), 1);
+    fs::remove_dir(&lock).unwrap();
+
+    let removed = remove_speaker(&archive, "a");
+    assert_eq!(removed.removal.months.len(), 1);
+    assert_eq!(removed.spooled.unwrap(), 1);
+    assert_eq!(texts(&archive, "2027-01"), Vec::<String>::new());
 }

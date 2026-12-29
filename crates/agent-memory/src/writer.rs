@@ -87,12 +87,10 @@ impl Archive {
                 outcomes[index] = match &result {
                     Ok(written) => {
                         appended = true;
+                        // A removal needs the receipt of a removed row.
+                        let receipt = receipt.filter(|_| written[i] != Outcome::Disabled);
                         stored.extend(receipt.map(|receipt| (row.id.as_str(), receipt)));
-                        if written[i] {
-                            Outcome::Written
-                        } else {
-                            Outcome::Duplicate
-                        }
+                        written[i]
                     }
                     Err(_) if receipt.is_some() => Outcome::Spooled,
                     Err(_) => Outcome::Failed,
@@ -217,13 +215,9 @@ impl Archive {
             {
                 continue;
             }
-            if append_batch(
-                &self.config.dir,
-                std::slice::from_ref(&row),
-                false,
-                LIVE_WAIT,
-            )
-            .is_ok()
+            let row_alone = std::slice::from_ref(&row);
+            if append_batch(&self.config.dir, row_alone, false, LIVE_WAIT)
+                .is_ok_and(|written| written[0] != Outcome::Disabled)
             {
                 let receipt = (row.id.as_str(), &bytes[..]);
                 drained += self.remove_receipts([receipt].into_iter(), LIVE_WAIT);
@@ -234,7 +228,8 @@ impl Archive {
 
     /// Store every spooled row, without the limits of a hook: one lock, scan
     /// and append for each month. A row that is replaced meanwhile stays in
-    /// the spool, and so does one that cannot be read or stored.
+    /// the spool, and so does one that cannot be read or stored. A removed row
+    /// stays too: it can be all that a stopped removal has to continue.
     pub fn drain_whole_spool(&self, failures: &mut Vec<String>) -> Drained {
         let dir = self.spool_dir();
         let paths = match fs::read_dir(&dir).and_then(|entries| {
@@ -283,10 +278,13 @@ impl Archive {
         let mut drained = 0;
         for ((role, month, _), (rows, receipts)) in months {
             match append_batch(&self.config.dir, &rows, false, IMPORT_WAIT) {
-                Ok(_) => {
+                Ok(written) => {
                     let ids = rows.iter().map(|row| row.id.as_str());
-                    let receipts = receipts.iter().map(Vec::as_slice);
-                    drained += self.remove_receipts(ids.zip(receipts), IMPORT_WAIT);
+                    let receipts = ids.zip(receipts.iter().map(Vec::as_slice));
+                    let stored = receipts.zip(written);
+                    let stored = stored.filter(|(_, written)| *written != Outcome::Disabled);
+                    let stored = stored.map(|(receipt, _)| receipt);
+                    drained += self.remove_receipts(stored, IMPORT_WAIT);
                 }
                 Err(error) => failures.push(format!("{role}/{month}: {error}")),
             }
@@ -348,13 +346,13 @@ pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
 
 /// Every caller supplies a single prepared role/month/host group. Dry runs
 /// consult the same records without creating directories, locks or files. A
-/// removed row is not stored and counts as one that is known.
+/// removed row is `Disabled`.
 pub(crate) fn append_batch(
     root: &Path,
     rows: &[Row],
     dry: bool,
     wait: Duration,
-) -> io::Result<Vec<bool>> {
+) -> io::Result<Vec<Outcome>> {
     let row = &rows[0];
     let dir = root.join(&row.role);
     let base = dir.join(format!("{}.{}", &row.ts[..7], row.host));
@@ -371,7 +369,7 @@ pub(crate) fn append_batch(
     };
     let refused = refused(root, rows)?;
     if refused.iter().all(|refused| *refused) {
-        return Ok(vec![false; rows.len()]);
+        return Ok(vec![Outcome::Disabled; rows.len()]);
     }
     let closed = path(".jsonl.zst");
     let compressed = closed.try_exists()?;
@@ -404,7 +402,11 @@ pub(crate) fn append_batch(
     }
     let mut outcome = Vec::with_capacity(rows.len());
     for (row, refused) in rows.iter().zip(refused) {
-        let fresh = !refused && known.add(row);
+        if refused {
+            outcome.push(Outcome::Disabled);
+            continue;
+        }
+        let fresh = known.add(row);
         if fresh && !dry {
             let mut line = serde_json::to_vec(row)?;
             line.push(b'\n');
@@ -420,7 +422,10 @@ pub(crate) fn append_batch(
                 return Err(io::Error::other("short archive write"));
             }
         }
-        outcome.push(fresh);
+        outcome.push(match fresh {
+            true => Outcome::Written,
+            false => Outcome::Duplicate,
+        });
     }
     Ok(outcome)
 }
