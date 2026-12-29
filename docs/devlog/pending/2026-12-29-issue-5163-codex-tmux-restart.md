@@ -3,8 +3,8 @@
 
 ### Result
 
-- Restart checks the replacement's empty composer after the Codex resume
-  indicator clears in plain tmux. This leaves turn state unchanged.
+- Restart checks the replacement's empty composer and status footer after
+  the Codex resume indicator clears in plain tmux. Turn state stays unchanged.
 
 ### Why / context
 
@@ -16,7 +16,8 @@
 
 - Reproduced with Codex 0.180.0 in tmux. The original conversation was visible
   when restart exited 1 with send-idle-unobservable. Regression cases cover the
-  prompt, a loading screen with and without a composer, a draft and provider exit.
+  prompt, a partial redraw followed by a complete prompt, loading with and
+  without a composer, a draft and provider exit.
 
 ### Links
 

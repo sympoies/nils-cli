@@ -368,11 +368,11 @@ impl Admission<'_> {
                 if let Some(pane) = &pane {
                     if stage == "readiness"
                         && self.record.agent == "codex"
-                        && crate::restart::codex_resuming(pane)
+                        && !crate::restart::codex_prompt_ready(pane)
                     {
                         return Err(self.refusal(
                             "send-session-not-idle",
-                            "Codex is still resuming the conversation",
+                            "Codex has not finished drawing the resumed prompt",
                             "idle",
                             stage,
                         ));

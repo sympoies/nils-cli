@@ -931,20 +931,25 @@ fn await_prior_lease(context: &CliContext, record: &SessionRecord) -> Result<(),
     Ok(())
 }
 
-/// Codex 0.180.0 draws an empty composer while loading the conversation.
-/// Only the status row above its border counts, never earlier turn text.
-pub(crate) fn codex_resuming(pane: &str) -> bool {
+/// Codex 0.180.0 can draw the glyph before the status footer and the
+/// complete composer before resume finishes. Only inspect the last prompt.
+pub(crate) fn codex_prompt_ready(pane: &str) -> bool {
     use nils_common::shell::{AnsiStripMode, strip_ansi};
 
     let plain = strip_ansi(pane, AnsiStripMode::CsiSgrOnly);
-    let Some((above, _)) = plain.rsplit_once("\n›") else {
-        return false;
-    };
-    let mut rows = above.lines().rev();
-    rows.next().is_some_and(|border| border.starts_with('─'))
-        && rows
-            .next()
-            .is_some_and(|row| row.trim() == "Resuming session…")
+    let mut rows = plain.lines().rev();
+    let mut has_footer = false;
+    while let Some(row) = rows.next() {
+        if row.starts_with('›') {
+            let resuming = rows.next().is_some_and(|border| border.starts_with('─'))
+                && rows
+                    .next()
+                    .is_some_and(|row| row.trim() == "Resuming session…");
+            return has_footer && !resuming;
+        }
+        has_footer |= row.starts_with("  ") && !row.trim().is_empty();
+    }
+    false
 }
 
 /// Wait for the replacement's ready prompt. Plain tmux Codex draws its

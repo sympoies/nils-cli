@@ -699,8 +699,8 @@ agent-session restart <id> --force --stop-timeout 30 --ready-timeout 60
   `--ready-timeout` seconds, every observation included, for the provider to
   report an idle prompt. In plain tmux mode, Codex can show an empty composer
   before the first turn hook. Restart waits for the resume indicator to clear
-  and the replacement's composer to be empty. It sends no prompt and leaves
-  turn state unchanged.
+  and the replacement to show an empty composer with a status footer. It
+  sends no prompt and leaves turn state unchanged.
 - A failed Codex startup without provider resume metadata can instead restart
   fresh when an explicit replacement account is queued and activity remains
   `starting` without a current turn or attached identity. A running startup
