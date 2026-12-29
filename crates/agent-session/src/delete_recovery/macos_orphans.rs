@@ -103,9 +103,10 @@ pub(super) fn refusal(record: &SessionRecord, scan: ProcessScan) -> CliError {
         SessionTerminationFailure::ProcessStillRunning,
         SessionTerminationOperation::Delete,
         scan,
-    )
-    .with_hint(format!(
-        "To close while leaving the listed processes running, run `agent-session delete --leave-processes -- {}`.",
+    );
+    let hint = error.0.hint.take().unwrap_or_default();
+    error = error.with_hint(format!(
+        "{hint}\nTo close while leaving the listed processes running, run `agent-session delete --leave-processes -- {}`.",
         record.id
     ));
     if let Some(details) = error.0.details.as_mut() {
