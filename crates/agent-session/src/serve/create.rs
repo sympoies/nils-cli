@@ -189,6 +189,11 @@ pub(super) async fn create_handler_inner(
                 ));
             }
             let profile = profile.clone();
+            // Profiles cannot select broker accounts. Readiness can run the provider.
+            if let Err(error) = crate::admission::check_claude_account(&state.context, agent, false)
+            {
+                return envelope_err(error);
+            }
             let readiness_profile = profile.clone();
             let ready =
                 match tokio::task::spawn_blocking(move || readiness_profile.is_ready()).await {

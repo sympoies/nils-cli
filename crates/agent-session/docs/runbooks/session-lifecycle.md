@@ -20,6 +20,39 @@ It is read on each create, so it takes effect without restarting the daemon.
 Existing sessions keep their mode. The values, the refusals and the creates that
 ignore the setting are in [session modes](../specs/serve-session-modes-v1.md).
 
+## Requiring a Claude account
+
+To require a bound account for managed Claude launches, set this boolean in
+`admission.json` under the destination's `--state-dir` or
+`AGENT_SESSION_STATE_DIR`. It can share the file with `max_active_sessions`.
+
+```json
+{"require_claude_account": true}
+```
+
+The destination reads the file on each admission. A missing file, omitted key
+or `false` leaves account selection unchanged. A non-boolean value, including
+`null`, gives `session-admission-config-invalid`.
+
+An unbound launch returns `claude-account-required` (exit 65, HTTP 422) before
+creating a session or starting tmux or the provider. For a fresh start, use
+`agent-session start --agent claude --via-console --account ACCOUNT` or select
+an account in the [create request](../specs/serve-session-create-v1.md).
+A broker-selected `current_default` also counts. Fresh direct starts and
+one-shot runs have no account selector. A launch profile, a custom endpoint
+or a configuration directory alone cannot supply a binding.
+
+Conversation resume can reuse a verified original account. Stopped sessions
+keep their saved account and queued switch rules. Without a binding, restart
+refuses before stopping the runtime, and history import cannot substitute a
+broker default. A named archived account counts as bound once the destination
+broker verifies it. An unavailable name returns HTTP 503
+`history-resume-account-unavailable` without falling back to another account.
+An unknown account or a recorded host login returns HTTP 422
+`claude-account-required` before profile readiness when the policy is enabled.
+Resuming an already-running session remains a no-op.
+Other providers and the standalone `claude` command are unaffected.
+
 ## Active-session admission
 
 To limit concurrent sessions sharing a local state root, put `admission.json`
