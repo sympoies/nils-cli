@@ -1,12 +1,16 @@
 //! Session delivery lookups and authenticated federation ingress.
 use super::*;
-use crate::coordination::remote;
+use crate::coordination::{remote, remote_exclusion};
 
 pub(super) fn routes() -> Router<Arc<ServeState>> {
     Router::new()
         .route(
             "/coordination/messages/receive/v1",
             post(remote_receive_handler),
+        )
+        .route(
+            "/coordination/messages/exclude/v1",
+            post(remote_exclusion_handler),
         )
         .route(
             "/coordination/messages/wake-status/v1",
@@ -19,22 +23,26 @@ pub(super) fn routes() -> Router<Arc<ServeState>> {
 }
 
 fn deny_ingress(state: &ServeState, headers: &HeaderMap) -> Option<Response> {
-    if let Some(response) = deny_unauthorized(state, headers) {
-        return Some(response);
+    ingress_error(state, headers).map(envelope_err)
+}
+
+fn ingress_error(state: &ServeState, headers: &HeaderMap) -> Option<CliError> {
+    if let Some(error) = super::error_response::operator_auth_error(state, headers) {
+        return Some(error);
     }
     let Some(config) = state.federation.as_ref() else {
-        return Some(envelope_err(CliError::runtime(
+        return Some(CliError::runtime(
             "remote-messaging-unavailable",
             "federation is disabled",
             None,
-        )));
+        ));
     };
     if !headers
         .get("X-Agent-Session-Relay-Token")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| constant_time_eq(v, &config.ingress_token))
     {
-        return Some(envelope_err(crate::coordination::unauthorized()));
+        return Some(crate::coordination::unauthorized());
     }
     None
 }
@@ -114,4 +122,53 @@ async fn remote_receive_handler(
         Ok(Err(e)) => envelope_err(e),
         Err(_) => join_err(),
     }
+}
+
+async fn remote_exclusion_handler(
+    State(state): State<Arc<ServeState>>,
+    headers: HeaderMap,
+    body: Result<Json<remote_exclusion::Request>, JsonRejection>,
+) -> Response {
+    if let Some(error) = ingress_error(&state, &headers) {
+        return exclusion_error(if error.code() == "token-not-configured" {
+            remote::unavailable()
+        } else {
+            error
+        });
+    }
+    let Ok(Json(request)) = body else {
+        return exclusion_error(CliError::usage(
+            "invalid-json-body",
+            "coordination request body is invalid",
+            None,
+        ));
+    };
+    match tokio::task::spawn_blocking(move || {
+        remote_exclusion::exclude(&state.context, &state.machine, request)
+    })
+    .await
+    {
+        Ok(Ok(receipt)) => Json(receipt).into_response(),
+        Ok(Err(error)) => exclusion_error(error),
+        Err(_) => exclusion_error(remote::unavailable()),
+    }
+}
+
+fn exclusion_error(error: CliError) -> Response {
+    let status = if error.code() == "remote-exclusion-ineligible" {
+        StatusCode::CONFLICT
+    } else {
+        super::error_response::status_for(&error)
+    };
+    let data = error.clone().into_inner();
+    let mut response = (
+        status,
+        Json(json!({
+            "ok": false,
+            "error": {"code": data.code, "message": data.message, "details": data.details},
+        })),
+    )
+        .into_response();
+    response.extensions_mut().insert(error);
+    response
 }
