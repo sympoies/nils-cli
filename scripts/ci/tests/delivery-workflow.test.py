@@ -447,7 +447,8 @@ class DeliveryTests(unittest.TestCase):
         manifest = 'crates/agent-session/Cargo.toml'
         files = {
             'Cargo.toml': '[workspace]\nmembers = ["crates/agent-session", "crates/shared"]\n'
-                          '[workspace.package]\nversion = "1.0.0"\n',
+                          '[workspace.package]\nversion = "1.0.0"\n'
+                          '[profile.dev]\ndebug = true\n',
             manifest: '[package]\nname = "session"\nversion = "1.0.0"\n'
                       '[dependencies]\nshared = { path = "../shared", version = "1.0.0" }\n'
                       'external = "2"\n',
@@ -469,7 +470,9 @@ class DeliveryTests(unittest.TestCase):
             'registry lock': {'Cargo.lock': bumped['Cargo.lock'].replace('2.0.0', '2.0.1')},
             'lock dependency': {'Cargo.lock': bumped['Cargo.lock'].replace('["shared"]', '["external"]')},
             'feature': {manifest: bumped[manifest] + '[features]\nextra = []\n'},
-            'profile': {'Cargo.toml': bumped['Cargo.toml'] + '[profile.dev]\ndebug = false\n'},
+            'profile': {'Cargo.toml': bumped['Cargo.toml'].replace('true', 'false')},
+            'profile type': {'Cargo.toml': bumped['Cargo.toml'].replace('true', '1')},
+            'invalid local version': {'Cargo.lock': bumped['Cargo.lock'].replace('1.0.1', 'invalid')},
             'dependency': {manifest: bumped[manifest] + 'extra = "3"\n'},
             'source': {'crates/agent-session/src/lib.rs': '// changed'},
             'test': {'crates/shared/tests/check.rs': '// new'},
@@ -520,7 +523,7 @@ class DeliveryTests(unittest.TestCase):
             'docs/unrelated.md': False,
         }
         with tempfile.TemporaryDirectory(prefix='ci-probe-inputs-') as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             cargo = root / 'cargo'
             cargo.write_text('#!/bin/sh\ncat "$CARGO_METADATA_FIXTURE"\n')
             cargo.chmod(0o755)

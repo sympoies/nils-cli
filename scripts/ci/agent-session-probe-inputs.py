@@ -20,12 +20,11 @@ INPUTS = {
 NOTICES = {Path("THIRD_PARTY_LICENSES.md"), Path("THIRD_PARTY_NOTICES.md")}
 
 
-def version_fields(path, document, members):
+def version_fields(path, document, members, versions):
     """Yield only package and requirement tables owned by this workspace."""
     if path == Path("Cargo.lock"):
-        names = {member["name"] for member in members.values()}
         for package in document["package"]:
-            if "source" not in package and package["name"] in names:
+            if "source" not in package and package["name"] in versions:
                 yield package
         return
 
@@ -51,18 +50,24 @@ def version_only(changed, base, head, members):
 
     # Compare the same merge base as the three-dot path filter, even if main advanced.
     ancestor = subprocess.check_output(["git", "merge-base", base, head], text=True).strip()
+    versions = {member["name"]: member["version"] for member in members.values()}
     bumped = False
     for path in changed - NOTICES:
         before, after = [
             tomllib.loads(subprocess.check_output(["git", "show", f"{ref}:{path}"]).decode())
             for ref in (ancestor, head)
         ]
-        for old, new in zip(version_fields(path, before, members),
-                            version_fields(path, after, members), strict=True):
+        for old, new in zip(version_fields(path, before, members, versions),
+                            version_fields(path, after, members, versions), strict=True):
+            if path == Path("Cargo.lock") and new["version"] != versions[new["name"]]:
+                return False
             if isinstance(old.get("version"), str) and isinstance(new.get("version"), str):
                 bumped |= old["version"] != new["version"]
                 old["version"] = new["version"]
-        if before != after:
+        # Python equality conflates TOML booleans, integers and floats (true == 1).
+        if json.dumps(before, sort_keys=True, allow_nan=False) != json.dumps(
+            after, sort_keys=True, allow_nan=False
+        ):
             return False
     return bumped
 
