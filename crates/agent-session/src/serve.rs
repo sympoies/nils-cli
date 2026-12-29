@@ -16,6 +16,7 @@ pub(crate) use error_response::envelope_err;
 
 #[path = "serve/history_images.rs"]
 mod history_images;
+mod lifecycle_request;
 mod request_log;
 #[path = "serve/session_info.rs"]
 mod session_info;
@@ -228,6 +229,7 @@ pub(super) type SessionCollector =
     Arc<dyn Fn(&CliContext, &Path) -> Result<Vec<SessionView>, CliError> + Send + Sync>;
 
 struct ServeState {
+    refusals: crate::lifecycle::Refusals,
     context: CliContext,
     machine: String,
     token: Option<String>,
@@ -1132,6 +1134,7 @@ pub fn run_serve(
         let history_catalog =
             Arc::new(session_previews::history_catalog(context, &launch_profiles));
         let state = Arc::new(ServeState {
+            refusals: Default::default(),
             context: context.clone(),
             machine,
             attested_create_token: create::attested::dedicated_token(
@@ -1403,11 +1406,14 @@ fn router(state: Arc<ServeState>) -> Router {
             get(prompt_receipts::lookup),
         )
         .route("/sessions/{id}/resume", post(resume_handler))
-        .route("/sessions/{id}/archive", post(archive_handler))
+        .route(
+            "/sessions/{id}/archive",
+            post(lifecycle_request::archive_handler),
+        )
         .route("/sessions/{id}/maintenance", get(maintenance_handler))
         .route(
             "/sessions/{id}/maintenance/actions",
-            post(maintenance_action_handler),
+            post(lifecycle_request::maintenance_action_handler),
         )
         .route(
             "/sessions/{id}/account",
@@ -4934,23 +4940,20 @@ async fn history_resume_handler(
     headers: HeaderMap,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
-    let context = state.context.clone();
-    let before = load_session_record(&context, &id).ok();
-    let response = history_resume_handler_inner(State(state), headers, AxPath(id.clone())).await;
-    crate::lifecycle::response(&context, &id, "history-resume", before, response).await
+    lifecycle_request::run(
+        &state,
+        &headers,
+        &id,
+        "history-resume",
+        history_resume_handler_inner(State(state.clone()), AxPath(id.clone())),
+    )
+    .await
 }
 
 async fn history_resume_handler_inner(
     State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
     let context = state.context.clone();
     let tmux_bin = state.tmux_bin.clone();
     let catalog = state.history_catalog.clone();
@@ -6191,25 +6194,21 @@ async fn session_account_handler(
     AxPath(id): AxPath<String>,
     Json(body): Json<AccountSwitchBody>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
-    let context = state.context.clone();
-    let before = load_session_record(&context, &id).ok();
-    let response =
-        session_account_handler_inner(State(state), headers, AxPath(id.clone()), Json(body)).await;
-    crate::lifecycle::response(&context, &id, "account-switch", before, response).await
+    lifecycle_request::run(
+        &state,
+        &headers,
+        &id,
+        "account-switch",
+        session_account_handler_inner(State(state.clone()), AxPath(id.clone()), Json(body)),
+    )
+    .await
 }
 
 async fn session_account_handler_inner(
     State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
     AxPath(id): AxPath<String>,
     Json(body): Json<AccountSwitchBody>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
     let Some(expected_session_incarnation) = body
         .expected_session_incarnation
         .as_deref()
@@ -7059,23 +7058,20 @@ async fn resume_handler(
     headers: HeaderMap,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
-    let context = state.context.clone();
-    let before = load_session_record(&context, &id).ok();
-    let response = resume_handler_inner(State(state), headers, AxPath(id.clone())).await;
-    crate::lifecycle::response(&context, &id, "resume", before, response).await
+    lifecycle_request::run(
+        &state,
+        &headers,
+        &id,
+        "resume",
+        resume_handler_inner(State(state.clone()), AxPath(id.clone())),
+    )
+    .await
 }
 
 async fn resume_handler_inner(
     State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    if let Some(resp) = deny_unauthorized(&state, &headers) {
-        return resp;
-    }
     let context = state.context.clone();
     let tmux = state.tmux_bin.clone();
     let launch_profiles = state.launch_profiles.clone();
@@ -7188,25 +7184,11 @@ async fn maintenance_handler(
     }
 }
 
-async fn maintenance_action_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    body: Result<Json<MaintenanceActionRequest>, JsonRejection>,
+async fn execute_maintenance_action(
+    state: Arc<ServeState>,
+    id: String,
+    request: MaintenanceActionRequest,
 ) -> Response {
-    if let Some(resp) = deny_unauthorized(&state, &headers) {
-        return resp;
-    }
-    let Json(request) = match body {
-        Ok(body) => body,
-        Err(_) => {
-            return envelope_err(CliError::usage(
-                "invalid-maintenance-action-request",
-                "maintenance action body does not match the versioned contract",
-                None,
-            ));
-        }
-    };
     let context = state.context.clone();
     let tmux = state.tmux_bin.clone();
     let launch_profiles = state.launch_profiles.clone();
@@ -7558,24 +7540,21 @@ async fn delete_handler(
     AxPath(id): AxPath<String>,
     query: Result<Query<DeleteQuery>, QueryRejection>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
-    let context = state.context.clone();
-    let before = load_session_record(&context, &id).ok();
-    let response = delete_handler_inner(State(state), headers, AxPath(id.clone()), query).await;
-    crate::lifecycle::response(&context, &id, "delete", before, response).await
+    lifecycle_request::run(
+        &state,
+        &headers,
+        &id,
+        "delete",
+        delete_handler_inner(State(state.clone()), AxPath(id.clone()), query),
+    )
+    .await
 }
 
 async fn delete_handler_inner(
     State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
     AxPath(id): AxPath<String>,
     query: Result<Query<DeleteQuery>, QueryRejection>,
 ) -> Response {
-    if let Some(resp) = deny_unauthorized(&state, &headers) {
-        return resp;
-    }
     let Ok(Query(query)) = query else {
         return envelope_err(CliError::usage(
             "invalid-query",
@@ -7610,30 +7589,11 @@ async fn delete_handler_inner(
     }
 }
 
-async fn archive_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    body: Result<Json<ArchiveBody>, JsonRejection>,
-) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
-    let context = state.context.clone();
-    let before = load_session_record(&context, &id).ok();
-    let response = archive_handler_inner(State(state), headers, AxPath(id.clone()), body).await;
-    crate::lifecycle::response(&context, &id, "archive", before, response).await
-}
-
 async fn archive_handler_inner(
     State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
     AxPath(id): AxPath<String>,
     body: Result<Json<ArchiveBody>, JsonRejection>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
     let Json(body) = match body {
         Ok(body) => body,
         Err(_) => {
