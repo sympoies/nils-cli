@@ -46,6 +46,7 @@ impl Archive {
     pub fn append_turn(&self, mut rows: Vec<Row>, saved: impl FnOnce()) -> Vec<Outcome> {
         let mut outcomes = Vec::with_capacity(rows.len());
         let mut indices = Vec::with_capacity(rows.len());
+        let mut admission = None;
         rows.retain_mut(|row| {
             if !self.config.enabled(row) {
                 outcomes.push(Outcome::Disabled);
@@ -56,7 +57,9 @@ impl Archive {
                 return false;
             }
             // Keep the text of a removed row out of the spool as well. The
-            // check that counts comes later, under the lock of the month.
+            // month has its own check, under its lock.
+            admission
+                .get_or_insert_with(|| Lock::shared(admission_file(&self.config.dir)?, LIVE_WAIT));
             if refused(&self.config.dir, std::slice::from_ref(row)).is_ok_and(|row| row[0]) {
                 outcomes.push(Outcome::Disabled);
                 return false;
@@ -68,7 +71,11 @@ impl Archive {
         });
         // A live helper may exit at its deadline while the month is still
         // being scanned. Save the redacted receipts first.
-        let mut pending = indices.into_iter().zip(self.spool(&mut rows));
+        let receipts = match admission {
+            Some(Ok(_held)) => self.spool(&mut rows),
+            _ => vec![None; rows.len()],
+        };
+        let mut pending = indices.into_iter().zip(receipts);
         saved();
         let mut stored = Vec::new();
         let mut appended = false;
@@ -312,6 +319,20 @@ pub(crate) fn spool_dir(archive: &Path) -> PathBuf {
     let mut path = archive.as_os_str().to_owned();
     path.push(".spool");
     path.into()
+}
+
+/// The archive directory. A writer holds a shared lock on it from the check of
+/// the marks until its receipts are saved. A removal takes the exclusive lock
+/// once after it has marked. So it finds each receipt that was saved without a
+/// look at its marks.
+pub(crate) fn admission_file(archive: &Path) -> io::Result<File> {
+    match File::open(archive) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            private_dir(archive)?;
+            File::open(archive)
+        }
+        file => file,
+    }
 }
 
 /// Shared by everything that replaces or removes a spooled row.

@@ -17,12 +17,17 @@
   label, and the result counts the prompts without one instead of guessing.
 - Import names the first session that ran a conversation. So a session mark
   also holds the conversations that the session ran.
+- A message of a speaker is removed after its answer. The marks do not say whose
+  row they hold, so only the message can lead a repeated removal to the answer.
 
 ### Evidence
 
 - The ten command tests cover open and compressed months, the spool, a held
   month lock, a stopped removal, unusable marks, the daemon and a second
   session of the same conversation. All fixtures are synthetic.
+- Library tests cover a stopped speaker removal, a mark that cannot be written, a
+  writer that checked before the mark, and JSON that is not a row. Each failed
+  before its repair.
 
 ### Links
 

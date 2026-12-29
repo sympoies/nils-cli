@@ -432,6 +432,8 @@ session. A label is not a proof of identity.
 If two people wrote in one turn, the answer of the turn is removed with the
 message of either, and the message of the other stays.
 
+Only a valid row is matched. Every other line and spool file keeps its bytes.
+
 ### Marks
 
 The marks are in `<archive dir>.removed` (mode `0700`, files `0600`). They hold no
@@ -444,9 +446,22 @@ message text.
 - `rows/<id>` is an empty file for each row of a speaker, and for each answer that
   can still arrive.
 
-The marks are written and synced before any row is removed. Every writer checks
-them under the lock of the month. If the removal stops, no row can come back, and
-a repeat removes the rest. When the marks cannot be written, no month changes.
+All marks are written and synced before any row is removed, also those for the
+conversations that only a row names. If the removal stops, no row can come back,
+and a repeat with the same selection removes the rest. For a speaker, the answers
+are removed before the messages, because only the message shows whose answer is
+left. When the marks cannot be written, no month and no spooled row changes.
+
+Every writer checks the marks two times:
+
+- Live capture checks them before it saves a row in the spool. From the check
+  until the row is saved it holds a shared `flock` on the archive directory. A
+  removal takes the exclusive lock once after it has marked, and then reads the
+  spool.
+- Every writer checks them again under the lock of the month, before it creates
+  the file of the month. A removal lists the months after it has marked. A month
+  that has only a lock file counts, so the first row of a month is found too.
+
 When a writer cannot read them, it stores nothing: a live row waits in the spool,
 and an import or a reconcile run fails.
 
@@ -463,9 +478,9 @@ mark does.
 The result lists each copy of the rows as covered or not covered:
 
 - **Covered:** the months and the spool of this host.
-- **Not covered, with a count:** matching rows under other roles, months that
-  another host name wrote into this directory, and temporary files that a stopped
-  writer left.
+- **Not covered, with a count:** the rows that the same selection would remove
+  under other roles, months that another host name wrote into this directory, and
+  temporary files that a stopped writer left.
 - **Not covered:** other hosts, the central copy, backups, provider transcripts,
   and the session records, prompts and mail in the state directory.
 

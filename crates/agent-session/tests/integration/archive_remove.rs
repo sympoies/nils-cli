@@ -193,8 +193,9 @@ fn a_removal_waits_for_a_writer_and_takes_its_row() {
     let mark = host.path("archive.removed/claude-one.json");
     eventually("the mark is written", || mark.exists());
     let mut writer = fs::File::options().append(true).open(file).unwrap();
+    let (_, mut row) = host.rows().remove(0);
     for session in ["claude-one", "other"] {
-        let row = json!({"id": hex(session), "session_id": session, "text": "RACE"});
+        (row["id"], row["session_id"]) = (json!(hex(session)), json!(session));
         writeln!(writer, "{row}").unwrap();
     }
     let expected = without(&host, "claude-one");
