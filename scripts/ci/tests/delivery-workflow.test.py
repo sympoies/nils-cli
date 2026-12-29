@@ -529,12 +529,88 @@ class DeliveryTests(unittest.TestCase):
                 self.assertEqual(condition.strip(), '${{ !cancelled() }}')
                 self.assertIn(decision, body)
 
-    def test_agent_session_probe_runs_for_each_direct_shared_input(self):
+    def probe_script(self):
         body = job(workflow('agent-session-tempdir-probe.yml'), 'agent_session_tempdir_probe')
         step = body.split('      - name: Detect agent-session probe inputs\n', 1)[1]
         step = step.split('        run: |\n', 1)[1].split('\n      - name:', 1)[0]
         script = '\n'.join(line[10:] for line in step.splitlines() if line.startswith('          '))
+        detector = 'scripts/ci/agent-session-probe-inputs.py'
+        return script.replace(detector, f'"{ROOT / detector}"')
+
+    def test_agent_session_probe_workspace_bump(self):
+        script = self.probe_script()
+        manifest = 'crates/agent-session/Cargo.toml'
+        files = {
+            'Cargo.toml': '[workspace]\nmembers = ["crates/agent-session", "crates/shared"]\n'
+                          '[workspace.package]\nversion = "1.0.0"\n'
+                          '[profile.dev]\ndebug = true\n',
+            manifest: '[package]\nname = "session"\nversion = "1.0.0"\n'
+                      '[dependencies]\nshared = { path = "../shared", version = "1.0.0" }\n'
+                      'external = "2"\n',
+            'crates/shared/Cargo.toml': '[package]\nname = "shared"\nversion = "1.0.0"\n',
+            'crates/shared/src/lib.rs': '',
+            'crates/shared/tests/check.rs': '',
+            'crates/agent-session/src/lib.rs': '',
+            'Cargo.lock': 'version = 4\n[[package]]\nname = "session"\nversion = "1.0.0"\n'
+                          'dependencies = ["shared"]\n[[package]]\nname = "shared"\nversion = "1.0.0"\n'
+                          '[[package]]\nname = "external"\nversion = "2.0.0"\nsource = "registry+https://example.org"\n',
+            'THIRD_PARTY_LICENSES.md': '1.0.0',
+            'THIRD_PARTY_NOTICES.md': '1.0.0',
+        }
+        bumped = {path: text.replace('1.0.0', '1.0.1') for path, text in files.items()}
+        bumped[manifest] = bumped[manifest].replace('path =', 'path=')
         cases = {
+            'versions only': {},
+            'registry requirement': {manifest: bumped[manifest].replace('"2"', '"3"')},
+            'registry lock': {'Cargo.lock': bumped['Cargo.lock'].replace('2.0.0', '2.0.1')},
+            'lock dependency': {'Cargo.lock': bumped['Cargo.lock'].replace('["shared"]', '["external"]')},
+            'feature': {manifest: bumped[manifest] + '[features]\nextra = []\n'},
+            'profile': {'Cargo.toml': bumped['Cargo.toml'].replace('true', 'false')},
+            'profile type': {'Cargo.toml': bumped['Cargo.toml'].replace('true', '1')},
+            'invalid local version': {'Cargo.lock': bumped['Cargo.lock'].replace('1.0.1', 'invalid')},
+            'dependency': {manifest: bumped[manifest] + 'extra = "3"\n'},
+            'source': {'crates/agent-session/src/lib.rs': '// changed'},
+            'test': {'crates/shared/tests/check.rs': '// new'},
+            'bad manifest': {manifest: '['},
+            'bad lock': {'Cargo.lock': '['},
+        }
+        with tempfile.TemporaryDirectory(prefix='probe-bump-') as directory:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+
+            def snapshot(contents):
+                for path, text in contents.items():
+                    target = root / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(text)
+                git('add', '--', *contents)
+                git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org',
+                    'commit', '-qm', 'fixture')
+                return git('rev-parse', 'HEAD')
+
+            git('init', '-q')
+            base = snapshot(files)
+            for name, extra in cases.items():
+                with self.subTest(name=name):
+                    head = snapshot({**bumped, **extra})
+                    output, summary = root / 'output', root / 'summary'
+                    output.write_text('')
+                    summary.write_text('')
+                    env = dict(os.environ, BASE_SHA=base, HEAD_SHA=head,
+                               GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
+                    result = subprocess.run(['bash', '-euo', 'pipefail', '-c', script],
+                                            cwd=root, env=env, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text(), f'run_probe={str(bool(extra)).lower()}\n')
+                    if not extra:
+                        self.assertIn('version-only', summary.read_text())
+
+    def test_agent_session_probe_runs_for_each_direct_shared_input(self):
+        script = self.probe_script()
+        cases = {
+            'scripts/ci/agent-session-probe-inputs.py': True,
             'scripts/ci/tempdir-leak-report.py': True,
             'scripts/ci/tempdir-leak-wrapper.sh': True,
             'scripts/ci/gate-reports.py': True,
@@ -542,7 +618,7 @@ class DeliveryTests(unittest.TestCase):
             'docs/unrelated.md': False,
         }
         with tempfile.TemporaryDirectory(prefix='ci-probe-inputs-') as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             cargo = root / 'cargo'
             cargo.write_text('#!/bin/sh\ncat "$CARGO_METADATA_FIXTURE"\n')
             cargo.chmod(0o755)
