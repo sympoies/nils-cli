@@ -55,6 +55,9 @@ fn build_args(
             .unwrap()
             .clone(),
     );
+    if let Some(id) = &args.replaces {
+        session["replaces"] = json!(id);
+    }
     if args.resume.is_some() {
         session["resume"] = json!(args.resume);
     }
