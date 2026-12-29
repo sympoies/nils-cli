@@ -19389,12 +19389,12 @@ async fn mail_audit_owner_endpoint_is_body_free_read_only_and_authenticates_oper
     ] {
         assert!(!body.to_string().contains(canary), "{canary}");
     }
-    let local = crate::coordination::audit::snapshot(
+    // Reuse the handler's instant so unread ages match across second boundaries.
+    let local = crate::coordination::audit::snapshot_for_test_at(
         &st.context,
         &st.machine,
-        crate::coordination::audit::Query::default(),
-    )
-    .unwrap();
+        body["data"]["snapshot_at"].as_str().unwrap(),
+    );
     assert_eq!(body["data"]["records"], local["records"]);
     assert_eq!(
         before,
