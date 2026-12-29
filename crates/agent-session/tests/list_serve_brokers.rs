@@ -1,4 +1,4 @@
-//! `list` must report the same account state from an environment without the
+//! Session views must report the same account state from an environment without the
 //! broker variables as from serve's own environment (sympoies/nils-cli#5120).
 //!
 //! A systemd user service runs `agent-session list` without the broker
@@ -106,7 +106,7 @@ exit 0
         );
     }
 
-    /// A broker that records every invocation, so a test can prove `list` only
+    /// A broker that records every invocation, so tests can prove the CLI only
     /// read durable state and never ran the recorded command.
     fn recording_brokers(&self) {
         for name in ["codex-broker", "claude-broker"] {
@@ -114,7 +114,6 @@ exit 0
                 &self.temp.path().join(name),
                 &format!(
                     r#"#!/bin/sh
-[ "$1" = prewarm ] && exit 0
 printf '%s\n' '{name}' >> "{calls}"
 exit 2
 "#,
@@ -144,26 +143,22 @@ exit 2
     }
 
     /// The broker variables are absent, exactly as in a systemd user service.
-    fn list(&self) -> CmdOutput {
+    fn run(&self, command: &[&str]) -> CmdOutput {
         let options = CmdOptions::new()
             .with_cwd(self.temp.path())
             .without_ambient_managed_session_env()
+            .with_env("HOME", &self.temp.path().to_string_lossy())
+            .with_env_remove("CLAUDE_CONFIG_DIR")
+            .with_env_remove("CODEX_HOME")
             .with_env(
                 "AGENT_HOME",
                 &self.temp.path().join("agent-home").to_string_lossy(),
             )
             .with_env("AGENT_SESSION_TMUX_BIN", &self.tmux.to_string_lossy());
-        let output = run_resolved(
-            "agent-session",
-            &[
-                "--state-dir",
-                self.state.to_str().unwrap(),
-                "list",
-                "--format",
-                "json",
-            ],
-            &options,
-        );
+        let mut args = vec!["--state-dir", self.state.to_str().unwrap()];
+        args.extend_from_slice(command);
+        args.extend(["--format", "json"]);
+        let output = run_resolved("agent-session", &args, &options);
         assert_eq!(
             output.code,
             0,
@@ -199,7 +194,7 @@ fn list_adopts_the_serve_recorded_brokers_without_running_them() {
     fixture.recording_brokers();
     fixture.record_serve_brokers();
 
-    let body = fixture.list().stdout_json();
+    let body = fixture.run(&["list"]).stdout_json();
     for (id, key, expected) in [
         ("codex-bound", "codex_account", "alpha"),
         ("claude-bound", "claude_account", "beta"),
@@ -221,7 +216,7 @@ fn list_reports_unsupported_when_serve_recorded_no_broker() {
     fixture.bound_sessions();
     fixture.recording_brokers();
 
-    let body = fixture.list().stdout_json();
+    let body = fixture.run(&["list"]).stdout_json();
     for (id, key) in [
         ("codex-bound", "codex_account"),
         ("claude-bound", "claude_account"),
@@ -233,5 +228,59 @@ fn list_reports_unsupported_when_serve_recorded_no_broker() {
         );
         assert_eq!(account["supported"], false, "{account}");
     }
+    assert_eq!(fixture.broker_calls(), Vec::<String>::new());
+}
+
+#[test]
+fn command_and_refresh_read_bound_accounts_without_running_the_brokers() {
+    let fixture = Fixture::new();
+    fixture.bound_sessions();
+    fixture.recording_brokers();
+    fixture.record_serve_brokers();
+
+    for (id, key, account) in [
+        ("codex-bound", "codex_account", "alpha"),
+        ("claude-bound", "claude_account", "beta"),
+    ] {
+        let shown = fixture.run(&["command", id]).stdout_json();
+        let refreshed = fixture.run(&["refresh", id]).stdout_json();
+        for session in [&shown["data"], &refreshed["data"]["session"]] {
+            assert_eq!(session[key]["state"], "bound", "{id}");
+            assert_eq!(session[key]["supported"], true);
+            assert_eq!(session[key]["selected_account"], account);
+        }
+    }
+    assert_eq!(fixture.broker_calls(), Vec::<String>::new());
+}
+
+#[test]
+fn command_reports_unsupported_without_recorded_brokers() {
+    let fixture = Fixture::new();
+    fixture.bound_sessions();
+    for (id, key) in [
+        ("codex-bound", "codex_account"),
+        ("claude-bound", "claude_account"),
+    ] {
+        let shown = fixture.run(&["command", id]).stdout_json();
+        assert_eq!(shown["data"][key]["state"], "unsupported");
+        assert_eq!(shown["data"][key]["supported"], false);
+    }
+}
+
+#[test]
+fn local_board_reads_the_recorded_codex_binding_without_running_the_broker() {
+    let fixture = Fixture::new();
+    fixture.bound_sessions();
+    fixture.recording_brokers();
+    fixture.record_serve_brokers();
+
+    let board = fixture.run(&["board"]).stdout_json();
+    let codex = board["data"]["board"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["session_id"] == "codex-bound")
+        .unwrap();
+    assert_eq!(codex["codex_account"]["state"], "bound");
     assert_eq!(fixture.broker_calls(), Vec::<String>::new());
 }
