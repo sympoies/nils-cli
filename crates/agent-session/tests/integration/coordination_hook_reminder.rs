@@ -184,6 +184,66 @@ fn message_reminder_claims_each_live_unread_generation_once() {
     );
     let claimed = reminder("beta", &beta_cap);
     assert!(data(&claimed)["reminder"].is_string());
+
+    // Two external operations share the same unread generation. Each
+    // releases only its own hold, even if cleanup is retried.
+    let defer = |incarnation: &str, option: &str, value: &str| {
+        run_with_env(
+            tmp.path(),
+            &[
+                "--state-dir",
+                &state,
+                "message",
+                "defer-wake",
+                "--session",
+                "beta",
+                "--incarnation",
+                incarnation,
+                option,
+                value,
+                "--format",
+                "json",
+            ],
+            &[("AGENT_SESSION_ID", "")],
+        )
+    };
+    let current = "incarnation-beta";
+    for ttl in ["0", "3601"] {
+        assert_ne!(defer(current, "--ttl-secs", ttl).code, 0);
+    }
+    assert_eq!(
+        defer("previous", "--ttl-secs", "60").stdout_json()["error"]["code"],
+        "session-incarnation-conflict"
+    );
+    let acquire = || {
+        let result = defer(current, "--ttl-secs", "60");
+        assert_eq!(result.code, 0, "{}", result.stdout_text());
+        data(&result)["holder"].as_str().unwrap().to_owned()
+    };
+    let a = acquire();
+    let b = acquire();
+    assert_ne!(a, b);
+    send("reminder-send-0005");
+    send("reminder-send-0006");
+    let release = |incarnation: &str, holder: &str| {
+        let result = defer(incarnation, "--release", holder);
+        assert_eq!(result.code, 0, "{}", result.stdout_text());
+        data(&result)["released"].as_bool().unwrap()
+    };
+    assert!(release(current, &a));
+    assert!(!release(current, &a));
+    assert!(!release("previous", &b));
+    let claim = || {
+        let result = reminder("beta", &beta_cap);
+        assert_eq!(result.code, 0);
+        data(&result)
+    };
+    assert!(claim()["reminder"].is_null());
+    assert!(release(current, &b));
+    let retained = claim();
+    assert_eq!(retained["generation"], 6);
+    assert!(retained["reminder"].is_string());
+    assert!(claim()["reminder"].is_null());
 }
 
 #[test]

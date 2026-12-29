@@ -1481,6 +1481,20 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(defer-wake)
+_arguments "${_arguments_options[@]}" : \
+'--session=[Exact local session id]:SESSION:_default' \
+'--incarnation=[Expected runtime launch id]:INCARNATION:_default' \
+'--ttl-secs=[Acquire an independent hold for 1 to 3600 seconds]:TTL_SECS:_default' \
+'--release=[Release only the holder returned by acquisition]:HOLDER:_default' \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
+'--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
 (send)
 _arguments "${_arguments_options[@]}" : \
 '--from=[Authenticated managed session id sending the message]:FROM_SESSION:_default' \
@@ -2367,6 +2381,7 @@ _agent-session__subcmd__message_commands() {
 'audit:Audit owner mailbox metadata across inbox incarnations and source deliveries' \
 'peers:Discover authorized remote mailbox recipients through the local daemon' \
 'delivery:Inspect the delivery state of a local or federated message' \
+'defer-wake:Hold mailbox wakes for a bounded interval or release one hold (operator only)' \
 'send:Send one bounded private message and schedule an eventual fixed notification' \
 'send-companion:Submit one message to the companion inbox through the daemon' \
 'forward:Forward one received message without reading or acknowledging its source' \
@@ -2393,6 +2408,11 @@ _agent-session__subcmd__message__subcmd__ack_commands() {
 _agent-session__subcmd__message__subcmd__audit_commands() {
     local commands; commands=()
     _describe -t commands 'agent-session message audit commands' commands "$@"
+}
+(( $+functions[_agent-session__subcmd__message__subcmd__defer-wake_commands] )) ||
+_agent-session__subcmd__message__subcmd__defer-wake_commands() {
+    local commands; commands=()
+    _describe -t commands 'agent-session message defer-wake commands' commands "$@"
 }
 (( $+functions[_agent-session__subcmd__message__subcmd__delivery_commands] )) ||
 _agent-session__subcmd__message__subcmd__delivery_commands() {

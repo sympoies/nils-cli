@@ -63,6 +63,9 @@ fn update_side_file(
     let mut deferrals = read_side_file(&root);
     change(&mut deferrals);
     let bytes = serde_json::to_vec(&SideFile { deferrals }).map_err(|_| super::store_corrupt())?;
+    if bytes.len() as u64 > MAX_SIDE_FILE_BYTES {
+        return Err(super::store_unavailable());
+    }
     write_atomic(&root.join(SIDE_FILE), &bytes, SECRET_FILE_MODE)
         .map_err(|_| super::store_unavailable())
 }
@@ -132,6 +135,87 @@ pub(crate) fn active(context: &CliContext, session: &str, incarnation: &str) -> 
     })
 }
 
+fn insert(
+    context: &CliContext,
+    session: &str,
+    incarnation: &str,
+    owner: &str,
+    deadline_epoch: i64,
+) -> Result<(), CliError> {
+    update_side_file(context, |deferrals| {
+        let now = now_epoch();
+        deferrals.retain(|d| now < d.deadline_epoch && d.owner != owner);
+        deferrals.push(WakeDeferral {
+            session_id: session.to_string(),
+            incarnation: incarnation.to_string(),
+            owner: owner.to_owned(),
+            deadline_epoch,
+        });
+    })
+}
+
+pub(super) fn command(
+    context: &CliContext,
+    args: crate::cli::MessageDeferWakeArgs,
+) -> Result<serde_json::Value, CliError> {
+    if crate::non_empty_env("AGENT_SESSION_ID").is_some() {
+        return Err(CliError::data(
+            "message-defer-wake-forbidden",
+            "wake deferral requires an operator outside a managed session",
+            None,
+        ));
+    }
+    let session = &args.session;
+    let incarnation = &args.incarnation;
+    let result = if let Some(ttl) = args.ttl_secs {
+        let conflict = || {
+            CliError::data(
+                "session-incarnation-conflict",
+                "expected runtime is not current",
+                None,
+            )
+        };
+        let authority =
+            crate::lock_exact_session_authority(context, session)?.ok_or_else(conflict)?;
+        if super::incarnation(&authority.record)? != *incarnation {
+            return Err(conflict());
+        }
+        let holder = uuid::Uuid::new_v4().to_string();
+        let deadline = now_epoch() + i64::from(ttl);
+        insert(
+            context,
+            session,
+            incarnation,
+            &format!("external:{holder}"),
+            deadline,
+        )?;
+        serde_json::json!({"holder": holder, "deadline_epoch": deadline})
+    } else {
+        // Cleanup can run after a relaunch. Never follow it or release a clear guard.
+        let owner = format!(
+            "external:{}",
+            args.release.expect("clap requires an action")
+        );
+        let mut released = false;
+        update_side_file(context, |deferrals| {
+            let now = now_epoch();
+            deferrals.retain(|d| {
+                if d.deadline_epoch <= now {
+                    return false;
+                }
+                if d.owner == owner && d.session_id == *session && d.incarnation == *incarnation {
+                    released = true;
+                    return false;
+                }
+                true
+            });
+        })?;
+        serde_json::json!({"released": released})
+    };
+    refresh_mirror(context);
+    Ok(result)
+}
+
 /// Holds a deferral for its lifetime and always releases it, whether the
 /// operation completes, fails, is cancelled or times out.
 pub(crate) struct Guard<'a> {
@@ -147,16 +231,7 @@ impl<'a> Guard<'a> {
         deadline_epoch: i64,
     ) -> Result<Self, CliError> {
         let owner = uuid::Uuid::new_v4().to_string();
-        update_side_file(context, |deferrals| {
-            let now = now_epoch();
-            deferrals.retain(|d| now < d.deadline_epoch && d.owner != owner);
-            deferrals.push(WakeDeferral {
-                session_id: session.to_string(),
-                incarnation: incarnation.to_string(),
-                owner: owner.clone(),
-                deadline_epoch,
-            });
-        })?;
+        insert(context, session, incarnation, &owner, deadline_epoch)?;
         refresh_mirror(context);
         Ok(Self { context, owner })
     }
