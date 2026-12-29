@@ -258,6 +258,11 @@ fn checked_request(body: &Value) -> Option<(Option<&str>, ChildLineage, &Map<Str
         Some(value) => child.role = lineage::role_from_request(Some(value.as_str()?)).ok()?,
     }
     let session = request.get("session")?.as_object()?;
+    session
+        .get("replaces")
+        .map(crate::admission::replacement_id)
+        .transpose()
+        .ok()?;
     Some((machine, child, session))
 }
 

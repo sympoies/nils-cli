@@ -6,6 +6,7 @@ pub(crate) mod dispatch;
 pub(crate) mod drafts;
 pub(crate) mod lifecycle_decide;
 mod message_audit;
+mod message_defer_wake;
 mod message_send;
 pub(crate) mod message_transfer;
 pub(crate) mod operator_rules;
@@ -16,6 +17,7 @@ mod service_mailbox;
 
 pub use delete::DeleteArgs;
 pub use message_audit::MessageAuditArgs;
+pub use message_defer_wake::MessageDeferWakeArgs;
 pub use message_send::MessageSendArgs;
 pub use service_mailbox::{
     MessageServiceAckArgs, MessageServiceInboxArgs, MessageServiceShowArgs,
@@ -306,6 +308,10 @@ pub struct StartArgs {
     /// Human-readable session title.
     #[arg(long, value_name = "TITLE")]
     pub title: Option<String>,
+
+    /// Full local session ID to replace at capacity. The caller closes it after cutover.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["reconcile", "check_resume", "move_id"])]
+    pub replaces: Option<String>,
 
     /// Short explicit session id. Usually auto-generated.
     #[arg(long, value_name = "ID")]
@@ -1111,25 +1117,6 @@ pub struct MessagePeersArgs {
     pub session: String,
     #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath)]
     pub capability_file: Option<PathBuf>,
-    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
-    pub format: OutputFormat,
-}
-
-#[derive(Debug, Args)]
-#[command(group(clap::ArgGroup::new("action").required(true).args(["ttl_secs", "release"])))]
-pub struct MessageDeferWakeArgs {
-    /// Exact local session id.
-    #[arg(long)]
-    pub session: String,
-    /// Expected runtime launch id.
-    #[arg(long)]
-    pub incarnation: String,
-    /// Acquire an independent hold for 1 to 3600 seconds.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=3600))]
-    pub ttl_secs: Option<u32>,
-    /// Release only the holder returned by acquisition.
-    #[arg(long, value_name = "HOLDER")]
-    pub release: Option<String>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
 }

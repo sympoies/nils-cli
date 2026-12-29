@@ -228,6 +228,10 @@ impl Admission<'_> {
                 return Some((self.codex_notice_input(text, stage)?, false));
             }
             let pane = capture(stage)?;
+            if self.args.codex_idle_prompt {
+                // Joining unproven rows must not authorize Backspace.
+                return Some((send_submit::exact_composer_input("codex", &pane)?, false));
+            }
             if let Some(input) =
                 send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
             {

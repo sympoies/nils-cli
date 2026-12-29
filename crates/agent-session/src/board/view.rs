@@ -913,7 +913,7 @@ mod tests {
                 "generated_at": "2030-01-01T01:00:00Z",
                 "machines": [
                     {"machine": "host-a", "available": true, "last_seen_at": "2030-01-01T01:00:00Z"},
-                    {"machine": "host-b", "available": false, "last_seen_at": null}
+                    {"machine": "host-b", "available": false, "last_seen_at": null, "failure": {"class": "http-status", "status": 401, "since": "2030-01-01T00:55:00Z"}}
                 ],
                 "records": [{
                     "state": "live",
@@ -948,5 +948,6 @@ mod tests {
         assert_eq!(lines[3], "stopped  host-a  s2  -  waiting  1d  -");
         assert_eq!(lines.len(), 4);
         assert!(!text.contains("never printed"));
+        assert!(!text.contains("http-status"));
     }
 }

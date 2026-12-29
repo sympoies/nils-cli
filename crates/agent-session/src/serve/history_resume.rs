@@ -28,6 +28,11 @@ pub(super) fn history_resume_identity(
     machine: &str,
     history: &provider_history::HistorySession,
 ) -> Result<RestoredHistoryIdentity, CliError> {
+    if history.is_local_claude(&context.state_dir) {
+        return Err(history_resume_not_supported(
+            "History cannot restore private Claude settings. Resume the original session in place if available.",
+        ));
+    }
     if let Some(live_id) = super::live_managed_session_for_history(context, &history.id) {
         return Err(CliError::data(
             "history-session-live",

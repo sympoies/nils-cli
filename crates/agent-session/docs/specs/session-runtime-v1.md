@@ -136,7 +136,7 @@ contract until implemented and tested. Basis per cell:
 | Need | Claude (TUI in tmux) | Codex (app-server) |
 | --- | --- | --- |
 | Turn state | `claude agents --json` `state` (`working`, `blocked`, `done`, `failed`, `stopped`) when present, else `status` (`idle`, `busy`, `waiting`), and `waitingFor`. An exact qualifying `Stop` can settle with structured idle or project inferred idle after 300 seconds. | `turn/started`, `turn/completed` notifications |
-| Approval request | `PermissionRequest` hook, bound to its `PreToolUse` call by turn, tool name and input digest; cleared by that call's result hook | Server requests with JSON-RPC ids |
+| Approval request | `PermissionRequest` bound to `PreToolUse` by turn, tool name and input digest. See [permission evidence](#claude-permission-evidence-5218) for continued work. | Server requests with JSON-RPC ids |
 | Approval answer | Hook decision, while the terminal dialog stays visible | JSON-RPC response |
 | Interrupt | Keystroke, observed through `agents --json` | `turn/interrupt` |
 | Input and images | Keystrokes and file references | `turn/start` input items |
@@ -156,8 +156,9 @@ Hook signals as implemented by
   call's `tool_input` but no call id **[F]**. It is bound to the open
   `PreToolUse` call of the same turn with the same tool name and input digest
   when exactly one matches, and then cleared by that call's `PostToolUse`,
-  `PostToolUseFailure` or `PermissionDenied`. Otherwise it keeps the
-  conservative latch. The tool name is recorded; the input never is.
+  `PostToolUseFailure` or `PermissionDenied`. A continued denial can also
+  supply an exact error result as described below. Unbound requests remain
+  conservative. The tool name is recorded and the input is omitted.
 - **Interrupt.** [Claude Code 2.1.335 and later](https://code.claude.com/docs/en/hooks#interrupt)
   report a manual denial that ends the turn or Escape. A matching Interrupt
   clears approvals. Subsequent idle evidence confirms the interrupted outcome
@@ -169,6 +170,33 @@ Hook signals as implemented by
   uses structured state observations without inferring completion from
   generic idle alone; approvals stay conservative, and `activity doctor`
   reports the missing events.
+
+### Claude permission evidence (#5218)
+
+In an isolated Claude Code 2.1.354 probe with a loopback model, `PreToolUse`
+preceded [PermissionRequest](https://code.claude.com/docs/en/hooks#permissionrequest).
+Approving a 65-second command emitted no answer hook. The next matching
+hook was `PostToolUse` at the end. The [session listing](https://code.claude.com/docs/en/agent-view#list-sessions-as-json)
+reported `waiting` with `waitingFor: "permission prompt"` at the dialog and
+`busy` two seconds after approval.
+
+- **Display.** With a single exact approval, a fresh `claude_agents_busy`
+  observation after the request at the same runtime and activity revision
+  projects `working` with source `console_observation`. An observed permission
+  prompt keeps `needs_input`. The observer must be running to supply samples.
+  Busy describes the session and cannot identify a decision or authorize a
+  send. The view retains `current_turn.attention`, the hook clock and revision.
+  The controller and guarded sends still see the pending request.
+- **Continued denial or timeout.** No with feedback continued the same turn
+  in the probe without an Interrupt or a result hook for the denied call.
+  Claude wrote a primary `tool_result` with `is_error: true`. On subsequent
+  main-thread tool progress, the reducer checks the last 64 KiB of the
+  session's primary transcript for a complete error result matching the
+  conversation, prompt and bound call. It retires only that call and its
+  approval. A late write can be seen on a later hook. Missing, ambiguous or
+  out-of-window evidence leaves the request in place. Neither elapsed time,
+  parallel progress nor subagent activity proves a dialog has closed.
+  The existing turn-end rules still apply.
 
 ## Staging
 

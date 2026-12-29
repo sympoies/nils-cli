@@ -115,7 +115,15 @@ pub(super) fn delete_if_idle(
     };
 
     let session_dir = resolve_session_record_path(context, &record.id)?.session_dir;
-    let options = DeleteSessionOptions::regular(
+    // A scoped MCP server can still belong to the verified Codex process
+    // session. Keep the idle fences held through the same pinned teardown
+    // as explicit recovery, without retrying against a fresh snapshot.
+    let teardown = if cfg!(target_os = "linux") && record.agent == "codex" {
+        DeleteSessionOptions::recover_split_scope
+    } else {
+        DeleteSessionOptions::regular
+    };
+    let options = teardown(
         PANE_INPUT_COMMAND_TIMEOUT,
         DELETE_TERMINATION_VERIFY_TIMEOUT,
         board::CloseReason::Deleted,

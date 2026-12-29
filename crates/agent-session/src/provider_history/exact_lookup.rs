@@ -92,9 +92,11 @@ impl HistoryCatalog {
             .incremental_segments
             .get(history_id)
             .ok_or(HistoryError::NotFound)?;
+        self.check_claude_source(&segments[0])?;
         let source_id = incremental_source_id(&segments[0]);
         let resolved = resolve_incremental_segment(segments, cursor, &source_id)?;
         let session = &segments[resolved.index];
+        self.local_source(session)?;
         let mut file =
             fs::File::open(&session.transcript_path).map_err(|_| HistoryError::NotFound)?;
         let file_len = file.metadata().map_err(|_| HistoryError::Io)?.len();
@@ -153,9 +155,21 @@ impl HistoryCatalog {
 
     pub(super) fn enrich_previews(
         &self,
-        sessions: &mut [HistorySession],
+        sessions: &mut Vec<HistorySession>,
         cache: &mut HashMap<PathBuf, LatestPromptCacheEntry>,
     ) {
+        let conflicts = self.claude_conflicts(sessions);
+        sessions.retain_mut(|session| {
+            if conflicts.contains(&session.id) {
+                return false;
+            }
+            match self.local_source(session) {
+                Ok(Some(_)) => session.resumable = false,
+                Ok(None) => {}
+                Err(_) => return false,
+            }
+            true
+        });
         enrich_launch_previews(
             sessions,
             cache,
@@ -187,18 +201,27 @@ impl HistoryCatalog {
         let mut seen = HashSet::new();
         let mut truncated = false;
         let mut stamps = IncrementalCatalogStampCache::default();
-        for source in &self.sources {
+        let local = self
+            .session_state_dir
+            .as_deref()
+            .filter(|_| provider != Some("codex"));
+        for source in self
+            .sources
+            .iter()
+            .cloned()
+            .chain(catalog_scan::local_sources(local))
+        {
             if provider.is_some_and(|value| value != source.provider) {
                 continue;
             }
-            for path in exact_paths(source, uuid, &id) {
+            for path in exact_paths(&source, uuid, &id) {
                 let physical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
                 if !seen.insert(physical) {
                     continue;
                 }
                 let deadline = Instant::now() + SCAN_MAX_DURATION;
                 let Some(mut session) = inspect_exact_history_file(
-                    source,
+                    &source,
                     &path,
                     deadline,
                     &mut stamps,
@@ -227,11 +250,22 @@ impl HistoryCatalog {
         if sessions.is_empty() && provider != Some("claude") && !truncated {
             return Ok(None);
         }
+        // Keep rejected IDs in the exclusion set so a cached list cannot
+        // reintroduce them when we merge metadata search results below.
+        let exact_ids: HashSet<_> = sessions.iter().map(|session| session.id.clone()).collect();
+        let ambiguous = catalog_scan::ambiguous_claude_ids(local, sessions.iter());
+        sessions.retain(|session| !ambiguous.contains(&session.id));
         {
             let mut cache = self
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !ambiguous.is_empty() {
+                cache.refreshed_at = None;
+                cache
+                    .direct_sessions
+                    .retain(|id, _| !ambiguous.contains(id));
+            }
             if cache.direct_sessions.len() > 1024 {
                 cache.direct_sessions.clear();
             }
@@ -241,7 +275,6 @@ impl HistoryCatalog {
                     .insert(session.id.clone(), session.clone());
             }
         }
-        let exact_ids: HashSet<_> = sessions.iter().map(|session| session.id.clone()).collect();
         let snapshot = self.snapshot();
         sessions.extend(
             snapshot
@@ -280,12 +313,7 @@ impl HistoryCatalog {
             next_cursor,
             truncated: snapshot.truncated,
         };
-        enrich_launch_previews(
-            &mut page.sessions,
-            &mut HashMap::new(),
-            self.session_state_dir.as_deref(),
-            &self.history_reads,
-        );
+        self.enrich_previews(&mut page.sessions, &mut HashMap::new());
         Ok(Some(page))
     }
 
@@ -311,7 +339,7 @@ impl HistoryCatalog {
         let cached = self.direct_session(id)?;
         let source = self.direct_source(&cached)?;
         let session = inspect_history_file(
-            source,
+            &source,
             &cached.transcript_path,
             Instant::now() + SCAN_MAX_DURATION,
             &mut IncrementalCatalogStampCache::default(),
@@ -361,7 +389,83 @@ impl HistoryCatalog {
         valid.then_some(session)
     }
 
-    fn direct_source(&self, session: &HistorySession) -> Option<&HistorySource> {
+    pub(super) fn check_claude_source(&self, session: &HistorySession) -> Result<(), HistoryError> {
+        if self
+            .claude_conflicts(std::slice::from_ref(session))
+            .is_empty()
+        {
+            Ok(())
+        } else {
+            Err(HistoryError::NotFound)
+        }
+    }
+
+    // A cached page or CLI selection can predate a duplicate. Check only
+    // the opposite source, visiting each project once for the whole page.
+    fn claude_conflicts(&self, sessions: &[HistorySession]) -> HashSet<String> {
+        let mut conflicts = HashSet::new();
+        let Some(state) = self.session_state_dir.as_deref() else {
+            return conflicts;
+        };
+        let mut private = HashMap::new();
+        let mut shared = HashMap::new();
+        for session in sessions
+            .iter()
+            .filter(|s| s.provider == "claude" && s.agent_profile.is_none())
+        {
+            let ids = if session.is_local_claude(state) {
+                &mut private
+            } else {
+                &mut shared
+            };
+            ids.insert(session.provider_session_id.as_str(), session.id.as_str());
+        }
+        if !private.is_empty() {
+            for source in self
+                .sources
+                .iter()
+                .filter(|s| s.provider == "claude" && s.agent_profile.is_none())
+            {
+                collect_claude_conflicts(source, &private, &mut conflicts);
+            }
+        }
+        if !shared.is_empty() {
+            for source in catalog_scan::local_sources(Some(state)) {
+                collect_claude_conflicts(&source, &shared, &mut conflicts);
+            }
+        }
+        conflicts
+    }
+
+    // The catalog can outlive the directory it scanned. Recheck cached
+    // private paths before opening a transcript, including after exact lookup.
+    pub(super) fn local_source(
+        &self,
+        session: &HistorySession,
+    ) -> Result<Option<HistorySource>, HistoryError> {
+        let Some(state) = self
+            .session_state_dir
+            .as_deref()
+            .filter(|state| session.is_local_claude(state))
+        else {
+            return Ok(None);
+        };
+        let path = &session.transcript_path;
+        let project = path.parent().ok_or(HistoryError::NotFound)?;
+        let root = project.parent().ok_or(HistoryError::NotFound)?;
+        let dir = root.parent().ok_or(HistoryError::NotFound)?;
+        let projects = crate::session_config_dir::local_claude::project_root(state, dir)
+            .filter(|projects| projects == root)
+            .filter(|_| real_subdirectory(root, project))
+            .filter(|_| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
+            .ok_or(HistoryError::NotFound)?;
+        Ok(Some(HistorySource::local_claude(projects)))
+    }
+
+    fn direct_source(&self, session: &HistorySession) -> Option<HistorySource> {
+        if let Some(source) = self.local_source(session).ok()? {
+            return Some(source);
+        }
         let directory = session.transcript_path.parent()?;
         let depth = match session.provider.as_str() {
             "claude" => 1,
@@ -369,12 +473,15 @@ impl HistoryCatalog {
             _ => return None,
         };
         let root = directory.ancestors().nth(depth)?;
-        self.sources.iter().find(|source| {
-            source.provider == session.provider
-                && source.agent_profile == session.agent_profile
-                && source.root == root
-                && real_subdirectory(root, directory)
-        })
+        self.sources
+            .iter()
+            .find(|source| {
+                source.provider == session.provider
+                    && source.agent_profile == session.agent_profile
+                    && source.root == root
+                    && real_subdirectory(root, directory)
+            })
+            .cloned()
     }
 }
 
@@ -389,14 +496,50 @@ fn real_subdirectory(root: &Path, directory: &Path) -> bool {
     })
 }
 
+fn claude_projects(source: &HistorySource) -> impl Iterator<Item = fs::DirEntry> {
+    fs::read_dir(&source.root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+}
+
+fn collect_claude_conflicts(
+    source: &HistorySource,
+    ids: &HashMap<&str, &str>,
+    conflicts: &mut HashSet<String>,
+) {
+    let mut check = |path: &Path| {
+        if path.extension().is_some_and(|ext| ext == "jsonl")
+            && let Some(id) = path.file_stem().and_then(|s| s.to_str())
+            && let Some(history_id) = ids.get(id)
+            && fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+            && nils_provider_resume::read_claude_session_cwd(path, id).is_some()
+        {
+            conflicts.insert((*history_id).to_owned());
+        }
+    };
+    // Point reads need only a filename probe. Pages must not multiply
+    // the number of directory scans by the number of visible rows.
+    if ids.len() == 1 {
+        let file = format!("{}.jsonl", ids.keys().next().expect("one candidate"));
+        for project in claude_projects(source) {
+            check(&project.path().join(&file));
+        }
+    } else {
+        for project in claude_projects(source) {
+            if let Ok(files) = fs::read_dir(project.path()) {
+                for file in files.flatten() {
+                    check(&file.path());
+                }
+            }
+        }
+    }
+}
+
 fn exact_paths(source: &HistorySource, uuid: uuid::Uuid, id: &str) -> Vec<PathBuf> {
     if source.provider == "claude" {
-        let Ok(projects) = fs::read_dir(&source.root) else {
-            return Vec::new();
-        };
-        return projects
-            .flatten()
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        return claude_projects(source)
             .map(|entry| entry.path().join(format!("{id}.jsonl")))
             .filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
             .collect();
