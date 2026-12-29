@@ -1009,6 +1009,39 @@ fn console_partial_capacity_refusal_remains_ambiguous() {
 }
 
 #[test]
+fn claude_policy_console_refusal_is_terminal_and_sanitized_on_replay() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let serve = fixture.serve(&[], Some(&aggregator));
+    let request = json!({"operation_id":operation(),"session":{"agent":"claude"}});
+    aggregator.reply_json(
+        422,
+        &json!({"ok":false,"error":{
+            "code":"claude-account-required","message":"untrusted-sentinel",
+            "details":{"session_created":false,"safe_to_retry":false}
+        }}),
+    );
+    for body in [
+        request.clone(),
+        request,
+        json!({"operation_id":operation(),"reconcile":true}),
+    ] {
+        let (status, result) = route(&serve, body);
+        assert_eq!(status, 422, "{result}");
+        assert_eq!(result["error"]["code"], "claude-account-required");
+        assert!(
+            result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("--account")
+        );
+        assert_eq!(result["error"]["details"]["safe_to_retry"], false);
+        assert!(!result.to_string().contains("untrusted-sentinel"));
+    }
+    assert_eq!(aggregator.seen().len(), 1);
+}
+
+#[test]
 fn replacement_managed_start_replays_after_restart_and_rejects_changes() {
     let fixture = Fixture::new();
     let aggregator = Aggregator::start();
@@ -1076,4 +1109,83 @@ fn replacement_managed_route_rejects_invalid_ids_before_relay() {
     );
     assert_ne!(out.code, 0);
     assert!(aggregator.seen().is_empty());
+}
+
+#[test]
+fn console_agy_model_and_account_are_bound_to_the_replay_receipt() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let _serve = fixture.serve(&[], Some(&aggregator));
+    let switches = json!({"AGENT_SESSION_AGY_MODEL":"fixture-neon"});
+    aggregator.reply_json(
+        201,
+        &json!({"ok":true,"data":{"session":{"id":"child","agent":"agy","launch_env":switches}}}),
+    );
+    let start = |account: &str, model: &str| {
+        fixture.start_via_console(
+            &[
+                "--agent",
+                "agy",
+                "--account",
+                account,
+                "--model",
+                model,
+                "--operation-id",
+                operation(),
+                "--format",
+                "json",
+            ],
+            true,
+        )
+    };
+    for _ in 0..2 {
+        let output = start("selected", "fixture-neon");
+        assert_eq!(output.code, 0, "{}", output.stdout_text());
+        assert_eq!(output.stdout_json()["data"]["session"]["id"], "child");
+    }
+    for output in [
+        start("other", "fixture-neon"),
+        start("selected", "fixture-carbon"),
+    ] {
+        assert_eq!(
+            error_of(&output)["code"],
+            "console-start-operation-conflict"
+        );
+    }
+    let seen = aggregator.seen();
+    assert_eq!(seen.len(), 1);
+    let session = &seen[0].body.as_ref().unwrap()["session"];
+    assert_eq!(session["account"], "selected");
+    assert_eq!(session["launch_env"], switches);
+}
+
+#[test]
+fn console_agy_model_alone_requires_destination_confirmation() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let _serve = fixture.serve(&[], Some(&aggregator));
+    aggregator.reply_json(
+        201,
+        &json!({"ok":true,"data":{"session":{"id":"child","agent":"agy"}}}),
+    );
+    let output = fixture.start_via_console(
+        &[
+            "--agent",
+            "agy",
+            "--model",
+            "fixture-neon",
+            "--format",
+            "json",
+        ],
+        true,
+    );
+    assert_eq!(error_of(&output)["code"], "launch-env-unconfirmed");
+    let seen = aggregator.seen();
+    assert_eq!(seen.len(), 1);
+    let session = &seen[0].body.as_ref().unwrap()["session"];
+    assert!(session.get("account").is_none());
+    assert_eq!(
+        session["launch_env"]["AGENT_SESSION_AGY_MODEL"],
+        "fixture-neon"
+    );
 }

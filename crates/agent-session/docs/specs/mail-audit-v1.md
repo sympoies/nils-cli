@@ -272,7 +272,7 @@ Registry v5 fences notification history and v6 fences routine coalescing (see
 [routine coordinator wake windows](coordination-mailbox-v1.md#routine-coordinator-wake-windows)).
 Registry v7 fences destination quota evidence and alert state.
 
-A `clear --wait-idle` wake deferral is not registry state and has no fence. It
+A wake deferral from `clear --wait-idle` or `message defer-wake` has no registry fence. It
 lives in `coordination/wake-deferrals.json`, written atomically under its own
 lock and read without one, and `lock_registry` overlays it onto the in-memory
 registry. The registry JSON keeps a best-effort mirror for hook binaries 1.46.4

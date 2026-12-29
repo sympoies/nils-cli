@@ -103,6 +103,7 @@ fn preview(root: &Path, counter: &Path) -> (Value, [u64; 3]) {
         .env("AGENT_SESSION_STATE_DIR", root.join("state"))
         .env("AGENT_SESSION_TMUX_BIN", root.join("tmux-fixture"))
         .env("AGENT_SESSION_CODEX_SCAN_SLICE_MS", "5000")
+        .env("AGENT_SESSION_CLAUDE_RESUME_SCAN_SLICE_MS", "5000")
         .env(
             "AGENT_SESSION_HISTORY_CATALOG_SCAN_MAX_DURATION_MS",
             "120000",

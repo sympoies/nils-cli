@@ -597,6 +597,11 @@ fn resume_history(address: std::net::SocketAddr, archive: &Value) -> reqwest::bl
 
 #[test]
 fn history_resume_keeps_archived_claude_account() {
+    check_keeps_archived_claude_account(false);
+    check_keeps_archived_claude_account(true);
+}
+
+fn check_keeps_archived_claude_account(required: bool) {
     let f = Fixture::new();
     // The host catalog can see the same ID, but only the archived account has the right cwd.
     let host = f.tmp.path().join("host");
@@ -610,6 +615,9 @@ fn history_resume_keeps_archived_claude_account() {
     .unwrap();
     let (_daemon, address) = resume_daemon(&f, &host, false);
     let archive = archive_source(&f, address);
+    if required {
+        require_claude_account(&f);
+    }
     let result: Value = resume_history(address, &archive).json().unwrap();
     assert_eq!(result["ok"], true, "{result}");
     let session = &result["data"]["session"];
@@ -653,10 +661,18 @@ fn history_resume_restores_codex_binding_before_launch() {
 
 #[test]
 fn history_resume_refuses_missing_account_before_launch() {
+    check_refuses_missing_account_before_launch(false);
+    check_refuses_missing_account_before_launch(true);
+}
+
+fn check_refuses_missing_account_before_launch(required: bool) {
     let f = Fixture::new();
     f.write_source("source", "unavailable");
     let (_daemon, address) = resume_daemon(&f, &f.root, false);
     let archive = archive_source(&f, address);
+    if required {
+        require_claude_account(&f);
+    }
     let response = resume_history(address, &archive);
     let status = response.status();
     let result: Value = response.json().unwrap();
@@ -690,6 +706,14 @@ fn history_resume_does_not_treat_a_corrupt_binding_as_missing_metadata() {
     assert!(!f.record_path("source").exists());
 }
 
+fn require_claude_account(f: &Fixture) {
+    fs::write(
+        f.state.join("admission.json"),
+        r#"{"require_claude_account":true}"#,
+    )
+    .unwrap();
+}
+
 #[test]
 fn history_resume_distinguishes_default_from_unknown_account() {
     for known in [true, false] {
@@ -713,6 +737,19 @@ fn history_resume_distinguishes_default_from_unknown_account() {
             )
             .unwrap();
         }
+        require_claude_account(&f);
+        let refused = resume_history(address, &archive);
+        let status = refused.status();
+        let error: Value = refused.json().unwrap();
+        assert_eq!(error["error"]["code"], "claude-account-required", "{error}");
+        assert_eq!(status.as_u16(), 422);
+        assert!(!source.exists());
+        assert!(
+            !fs::read_to_string(f.tmp.path().join("tmux.log"))
+                .unwrap()
+                .contains("new-session")
+        );
+        fs::remove_file(f.state.join("admission.json")).unwrap();
         let result: Value = resume_history(address, &archive).json().unwrap();
         assert_eq!(result["ok"], true, "{result}");
         assert_eq!(result["data"]["original_account_known"], known);

@@ -541,18 +541,28 @@ fn concurrent_interrupt_is_busy_and_an_ignored_cancel_is_outcome_unknown() {
 /// race reproduces on every platform. The harness must stop the provider-side
 /// processes before the scoped tempdir drops.
 #[test]
-#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 fn a_live_provider_writer_is_stopped_before_the_scoped_tempdir_is_removed() {
     let provider = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
 if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
 [ "$*" = "acp --stdio" ] || exit 10
-# Create files in bursts with a short pause between bursts: this pace still
-# wins the remove_dir_all race, but the creation rate stays low enough not to
-# starve tests running in parallel on the host. If the platform's sleep
-# rejects fractional seconds the fallback keeps the tight loop, which loses
-# the same race.
-( trap '' HUP; i=0; while :; do j=0; while [ "$j" -lt 50 ]; do j=$((j + 1)); i=$((i + 1)); : > "leak-writer-$i"; done; sleep 0.002 2>/dev/null || :; done ) >/dev/null 2>&1 &
+# Create the teardown backlog before the first sleep. Otherwise 99 sleep
+# launches must finish before the harness can see leak-writer-5000.
+(
+    trap '' HUP
+    i=0
+    batch=5000
+    while :; do
+        end=$((i + batch))
+        while [ "$i" -lt "$end" ]; do
+            i=$((i + 1))
+            : > "leak-writer-$i"
+        done
+        # Keep writing during teardown without flooding the shared filesystem.
+        batch=50
+        sleep 0.002 2>/dev/null || :
+    done
+) >/dev/null 2>&1 &
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 IFS= read -r line || exit 11
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'

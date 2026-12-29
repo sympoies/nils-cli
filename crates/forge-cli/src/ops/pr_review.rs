@@ -27,7 +27,7 @@ use crate::rate_limit::default_runner;
 use crate::validations::{no_agent_attribution, no_escaped_control_markdown, no_local_path};
 
 mod language_check;
-mod pr_review_append;
+pub(crate) mod pr_review_append;
 mod publisher;
 mod state_reader;
 pub(crate) use publisher::PublisherProvenance;

@@ -797,6 +797,7 @@ fn execute_inner(
         request.action,
         MaintenanceActionId::RetryResume | MaintenanceActionId::TerminateRuntimeThenResume
     ) {
+        crate::admission::check_relaunch(context, &record)?;
         resume_guard(&record)?;
     }
 
@@ -1087,6 +1088,8 @@ fn sanitize_maintenance_error(
             | "session-maintenance-failed"
             | "coordination-notification-submission-in-progress"
             | "agent-profile-unavailable"
+            | "claude-account-required"
+            | "session-admission-config-invalid"
             | "worker-quarantined"
     ) {
         return error;

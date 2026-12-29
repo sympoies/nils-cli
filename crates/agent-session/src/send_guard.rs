@@ -217,12 +217,29 @@ impl Admission<'_> {
                     return Err(error);
                 }
             };
-            let stale = repair_draft
+            let input = observed;
+            let cleared = if repair_draft
                 && self.args.require_empty_composer
                 && pasted_text.is_none()
                 && stage == "admission"
-                && drafts::observe(self.context, self.record, Some(observed.as_str()))?;
-            let input = observed;
+            {
+                let draft = composer::draft_text(
+                    &self.record.agent,
+                    &input,
+                    self.tmux_bin,
+                    &target,
+                    self.timeout(stage)?,
+                );
+                if drafts::observe(self.context, self.record, draft)?
+                    && let Some(text) = draft
+                {
+                    drafts::clear(self, text)?
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             if let Some(expected) = pasted_text {
                 if !send_submit::composer_holds(&self.record.agent, &input, expected) {
                     return Err(self.refusal(
@@ -234,7 +251,7 @@ impl Admission<'_> {
                 }
             } else if (self.args.require_empty_composer || self.args.codex_idle_prompt)
                 && !input.is_empty()
-                && !(stale && drafts::clear(self, &input)?)
+                && !cleared
             {
                 return Err(self.refusal(
                     "send-composer-not-empty",

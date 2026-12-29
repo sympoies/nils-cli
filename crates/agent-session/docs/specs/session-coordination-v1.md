@@ -520,6 +520,13 @@ provider-specific account keys remain accepted inbound until nils-cli#3468. `--i
 `--coordination-mode` conflict with `--via-console`, because Agent Console assigns the session id and the
 target daemon owns the launch.
 
+For a fresh agy start, `--model ID` overrides the caller's `AGENT_SESSION_AGY_MODEL` with or
+without `--account`. The CLI sends `session.launch_env.AGENT_SESSION_AGY_MODEL` before
+the relay computes the operation fingerprint. A missing or different switch echo returns
+`launch-env-unconfirmed`. Reusing the operation ID with a different model returns
+`console-start-operation-conflict`. The destination checks
+[model and quota admission](serve-session-create-v1.md#session-creation).
+
 `--replaces ID` sends the exact full ID as the optional string
 `session.replaces`. Omit the member when unused. The destination applies
 [replacement admission](serve-session-create-v1.md#active-session-capacity-refusal)
