@@ -34,7 +34,7 @@ pub(crate) fn account_conflict() -> CliError {
     )
 }
 
-pub(super) fn directory(record: &SessionRecord) -> Option<PathBuf> {
+pub(crate) fn directory(record: &SessionRecord) -> Option<PathBuf> {
     runtime_extra_string(record, KEY).map(PathBuf::from)
 }
 
@@ -183,6 +183,40 @@ fn private_dir(path: &Path) -> Result<(), CliError> {
         return Err(unavailable());
     }
     Ok(())
+}
+
+/// History outlives the session record. Discover the retained directories on
+/// each catalog refresh, without requiring settings or creating any files.
+pub(crate) fn project_roots(state_dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let parent = state_dir.join("local-claude");
+    private_dir(&parent)
+        .ok()
+        .and_then(|()| fs::read_dir(parent).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| projects(&entry.path()))
+}
+
+/// Check a pinned root without enumerating unrelated conversations.
+pub(crate) fn project_root(state_dir: &Path, dir: &Path) -> Option<PathBuf> {
+    let parent = state_dir.join("local-claude");
+    if dir.parent()? != parent {
+        return None;
+    }
+    private_dir(&parent).ok()?;
+    projects(dir)
+}
+
+fn projects(dir: &Path) -> Option<PathBuf> {
+    let name = dir.file_name()?.to_str()?;
+    if uuid::Uuid::parse_str(name).ok()?.to_string() != name {
+        return None;
+    }
+    private_dir(dir).ok()?;
+    let projects = dir.join("projects");
+    let meta = fs::symlink_metadata(&projects).ok()?;
+    (meta.is_dir() && meta.uid() == session_effective_uid()).then_some(projects)
 }
 
 pub(crate) fn prepare(context: &CliContext, record: &mut SessionRecord) -> Result<(), CliError> {

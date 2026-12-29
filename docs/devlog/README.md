@@ -190,3 +190,5 @@ bullet — is refused by `devlog check` before it can merge or fold.
 ## Pending
 
 <!-- devlog-pending-index -->
+
+- [2026-12-29-find-retained-local-claude-conversations-in-history-and-archive-scans-18f579c1ad95de6b-5e1bc](pending/2026-12-29-find-retained-local-claude-conversations-in-history-and-archive-scans-18f579c1ad95de6b-5e1bc.md)

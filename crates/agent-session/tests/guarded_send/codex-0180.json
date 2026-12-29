@@ -1,0 +1,8 @@
+{
+  "width": 80,
+  "input": "Synthetic check: please reply with exactly the word \"kiwi\" and nothing else, this line is made long on purpose",
+  "pane": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\u001b[38;2;128;128;128m────────────────────────────────────────────────────────────────────────────────\n\u001b[1m\u001b[39m›\u001b[0m Synthetic check: please reply with exactly the word \"kiwi\" and nothing else,\n  this line is made long on purpose\n\u001b[38;2;128;128;128m────────────────────────────────────────────────────────────────────────────────\n\u001b[39m  model · context left · weekly limit\n  ⚠ 4 warnings · \u001b[1mf2\u001b[0m to view\n",
+  "start": [2, 16],
+  "before_end": [34, 17],
+  "prefix_end": [35, 17]
+}

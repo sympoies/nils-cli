@@ -21,6 +21,7 @@ pub(crate) struct ProviderResumeImportArgs {
     pub(crate) title: Option<String>,
     pub(crate) title_state: Option<SessionTitleState>,
     pub(crate) id: Option<String>,
+    pub(crate) replaces: Option<String>,
     pub(crate) coordination_mode: cli::CoordinationMode,
     pub(crate) tmux_bin: Option<PathBuf>,
     pub(crate) agent_bin: Option<PathBuf>,
@@ -70,6 +71,11 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     } else {
         START_COMMAND
     };
+    if let Some(id) = &args.replaces
+        && let Err(error) = validate_id(id)
+    {
+        return render_error(start_command, format, error);
+    }
     if let Err(error) = agy::select_account(&mut args) {
         return render_error(start_command, format, error);
     }
@@ -806,6 +812,7 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         title: args.title.clone(),
         title_state: args.initial_title_state.clone(),
         id: args.id.clone(),
+        replaces: args.replaces.clone(),
         coordination_mode: args.coordination_mode,
         tmux_bin: args.tmux_bin.clone(),
         agent_bin: args.agent_bin.clone(),

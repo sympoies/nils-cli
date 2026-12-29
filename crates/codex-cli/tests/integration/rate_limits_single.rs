@@ -40,7 +40,7 @@ fn cache_kv_path(cache_root: &Path, key: &str) -> PathBuf {
     cache_root
         .join("codex")
         .join("prompt-segment-rate-limits")
-        .join(format!("{key}.kv"))
+        .join(format!("{key}.kv2"))
 }
 
 #[test]
@@ -137,7 +137,9 @@ fn rate_limits_single_cached_success_reads_cache() {
     fs::create_dir_all(&secrets).expect("secrets dir");
     fs::write(
         secrets.join("alpha.json"),
-        r#"{"tokens":{"access_token":"tok","account_id":"acct_001"}}"#,
+        super::usage_cache::identified(
+            r#"{"tokens":{"access_token":"tok","account_id":"acct_001"}}"#,
+        ),
     )
     .expect("alpha");
 
@@ -147,9 +149,9 @@ fn rate_limits_single_cached_success_reads_cache() {
     let fetched_at = Utc::now().timestamp();
     fs::write(
         &kv_path,
-        format!(
+        super::usage_cache::bound("acct_001", &format!(
             "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=94\nweekly_remaining=88\nweekly_reset_epoch=1700600000\n"
-        ),
+        )),
     )
     .expect("kv");
 
@@ -176,7 +178,9 @@ fn rate_limits_single_cached_stale_cache_is_rejected() {
     fs::create_dir_all(&secrets).expect("secrets dir");
     fs::write(
         secrets.join("alpha.json"),
-        r#"{"tokens":{"access_token":"tok","account_id":"acct_001"}}"#,
+        super::usage_cache::identified(
+            r#"{"tokens":{"access_token":"tok","account_id":"acct_001"}}"#,
+        ),
     )
     .expect("alpha");
 
@@ -186,9 +190,9 @@ fn rate_limits_single_cached_stale_cache_is_rejected() {
     let fetched_at = Utc::now().timestamp().saturating_sub(300);
     fs::write(
         &kv_path,
-        format!(
+        super::usage_cache::bound("acct_001", &format!(
             "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=94\nweekly_remaining=88\nweekly_reset_epoch=1700600000\n"
-        ),
+        )),
     )
     .expect("kv");
 

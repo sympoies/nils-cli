@@ -164,15 +164,9 @@ fn print_ttl_usage() {
 }
 
 fn read_cached_entry(target_file: &Path, ttl_seconds: u64) -> (Option<CacheEntry>, bool) {
-    let cache_file = match cache::cache_file_for_target(target_file) {
-        Ok(value) => value,
-        Err(_) => return (None, false),
-    };
-    if !cache_file.is_file() {
-        return (None, false);
-    }
-
-    let entry = render::read_cache_file(&cache_file);
+    let entry = cache::read_bound_cache(target_file)
+        .ok()
+        .and_then(|content| render::parse_cache_kv(&content));
     let Some(entry) = entry else {
         return (None, false);
     };

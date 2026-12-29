@@ -458,10 +458,9 @@ impl HistoryCatalog {
             .sessions
             .into_iter()
             .find(|session| session.id == history_id)
+            .or_else(|| self.fresh_direct_session(history_id))
         {
-            return Ok(session);
-        }
-        if let Some(session) = self.fresh_direct_session(history_id) {
+            self.check_claude_source(&session)?;
             return Ok(session);
         }
         if snapshot.truncated || dsh_unavailable {

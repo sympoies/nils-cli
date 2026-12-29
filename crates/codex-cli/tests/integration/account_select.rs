@@ -297,11 +297,11 @@ impl Fixture {
         fs::create_dir_all(path.parent().unwrap()).expect("cache dir");
         fs::write(
             path,
-            format!(
+            super::usage_cache::bound(&format!("acct-{profile}"), &format!(
                 "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining={five_hour}\nnon_weekly_reset_epoch={}\nweekly_remaining={weekly}\nweekly_reset_epoch={}",
                 fetched_at + 3_600,
                 fetched_at + 500_000
-            ),
+            )),
         )
         .expect("cache kv");
     }
@@ -344,7 +344,7 @@ fn cache_kv_path(cache_root: &Path, key: &str) -> PathBuf {
     cache_root
         .join("codex")
         .join("prompt-segment-rate-limits")
-        .join(format!("{key}.kv"))
+        .join(format!("{key}.kv2"))
 }
 
 fn usage_body(five_hour_used: i64, weekly_used: i64) -> String {

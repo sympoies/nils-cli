@@ -1,6 +1,5 @@
 use chrono::{Local, TimeZone};
 use nils_common::env as shared_env;
-use std::path::Path;
 
 use crate::rate_limits::ansi;
 
@@ -14,12 +13,7 @@ pub struct CacheEntry {
     pub weekly_reset_epoch: Option<i64>,
 }
 
-pub fn read_cache_file(path: &Path) -> Option<CacheEntry> {
-    let content = std::fs::read_to_string(path).ok()?;
-    parse_cache_kv(&content)
-}
-
-fn parse_cache_kv(content: &str) -> Option<CacheEntry> {
+pub(super) fn parse_cache_kv(content: &str) -> Option<CacheEntry> {
     let mut fetched_at_epoch: Option<i64> = None;
     let mut non_weekly_label: Option<String> = None;
     let mut non_weekly_remaining: Option<i64> = None;

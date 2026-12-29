@@ -154,12 +154,45 @@ records the keep/delete decision plus the active caller evidence.
 
 ## Auxiliary Wrapper / Tooling Decisions
 
+This section lists wrappers and the other CI helpers that a workflow or another script calls:
+`.github/scripts/*`, `scripts/ci/*.py` and `scripts/ci/lib/*`. Helpers that the workflow tables
+above already name need no row here. Tests and data files (baselines, allowlists, policies and
+schemas) are out of scope.
+
 | Path | Decision | Active caller evidence |
 | --- | --- | --- |
+| `.github/scripts/claude-release-check.cjs` | keep | `.github/workflows/claude-release-check.yml` `plan`, `check` and `publish` jobs |
+| `.github/scripts/devlog-fold-admission.cjs` | keep | `.github/workflows/devlog-fold.yml` `fold` job |
+| `.github/scripts/devlog-fold-pr.cjs` | keep | `.github/workflows/devlog-fold.yml` `fold` job |
+| `.github/scripts/devlog-fold-release.cjs` | keep | `.github/workflows/devlog-fold.yml` `fold` job |
 | `.github/scripts/release-macos-retry.cjs` | keep | `.github/workflows/release.yml` hosted Mac retry and summary + `scripts/ci/tests/release-macos-retry.test.cjs` |
 | `.github/scripts/release-validation-reuse.cjs` | keep | `.github/workflows/release.yml` authorization/reuse and final validation gate + `scripts/ci/tests/release-ci-gate.test.cjs` |
+| `.github/scripts/verify-release-notes.cjs` | keep | `.github/workflows/release.yml` `release` job |
+| `scripts/ci/assert-import-audit.py` | keep | `scripts/ci/nils-cli-verification.sh` + `scripts/ci/nils-cli-local-fast.sh` + `scripts/ci/nils-cli-scoped-checks.sh` |
+| `scripts/ci/check-release-glibc.py` | keep | `.github/workflows/release.yml` `build` job |
+| `scripts/ci/devlog-check.py` | keep | `.github/workflows/ci.yml` `changes` job + `scripts/ci/nils-cli-verification.sh` + `scripts/ci/nils-cli-local-fast.sh` |
+| `scripts/ci/fixture-isolation-audit.py` | keep | `scripts/ci/nils-cli-checks-entrypoint.sh` |
+| `scripts/ci/gate-reports.py` | keep | `.github/workflows/full-validation.yml` `test` job + `scripts/ci/test-env.sh` + `scripts/ci/tempdir-leak-probe.sh` + `scripts/ci/scoped-coverage-ratchet.py` |
+| `scripts/ci/gate-resources.py` | keep | `scripts/ci/nils-cli-checks-entrypoint.sh` + `scripts/ci/nils-cli-verification.sh` + `scripts/ci/nils-cli-local-fast.sh` run themselves through it |
 | `scripts/ci/lib/cargo-target-dir.sh` | keep | sourced by `scripts/ci/completion-freshness-audit.sh` + `scripts/ci/completion-flag-parity-audit.sh` to locate binaries under `CARGO_TARGET_DIR` / `cargo metadata` `target_directory` |
+| `scripts/ci/lib/ci-build-guard.sh` | keep | sourced by `scripts/ci/nils-cli-verification.sh` + `scripts/ci/nils-cli-scoped-checks.sh` |
 | `scripts/ci/lib/doc_classify.py` | keep | imported by `scripts/ci/nils-cli-local-fast.sh` planner + `scripts/ci/detect-docs-only.sh` |
+| `scripts/ci/lib/markdown_prose.py` | keep | `scripts/ci/docs-prose-audit.sh` |
+| `scripts/ci/lib/merge_plan.py` | keep | imported by `scripts/ci/nils-cli-merge-plan.py` |
+| `scripts/ci/lib/node-scope.sh` | keep | sourced by `scripts/ci/nils-cli-verification.sh` + `scripts/ci/markdownlint-audit.sh` |
+| `scripts/ci/lib/rust_file_size.py` | keep | `scripts/ci/file-size-audit.sh` + imported by `scripts/ci/assert-import-audit.py` + `scripts/ci/fixture-isolation-audit.py` |
+| `scripts/ci/lib/sibling_bins.py` | keep | imported by `scripts/ci/nils-cli-local-fast.sh` + `scripts/ci/nils-cli-scoped-checks.sh` |
+| `scripts/ci/lib/target_guard.py` | keep | `scripts/ci/nils-cli-local-fast.sh` |
+| `scripts/ci/macos-seat-cache.py` | keep | `.github/workflows/full-validation.yml` `test_macos_partition_p1` and `test_macos_partition_p2` jobs, and all their `test_macos_partition_retry*` jobs |
+| `scripts/ci/merge-queue-docs-only.py` | keep | `.github/workflows/ci.yml` `changes` job, loaded from the exact base |
+| `scripts/ci/nils-cli-merge-plan-checks.py` | keep | `scripts/ci/nils-cli-checks-entrypoint.sh` + `scripts/ci/nils-cli-macos-clippy.py` |
+| `scripts/ci/nils-cli-merge-plan.py` | keep | `scripts/ci/nils-cli-merge-plan-checks.py` |
+| `scripts/ci/public-boundary-audit.py` | keep | `scripts/ci/nils-cli-verification.sh` + `scripts/ci/nils-cli-local-fast.sh` + `scripts/ci/nils-cli-scoped-checks.sh` |
+| `scripts/ci/scoped-coverage-ratchet.py` | keep | `scripts/ci/nils-cli-scoped-checks.sh` |
+| `scripts/ci/slow-test-ratchet.py` | keep | `.github/workflows/ci.yml` `test` job, advisory: names new slow tests and never fails the job + `scripts/ci/nils-cli-verification.sh` baseline check |
+| `scripts/ci/tempdir-leak-report.py` | keep | `scripts/ci/tempdir-leak-probe.sh` |
+| `scripts/ci/test-shell-portability-audit.py` | keep | `scripts/ci/nils-cli-checks-entrypoint.sh` |
+| `scripts/ci/toolchain-pin-audit.py` | keep | `scripts/ci/nils-cli-verification.sh` + `scripts/ci/nils-cli-local-fast.sh` + `scripts/ci/nils-cli-scoped-checks.sh` |
 | `wrappers/git-cli` | keep | `README.md` wrapper contributor flow + `git-cli` wrapper behavior |
 
 ## Validation Commands

@@ -42,7 +42,9 @@ fn usage_response(request: &nils_test_support::http::RecordedRequest) -> HttpRes
 fn write_secret(dir: &Path, name: &str, token: &str, account: &str) {
     fs::write(
         dir.join(format!("{name}.json")),
-        format!(r#"{{"tokens":{{"access_token":"{token}","account_id":"{account}"}}}}"#),
+        super::usage_cache::identified(&format!(
+            r#"{{"tokens":{{"access_token":"{token}","account_id":"{account}"}}}}"#
+        )),
     )
     .expect("write secret");
 }
@@ -246,5 +248,5 @@ beta                    -        -         -        -  -                        
 gamma                   -        -         -        -  -                          -
 $ diag rate-limits --async --json --cached
 exit=0
-{"schema_version":"codex-cli.diag.rate-limits.v1","command":"diag rate-limits","mode":"async","ok":true,"results":[{"provider":"codex","name":"alpha","target_file":"alpha.json","status":"ok","ok":true,"source":"cache","summary":{"non_weekly_label":"5h","non_weekly_remaining":94,"non_weekly_reset_epoch":1700000000,"weekly_remaining":88,"weekly_reset_epoch":1700500000,"weekly_reset_local":"11-20 17:06 +00:00"},"windows":[{"label":"5h","used_percent":6,"remaining_percent":94,"reset_at_epoch":1700000000},{"label":"Weekly","used_percent":12,"remaining_percent":88,"reset_at_epoch":1700500000}]},{"provider":"codex","name":"beta","target_file":"beta.json","status":"error","ok":false,"source":"cache","error":{"code":"cache-read-failed","message":"codex-rate-limits: cache not found (run codex-rate-limits without --cached, or codex-cli prompt-segment, to populate): <root>/cache/codex/prompt-segment-rate-limits/beta.kv"}},{"provider":"codex","name":"gamma","target_file":"gamma.json","status":"error","ok":false,"source":"cache","error":{"code":"cache-read-failed","message":"codex-rate-limits: cache not found (run codex-rate-limits without --cached, or codex-cli prompt-segment, to populate): <root>/cache/codex/prompt-segment-rate-limits/gamma.kv"}}]}
+{"schema_version":"codex-cli.diag.rate-limits.v1","command":"diag rate-limits","mode":"async","ok":true,"results":[{"provider":"codex","name":"alpha","target_file":"alpha.json","status":"ok","ok":true,"source":"cache","summary":{"non_weekly_label":"5h","non_weekly_remaining":94,"non_weekly_reset_epoch":1700000000,"weekly_remaining":88,"weekly_reset_epoch":1700500000,"weekly_reset_local":"11-20 17:06 +00:00"},"windows":[{"label":"5h","used_percent":6,"remaining_percent":94,"reset_at_epoch":1700000000},{"label":"Weekly","used_percent":12,"remaining_percent":88,"reset_at_epoch":1700500000}]},{"provider":"codex","name":"beta","target_file":"beta.json","status":"error","ok":false,"source":"cache","error":{"code":"cache-read-failed","message":"codex-rate-limits: cache not found (run codex-rate-limits without --cached, or codex-cli prompt-segment, to populate): <root>/cache/codex/prompt-segment-rate-limits/beta.kv2"}},{"provider":"codex","name":"gamma","target_file":"gamma.json","status":"error","ok":false,"source":"cache","error":{"code":"cache-read-failed","message":"codex-rate-limits: cache not found (run codex-rate-limits without --cached, or codex-cli prompt-segment, to populate): <root>/cache/codex/prompt-segment-rate-limits/gamma.kv2"}}]}
 "##;

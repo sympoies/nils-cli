@@ -31,13 +31,14 @@ const MAX_LISTED: usize = 64;
 const MAX_LIFETIME_SECONDS: u64 = 86400;
 /// The members a service may set in `session`; lineage, work, role, resume and
 /// origin belong to the daemon or are not available to a service.
-const SESSION_MEMBERS: [&str; 16] = [
+const SESSION_MEMBERS: [&str; 17] = [
     "agent",
     "cwd",
     "workspace",
     "launch_env",
     "title_mode",
     "session_mode",
+    "replaces",
     "title",
     "prompt",
     "notice_kind",
@@ -299,6 +300,9 @@ impl Request {
                     session
                         .keys()
                         .all(|key| SESSION_MEMBERS.contains(&key.as_str()))
+                        && session
+                            .get("replaces")
+                            .is_none_or(|value| crate::admission::replacement_id(value).is_ok())
                 })
         };
         if !shape

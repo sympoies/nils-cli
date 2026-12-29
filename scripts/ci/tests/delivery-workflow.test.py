@@ -80,10 +80,12 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", full)
         self.assertIn('uses: ./.github/workflows/full-validation.yml', full)
         self.assertIn('needs: changes', full)
-        self.assertIn('always()', full)
+        # A cancelled run must not start the called workflow; a failure still does.
+        self.assertIn('!cancelled()', full)
+        self.assertNotIn('always()', full)
         self.assertIn("github.event_name == 'merge_group'", full)
         self.assertIn("needs.changes.result == 'success'", full)
-        linux = job(ci, 'test')
+        linux = job(ci, 'test_suite')
         # The required Linux check overlaps full validation and waits for its final gate last.
         self.assertIn('needs: changes\n', linux)
         self.assertEqual(re.findall(r'^    needs: .*$', linux, re.M), ['    needs: changes'])
@@ -176,13 +178,15 @@ class DeliveryTests(unittest.TestCase):
 
     def test_nightly_failures_open_or_update_the_tracker_issue(self):
         report = job(workflow('ci.yml'), 'nightly_report')
-        for text in ('if: always()', 'needs: full_validation', 'trackNightly', 'requireValidatedCommit'):
+        # A failed full_validation is a failure, not a cancellation, so the
+        # tracker still runs; only a cancelled run skips the report.
+        for text in ('if: ${{ !cancelled()', 'needs: full_validation', 'trackNightly', 'requireValidatedCommit'):
             self.assertIn(text, report)
 
     def test_pr_and_queue_consume_affected_plan(self):
         fixture = fixtures.WorkflowDispatchTests()
         for event in ('pull_request', 'merge_group'):
-            self.assertIn('--ci-merge-plan', fixture.dispatch('test', event))
+            self.assertIn('--ci-merge-plan', fixture.dispatch('test_suite', event))
 
     def test_retry_uses_the_original_steps_and_the_gate_waits_for_both_waves(self):
         full = workflow('full-validation.yml')
@@ -363,7 +367,9 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn('Full validation marker', merge)
         self.assertIn('test -s target/coverage/lcov.info', job(full, 'coverage'))
         gate = job(full, 'gate')
-        self.assertIn('if: always()', gate)
+        # The gate decides on any need failure or job cancellation; only a
+        # cancelled run skips it, where the required test check fails instead.
+        self.assertIn('if: ${{ !cancelled() }}', gate)
         self.assertIn('needs: [test, macos_check, test_macos, coverage, test_containment, '
                       'cargo_deny, isolation_guard]', gate)
         self.assertIn('requireFullValidation', gate)
@@ -379,7 +385,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertLess(body.index('Build devlog validator'), body.index('Nils CLI checks'))
 
     def test_validator_setup_exposes_only_devlog_to_later_steps(self):
-        setups = (('ci.yml', 'test', 'Build repository devlog checker'),
+        setups = (('ci.yml', 'test_suite', 'Build repository devlog checker'),
                   ('full-validation.yml', 'test', 'Build devlog validator'))
         for filename, name, step_name in setups:
             with self.subTest(workflow=filename, job=name), tempfile.TemporaryDirectory() as directory:
@@ -414,18 +420,24 @@ class DeliveryTests(unittest.TestCase):
 
     def test_required_linux_checks_fail_closed(self):
         ci = workflow('ci.yml')
-        for name in ('test', 'cargo_deny', 'test_containment'):
+        for name in ('test', 'test_suite', 'cargo_deny', 'test_containment'):
             condition = next(line.removeprefix('    if: ') for line in job(ci, name).splitlines()
                              if line.startswith('    if: '))
             for event in ('pull_request', 'merge_group', 'push', 'schedule', 'workflow_dispatch'):
                 with self.subTest(job=name, event=event):
-                    expression = condition.replace('github.event_name', repr(event)).replace('always()', 'True')
+                    # Strip the ${{ }} wrapper and model a run that was not
+                    # cancelled; the event predicates alone decide here.
+                    expression = condition.strip()
+                    if expression.startswith('${{ ') and expression.endswith(' }}'):
+                        expression = expression[4:-3]
+                    expression = (expression.replace('github.event_name', repr(event))
+                                  .replace('!cancelled()', 'True').replace('always()', 'True'))
                     observed = eval(expression.replace('&&', 'and').replace('||', 'or'),
                                     {'__builtins__': {}}, {})
                     self.assertEqual(observed, event in ('pull_request', 'merge_group'))
 
     def test_failed_change_detection_cannot_be_accepted_as_a_skipped_test(self):
-        body = job(workflow('ci.yml'), 'test')
+        body = job(workflow('ci.yml'), 'test_suite')
         step = body.split('      - name: Require change detection\n', 1)[1]
         script = step.split('        run: |\n', 1)[1].split('\n      - name:', 1)[0]
         script = '\n'.join(line[10:] for line in script.splitlines() if line.startswith('          '))
@@ -433,6 +445,89 @@ class DeliveryTests(unittest.TestCase):
             result = subprocess.run(['bash', '-euo', 'pipefail', '-c', script],
                 env=dict(os.environ, CHANGES_RESULT=state), capture_output=True)
             self.assertEqual(result.returncode == 0, state == 'success')
+
+    def test_required_test_check_is_an_always_aggregator_over_the_suite(self):
+        # A required check skipped by its `if` reports as Success and does
+        # not block merging, so the required `test` check must never be a
+        # skip: it is a short always() aggregator that fails closed on any
+        # need result other than success. The suite itself runs in
+        # `test_suite`, which a cancellation stops instead of starting and
+        # which is skipped when `changes` fails.
+        ci = workflow('ci.yml')
+        aggregator = job(ci, 'test')
+        condition = next(line.removeprefix('    if: ') for line in aggregator.splitlines()
+                         if line.startswith('    if: '))
+        self.assertIn('always()', condition)
+        self.assertNotIn('!cancelled()', condition)
+        self.assertIn("github.event_name != 'push'", condition)
+        self.assertIn("(github.event_name == 'pull_request' || "
+                      "github.event_name == 'merge_group')", condition)
+        self.assertIn('    needs: [changes, test_suite]', aggregator)
+        timeout = next(line.removeprefix('    timeout-minutes: ')
+                       for line in aggregator.splitlines()
+                       if line.startswith('    timeout-minutes: '))
+        self.assertLessEqual(int(timeout), 10)
+        self.assertNotIn('actions/checkout', aggregator)
+        self.assertIn('      - name: Require change detection and test suite', aggregator)
+
+        worker = job(ci, 'test_suite')
+        worker_condition = next(line.removeprefix('    if: ') for line in worker.splitlines()
+                                if line.startswith('    if: '))
+        self.assertEqual(
+            worker_condition.strip(),
+            "github.event_name != 'push' && "
+            "(github.event_name == 'pull_request' || github.event_name == 'merge_group')")
+        self.assertNotIn('always()', worker_condition)
+        self.assertNotIn('!cancelled()', worker_condition)
+        self.assertIn('    needs: changes', worker)
+        self.assertIn('      - name: Configure gate reports', worker)
+        self.assertIn('      - name: Nils CLI checks', worker)
+        self.assertIn('      - name: Require exact-commit queue validation', worker)
+
+    def test_test_aggregator_fails_unless_both_needs_succeed(self):
+        body = job(workflow('ci.yml'), 'test')
+        step = body.split('      - name: Require change detection and test suite\n', 1)[1]
+        script = step.split('        run: |\n', 1)[1].split('\n      - name:', 1)[0]
+        script = '\n'.join(line[10:] for line in script.splitlines() if line.startswith('          '))
+        for changes in ('success', 'failure', 'cancelled', 'skipped', ''):
+            for suite in ('success', 'failure', 'cancelled', 'skipped', ''):
+                with self.subTest(changes=changes, test_suite=suite):
+                    result = subprocess.run(['bash', '-euo', 'pipefail', '-c', script],
+                        env=dict(os.environ, CHANGES_RESULT=changes, TEST_SUITE_RESULT=suite),
+                        capture_output=True)
+                    self.assertEqual(result.returncode == 0,
+                                     changes == 'success' and suite == 'success')
+
+    def test_optional_jobs_are_skipped_only_when_the_run_was_cancelled(self):
+        ci = workflow('ci.yml')
+        caller = job(ci, 'full_validation')
+        condition = next(line.removeprefix('    if: ') for line in caller.splitlines()
+                         if line.startswith('    if: '))
+        # The called workflow is not a required check, so a cancelled run must
+        # not start it; the merge-group failure path stays explicit.
+        self.assertIn('!cancelled()', condition)
+        self.assertNotIn('always()', condition)
+        self.assertIn("needs.changes.result == 'success'", condition)
+        report = job(ci, 'nightly_report')
+        report_condition = next(line.removeprefix('    if: ') for line in report.splitlines()
+                                if line.startswith('    if: '))
+        self.assertIn('!cancelled()', report_condition)
+        self.assertNotIn('always()', report_condition)
+        # A failed full_validation is a failure, not a cancellation, so the
+        # nightly tracker still reports it.
+        self.assertIn('needs: full_validation', report)
+
+    def test_shared_final_gates_are_skipped_only_when_the_run_was_cancelled(self):
+        full = workflow('full-validation.yml')
+        for name, decision in (('macos_check', 'requireMacosValidation'),
+                               ('gate', 'requireFullValidation')):
+            with self.subTest(job=name):
+                body = job(full, name)
+                condition = next(line.removeprefix('    if: ') for line in body.splitlines()
+                                 if line.startswith('    if: '))
+                # The whole condition is the cancellation check: no extra terms.
+                self.assertEqual(condition.strip(), '${{ !cancelled() }}')
+                self.assertIn(decision, body)
 
     def probe_script(self):
         body = job(workflow('agent-session-tempdir-probe.yml'), 'agent_session_tempdir_probe')
@@ -557,7 +652,7 @@ class DeliveryTests(unittest.TestCase):
                     self.assertIn(json.dumps(path) if expected else 'No qualifying change.', summary.read_text())
 
     def test_required_queue_check_reads_the_exact_gate_job_from_the_current_attempt(self):
-        body = job(workflow('ci.yml'), 'test')
+        body = job(workflow('ci.yml'), 'test_suite')
         step = body.split('      - name: Require exact-commit queue validation\n', 1)[1]
         step = step.split('\n      - name:', 1)[0]
         self.assertIn("if: github.event_name == 'merge_group'", step)
@@ -597,7 +692,12 @@ class DeliveryTests(unittest.TestCase):
                 def evaluate(expression):
                     for key, value in context.items():
                         expression = expression.replace(key, repr(value))
-                    return eval(expression.replace('always()', 'True').replace('&&', 'and').replace('||', 'or'),
+                    expression = expression.strip()
+                    if expression.startswith('${{') and expression.endswith('}}'):
+                        expression = expression[3:-2].strip()
+                    # Every case models a run that was not cancelled.
+                    return eval(expression.replace('!cancelled()', 'True').replace('always()', 'True')
+                                .replace('&&', 'and').replace('||', 'or'),
                                 {'__builtins__': {}}, {})
 
                 observed = None
@@ -617,7 +717,8 @@ class DeliveryTests(unittest.TestCase):
     def test_nightly_report_serializes_tracker_updates_with_least_permissions(self):
         ci = workflow('ci.yml')
         report = job(ci, 'nightly_report')
-        self.assertIn('always()', report)
+        self.assertIn('!cancelled()', report)
+        self.assertNotIn('always()', report)
         self.assertIn('needs: full_validation', report)
         permissions = re.search(r'^    permissions:\n((?:      [^\n]+\n)+)', report, re.M).group(1)
         self.assertEqual(dict(line.strip().split(': ', 1) for line in permissions.splitlines()),
