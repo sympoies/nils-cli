@@ -431,18 +431,18 @@ Retained exact outcomes replay before the expiry and recipient checks.
 A refusal returns `ok: false` and an `error` object with `code`, `message`,
 and `details`. It creates no exclusion.
 
-| HTTP | `error.code` | `details.reason` | Condition |
-| --- | --- | --- | --- |
-| 409 | `remote-exclusion-ineligible` | `coverage-gap` | Incomplete delivery evidence for the request period |
-| 409 | `remote-exclusion-ineligible` | `evidence-storage-full` | No room to save an exclusion |
-| 409 | `remote-exclusion-ineligible` | `expired` | The envelope expired and no matching result is retained |
-| 409 | `remote-exclusion-ineligible` | `recipient-active` | The original incarnation is not proven stopped |
-| 409 | `remote-exclusion-ineligible` | `recipient-restarted` | The exact session ID has a different incarnation |
-| 409 | `idempotency-key-conflict` | | The message UUID is bound to a different request |
-| 400 | `invalid-json-body` | | The body is malformed or contains an unknown field |
-| 422 | `remote-message-invalid` | | A parsed field value is invalid |
-| 401 | `unauthorized` or `coordination-unauthorized` | | Operator bearer or ingress token refused |
-| 503 | `remote-messaging-unavailable` | | The receiver cannot read or save authoritative state |
+| HTTP | `error.code`                                  | `details.reason`        | Condition                                               |
+| ---- | --------------------------------------------- | ----------------------- | ------------------------------------------------------- |
+| 409  | `remote-exclusion-ineligible`                 | `coverage-gap`          | Incomplete delivery evidence for the request period     |
+| 409  | `remote-exclusion-ineligible`                 | `evidence-storage-full` | No room to save an exclusion                            |
+| 409  | `remote-exclusion-ineligible`                 | `expired`               | The envelope expired and no matching result is retained |
+| 409  | `remote-exclusion-ineligible`                 | `recipient-active`      | The original incarnation is not proven stopped          |
+| 409  | `remote-exclusion-ineligible`                 | `recipient-restarted`   | The exact session ID has a different incarnation        |
+| 409  | `idempotency-key-conflict`                    |                         | The message UUID is bound to a different request        |
+| 400  | `invalid-json-body`                           |                         | The body is malformed or contains an unknown field      |
+| 422  | `remote-message-invalid`                      |                         | A parsed field value is invalid                         |
+| 401  | `unauthorized` or `coordination-unauthorized` |                         | Operator bearer or ingress token refused                |
+| 503  | `remote-messaging-unavailable`                |                         | The receiver cannot read or save authoritative state    |
 
 The receiver saves a coverage gap in the registry transaction that loses
 delivery evidence, including when capacity prevents keeping the receipt for

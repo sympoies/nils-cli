@@ -82,7 +82,8 @@ pub(super) struct Coverage {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Gap {
-    first_created_at_epoch: i64,
+    // Legacy coverage has no proven lower bound. Keep it absent on disk.
+    first_created_at_epoch: Option<i64>,
     last_created_at_epoch: i64,
     retain_until_epoch: i64,
 }
@@ -93,7 +94,7 @@ impl Coverage {
         let last = now.saturating_add(FUTURE_SKEW_SECS);
         Self {
             gap: Some(Gap {
-                first_created_at_epoch: i64::MIN,
+                first_created_at_epoch: None,
                 last_created_at_epoch: last,
                 retain_until_epoch: retain_until(
                     last.saturating_add(super::mailbox::MAX_EXPIRY_SECS),
@@ -105,7 +106,10 @@ impl Coverage {
     fn includes(&self, created: i64, now: i64) -> bool {
         self.gap.as_ref().is_some_and(|gap| {
             gap.retain_until_epoch > now
-                && (gap.first_created_at_epoch..=gap.last_created_at_epoch).contains(&created)
+                && gap
+                    .first_created_at_epoch
+                    .is_none_or(|first| first <= created)
+                && created <= gap.last_created_at_epoch
         })
     }
 
@@ -128,7 +132,7 @@ impl Coverage {
         self.merge(
             Self {
                 gap: Some(Gap {
-                    first_created_at_epoch: first,
+                    first_created_at_epoch: Some(first),
                     last_created_at_epoch: last,
                     retain_until_epoch: retain,
                 }),
