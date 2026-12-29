@@ -57,8 +57,20 @@ impl Refusals {
 
     #[cfg(test)]
     pub(crate) fn flush(&self) {
-        let (done, ack) = mpsc::channel();
-        self.0.get().unwrap().send(Entry::Flush(done)).unwrap();
-        ack.recv().unwrap();
+        if let Some(sender) = self.0.get() {
+            let (done, ack) = mpsc::channel();
+            if sender.send(Entry::Flush(done)).is_ok() {
+                let _ = ack.recv();
+            }
+        }
+    }
+}
+
+// Unit tests remove the state directory as soon as the server fixture drops.
+// Finish pending writes first, including in tests that never read the journal.
+#[cfg(test)]
+impl Drop for Refusals {
+    fn drop(&mut self) {
+        self.flush();
     }
 }
