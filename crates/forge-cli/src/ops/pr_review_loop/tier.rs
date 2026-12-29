@@ -8,8 +8,9 @@ pub(super) fn observation<R: BackendRunner>(
     repo: &str,
     view: &pr_review::ReviewLoopStateView,
     args: &PrReviewLoopObserveArgs,
-    is_receipt: bool,
+    input: Option<&ObservationInput>,
 ) -> Result<Option<TierEvidence>, ForgeError> {
+    let is_receipt = input.is_some_and(ObservationInput::is_receipt);
     if is_receipt && args.raise_tier.is_some() {
         return Err(crate::ops::review_risk::invalid(
             "raise the tier in an ordinary observation",
@@ -64,23 +65,33 @@ pub(super) fn observation<R: BackendRunner>(
         .transpose()?;
     // Receipt replay requires the original review state. Only an ordinary
     // observation establishes or raises the tier and resolves its budget.
-    crate::ops::review_risk::assess(
+    let Some(mut evidence) = crate::ops::review_risk::assess(
         runner,
         &resolved,
         args.id,
         &args.expected_head,
         view.chain.last_tier(),
         requested,
-    )
-    .map(|tier| {
-        tier.filter(|evidence| {
-            !is_receipt
-                || view
-                    .chain
-                    .last_tier()
-                    .is_some_and(|previous| previous.effective == evidence.effective)
-        })
-    })
+    )?
+    else {
+        return Ok(None);
+    };
+    let previous = review_state::latest_review_loop_state(&view.chain);
+    evidence.review_loop &= view.chain.enrolled() || previous.is_none();
+    if evidence.review_loop
+        && let Some(input) = input
+    {
+        input.check_evidence(previous)?;
+    }
+    if is_receipt
+        && view
+            .chain
+            .last_tier()
+            .is_none_or(|tier| tier.effective != evidence.effective)
+    {
+        return Ok(None);
+    }
+    Ok(Some(evidence))
 }
 
 pub(super) fn changed(

@@ -788,7 +788,54 @@ reassignment and recovery. The author or active designated reviewer can use
 `--raise-tier low|medium|high` above that floor. The record binds the actor digest
 and role. An identical retry consumes no round. `inspect` reports the latest
 evidence. Policy-free observations omit the field from both the marker and its
-digest input. Existing repair and no-progress budgets apply.
+digest input.
+
+#### Tier budgets and approval authority
+
+The repository may enable tier budgets by adding `[review_loop]` to
+`.forge-cli.toml` after upgrading every ledger reader and writer. The reader
+verifies both this file and the risk policy at the same provider default-branch
+commit. A missing risk policy disables the section. Neither a local checkout
+nor a global config supplies approvals. An invalid section, unknown key, missing
+list, empty list or invalid selector fails with `review_loop_policy_invalid`.
+
+The first review observation records `tier.review_loop: true` when enabled.
+Assignments do not enroll a PR. Existing reviews without this initial marker
+keep their original rules. Removing the section restores the ordinary rules
+and preserves stops, receipts and enrollment history. Restoring the section
+reactivates enrolled reviews without reducing an existing budget.
+
+| Highest tier | Initial repair limit | Required approver |
+| --- | ---: | --- |
+| Low | 1 | Lead or maintainer |
+| Medium | 1 | Lead or maintainer |
+| High | 2 | Maintainer |
+
+Genesis is round zero. A raise keeps approved extra repair rounds. The
+no-progress limit starts at two for every tier. An open blocker on the last
+permitted repair records the reviewed round and a durable stop together.
+A clean last repair can converge. Inspect the recorded tier, state budget and
+`required_approver` before requesting another round.
+
+Both `extend` and terminal risk acceptance check the current policy in
+addition to the existing provider association, exact marker, freshness and
+single-use checks. `high_approvers` covers every tier. `medium_approvers`
+also covers low. Each list accepts the following selectors.
+
+- `login:` matches the provider approval comment author.
+- `role:` matches the acting session's broker-attested role.
+- `sha256:` matches the digest of the broker-authenticated session ID.
+
+A session ID from the environment alone grants no authority.
+`review_tier_approval_required` names the tier and required role and leaves
+the ledger unchanged.
+
+Every open blocking row must supply nonblank string fields `input_or_state`
+and `wrong_result`. For a merged finding these belong on `primary`. Retain
+them on open rows in proof inventories too. Missing or malformed evidence
+fails with `review_finding_evidence_invalid` before any write. Offline
+`validate` cannot decide repository activation. Use `observe --dry-run`
+to check the findings against the PR and its policy.
 
 #### Merged PR statistics
 

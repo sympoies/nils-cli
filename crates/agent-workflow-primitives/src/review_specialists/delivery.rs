@@ -12,6 +12,10 @@ pub(super) struct DeliveryNormalizedFinding<'a> {
     category: &'a str,
     summary: &'a str,
     evidence: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_or_state: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wrong_result: Option<&'a str>,
     recommendation: &'a str,
     fingerprint: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -34,6 +38,8 @@ impl<'a> From<&'a NormalizedFinding> for DeliveryNormalizedFinding<'a> {
             category: &finding.category,
             summary: &finding.summary,
             evidence: &finding.evidence,
+            input_or_state: finding.input_or_state.as_deref(),
+            wrong_result: finding.wrong_result.as_deref(),
             recommendation: &finding.recommendation,
             fingerprint: &finding.fingerprint,
             root_cause_fingerprint: finding.root_cause_fingerprint.as_deref(),
@@ -44,6 +50,50 @@ impl<'a> From<&'a NormalizedFinding> for DeliveryNormalizedFinding<'a> {
             source_line: finding.source_line,
         }
     }
+}
+
+pub(super) fn validate_fields(
+    object: &serde_json::Map<String, serde_json::Value>,
+    input: &std::path::Path,
+    line_number: usize,
+) -> Result<(), super::RowError> {
+    // Generated normalized rows carry provenance. Accept it for round trips,
+    // but bind fresh provenance to the current input below.
+    let allowed: std::collections::BTreeSet<&str> = [
+        "severity",
+        "confidence",
+        "path",
+        "line",
+        "category",
+        "summary",
+        "evidence",
+        "input_or_state",
+        "wrong_result",
+        "recommendation",
+        "fingerprint",
+        "root_cause_fingerprint",
+        "specialist",
+        "test_suggestion",
+        "actionable",
+        "source_file",
+        "source_line",
+    ]
+    .into_iter()
+    .collect();
+    let unknown: Vec<String> = object
+        .keys()
+        .filter(|key| !allowed.contains(key.as_str()))
+        .cloned()
+        .collect();
+    if !unknown.is_empty() {
+        return Err(super::RowError::new(
+            super::display_path(input),
+            line_number,
+            format!("unknown field(s): {}", unknown.join(", ")),
+        ));
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

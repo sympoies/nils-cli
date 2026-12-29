@@ -2,6 +2,7 @@ use super::*;
 use serde::Deserialize;
 
 pub(super) struct ObservationInput {
+    evidence_valid: bool,
     pub observations: Vec<review_state::ReviewFindingObservation>,
     acceptance: Option<review_state::acceptance::AcceptanceRequest>,
     correction: Option<review_state::correction::CorrectionRequest>,
@@ -26,16 +27,66 @@ impl ObservationInput {
     }
 
     pub fn read(path: &str) -> Result<Self, ForgeError> {
-        Self::parse(&read_findings_value(path)?)
+        let value = read_findings_value(path)?;
+        Self::parse(&value)
+    }
+
+    pub fn check_evidence(
+        &self,
+        previous: Option<&review_state::ReviewLoopState>,
+    ) -> Result<(), ForgeError> {
+        // A changed head cannot dispose an open blocker by merely changing
+        // its severity or the blocking flag. Require an explicit disposition.
+        let downgraded = self.observations.iter().any(|row| {
+            let key = row
+                .root_cause_fingerprint
+                .as_ref()
+                .unwrap_or(&row.fingerprint);
+            !row.blocking
+                && row.status == review_state::ReviewFindingStatus::Open
+                && previous.and_then(|s| s.findings.get(key)).is_some_and(|f| {
+                    f.status == review_state::ReviewFindingStatus::Open && f.blocking
+                })
+        });
+        if !self.evidence_valid || downgraded {
+            return Err(ForgeError::validation(
+                schema_err(),
+                "review_finding_evidence_invalid",
+                "open blockers require nonempty input_or_state and wrong_result strings and cannot be downgraded while open",
+                None,
+            ));
+        }
+        Ok(())
     }
 
     pub fn parse(value: &serde_json::Value) -> Result<Self, ForgeError> {
+        let mut input = Self::parse_rows(value)?;
+        input.evidence_valid = valid_evidence(value, &input.observations);
+        if let Some(request) = &input.acceptance {
+            input.evidence_valid &= valid_evidence(
+                &value["acceptance"]["attempted_findings"],
+                &request.attempted_findings,
+            );
+        }
+        if let Some(proof) = input
+            .correction
+            .as_ref()
+            .and_then(|request| request.attempted_findings.as_ref())
+        {
+            input.evidence_valid &=
+                valid_evidence(&value["correction"]["attempted_findings"], proof);
+        }
+        Ok(input)
+    }
+
+    fn parse_rows(value: &serde_json::Value) -> Result<Self, ForgeError> {
         if value.get("acceptance").is_some()
             || value.get("schema_version").and_then(|v| v.as_str())
                 == Some(review_state::acceptance::INPUT_SCHEMA)
         {
             let (request, observations) = super::acceptance_input::parse(value)?;
             return Ok(Self {
+                evidence_valid: false,
                 observations,
                 acceptance: Some(request),
                 correction: None,
@@ -48,6 +99,7 @@ impl ObservationInput {
                 == Some(review_state::rebase::INPUT_SCHEMA)
         {
             return Ok(Self {
+                evidence_valid: false,
                 observations: Vec::new(),
                 acceptance: None,
                 correction: None,
@@ -70,6 +122,7 @@ impl ObservationInput {
             }
             envelope.supersession.validate()?;
             return Ok(Self {
+                evidence_valid: false,
                 observations: observations_from_value(&envelope.findings)?,
                 acceptance: None,
                 correction: None,
@@ -103,6 +156,7 @@ impl ObservationInput {
             }
             envelope.correction.validate()?;
             Ok(Self {
+                evidence_valid: false,
                 observations: observations_from_value(&envelope.findings)?,
                 acceptance: None,
                 correction: Some(envelope.correction),
@@ -111,6 +165,7 @@ impl ObservationInput {
             })
         } else {
             Ok(Self {
+                evidence_valid: false,
                 observations: observations_from_value(value)?,
                 acceptance: None,
                 correction: None,
@@ -120,7 +175,55 @@ impl ObservationInput {
         }
     }
 
-    pub fn transition<R: BackendRunner>(
+    pub fn evaluate<'a, R: BackendRunner>(
+        &self,
+        runner: &R,
+        ctx: &ProviderContext,
+        repository: &str,
+        chain: &'a review_state::ReviewStateChain,
+        args: &PrReviewLoopObserveArgs,
+        tier: Option<&review_state::tier::TierEvidence>,
+    ) -> (
+        Option<std::borrow::Cow<'a, review_state::ReviewLoopState>>,
+        Result<review_state::ReviewLoopTransition, ForgeError>,
+    ) {
+        let previous = review_state::tier::observation_previous(chain, tier);
+        let result = self
+            .transition(runner, ctx, repository, chain, args, previous.as_deref())
+            .map(|transition| {
+                review_state::tier::observation_genesis(
+                    transition,
+                    tier.filter(|_| previous.is_none()),
+                )
+            });
+        // The last permitted review counts even if it leaves a blocker. Bind
+        // the stop to that reviewed inventory so resumption consumes no round.
+        if !self.is_receipt()
+            && tier.is_some_and(|t| t.review_loop)
+            && let Ok(transition) = &result
+        {
+            let state = &transition.state;
+            if state.round >= state.budget.max_repair_rounds
+                && state
+                    .findings
+                    .values()
+                    .any(|f| f.blocking && f.status == review_state::ReviewFindingStatus::Open)
+            {
+                return (
+                    Some(std::borrow::Cow::Owned(state.clone())),
+                    Err(ForgeError::validation(
+                        schema_err(),
+                        "review_round_limit_exceeded",
+                        "the final permitted repair left blocking findings open",
+                        None,
+                    )),
+                );
+            }
+        }
+        (previous, result)
+    }
+
+    fn transition<R: BackendRunner>(
         &self,
         runner: &R,
         ctx: &ProviderContext,
@@ -172,4 +275,27 @@ impl ObservationInput {
             }
         }
     }
+}
+
+fn valid_evidence(
+    value: &serde_json::Value,
+    observations: &[review_state::ReviewFindingObservation],
+) -> bool {
+    let inner = value.get("data").unwrap_or(value);
+    let rows = inner.get("findings").unwrap_or(inner).as_array();
+    observations.iter().enumerate().all(|(index, finding)| {
+        if !finding.blocking || finding.status != review_state::ReviewFindingStatus::Open {
+            return true;
+        }
+        let Some(row) = rows.and_then(|rows| rows.get(index)) else {
+            return false;
+        };
+        let primary = row.get("primary").unwrap_or(row);
+        ["input_or_state", "wrong_result"].iter().all(|key| {
+            primary
+                .get(key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+        })
+    })
 }

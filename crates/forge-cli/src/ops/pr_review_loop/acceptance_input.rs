@@ -101,6 +101,7 @@ pub(super) fn transition<R: BackendRunner>(
     )?;
     validate_marker_approval(&approval, state_view.tip_created_at.as_deref(), &marker)
         .map_err(|error| map_approval_error(error, &marker))?;
+    authority::authorize(runner, ctx, repository, chain, &approval)?;
     acceptance::apply(
         chain,
         &args.expected_head,

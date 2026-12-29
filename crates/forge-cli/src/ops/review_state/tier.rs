@@ -21,6 +21,8 @@ pub struct TierEvidence {
     pub raised: Option<TierRaise>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exemption: Option<ReviewExemption>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_loop: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +56,16 @@ pub enum RaiseRole {
 }
 
 impl ReviewStateChain {
+    /// Only the first review enrolls a PR. Assignment and extension records
+    /// cannot opt an existing review in or erase an earlier enrollment.
+    pub(crate) fn enrolled(&self) -> bool {
+        self.records
+            .iter()
+            .find(|r| super::acceptance::record_state(r).is_some())
+            .and_then(|r| r.tier.as_ref())
+            .is_some_and(|t| t.review_loop)
+    }
+
     pub fn last_tier(&self) -> Option<&TierEvidence> {
         self.records
             .iter()
@@ -142,7 +154,15 @@ pub(crate) fn observation_previous<'a>(
         return Some(Cow::Borrowed(previous));
     };
     let prior = chain.last_tier().map(|evidence| evidence.effective);
-    let max = if tier.effective == RiskTier::Low && prior != Some(RiskTier::Low) {
+    let max = if tier.review_loop || (chain.enrolled() && tier.effective > RiskTier::Low) {
+        let base = repair_limit(tier);
+        let extended = previous
+            .extensions
+            .iter()
+            .filter(|entry| entry.budget_field == "max_repair_rounds")
+            .fold(base, |cap, entry| cap.saturating_add(entry.increment));
+        previous.budget.max_repair_rounds.max(extended)
+    } else if tier.effective == RiskTier::Low && prior != Some(RiskTier::Low) {
         previous
             .extensions
             .iter()
@@ -165,12 +185,21 @@ pub(crate) fn observation_previous<'a>(
     Some(Cow::Owned(previous))
 }
 
+fn repair_limit(tier: &TierEvidence) -> u32 {
+    match tier.effective {
+        RiskTier::Low => 1,
+        RiskTier::Medium if tier.review_loop => 1,
+        RiskTier::High if tier.review_loop => 2,
+        _ => ReviewLoopBudget::default().max_repair_rounds,
+    }
+}
+
 pub(crate) fn observation_genesis(
     mut transition: ReviewLoopTransition,
     tier: Option<&TierEvidence>,
 ) -> ReviewLoopTransition {
-    if tier.is_some_and(|tier| tier.effective == RiskTier::Low) {
-        transition.state.budget.max_repair_rounds = 1;
+    if let Some(tier) = tier {
+        transition.state.budget.max_repair_rounds = repair_limit(tier);
     }
     transition
 }
@@ -193,6 +222,7 @@ mod tests {
             reason: "classified".into(),
             raised: None,
             exemption: None,
+            review_loop: false,
         }
     }
 
@@ -296,6 +326,7 @@ mod tests {
             reason: "docs_or_additive_tests".into(),
             raised: None,
             exemption: None,
+            review_loop: false,
         };
         let h = "b".repeat(40);
         let chain = parse_chain(std::iter::empty::<&str>(), "sample/widgets", 5).unwrap();

@@ -1,5 +1,6 @@
 //! Read-only GitHub review policy and risk snapshot. No admission side effects.
 use super::pr_review_handoff::test_integrity::inventory;
+pub(crate) mod approvers;
 mod assessment;
 use crate::{
     backend::BackendRunner,
@@ -16,6 +17,7 @@ pub(crate) use assessment::{Replay, ensure_current, excepted, replay};
 pub struct RiskSnapshot {
     pub policy_commit: String,
     pub policy_digest: String,
+    pub(crate) review_loop: bool,
     pub head: String,
     pub base: String,
     pub merge_base: String,
@@ -67,17 +69,18 @@ pub(super) fn snapshot<R: BackendRunner>(
     let repo = ctx.repo.as_deref().ok_or_else(inventory::unavailable)?;
     let _scope = crate::identity::api_read_scope(&ctx.host, repo)?;
     let tip = inventory::default_tip(runner, ctx, repo)?;
-    let snapshot = if let Some((policy, digest)) = inventory::policy(runner, ctx, repo, &tip)? {
+    let snapshot = if let Some(policy) = inventory::policy(runner, ctx, repo, &tip)? {
         let base = resolve_base()?;
         let (merge_base, files) = inventory::comparison(runner, ctx, number, head, &base)?;
         let snapshot = RiskSnapshot {
             policy_commit: tip.clone(),
-            policy_digest: digest,
+            policy_digest: policy.digest,
+            review_loop: policy.approvers.is_some(),
             head: head.into(),
             base,
             merge_base,
             files,
-            policy,
+            policy: policy.tiers,
         };
         snapshot.classify(None)?;
         Some(snapshot)

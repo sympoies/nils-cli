@@ -581,39 +581,7 @@ fn parse_finding_line(
         )
     })?;
 
-    // Generated normalized rows carry provenance. Accept it for round trips,
-    // but bind fresh provenance to the current input below.
-    let allowed: BTreeSet<&str> = [
-        "severity",
-        "confidence",
-        "path",
-        "line",
-        "category",
-        "summary",
-        "evidence",
-        "recommendation",
-        "fingerprint",
-        "root_cause_fingerprint",
-        "specialist",
-        "test_suggestion",
-        "actionable",
-        "source_file",
-        "source_line",
-    ]
-    .into_iter()
-    .collect();
-    let unknown: Vec<String> = object
-        .keys()
-        .filter(|key| !allowed.contains(key.as_str()))
-        .cloned()
-        .collect();
-    if !unknown.is_empty() {
-        return Err(RowError::new(
-            source_file,
-            line_number,
-            format!("unknown field(s): {}", unknown.join(", ")),
-        ));
-    }
+    delivery::validate_fields(object, input, line_number)?;
 
     let missing: Vec<&str> = [
         "severity",
@@ -728,6 +696,18 @@ fn parse_finding_line(
         category,
         summary,
         evidence,
+        input_or_state: optional_string(
+            object.get("input_or_state"),
+            "input_or_state",
+            input,
+            line_number,
+        )?,
+        wrong_result: optional_string(
+            object.get("wrong_result"),
+            "wrong_result",
+            input,
+            line_number,
+        )?,
         recommendation,
         fingerprint,
         root_cause_fingerprint,
@@ -2078,6 +2058,10 @@ struct NormalizedFinding {
     line: Option<u64>,
     category: String,
     summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_or_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wrong_result: Option<String>,
     evidence: String,
     recommendation: String,
     fingerprint: String,
@@ -2735,6 +2719,8 @@ mod tests {
             evidence: format!("evidence for {summary}"),
             recommendation: recommendation.to_string(),
             fingerprint: computed_fingerprint(path, line, specialist, summary),
+            input_or_state: None,
+            wrong_result: None,
             root_cause_fingerprint: None,
             specialist: specialist.to_string(),
             test_suggestion: None,
@@ -3306,6 +3292,8 @@ mod tests {
             evidence: "evidence".to_string(),
             recommendation: "fix it".to_string(),
             fingerprint: fingerprint.to_string(),
+            input_or_state: None,
+            wrong_result: None,
             root_cause_fingerprint: None,
             specialist: "reviewer-testing".to_string(),
             test_suggestion: None,
