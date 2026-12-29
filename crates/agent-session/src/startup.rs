@@ -1,4 +1,5 @@
 //! Startup observation and bounded failure diagnostics shared by CLI and HTTP create.
+pub(super) mod claude_settings;
 pub(crate) mod resume_metrics;
 
 use super::*;
@@ -158,7 +159,8 @@ pub(super) fn start_interactive_tmux(
             command.args(provider_launch_args);
         }
     }
-    run_tmux_new_session(command, agent_args, record)
+    let launch = claude_settings::launch_args(state_dir, record, agent_args)?;
+    run_tmux_new_session(command, &launch, record)
 }
 
 pub(super) fn start_resume_tmux(
@@ -192,7 +194,8 @@ pub(super) fn start_resume_tmux(
     {
         command.arg("--plugin-dir").arg(module);
     }
-    run_tmux_new_session(command, &record.agent_args, record)
+    let launch = claude_settings::launch_args(state_dir, record, &record.agent_args)?;
+    run_tmux_new_session(command, &launch, record)
 }
 
 /// Read the process group of a freshly launched tmux pane once it is final.

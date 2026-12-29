@@ -149,8 +149,13 @@ pub(crate) fn check(root: &Path, record: &crate::SessionRecord) -> PathBuf {
     );
     assert!(!dir.join(".credentials.json").exists());
     let argv = fs::read_to_string(root.join("argv")).unwrap();
+    let mut expected = args();
+    let raw = expected.last_mut().unwrap();
+    let mut settings: serde_json::Value = serde_json::from_str(raw).unwrap();
+    settings["crossSessionInbound"] = json!("refuse");
+    *raw = settings.to_string();
     assert!(
-        argv.ends_with(&format!("{}\n", args().join("\n"))),
+        argv.ends_with(&format!("{}\n", expected.join("\n"))),
         "{argv}"
     );
     dir

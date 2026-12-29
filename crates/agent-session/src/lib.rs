@@ -3099,7 +3099,7 @@ fn start_run_tmux(
         }
     }
     parts.extend(
-        agent_args
+        startup::claude_settings::launch_args(state_dir, record, agent_args)?
             .iter()
             .map(|arg| shell_words::quote(arg).into_owned()),
     );

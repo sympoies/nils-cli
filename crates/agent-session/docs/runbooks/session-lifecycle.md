@@ -1101,6 +1101,32 @@ cleanup so the failed create does not leave a silent live orphan.
 An unobservable or still-starting runtime is not proof of failure; reconcile
 that attempt before creating another session.
 
+## Claude native messages
+
+With Claude Code 2.1.224 or later, managed `start` and `run` sessions default
+to `crossSessionInbound: "refuse"`. Other Claude sessions cannot send native
+messages or idle notices to them. Use the coordination mailbox for messages
+that need a receipt. The launcher does not deny `SendMessage`, which Claude
+also uses for subagents and teammates. Unmanaged sessions are unchanged.
+
+To allow inbound messages for one session, add these arguments to its start
+command. This opts into accepting messages that bypass the mailbox.
+
+```bash
+--agent-arg=--settings --agent-arg='{"crossSessionInbound":"accept"}'
+```
+
+If you already supply `--settings`, put the key in that JSON object or file.
+An explicit `accept`, `hold` or `refuse` takes precedence over the launcher
+default. [Claude Code inbound controls](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
+can still enforce stricter project or local settings.
+
+Resume and restart apply the same default to the original arguments. Clear
+keeps the running process. Relative file paths resolve from the session
+working directory. When adding the default to a file, the launcher writes a
+private merged copy in the session directory and leaves the source intact.
+Keep the source available for relaunch and keep secrets out of the settings.
+
 ## Local Claude settings
 
 A profile-free interactive Claude start with a custom `ANTHROPIC_BASE_URL`
@@ -1108,8 +1134,8 @@ uses `<state-dir>/local-claude/<uuid>` as its own `CLAUDE_CONFIG_DIR`.
 Each start gets a new directory with mode `0700`. Its `settings.json` has
 mode `0600` and starts with only the managed hooks from the configured
 `agent-hook` policy, or an empty object when no policy is installed.
-The launcher passes the original inline settings, hooks, model and effort
-to Claude. It copies no credentials or settings from a login.
+The launcher preserves caller settings, hooks, model and effort when
+applying the [native message default](#claude-native-messages). It copies no credentials or settings from a login.
 
 The private directory also links `CLAUDE.md` and `rules/` from
 `$HOME/.claude`, so the session gets the user's global instructions and later
