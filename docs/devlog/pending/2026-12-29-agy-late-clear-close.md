@@ -9,13 +9,19 @@
 
 ### Why / context
 
-- Dropping late frames left a worker running. Deferring the close until the
-  exchange ends lets a retry claim the same conversation safely.
+- A retry can receive the same conversation and still fail mode selection.
+  Only adopting the conversation cancels its queued close.
+- Prompts and closes share increasing request IDs. Remembering the latest
+  close and the prompt then in flight lets the bridge ignore delayed replies
+  without retaining an ID for every unanswered close.
 
 ### Evidence
 
 - Seven scripted ACP assertions reproduced the missing close before the fix.
   All 25 focused tests passed after rebuilding the bridge.
+- Two further regressions failed before the review fixes. All 23 focused
+  protocol and turn tests then passed, including a refused retry and 17
+  silent closes followed by a delayed reply.
 
 ### Links
 

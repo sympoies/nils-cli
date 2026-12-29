@@ -762,3 +762,128 @@ async fn login_reload_records_a_split_late_answer_and_accepts_the_prompt() {
     assert_eq!(requests[3]["id"], FIRST_PROMPT_REQUEST);
     assert_eq!(requests[4]["id"], FIRST_PROMPT_REQUEST + 1);
 }
+
+#[tokio::test]
+async fn refused_retry_mode_closes_the_late_conversation_once() {
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let (mut state, mut frames, mut provider) = split_late_answer().await;
+    let retry = state.take_attempt().unwrap();
+    for reply in [
+        json!({"jsonrpc":"2.0","id":retry[0],"result":{
+            "sessionId":ABANDONED, "modes":{"currentModeId":MODE,"availableModes":[{"id":MODE}]}
+        }}),
+        json!({"jsonrpc":"2.0","id":retry[2],"error":{"code":-32603,"message":"refused"}}),
+    ] {
+        write_frame(&mut provider, &reply).await.unwrap();
+    }
+    let mut input = Vec::new();
+    let mut turns = idle_turns("served");
+    let served = Conversation::new("served");
+    let result = run_clear(
+        &context,
+        &mut input,
+        &mut frames,
+        &mut turns,
+        &served,
+        "/example/workspace",
+        None,
+        &Policy::deny_all(),
+        &Capture::new(&context, "fixture"),
+        None,
+        &mut Vec::new(),
+        &mut state,
+    )
+    .await;
+    assert!(matches!(result, Err(ClearRefusal::Unavailable)));
+    state.send_pending_closes(&mut input, &mut turns).await;
+    turns
+        .prompt(&mut input, &served.get(), "next")
+        .await
+        .unwrap();
+    let requests: Vec<_> = serde_json::Deserializer::from_slice(&input)
+        .into_iter::<Value>()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(requests[1]["method"], "session/set_mode");
+    let prompt = requests.last().unwrap();
+    assert_eq!(prompt["method"], "session/prompt");
+    assert_eq!(prompt["params"]["sessionId"], "served");
+    turns.observe(&json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}));
+    assert!(turns.idle());
+    let closes: Vec<_> = requests
+        .iter()
+        .filter(|frame| frame["method"] == "session/close")
+        .map(|frame| &frame["params"]["sessionId"])
+        .collect();
+    assert_eq!(closes, [ABANDONED]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_late_closes_bound_reply_state_and_preserve_prompts() {
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let mut state = ClearState::default();
+    let mut turns = idle_turns("served");
+    let mut input = Vec::new();
+    let (mut provider, output) = tokio::io::duplex(1024);
+    let mut frames = FrameReader::new(BufReader::new(output));
+    let blocks = (CLEAR_REQUEST_CEILING - CLEAR_REQUEST) / CLEAR_REQUEST_SPAN;
+    for index in 0..=blocks {
+        let ids = state.take_attempt().unwrap();
+        let result = new_conversation(
+            &mut input,
+            &mut frames,
+            "/example/workspace",
+            None,
+            &Policy::deny_all(),
+            &Capture::new(&context, "fixture"),
+            ids,
+            "served",
+            &mut state,
+        )
+        .await;
+        assert_eq!(result.err().unwrap().code(), "agy-acp-provider-unavailable");
+        if index == blocks {
+            // A late answer can also arrive during an active prompt.
+            turns.prompt(&mut input, "served", "first").await.unwrap();
+        }
+        let created = uuid::Uuid::from_u128(index as u128 + 1).to_string();
+        write_frame(
+            &mut provider,
+            &json!({"jsonrpc":"2.0","id":ids[0],"result":{"sessionId":created}}),
+        )
+        .await
+        .unwrap();
+        let answer = frames.receive(turns.approval_turn()).await.unwrap().message;
+        assert!(state.abandons(&answer, &["served"]));
+        state.handle_late_answer(&answer, &["served"]);
+        input.clear();
+        state.send_pending_closes(&mut input, &mut turns).await;
+        let close: Value = serde_json::from_slice(&input).unwrap();
+        assert_eq!(close["method"], "session/close");
+        assert_eq!(close["params"]["sessionId"], created);
+    }
+    let delayed = json!({"id":FIRST_PROMPT_REQUEST,"result":{}});
+    assert!(state.abandons(&delayed, &["served"]));
+    state.handle_late_answer(&delayed, &["served"]);
+    for id in [
+        FIRST_PROMPT_REQUEST + blocks,
+        FIRST_PROMPT_REQUEST + blocks + 2,
+    ] {
+        let reply = json!({"id":id,"result":{"stopReason":"end_turn"}});
+        assert!(!state.abandons(&reply, &["served"]));
+        turns.observe(&reply);
+        assert!(turns.idle());
+        if id == FIRST_PROMPT_REQUEST + blocks {
+            turns.prompt(&mut input, "served", "next").await.unwrap();
+        }
+    }
+    assert!(state.stale_request_ids.is_empty());
+}
