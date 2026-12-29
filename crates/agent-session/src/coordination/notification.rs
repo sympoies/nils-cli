@@ -1176,6 +1176,7 @@ pub(crate) fn safe_reason_detail(reason: &str, detail: &str) -> Option<String> {
                 | "restart-fenced"
                 | "wake-deferred"
                 | "clear-fenced"
+                | "resume-fenced"
         )
         .then(|| detail.to_string()),
         _ => None,

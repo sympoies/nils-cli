@@ -58,11 +58,16 @@ pub(super) fn bind(context: &CliContext, id: &str, root: &Path, provider: &str) 
         json!(root.join("codex-home")),
     );
     crate::write_session_record(context, &record).unwrap();
-    let transcript = path(root, id);
+    transcript(root, &record);
+    record
+}
+
+fn transcript(root: &Path, record: &SessionRecord) {
+    let provider = &record.provider_resume.as_ref().unwrap().session_id;
+    let transcript = path(root, &record.id);
     fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     fs::write(transcript, format!("{}\n", json!({"type":"session_meta","timestamp":"2026-01-01T00:00:00Z",
         "payload":{"id":provider,"cwd":record.cwd,"source":"cli","timestamp":"2026-01-01T00:00:00Z"}}))).unwrap();
-    record
 }
 
 pub(super) fn append(path: &Path, text: &str, client: &str, turn: &str) {
@@ -71,4 +76,79 @@ pub(super) fn append(path: &Path, text: &str, client: &str, turn: &str) {
         "content":[{"type":"input_text","text":text}],
         "internal_chat_message_metadata_passthrough":{"turn_id":turn,"content_item_kinds":["user.text"]}}})).unwrap();
     writeln!(file,"{}",json!({"type":"event_msg","timestamp":"2030-01-01T00:00:01Z","payload":{"type":"user_message","client_id":client,"message":text}})).unwrap();
+}
+
+pub(crate) struct Wake {
+    state: Arc<ServeState>,
+    pub(crate) commands: tokio::sync::mpsc::Receiver<codex_app_server::ControlCommand>,
+    pub(crate) writes: Vec<String>,
+}
+
+impl Wake {
+    pub(crate) async fn queue(context: &CliContext) -> Self {
+        let root = &context.state_dir;
+        seed_session_with_runtime(root, "alpha", "codex", "hs-alpha");
+        let alpha = load_session_record(context, "alpha").unwrap();
+        let sender = provision_ready_coordination_fixture(context, &alpha);
+        let mut record = load_session_record(context, "beta").unwrap();
+        let runtime = record.runtime.as_mut().unwrap();
+        let launch_id = runtime.launch_id.clone();
+        runtime.extra.insert(
+            "agent_profile_provider_config_dir".into(),
+            json!(root.join("codex-home")),
+        );
+        crate::write_session_record(context, &record).unwrap();
+        provision_ready_coordination_fixture(context, &record);
+        let state = state(root, Some(TOKEN), composer_tmux(root, &launch_id));
+        let (handle, commands) = codex_app_server::control_channel();
+        state
+            .codex_controls
+            .lock()
+            .unwrap()
+            .insert(record.id, CodexControlEntry { launch_id, handle });
+        let wake = Self {
+            state,
+            commands,
+            writes: Vec::new(),
+        };
+        wake.idle();
+        send_notification_fixture(&wake.state, &sender, "resume-wake").await;
+        wake
+    }
+
+    pub(crate) fn idle(&self) {
+        let context = &self.state.context;
+        let record = load_session_record(context, "beta").unwrap();
+        transcript(&context.state_dir, &record);
+        let thread = record.provider_resume.unwrap().session_id;
+        let launch = record.runtime.unwrap().launch_id;
+        for kind in ["turn_started", "turn_completed"] {
+            activity::ingest_event(context, "beta", serde_json::from_value(json!({
+                "schema_version":activity::TURN_EVENT_VERSION,"event_id":format!("{thread}-{kind}"),"runtime_id":launch,
+                "provider":"codex","provider_session_id":thread,"provider_turn_id":format!("{thread}-turn"),
+                "kind":kind,"confidence":"authoritative"
+            })).unwrap()).unwrap();
+        }
+    }
+
+    pub(crate) fn drain(&self) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(drain_coordination_notifications(self.state.clone()))
+    }
+
+    pub(crate) fn receipt(&self) -> Value {
+        notification_fixture(&self.state.context.state_dir)
+    }
+
+    pub(crate) fn context(&self) -> &CliContext {
+        &self.state.context
+    }
+
+    pub(crate) fn append(&self, text: &str, client: &str) {
+        append(
+            &path(&self.state.context.state_dir, "beta"),
+            text,
+            client,
+            "wake-turn",
+        );
+    }
 }

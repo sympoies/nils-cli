@@ -5,6 +5,33 @@ managed terminal. The JSON envelope remains `cli.agent-session.send.v1`.
 [Session lifecycle operations](../runbooks/session-lifecycle.md) describes the
 existing unguarded input and submission behavior.
 
+## Codex conversation switches
+
+A visible Codex conflict banner means another app has the conversation open.
+In both tmux and app-server sessions, text, printable keys and Enter fail
+before input with `session-terminal-input-read-only` (exit 1). The error reports
+`pasted: false` and `submitted: false`. Use the session that owns the conversation.
+
+For a terminal send of `/resume <id>` with one Enter to Codex app-server,
+`submitted` requires a change to the requested conversation on the same runtime.
+The command gets one Enter. While the sender waits for the proxy to bind the
+conversation, competing sends fail before pasting or pressing keys with
+`conversation-resume-in-progress` (exit 1). Input becomes available again when
+confirmation finishes, times out or the sender exits. Check which conversation
+is active before sending again.
+
+Automatic app-server mailbox wakes also wait during confirmation. A queued
+wake keeps its attempted and notified generations. If the controller already
+claimed the wake, a refusal before the native write lets the same generation
+retry against the current binding. A missing acknowledgement after a possible
+write leaves the attempt unconfirmed and prevents automatic replay.
+
+If the switch cannot be confirmed, the result is
+`send-submit-unconfirmed` (exit 1), with `outcome: "unverified"`,
+`enter_presses: 1` and `retryable: false`. Check the active conversation before
+retrying. The previous binding or a cleared composer alone cannot prove a switch.
+This does not enable slash commands on the guarded native transport.
+
 ## Archive sender
 
 `send --sender LABEL` supplies the optional `who` label on a matching archived

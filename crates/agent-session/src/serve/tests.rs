@@ -21099,7 +21099,7 @@ mod notification_reconciliation {
     include!("tests/notification_reconciliation.rs");
 }
 
-mod terminal_mailbox {
+pub(crate) mod terminal_mailbox {
     include!("tests/terminal_mailbox.rs");
 }
 

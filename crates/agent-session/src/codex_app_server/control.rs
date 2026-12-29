@@ -44,7 +44,7 @@ pub(crate) enum ControlCommand {
         expected_turn_id: String,
         client_message_id: Option<String>,
         write: Option<Box<mailbox_notice::Write>>,
-        response: oneshot::Sender<Result<String, String>>,
+        response: oneshot::Sender<Result<String, prompt_submit::PromptSubmissionFailure>>,
     },
     NoticeContinue {
         message: String,

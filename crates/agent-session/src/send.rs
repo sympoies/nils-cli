@@ -3,6 +3,7 @@ mod agy_send;
 pub(crate) mod attempt;
 pub(crate) mod claude_notice;
 pub(crate) mod codex_notice;
+pub(crate) mod codex_switch;
 pub(crate) mod daemon_notice;
 pub(crate) mod input;
 pub(crate) mod input_origin;
@@ -235,6 +236,19 @@ fn send_observing(
         &args.guards,
         crate::restart::ensure_not_fenced(context, &record),
     )?;
+    let verify_composer = carries_literal_text(text.as_deref()) && !args.keys.is_empty();
+    // Guarded composer checks already capture the pane at admission.
+    if record.agent == "codex"
+        && (text.is_some() || has_printable_key || args.keys.contains(&SpecialKey::Enter))
+        && !(args.guards.enabled() && (args.guards.require_empty_composer || verify_composer))
+        && let Some(pane) = capture_visible_pane_with_timeout(
+            &tmux_bin,
+            &format!("{}:0.0", record.tmux_session),
+            Duration::from_secs(1),
+        )
+    {
+        preflight(&args.guards, codex_switch::admit(&pane, "admission"))?;
+    }
     // Idle-only terminal prompts need empty admission for wrapped proof.
     // Keep explicit empty-guard semantics (native dispatch, stale drafts and
     // recovery fences) separate.
@@ -261,7 +275,7 @@ fn send_observing(
             record: &record,
             args: &args.guards,
             tmux_bin: &tmux_bin,
-            verify_composer: carries_literal_text(text.as_deref()) && !args.keys.is_empty(),
+            verify_composer,
             deadline: guard_started + guarded_hold_budget(&record, owner_command.is_some()),
         };
         admission.check_key()?;
@@ -337,7 +351,7 @@ fn send_observing(
             text,
             record,
             &tmux_bin,
-            &mut manual_input,
+            manual_input,
             native::Attempt {
                 started: guard_started,
                 acknowledged,
@@ -356,7 +370,10 @@ fn send_observing(
     // Enter is pressed by the confirmation loop, which reads the composer back
     // and retries a swallowed Enter, so the caller learns whether the prompt
     // left the composer instead of assuming it did.
-    let submits_prompt = carries_literal_text(text.as_deref()) && args.keys == [SpecialKey::Enter];
+    let resume = codex_switch::resume_target(&record, text.as_deref(), &args.keys);
+    let submits_prompt = resume.is_none()
+        && carries_literal_text(text.as_deref())
+        && args.keys == [SpecialKey::Enter];
     let keys_after_paste: &[SpecialKey] = if submits_prompt { &[] } else { &args.keys };
     let hold_started = Instant::now();
     send_input_unlocked(
@@ -368,7 +385,7 @@ fn send_observing(
         Some(&mut manual_input),
         (PasteMode::Bracketed, args.origin.as_ref()),
     )?;
-    let submission = if submits_prompt {
+    let mut submission = if submits_prompt {
         thread::sleep(POST_PASTE_KEY_SETTLE_DELAY);
         Some(confirm_prompt_submission(
             context,
@@ -384,6 +401,14 @@ fn send_observing(
     };
     record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, &record)?;
+    if let Some(target) = resume {
+        submission = Some(codex_switch::confirm(
+            context,
+            &record,
+            target,
+            manual_input,
+        )?);
+    }
     if let Some(report) = submission
         && report.outcome == send_submit::SubmitOutcome::Stuck
     {
@@ -631,7 +656,7 @@ fn guarded(
     text: Option<String>,
     mut record: SessionRecord,
     tmux_bin: &Path,
-    manual_input: &mut ManualInputSection,
+    mut manual_input: ManualInputSection,
     attempt: native::Attempt<'_>,
 ) -> Result<SendResult, CliError> {
     let hold_started = attempt.started;
@@ -671,7 +696,7 @@ fn guarded(
             text.expect("literal notice input"),
             record,
             tmux_bin,
-            manual_input,
+            &mut manual_input,
             attempt,
             deadline,
             capability,
@@ -690,7 +715,7 @@ fn guarded(
             text.expect("literal agy input"),
             record,
             tmux_bin,
-            manual_input,
+            &mut manual_input,
             attempt,
         );
     }
@@ -707,7 +732,7 @@ fn guarded(
             text.expect("literal native input"),
             record,
             tmux_bin,
-            manual_input,
+            &mut manual_input,
             attempt,
         );
     }
@@ -888,6 +913,7 @@ fn guarded(
     let command_ui = Cell::new(false);
     let unobserved_enter = Cell::new(false);
     // From here the pasted text sits in the input: a refusal must report it.
+    let resume = codex_switch::resume_target(&record, text.as_deref(), &args.keys);
     let mut after_paste = || -> Result<Option<send_submit::SubmitReport>, CliError> {
         if let Some(text) = literal
             && !args.keys.is_empty()
@@ -934,6 +960,10 @@ fn guarded(
                 enter_refused = sent.is_err() && first_enter;
                 sent.map(|()| verified)
             };
+            if resume.is_some() {
+                press_enter()?;
+                return Ok(None);
+            }
             if let Some(probe) = probe {
                 let mut observations = 0;
                 let report = send_submit::submit_and_confirm(
@@ -998,7 +1028,7 @@ fn guarded(
             Ok(None)
         }
     };
-    let submission = match (after_paste(), literal) {
+    let mut submission = match (after_paste(), literal) {
         (Ok(submission), _) => submission,
         (Err(error), Some(text)) => {
             let mut error = admission.report_owned_input(
@@ -1022,6 +1052,17 @@ fn guarded(
     record.updated_at = ZonedDateTime::now().timestamp().to_string();
     write_session_record(context, &record)?;
     delivery.record_updated_at(&record);
+    if let Some(target) = resume {
+        submission = Some(codex_switch::confirm(
+            context,
+            &record,
+            target,
+            manual_input,
+        )?);
+        if let Some(evidence) = stranded.take() {
+            stranded::confirm(context, &record.id, &evidence)?;
+        }
+    }
     if let Some(report) = submission
         && !command_ui.get()
         && ((report.outcome == send_submit::SubmitOutcome::Stuck && !unobserved_enter.get())
