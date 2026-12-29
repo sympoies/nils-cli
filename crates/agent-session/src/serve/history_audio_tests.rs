@@ -447,6 +447,25 @@ async fn replay_checks_mtime_replacement_deletion_and_history_without_shifting()
 }
 
 #[tokio::test]
+async fn symlinked_state_root_permits_owned_audio_and_file_parts() {
+    let f = Fixture::new();
+    let root = &f.state.context.state_dir;
+    let target = f._temp.path().join("private-state");
+    fs::rename(root, &target).unwrap();
+    symlink(&target, root).unwrap();
+    let path = f.upload("own", "voice.ogg", &opus()).await;
+    f.prompt(&format!("recording '{}'", path.display()));
+
+    let page = f.refresh().await;
+    let message = &page["data"]["messages"][0];
+    assert_eq!(message["parts"][1]["kind"], "file");
+    let descriptor = &message["audio"][0];
+    assert_eq!(descriptor["mime"], "audio/ogg");
+    assert_eq!(descriptor["original_name"], "voice.ogg");
+    f.plays(descriptor, "audio/ogg", &opus()).await;
+}
+
+#[tokio::test]
 async fn revoked_binding_and_parent_symlink_deny_even_a_known_selector() {
     let f = Fixture::audio_fixture();
     let path = f.upload("own", "voice.ogg", &opus()).await;

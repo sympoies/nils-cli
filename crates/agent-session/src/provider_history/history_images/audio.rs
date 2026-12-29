@@ -96,7 +96,7 @@ impl Source {
             return Err(Outside);
         }
         let (root, relative) = owner.attachment_root(path).map_err(|_| Outside)?;
-        let file = open_beneath_root(&root, &relative).map_err(|err| match err {
+        let file = open_beneath(&root, &relative).map_err(|err| match err {
             ImageReadError::Deleted => Deleted,
             _ => Outside,
         })?;
