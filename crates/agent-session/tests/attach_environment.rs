@@ -122,3 +122,115 @@ fn attach_drops_tmux_from_the_spawned_client_environment() {
         "attach must still name the session: {argv:?}"
     );
 }
+
+#[test]
+fn nested_start_is_reachable_from_plain_attach_and_nested_commands() {
+    use std::process::Command;
+
+    let (dir, socket) = nils_test_support::short_socket_path("caller.sock");
+    let root = dir.path();
+    let tmux = nils_common::process::find_in_path("tmux").expect("tmux required");
+    let client = root.join("client");
+    // Pin both routes to private sockets. Control mode makes attach work without a tty.
+    write_executable(
+        &client,
+        r#"#!/bin/sh
+root=${0%/*}
+case "$TMUX" in
+    "$root/caller.sock,"*) socket="$root/caller.sock" ;;
+    "") socket="$root/session.sock" ;;
+    *) exit 1 ;;
+esac
+if [ "$1" = attach-session ]; then set -- -C "$@"; fi
+exec "$REAL_TMUX" -S "$socket" -f /dev/null "$@"
+"#,
+    );
+    struct Servers<'a>(&'a Path, &'a Path);
+    impl Drop for Servers<'_> {
+        fn drop(&mut self) {
+            for socket in ["caller.sock", "session.sock"] {
+                let _ = Command::new(self.0)
+                    .arg("-S")
+                    .arg(self.1.join(socket))
+                    .arg("kill-server")
+                    .output();
+            }
+        }
+    }
+    let _servers = Servers(&tmux, root);
+    let keepalive = |path: &Path| {
+        let caller = Command::new(&tmux)
+            .env_clear()
+            .env("HOME", root)
+            .arg("-S")
+            .arg(path)
+            .args([
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-dP",
+                "-F",
+                "#{pid}",
+                "-s",
+                "caller",
+                "sleep 60",
+            ])
+            .output()
+            .unwrap();
+        assert!(caller.status.success(), "{caller:?}");
+        String::from_utf8(caller.stdout).unwrap()
+    };
+    keepalive(&root.join("session.sock"));
+    let pid = keepalive(&socket);
+    let nested = format!("{},{},0", socket.display(), pid.trim());
+    let provider = root.join("provider");
+    write_executable(
+        &provider,
+        "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\nexec cat\n",
+    );
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(nils_test_support::bin::resolve("agent-session"));
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", root)
+            .env("AGENT_HOME", root.join("agent-home"))
+            .env("AGENT_SESSION_STATE_DIR", root.join("state"))
+            .env("AGENT_SESSION_TMUX_BIN", &client)
+            .env("REAL_TMUX", &tmux)
+            .env("TMUX_TMPDIR", root)
+            .current_dir(root);
+        if args[0] != "attach" {
+            cmd.env("TMUX", &nested);
+        }
+        let output = cmd.args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "command failed: {args:?} {output:?}"
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    run(&[
+        "start",
+        "--id",
+        "routing",
+        "--agent",
+        "codex",
+        "--agent-bin",
+        provider.to_str().unwrap(),
+    ]);
+    assert!(run(&["attach", "routing"]).contains("%session-changed"));
+    run(&["send", "routing", "--text", "socket-probe"]);
+    assert!(run(&["logs", "routing"]).contains("socket-probe"));
+    // Stop just the tmux target, independent of host process inventory permissions.
+    run(&["delete", "routing", "--leave-processes"]);
+    let sessions = Command::new(&tmux)
+        .arg("-S")
+        .arg(root.join("session.sock"))
+        .args(["list-sessions", "-F", "#{session_name}"])
+        .output()
+        .unwrap();
+    assert!(sessions.status.success(), "{sessions:?}");
+    assert_eq!(sessions.stdout, b"caller\n");
+    assert!(!root.join("state/sessions/routing/session.json").exists());
+}

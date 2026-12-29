@@ -25,6 +25,10 @@ Select a different executable with `--tmux-bin` or `AGENT_SESSION_TMUX_BIN`,
 and verify its `-V` output too. See the workspace
 [dependency inventory](../../BINARY_DEPENDENCIES.md) for other prerequisites.
 
+The CLI ignores the calling shell's `TMUX` so that starting, inspecting,
+attaching to and stopping a session use the same server. If you set
+`TMUX_TMPDIR`, use the same directory for all of these commands.
+
 The supported floor is 3.4, based on the bounded Linux probe below, rerun on
 2026-10-24 using the [upstream 3.4 release](https://github.com/tmux/tmux/releases/tag/3.4).
 This establishes a tested support baseline, not the earliest tmux that might
