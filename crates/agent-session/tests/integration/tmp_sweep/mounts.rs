@@ -19,22 +19,31 @@ fn namespace() -> Command {
     command
 }
 
-#[test]
-fn sweep_preserves_a_same_device_bind_mount_and_its_external_contents() {
+fn private_namespaces_available() -> bool {
     let probe = namespace().arg("true").output();
     match probe {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("skipped: unshare is unavailable");
-            return;
+            false
         }
         Ok(output)
             if !output.status.success()
                 && String::from_utf8_lossy(&output.stderr).contains("Operation not permitted") =>
         {
             eprintln!("skipped: private user/mount namespaces are unavailable");
-            return;
+            false
         }
-        other => assert!(other.unwrap().status.success(), "namespace probe failed"),
+        other => {
+            assert!(other.unwrap().status.success(), "namespace probe failed");
+            true
+        }
+    }
+}
+
+#[test]
+fn sweep_preserves_a_same_device_bind_mount_and_its_external_contents() {
+    if !private_namespaces_available() {
+        return;
     }
 
     let fixture = tempfile::TempDir::new().unwrap();
@@ -68,6 +77,10 @@ fn sweep_preserves_a_same_device_bind_mount_and_its_external_contents() {
 fn sweep_keeps_the_whole_tree_for_a_bind_mounted_socket() {
     use std::os::unix::fs::FileTypeExt;
     use std::os::unix::net::UnixListener;
+
+    if !private_namespaces_available() {
+        return;
+    }
 
     let (fixture, socket) = nils_test_support::short_socket_path("s");
     let _listener = UnixListener::bind(&socket).unwrap();
