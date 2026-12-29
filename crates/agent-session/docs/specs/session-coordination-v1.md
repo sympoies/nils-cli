@@ -126,7 +126,7 @@ identity and is outside this coordination universe.
 Presence derives only:
 
 - a private-keyed fingerprint of the canonical checkout root;
-- the canonical `owner/repository` origin when available;
+- the canonical repository path from the checkout origin when available;
 - the public managed session selector and mode; and
 - optional explicitly declared provider and path context.
 
@@ -181,8 +181,16 @@ See [Managed first-heartbeat readiness](coordination-schemas-v1.md#managed-first
 
 ## Scope grammar and canonicalization
 
-Repositories are canonical lowercase `owner/name` values. Provider references
-are `(kind, repository, numeric id)`. New plan references are rejected;
+Coordination uses a provider-neutral lowercase project path with two or more
+components and at most 512 characters including slashes. Each component
+contains 1–100 ASCII letters, digits, dots, underscores or hyphens. Network
+origins retain every group in the path and omit the authority and `.git`
+suffix. Local filesystem origins contribute only the parent and project names.
+Claims, scopes and targets compare the entire path. Checkout fingerprints
+remain independent of the remote and still identify a shared checkout when
+claims name different repositories.
+
+Provider references are `(kind, repository, numeric id)`. New plan references are rejected;
 historical values remain readable in v1 projections and are ignored for
 conflict matching.
 

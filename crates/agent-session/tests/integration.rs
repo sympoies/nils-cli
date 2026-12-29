@@ -1,5 +1,7 @@
 #[path = "common/serve_fixture.rs"]
 mod serve_fixture;
+#[path = "common/serve_shutdown.rs"]
+mod serve_shutdown;
 
 #[path = "integration/activity_setup.rs"]
 mod activity_setup;
@@ -13,6 +15,8 @@ mod archive_codex_files;
 mod archive_commands;
 #[path = "integration/archive_dropped_links.rs"]
 mod archive_dropped_links;
+#[path = "integration/archive_machine_prompts.rs"]
+mod archive_machine_prompts;
 #[path = "integration/archive_origin.rs"]
 mod archive_origin;
 #[path = "integration/archive_reconcile.rs"]
@@ -61,6 +65,8 @@ mod delete_guards;
 mod diagnose;
 #[path = "integration/doctor.rs"]
 mod doctor;
+#[path = "integration/gitlab_coordination.rs"]
+mod gitlab_coordination;
 #[path = "integration/input_origin.rs"]
 mod input_origin;
 #[path = "integration/lineage.rs"]

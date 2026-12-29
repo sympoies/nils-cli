@@ -183,7 +183,7 @@ schemas) are out of scope.
 | `scripts/ci/lib/rust_file_size.py` | keep | `scripts/ci/file-size-audit.sh` + imported by `scripts/ci/assert-import-audit.py` + `scripts/ci/fixture-isolation-audit.py` |
 | `scripts/ci/lib/sibling_bins.py` | keep | imported by `scripts/ci/nils-cli-local-fast.sh` + `scripts/ci/nils-cli-scoped-checks.sh` |
 | `scripts/ci/lib/target_guard.py` | keep | `scripts/ci/nils-cli-local-fast.sh` |
-| `scripts/ci/macos-seat-cache.py` | keep | `.github/workflows/full-validation.yml` `test_macos_partition_p1` job |
+| `scripts/ci/macos-seat-cache.py` | keep | `.github/workflows/full-validation.yml` `test_macos_partition_p1` and `test_macos_partition_p2` jobs, and all their `test_macos_partition_retry*` jobs |
 | `scripts/ci/merge-queue-docs-only.py` | keep | `.github/workflows/ci.yml` `changes` job, loaded from the exact base |
 | `scripts/ci/nils-cli-merge-plan-checks.py` | keep | `scripts/ci/nils-cli-checks-entrypoint.sh` + `scripts/ci/nils-cli-macos-clippy.py` |
 | `scripts/ci/nils-cli-merge-plan.py` | keep | `scripts/ci/nils-cli-merge-plan-checks.py` |

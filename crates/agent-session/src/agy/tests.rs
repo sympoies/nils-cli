@@ -370,7 +370,9 @@ exec cat
             view["tmux_session"].as_str().expect("tmux session")
         )
     );
-    assert_eq!(view["resumable"], false);
+    // Resumable is a metadata property; consumers gate the action on
+    // the session being stopped, not on this flag alone.
+    assert_eq!(view["resumable"], true);
     assert_eq!(
         view["provider_resume"]["session_id"],
         "f9bff36a-8b35-4a34-8be3-706623580c78"

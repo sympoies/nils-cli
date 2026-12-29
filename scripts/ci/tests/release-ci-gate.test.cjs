@@ -15,7 +15,7 @@ const queueSha = '2'.repeat(40);
 const reuseTree = '3'.repeat(40);
 const reuseRepo = { owner: 'example', repo: 'cli' };
 const reuseContext = { repo: reuseRepo, sha: reuseSha };
-const fullJobNames = ['test', 'test_macos', 'coverage', 'test_containment', 'cargo-deny (advisories + bans)', 'gate'];
+const fullJobNames = ['test', 'test_macos', 'coverage', 'test_containment', 'cargo-deny (advisories + bans)', 'gate', 'macos_check'];
 function reuseFixture() {
   const state = {
     runs: [{
@@ -72,12 +72,15 @@ for (const [label, mutate] of Object.entries({
   'cancelled coverage': s => { s.jobs[2].conclusion = 'cancelled'; },
   'missing containment': s => { s.jobs.splice(3, 1); },
   'missing dependency policy': s => { s.jobs.splice(4, 1); },
-  'missing gate': s => { s.jobs.pop(); },
+  'missing gate': s => { s.jobs = s.jobs.filter(j => j.name !== 'full_validation / gate'); },
   'scoped Linux': s => { s.jobs[0].steps = []; },
   'scoped macOS': s => { s.jobs[1].steps = []; },
   'missing coverage marker': s => { s.jobs[2].steps = []; },
   'failed full gate': s => { s.jobs[5].conclusion = 'failure'; },
   'pending full gate': s => { s.jobs[5].status = 'in_progress'; },
+  'skipped macOS check': s => { s.jobs[6].conclusion = 'skipped'; },
+  'cancelled macOS check': s => { s.jobs[6].conclusion = 'cancelled'; },
+  'missing macOS check': s => { s.jobs = s.jobs.filter(j => j.name !== 'full_validation / macos_check'); },
   'scoped jobs with green names': s => { s.jobs.forEach(j => { j.name = j.name.split(' / ')[1]; }); },
   'duplicate Linux jobs': s => { s.jobs.push({ ...s.jobs[0] }); },
   'pending run': s => { s.runs[0].status = 'in_progress'; },
@@ -160,9 +163,12 @@ test('pagination includes required jobs beyond the first page', async () => {
     data: { jobs: f.state.jobs.slice((page - 1) * 3, page * 3) },
   });
   f.github.paginate = async (method, params) => {
-    const first = await method({ ...params, page: 1 });
-    const second = await method({ ...params, page: 2 });
-    return [...first.data.jobs, ...second.data.jobs];
+    const jobs = [];
+    for (let page = 1; ; page += 1) {
+      const { data } = await method({ ...params, page });
+      jobs.push(...data.jobs);
+      if (data.jobs.length < 3) return jobs;
+    }
   };
   assert.equal((await findReusableValidation({ ...f, context: reuseContext })).runId, 42);
 });

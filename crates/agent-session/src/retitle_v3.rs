@@ -8,6 +8,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 mod commit_fence;
+mod work_references;
+
+use work_references::{display_work_references, extract_work_references, valid_work_reference};
 
 use crate::provider_history::{
     HistoryCatalog, HistoryError, HistoryMessage, IncrementalHistoryCursor,
@@ -2439,133 +2442,6 @@ fn current_request(value: &str) -> Option<String> {
     sanitize_text(&without_numbers, MAX_TEXT_CHARS)
 }
 
-fn valid_reference_number(value: &str) -> bool {
-    !value.is_empty()
-        && !value.starts_with('0')
-        && value.len() <= 10
-        && value.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn valid_repo_label(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    (2..=64).contains(&value.len())
-        && value == lower
-        && !matches!(
-            lower.as_str(),
-            "and"
-                | "or"
-                | "the"
-                | "for"
-                | "with"
-                | "in"
-                | "on"
-                | "to"
-                | "by"
-                | "of"
-                | "at"
-                | "as"
-                | "fix"
-                | "review"
-                | "implement"
-                | "update"
-                | "close"
-                | "issue"
-                | "issues"
-                | "pr"
-                | "pull"
-                | "request"
-        )
-        && value
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_alphabetic())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-}
-
-fn valid_work_reference(value: &str) -> bool {
-    if let Some(number) = value.strip_prefix('#') {
-        return valid_reference_number(number);
-    }
-    value
-        .split_once(" #")
-        .is_some_and(|(repo, number)| valid_repo_label(repo) && valid_reference_number(number))
-}
-
-fn display_work_references(cwd: &str, references: &[String]) -> Vec<String> {
-    let local_repo = crate::repo_name_from_cwd(cwd);
-    references
-        .iter()
-        .map(|reference| {
-            reference
-                .split_once(" #")
-                .filter(|(repo, _)| local_repo.as_deref() == Some(*repo))
-                .map_or_else(|| reference.clone(), |(_, number)| format!("#{number}"))
-        })
-        .collect()
-}
-
-fn extract_work_references(value: &str) -> Vec<String> {
-    let mut references = Vec::new();
-    let words = value.split_whitespace().collect::<Vec<_>>();
-    for (index, word) in words.iter().enumerate() {
-        if let Some(path) = word.strip_prefix("https://github.com/") {
-            let parts = path
-                .trim_end_matches(|character: char| !character.is_ascii_digit())
-                .split('/')
-                .collect::<Vec<_>>();
-            if parts.len() >= 4
-                && matches!(parts[2], "issues" | "pull")
-                && valid_repo_label(parts[1])
-                && valid_reference_number(parts[3])
-            {
-                let reference = format!("{} #{}", parts[1], parts[3]);
-                if !references.contains(&reference) {
-                    references.push(reference);
-                }
-            }
-        }
-        let token = word
-            .trim_matches(|character: char| !character.is_ascii_alphanumeric() && character != '#');
-        let Some(number) = token.strip_prefix('#') else {
-            continue;
-        };
-        if !valid_reference_number(number) {
-            continue;
-        }
-        let repo = index
-            .checked_sub(1)
-            .and_then(|previous| words.get(previous))
-            .map(|previous| {
-                previous.trim_matches(|character: char| {
-                    !character.is_ascii_alphanumeric()
-                        && character != '-'
-                        && character != '_'
-                        && character != '.'
-                })
-            })
-            // An adjacent ordinary word is not evidence of a repository.
-            // Punctuation makes the compact form unambiguous; plain repo
-            // names remain available through an explicit GitHub URL.
-            .filter(|previous| {
-                valid_repo_label(previous)
-                    && previous
-                        .bytes()
-                        .any(|byte| matches!(byte, b'-' | b'_' | b'.'))
-            });
-        let reference =
-            repo.map_or_else(|| format!("#{number}"), |repo| format!("{repo} #{number}"));
-        if !references.contains(&reference) {
-            references.push(reference);
-        }
-        if references.len() == 2 {
-            break;
-        }
-    }
-    references
-}
-
 /// Removes every `[Image #<n>]` reference marker. A prompt carrying several
 /// images repeats the marker inline, so stripping only a leading one leaves
 /// scaffolding in text that both the projection and a title would inherit.
@@ -3625,6 +3501,7 @@ fn v3_error(code: &str, message: &str) -> CliError {
 #[cfg(test)]
 mod tests {
     mod same_operation;
+    mod work_references;
     use super::*;
     use std::collections::BTreeMap;
     use std::fs;
@@ -5471,47 +5348,6 @@ mod tests {
         assert_eq!(
             display_work_references("/work/agent-console", &["agent-console #3".to_string()]),
             vec!["#3"]
-        );
-    }
-
-    #[test]
-    fn v3_commit_uses_human_references_instead_of_model_references() {
-        let tmp = tempfile::tempdir().unwrap();
-        let id = "deterministic-references";
-        let (context, catalog, _) = fixture(
-            tmp.path(),
-            id,
-            None,
-            &codex_row("user", "Fix #12 and agent-console #3", "turn-one"),
-        );
-        let accepted = refresh_once(&context, &catalog, id, &request(id, 0, 0)).unwrap();
-        let inference = inference_context(&context, id, &accepted.operation_hash).unwrap();
-        let result = commit_inference(
-            &context,
-            &catalog,
-            id,
-            &inference,
-            SessionTitleState {
-                topic: Some("Improve retitle references".to_string()),
-                topic_source: SessionTitleTopicSource::Auto,
-                references: vec!["#999".to_string()],
-                activity: None,
-                extra: BTreeMap::new(),
-            },
-            &[],
-        )
-        .unwrap();
-        assert_eq!(
-            result.title.as_deref(),
-            Some("Improve retitle references #12 agent-console #3")
-        );
-        assert_eq!(
-            load_session_record(&context, id)
-                .unwrap()
-                .title_state
-                .unwrap()
-                .references,
-            vec!["#12", "agent-console #3"]
         );
     }
 

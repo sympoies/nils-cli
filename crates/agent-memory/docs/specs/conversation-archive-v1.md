@@ -483,7 +483,9 @@ stored by then have no role any more.
   `stop_reason: "cancelled"` whose `text` is the payload's
   `last_assistant_message` when present and the empty string otherwise.
   Nothing is made up. Model, effort and account come from the payload, else the
-  session record.
+  session record. A prompt that starts with
+  [machine markup](#human-rows-in-the-transcript) writes no `human` row, because
+  Claude Code sends its task notifications through the same hook.
 - **Codex:** the prompt (hook `prompt`, else each notify `input-messages`
   element) writes a `human` row; the final answer (Stop `last_assistant_message`,
   else notify `last-assistant-message`) writes a `final` row. Hook and notify

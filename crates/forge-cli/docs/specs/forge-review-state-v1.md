@@ -7,6 +7,45 @@ parity, naming, [lock-down rules](forge-cli-spec-v1.md#lock-down-policy),
 The [operation catalog](forge-cli-ops-v1.yaml) owns backend mappings,
 validation rules, and output schema versions.
 
+## Review risk inputs
+
+The read-only GitHub risk reader pins the repository default branch and
+reads `.forge-review-risk.toml` at that commit. A complete tree that omits
+the file means the repository has no risk policy. A truncated tree, invalid
+blob, malformed policy or moving tip stops classification. A configured
+snapshot includes the policy commit and content digest, PR head, target
+commit and merge base. This library supplies evidence for review consumers.
+The admission commands retain their existing review requirements.
+
+Each optional TOML key holds an array of repository-relative path globs.
+`*` and `?` match within a segment and `**` matches whole segments.
+At least one pattern is required. Unknown keys and parent traversal fail.
+
+| Key | Effect |
+| --- | --- |
+| `high` | Raise matching paths to high. |
+| `medium` | Include ordinary implementation paths, for example `crates/*/src/**`, `completions/**` or `wrappers/**`. |
+| `tests` | Low for additions with zero deletions, medium otherwise. |
+| `docs` | Low for ordinary documentation, including specifications. |
+| `generated` | None for outputs that CI regenerates and compares. |
+| `devlog_fold`, `release_bump` | None only with an independently verified canonical change and a matching allowlist for every path. |
+
+For ordinary changes the table order breaks ties and unmatched paths are
+high. Built-in high floors cover the policy, forge configuration, workflows,
+release and CI gates, credential handling, forge review and merge controls,
+and session coordination and storage. Every path under `scripts/`, `.config/`
+or `.cargo/` and every `build.rs` has a high floor even under a lower glob.
+An explicit medium list lets maintainers review each new source subtree before
+reducing its tier. A rename, mode change, executable,
+symlink or submodule requires at least medium. The higher rename endpoint
+wins. Production additions and deletions count once per row if either
+endpoint falls outside docs, tests and generated files.
+
+The reader checks paginated file metadata against the complete trees at the
+merge base and head. It reads the PR metadata again before returning the
+comparison. Incomplete pages, conflicting rename sources, mismatched blob
+identities and unsupported modes invalidate the comparison.
+
 ## Operations
 
 Find the contract by task:
@@ -417,11 +456,10 @@ gate, and commands outside this budget keep their existing behaviour.
   [--coordinator-session <recorded-session-id>[@machine]] --base-sha <current-base>
   --expected-head <current-head> --expected-state <exact-tip>`. The selector
   when supplied must hash to the recorded coordinator; otherwise the selector
-  is resolved from the stored coordinator digest in a fresh, complete
-  `agent-session board --state all --format json` read. Only a repository
-  configured handoff supervisor may take over, as listed by `sha256:` session
-  digest or `role:<attested-role>` in `[review_handoff].supervisors` at the exact
-  provider base. The selected
+  is resolved from the stored coordinator digest in fresh, complete
+  session-board evidence. Only a repository-configured handoff supervisor may
+  take over, as listed by `sha256:` session digest or `role:<attested-role>`
+  in `[review_handoff].supervisors` at the exact provider base. The selected
   remote must match provider host/repository and its base-tracking ref must
   resolve to that base SHA, or the base must be the merge-base of the cached
   branch tip and exact PR head; invalid explicit `stale_after` refuses takeover.
@@ -431,7 +469,7 @@ gate, and commands outside this budget keep their existing behaviour.
   coordinator row is stopped or deleted on one available host and that its
   `last_terminal_activity_at` is older than `[review_handoff].stale_after`
   (default `2h`). A live coordinator is refused with
-  `review_coordinator_live`; absent, recent, unknown, vanished, truncated,
+  `review_coordinator_live`; absent, recent, unknown, vanished, incomplete,
   unavailable, malformed, or failed evidence is refused with
   `review_coordinator_unproven`. The supervisor identity, reason, host digest,
   terminal status, activity time, and prior coordinator digest are retained in
@@ -439,6 +477,20 @@ gate, and commands outside this budget keep their existing behaviour.
   The opaque source digest binds the final proof read without publishing its
   machine name. Source configuration remains owned by `agent-session`;
   `FORGE_CLI_AGENT_SESSION_BIN` selects its executable (including test adapters).
+- Each retirement proof starts with `agent-session board --state all --format json`.
+  If the ordinary view is truncated at 1024 rows, the proof reads
+  `--state all --machine <machine>` once per listed machine. The machine views
+  supply the ordinary rows, and the initial unfiltered view supplies any
+  authenticated `retained_for_review` rows. The proof reads `--state live`
+  across all machines last. All views must be at most 60 seconds old, agree on
+  the visible machines and their availability, and each machine view must
+  contain only rows from that machine. All follow-up views must be complete.
+- A listed unavailable machine may still contribute closed rows. The matched
+  coordinator source must be available and fresh. Any matching live or running
+  row on any machine vetoes recovery, including when an explicit source was
+  supplied or the supervisor attested that the row aged out. The proof repeats
+  from the beginning before append. Each read is limited to 15 seconds and
+  2 MiB per output stream, with 30 seconds total for each proof.
 - A `role:` supervisor entry matches only `attested_role` from a fresh
   authenticated `agent-session broker identity` binding. The broker verifies
   the caller capability and current runtime incarnation; the consumer requires
@@ -474,12 +526,14 @@ gate, and commands outside this budget keep their existing behaviour.
   records `retirement_evidence.session_status` `board-row-aged-out` with the
   attestation time and the supervisor digest, re-verified at append.
 - Lifecycle prerequisites: `session_board_unavailable`, `session_board_incomplete`,
+  `session_board_over_cap` (a machine view or the final live view exceeded 1024
+  rows, with `retryable: false`),
   `coordinator_not_on_board`, `coordinator_source_ambiguous`,
   `coordinator_source_selector_mismatch` (correct or omit the `@machine`
   selector), `lifecycle_source_unavailable`, `coordinator_not_terminal`,
-  `terminal_activity_missing` and `coordinator_not_stale`. A retained row
-  without `last_terminal_activity_at` is never repaired from other timestamps or
-  caller input; only the session-board operator can supply that evidence.
+  `terminal_activity_missing` and `coordinator_not_stale`.
+- Only the session-board operator can supply a retained row's missing
+  `last_terminal_activity_at`. Recovery requires that timestamp from the board.
   A coordinator deleted or archived by the current `agent-session` retains
   observed terminal activity, or its close time when no exit was observed, as
   `last_terminal_activity_at`. A configured supervisor can take over once

@@ -119,7 +119,7 @@ impl PathClassContract {
     }
 }
 
-fn validate_pattern(pattern: &str) -> Result<(), String> {
+pub(crate) fn validate_pattern(pattern: &str) -> Result<(), String> {
     let path = Path::new(pattern);
     if path.is_absolute()
         || path.components().any(|part| {
@@ -156,7 +156,7 @@ fn normalize_relative(path: &Path) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
-fn glob_matches(pattern: &str, path: &str) -> bool {
+pub(crate) fn glob_matches(pattern: &str, path: &str) -> bool {
     let pattern: Vec<&str> = pattern
         .trim_start_matches("./")
         .split('/')
