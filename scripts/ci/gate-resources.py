@@ -375,7 +375,7 @@ def ticket_stamp(path):
         return None
 
 
-def ticket_age_seconds(path, owner):
+def ticket_age_seconds(path):
     """Waiting time for a ticket: gate-clock reading minus its stamp."""
     stamp = ticket_stamp(path)
     if stamp is None:
@@ -431,7 +431,7 @@ class GateSemaphore:
         with lock_file(self.directory / 'admission.lock') as admission:
             fcntl.flock(admission, fcntl.LOCK_EX)
             for path, owner in self.queued():
-                age = ticket_age_seconds(path, owner)
+                age = ticket_age_seconds(path)
                 output += (f'; queued pid={owner.get("pid", "unknown")} age={age}s '
                            f'priority={owner.get("priority", "normal")}')
         return output
@@ -446,10 +446,9 @@ class GateSemaphore:
             fcntl.flock(admission, fcntl.LOCK_EX)
             # '-' sorts before digits: previous lexical scanners also put
             # queue-0-<timestamp> urgent tickets before queue-<timestamp>.
-            # Scan first (removing dead tickets), then stamp above both the
-            # shared gate clock and every queued stamp, so equal readings
-            # keep publication order and old and new scanners, which both
-            # sort by file name, always pick the same ticket.
+            # Scan away dead tickets and advance past the largest live
+            # stamp if the shared clock repeats. Both scanners then see
+            # publication order within each priority.
             prefix = 'queue-0' if priority == 'urgent' else 'queue'
             stamps = [stamp for path, _ in self.queued()
                       if (stamp := ticket_stamp(path)) is not None]

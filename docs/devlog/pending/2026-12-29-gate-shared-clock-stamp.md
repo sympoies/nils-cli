@@ -1,29 +1,26 @@
-## 2026-12-29 - Gate queue stamps use the shared wall clock
+## 2026-12-29 - Gate queue stamps use the shared steady clock
 <!-- devlog-id: 2026-12-29-gate-shared-clock-stamp -->
 
 ### Result
 
-- Gate tickets are stamped and aged on one host-shared clock
-  (CLOCK_UPTIME_RAW on macOS, CLOCK_MONOTONIC elsewhere) instead of the
-  per-interpreter monotonic_ns(), so same-priority waiters are served in
-  arrival order across Python versions and wall-clock steps. Under
-  admission.lock, acquire scans the queue first and stamps above both the
-  gate clock and every queued stamp, keeping the file-name queue order, so
-  old and new scanners always pick the same ticket.
+- Gate tickets use CLOCK_UPTIME_RAW on macOS and CLOCK_MONOTONIC
+  elsewhere for both queue order and elapsed wait. Under admission.lock,
+  the writer removes dead tickets and uses the later of the clock reading
+  and one nanosecond past the largest live stamp. Equal readings preserve
+  arrival order. Both scanners still sort by filename.
 
 ### Why / context
 
-- On macOS, monotonic_ns() has a different origin per interpreter, so a later
-  caller could sort ahead of one queued for over an hour and queue age was
-  wrong by the same offset. The raw wall clock can also step or repeat, so a
-  bare wall-clock stamp cannot order a queue either.
+- Xcode Python 3.9 starts monotonic_ns() near zero in each process. A later
+  caller could pass a waiter queued for over an hour, and the reported age
+  could differ by the same offset. An older script running on that interpreter
+  can still issue a near-zero ticket until the checkout is updated.
 
 ### Evidence
 
-- New GateUnits tests for divergent monotonic origins, clock steps and equal
-  readings, legacy/new publication order in both directions, and shared-clock
-  age failed before the change and pass after; full gate-resources,
-  gate-throttle, gate-effective-limits and gate-stale-slice suites pass.
+- With a wall-clock writer, a later previous-version caller took the released
+  slot when it polled first. The steady-clock writer passes both publication
+  orders, the equal-reading case and the age checks across wall-clock steps.
 
 ### Links
 

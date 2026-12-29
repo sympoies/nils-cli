@@ -58,6 +58,16 @@ def legacy_first_ticket(directory, ticket_path):
         return first
 
 
+def poll_previous_caller(directory, ticket_path, stack):
+    if legacy_first_ticket(directory, ticket_path) != ticket_path:
+        return False
+    slot = stack.enter_context(resources.lock_file(directory / 'gate-0.lock'))
+    if not resources.try_lock(slot):
+        return False
+    resources.write_owner(slot)
+    return True
+
+
 def wait_until(predicate, timeout=5):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -233,56 +243,44 @@ class GateUnits(unittest.TestCase):
 
     @also_on_a_slow_host
     def test_old_and_new_writers_keep_arrival_order(self):
-        # A previous-version writer stamps with monotonic_ns() and the old
-        # scanner picks by file name. The new writer must stamp on the same
-        # shared clock timeline, so both scanners pick the earlier ticket in
-        # either publication order, including when the old caller polls
-        # first after release.
-        def publish_old(root, stack, stamp):
-            path = root / f'queue-{stamp:020d}-old.lock'
-            ticket = stack.enter_context(resources.lock_file(path))
-            resources.try_lock(ticket)
-            resources.write_owner(ticket)
-            return path
-        def admit_as_old_caller(root, earlier):
-            self.assertEqual(legacy_first_ticket(root, earlier), earlier,
-                             'old scanner picked a later ticket')
-            slot = resources.lock_file(root / 'gate-0.lock')
-            try:
-                self.assertTrue(resources.try_lock(slot))
-                resources.write_owner(slot)
-            finally:
-                slot.close()
-        for label in ('old writer first', 'new writer first'):
-            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory, \
+        # Model the previous writer on a current interpreter and the new
+        # writer on an interpreter whose monotonic_ns() starts near zero.
+        now = 93_801_000_000_000
+        for old_first in (True, False):
+            with self.subTest(old_first=old_first), tempfile.TemporaryDirectory() as directory, \
                  contextlib.ExitStack() as stack:
                 root = Path(directory)
-                if label == 'old writer first':
-                    earlier = publish_old(root, stack, resources.time.monotonic_ns())
-                    def inspect_order(_):
-                        queued = [path for path, _ in resources.GateSemaphore(root, 1).queued()]
-                        later = next(path for path in queued if path != earlier)
-                        self.assertEqual(queued, [earlier, later],
-                                         'later caller overtook the earlier ticket')
-                        admit_as_old_caller(root, earlier)
-                        raise InterruptedError('cancel old/new fixture')
-                    with patch.object(resources.time, 'sleep', side_effect=inspect_order):
-                        with self.assertRaisesRegex(InterruptedError, 'cancel old/new fixture'):
-                            resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
-                else:
-                    def enqueue_old(_):
-                        earlier = next(path for path in root.glob('queue-*.lock'))
-                        publish_old(root, stack, int(earlier.name.split('-')[1]) + 1000)
-                        queued = [path for path, _ in resources.GateSemaphore(root, 1).queued()]
-                        self.assertEqual(len(queued), 2)
-                        later = next(path for path in queued if path != earlier)
-                        self.assertEqual(queued, [earlier, later],
-                                         'later caller overtook the earlier ticket')
-                        admit_as_old_caller(root, earlier)
-                        raise InterruptedError('cancel old/new fixture')
-                    with patch.object(resources.time, 'sleep', side_effect=enqueue_old):
-                        with self.assertRaisesRegex(InterruptedError, 'cancel old/new fixture'):
-                            resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
+                holder = stack.enter_context(resources.lock_file(root / 'gate-0.lock'))
+                self.assertTrue(resources.try_lock(holder))
+                old_stamp = now - 1000 if old_first else now + 1000
+                old = root / f'queue-{old_stamp:020d}-old.lock'
+
+                def publish_old():
+                    ticket = stack.enter_context(resources.lock_file(old))
+                    self.assertTrue(resources.try_lock(ticket))
+                    resources.write_owner(ticket)
+
+                if old_first:
+                    publish_old()
+
+                def poll_first(_):
+                    if not old_first:
+                        publish_old()
+                    holder.close()
+                    admitted = poll_previous_caller(root, old, stack)
+                    self.assertEqual(admitted, old_first, 'previous caller admitted out of order')
+                    if admitted:
+                        old.unlink()
+                        stack.close()  # Previous caller finishes before the next poll.
+
+                with patch.object(resources.time, 'clock_gettime_ns', return_value=now), \
+                     patch.object(resources.time, 'monotonic_ns', return_value=4_500_000), \
+                     patch.object(resources.time, 'sleep', side_effect=poll_first) as poll:
+                    lease = resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS)
+                    lease.close()
+                    poll.assert_called_once()
+                    if not old_first:
+                        self.assertTrue(poll_previous_caller(root, old, stack))
 
     def test_queue_age_uses_gate_clock(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -481,17 +479,10 @@ class GateUnits(unittest.TestCase):
             holder = resources.lock_file(root / 'gate-0.lock')
             resources.try_lock(holder)
             resources.write_owner(holder)
-            old_slot = []
             def previous_consumer_runs_first(_):
                 holder.close()
-                # Schedule the frozen previous decision immediately after the
-                # holder exits, before the new urgent consumer gets another turn.
-                if legacy_first_ticket(root, normal[0]) == normal[0]:
-                    slot = resources.lock_file(root / 'gate-0.lock')
-                    old_slot.append(slot)
-                    self.assertTrue(resources.try_lock(slot))
-                    resources.write_owner(slot)
-                self.assertFalse(old_slot, 'previous normal consumer admitted ahead of live urgent')
+                self.assertFalse(poll_previous_caller(root, normal[0], stack),
+                                 'previous normal consumer admitted ahead of live urgent')
             try:
                 with patch.object(resources.time, 'sleep', side_effect=previous_consumer_runs_first):
                     lease = resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, priority='urgent')
@@ -499,8 +490,6 @@ class GateUnits(unittest.TestCase):
                 self.assertEqual(legacy_first_ticket(root, normal[0]), normal[0])
             finally:
                 holder.close()
-                for slot in old_slot:
-                    slot.close()
 
     @also_on_a_slow_host
     def test_previous_scanner_preserves_urgent_and_legacy_fifo_and_queue_age(self):
