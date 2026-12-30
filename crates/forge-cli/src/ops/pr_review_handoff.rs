@@ -357,24 +357,15 @@ fn assigned(chain: &review_state::ReviewStateChain) -> Result<Option<&ReviewHand
 pub(crate) fn owned_state(
     chain: &review_state::ReviewStateChain,
 ) -> Option<&review_state::ReviewLoopState> {
-    chain
-        .records
-        .iter()
-        .rev()
-        .take_while(|r| {
-            !matches!(
-                r.payload,
-                review_state::ReviewStatePayload::ReviewHandoff { .. }
-            )
-        })
-        .find_map(|r| match &r.payload {
-            review_state::ReviewStatePayload::ReviewLoop { state }
-            | review_state::ReviewStatePayload::ReviewLoopCorrection { state, .. }
-            | review_state::ReviewStatePayload::ReviewLoopAcceptance { state, .. }
-            | review_state::ReviewStatePayload::ReviewLoopSupersession { state, .. }
-            | review_state::ReviewStatePayload::ReviewLoopRebase { state, .. } => Some(state),
-            _ => None,
-        })
+    let observed = review_state::grant::last_reviewer_record(&chain.records)?;
+    if let Some(handoff) = latest(chain)
+        && (handoff.surrendered
+            || handoff.returned_reason.is_some()
+            || observed.assignment_generation != Some(handoff.assignment_generation))
+    {
+        return None;
+    }
+    review_state::latest_review_loop_state(chain)
 }
 
 pub(crate) fn ensure_observation(
@@ -398,6 +389,22 @@ pub(crate) fn ensure_writer(chain: &review_state::ReviewStateChain) -> Result<()
     let Some(handoff) = surrender::require_reviewer(chain)? else {
         return Ok(());
     };
+    require_generation(handoff)
+}
+
+/// Grant writers do not establish an observation for a successor.
+pub(crate) fn ensure_publication(chain: &review_state::ReviewStateChain) -> Result<(), ForgeError> {
+    ensure_writer(chain)?;
+    if chain.enrolled() && latest(chain).is_some() && owned_state(chain).is_none() {
+        return Err(fail(
+            "awaiting_designated_review",
+            "the assigned reviewer must record an observation before publishing a review",
+        ));
+    }
+    Ok(())
+}
+
+fn require_generation(handoff: &ReviewHandoff) -> Result<(), ForgeError> {
     let generation = std::env::var("AGENT_REVIEW_ASSIGNMENT_GENERATION")
         .ok()
         .and_then(|v| v.parse::<u64>().ok());
@@ -406,6 +413,48 @@ pub(crate) fn ensure_writer(chain: &review_state::ReviewStateChain) -> Result<()
             "review_assignment_generation_conflict",
             "designated append/publication requires AGENT_REVIEW_ASSIGNMENT_GENERATION from `forge-cli pr review-handoff inspect`",
         ));
+    }
+    Ok(())
+}
+
+/// A broker-authenticated approver may write only the authorized receipt.
+/// Keep the existing reviewer and its active assignment generation.
+pub(crate) fn ensure_grant_writer(
+    chain: &review_state::ReviewStateChain,
+    grant: Option<&review_state::grant::Grant>,
+    head: &str,
+    outcome: bool,
+) -> Result<(), ForgeError> {
+    let Some(grant) = grant else {
+        return ensure_writer(chain);
+    };
+    grant.check_reviewer(&chain.records)?;
+    if !grant.session() {
+        return ensure_writer(chain);
+    }
+    let conflict = || {
+        fail(
+            "review_writer_conflict",
+            "a session approver may only record the approved disposition for the active assignment",
+        )
+    };
+    if outcome {
+        return Err(conflict());
+    }
+    let binding = nils_common::forge_identity::session::installed().map_err(|_| conflict())?;
+    if session_digest(&binding.session_id)? != grant.approver_digest {
+        return Err(conflict());
+    }
+    if let Some(owner) = assigned(chain)? {
+        require_generation(owner)?;
+        if owned_state(chain).is_none() {
+            let stop = review_state::latest_review_loop_state(chain)
+                .and_then(|s| s.hard_stop.as_ref())
+                .ok_or_else(conflict)?;
+            if stop.attempted_head_sha != head || owner.assigned_head != head {
+                return Err(conflict());
+            }
+        }
     }
     Ok(())
 }
