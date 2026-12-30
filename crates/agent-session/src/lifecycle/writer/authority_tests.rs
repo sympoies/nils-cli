@@ -42,12 +42,15 @@ print(json.dumps(dict(schema_version="agent-session.lifecycle-authority.response
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     authority::Host {
         command: path,
-        timeout: Duration::from_secs(2),
+        // Only the slow-command case tests a deadline. Let the test runner
+        // bound the others so Python startup cannot mask the expected answer.
+        timeout: Duration::MAX,
     }
 }
 
 #[tokio::test]
 async fn managed_requires_fresh_complete_bound_command_and_unmanaged_never_calls_it() {
+    const SLOW_COMMAND: &str = "time.sleep(5)";
     for (script, expected) in [
         (
             "answer['request']['target']['created_at']='2026-01-01T00:00:00.124Z'",
@@ -73,7 +76,7 @@ async fn managed_requires_fresh_complete_bound_command_and_unmanaged_never_calls
             "print('private-marker');sys.exit(0)",
             Outcome::EvidenceNeeded,
         ),
-        ("time.sleep(5)", Outcome::EvidenceNeeded),
+        (SLOW_COMMAND, Outcome::EvidenceNeeded),
     ] {
         let root = tempfile::tempdir().unwrap();
         let context = CliContext {
@@ -81,7 +84,7 @@ async fn managed_requires_fresh_complete_bound_command_and_unmanaged_never_calls
             host: None,
         };
         let mut host = program(root.path(), script);
-        if script.starts_with("time") {
+        if script == SLOW_COMMAND {
             host.timeout = Duration::from_millis(250);
         }
         let writer = Writer::fixture(&context, host);
@@ -98,6 +101,9 @@ async fn managed_requires_fresh_complete_bound_command_and_unmanaged_never_calls
         };
         let err = writer.inspect(&op(true)).await.err().unwrap();
         assert_eq!(err.outcome, expected, "{script}");
+        if script == SLOW_COMMAND {
+            assert_eq!(err.code, "authority-timeout");
+        }
         assert!(!format!("{err:?}").contains("private-marker"));
         let before = fs::read(root.path().join("calls")).ok();
         writer.inspect(&op(false)).await.unwrap();
