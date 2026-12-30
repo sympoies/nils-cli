@@ -40,10 +40,8 @@ pub(crate) fn project_private_activity_hook(
         return None;
     }
     let session = optional_provider_id(value.as_object()?, "session_id").ok()??;
-    let model_value = value
-        .get("model")
-        .or_else(|| value.get("to_model"))
-        .filter(|value| !value.is_null());
+    let target = value.get("to_model").filter(|value| !value.is_null());
+    let model_value = target.or_else(|| value.get("model").filter(|value| !value.is_null()));
     let effort_value = value.get("effort").filter(|value| !value.is_null());
     // SessionStart(startup|resume) is the only readiness signal of a resumed
     // runtime, so it is forwarded even without display settings.
@@ -74,7 +72,13 @@ pub(crate) fn project_private_activity_hook(
         metadata["source"] = json!(source);
     }
     if let Some(value) = model_value {
-        metadata["model"] = json!(
+        // Preserve switch intent even when this is the first model reported.
+        let field = if target.is_some() || request.event == "PostModelSwitch" {
+            "to_model"
+        } else {
+            "model"
+        };
+        metadata[field] = json!(
             value
                 .as_str()
                 .and_then(crate::session_metadata::model_label)

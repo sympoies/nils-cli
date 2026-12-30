@@ -392,7 +392,15 @@ fn observe_inner(
         }
         let mut settings = ModelSettings::for_record(&record);
         if model_observed {
-            if settings.model != model {
+            // An effort-only hook can precede the first resolution of a launch alias.
+            let initial_resolution = agent == "claude"
+                && !explicit
+                && model.is_some()
+                && ModelSettings::stored(&record).is_some_and(|previous| {
+                    previous["provider_session_id"].is_string()
+                        && previous["model_selected"].is_null()
+                });
+            if settings.model != model && !initial_resolution {
                 settings.reasoning_effort = None;
             }
             settings.model = model;
@@ -405,6 +413,9 @@ fn observe_inner(
         crate::write_session_document(context, &record)
     })()
 }
+
+#[cfg(test)]
+mod hook_tests;
 
 #[cfg(test)]
 mod tests {
