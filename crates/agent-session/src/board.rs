@@ -461,6 +461,9 @@ pub(crate) fn project_record(
         })
     {
         projected["auth_detection_health"] = json!(health);
+        if let Some(detail) = crate::auth_incident::detail(health) {
+            projected["auth_detection_detail"] = json!(detail);
+        }
     }
     if let Some(usage) = view
         .get("context_usage")
