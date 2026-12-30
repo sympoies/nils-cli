@@ -143,6 +143,78 @@ async fn claude_switch_does_not_report_input_delivered_during_a_turn() {
     assert_eq!(view(&st, &record).get("unanswered_input"), None);
 }
 
+fn fail_switch_after_stop(st: &ServeState, record: &SessionRecord) -> Value {
+    finish_turn(st, record, "turn-1", false);
+    deliver_prompt(st, record);
+    let expected = json!(crate::send::input_origin::unanswered(&st.context, record));
+    assert_eq!(expected[0]["kind"], "send");
+    request(st, record);
+
+    let script = fs::read_to_string(&st.tmux_bin).unwrap();
+    fs::write(
+        &st.tmux_bin,
+        script.replace("new-session) ", "new-session) exit 1; "),
+    )
+    .unwrap();
+    let later = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(60))
+        .unwrap();
+    let error = apply_queued_at(&st.context, &record.id, &st.tmux_bin, later).unwrap_err();
+    fs::write(&st.tmux_bin, script).unwrap();
+    assert_eq!(error.code(), "claude-account-switch-resume-failed");
+    let account = view(st, record);
+    assert_eq!(account["selected_account"], "alpha");
+    assert_eq!(account["next"]["state"], "failed");
+    expected
+}
+
+#[tokio::test]
+async fn failed_switch_reports_dropped_input_before_retry() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
+    let expected = fail_switch_after_stop(&st, &record);
+    assert_eq!(view(&st, &record)["unanswered_input"], expected);
+}
+
+#[tokio::test]
+async fn failed_switch_keeps_dropped_input_through_original_account_launch() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
+    let expected = fail_switch_after_stop(&st, &record);
+    crate::session_account::switch(&st.context, &record.id, "alpha", None, &st.tmux_bin).unwrap();
+    let cancelled = view(&st, &record);
+    assert!(cancelled.get("next").is_none());
+    crate::resume_session_by_id(&st.context, &record.id, &st.tmux_bin).unwrap();
+    let resumed = view(&st, &record);
+    assert_eq!(resumed["selected_account"], "alpha");
+    assert_eq!(resumed["unanswered_input"], expected);
+    assert_eq!(cancelled["unanswered_input"], expected);
+    let mut subsequent = load_session_record(&st.context, &record.id).unwrap();
+    crate::claude_account::prepare_launch(&mut subsequent).unwrap();
+    let account = json!(crate::claude_account::view_for_record(&subsequent));
+    assert_eq!(account.get("unanswered_input"), None);
+}
+
+#[tokio::test]
+async fn refused_stop_does_not_report_dropped_input() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, record, probe) = idle_account_fixture(&lock, tmp.path());
+    finish_turn(&st, &record, "turn-1", false);
+    deliver_prompt(&st, &record);
+    request(&st, &record);
+    drop(probe);
+    let tmux = logging_tmux(tmp.path(), &tmp.path().join("tmux.log"));
+    let later = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(60))
+        .unwrap();
+    let error = apply_queued_at(&st.context, &record.id, &tmux, later).unwrap_err();
+    assert_eq!(error.code(), "session-termination-failed");
+    assert_eq!(view(&st, &record).get("unanswered_input"), None);
+}
+
 #[tokio::test]
 async fn a_new_account_choice_keeps_the_report_of_a_failed_switch() {
     let lock = GlobalStateLock::new();
