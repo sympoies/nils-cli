@@ -647,3 +647,42 @@ fn deadline_during_managed_discovery_keeps_completed_overlays() {
         Some("2026-01-03T00:00:00Z")
     );
 }
+
+#[test]
+fn managed_match_survives_exhaustion_while_enumerating_later_projects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    registry_record(state);
+    register_claude(state, "second", &uuid::Uuid::from_u128(2).to_string());
+    let later = state.join("later");
+    for i in 0..98 {
+        fs::create_dir_all(later.join(i.to_string())).unwrap();
+    }
+    let sources = [
+        source(state.join("first"), None),
+        HistorySource {
+            provider: "claude".into(),
+            agent_profile: None,
+            root: later,
+        },
+    ];
+    let _clock = FrozenScanClock::new();
+    let mut visited = SCAN_MAX_ENTRIES - 100;
+    let mut truncated = false;
+    let managed = managed_sessions(
+        &sources,
+        Some(state),
+        &BTreeMap::new(),
+        Instant::now() + SCAN_MAX_DURATION,
+        &mut visited,
+        &mut truncated,
+    );
+    assert!(truncated);
+    assert_eq!(visited, SCAN_MAX_ENTRIES);
+    assert!(
+        managed
+            .sessions
+            .iter()
+            .any(|row| row.provider_session_id == PROVIDER_ID)
+    );
+}
