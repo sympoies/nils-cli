@@ -270,3 +270,136 @@ fn whitespace_only_plain_send_preserves_the_unverified_receipt() {
         1
     );
 }
+
+fn refused_direct_send(fixture: &Fixture, format: &str) -> CmdOutput {
+    // The first read classifies the pane. Lose just the styled submit check.
+    fs::write(fixture.root().join("fail-post-paste-capture-once"), "2").unwrap();
+    let output = run_resolved(
+        "agent-session",
+        &[
+            "--state-dir",
+            fixture.root().join("state").to_str().unwrap(),
+            "send",
+            "guarded",
+            "--tmux-bin",
+            fixture.root().join("tmux").to_str().unwrap(),
+            "--text-stdin",
+            "--key",
+            "enter",
+            "--format",
+            format,
+        ],
+        &CmdOptions::new()
+            .with_cwd(fixture.root())
+            .with_env_remove_prefix("AGENT_SESSION_")
+            .with_env_remove("TMUX")
+            .with_env_remove("TMUX_TMPDIR")
+            .with_stdin_str("synthetic prompt"),
+    );
+    assert_eq!(output.code, 1, "{}", output.stderr_text());
+    let calls = fixture.calls();
+    let mut pastes = calls.iter().filter(|call| call[0] == "paste-buffer");
+    assert!(pastes.next().unwrap().iter().any(|arg| arg == "-p"));
+    assert_eq!(pastes.next(), None);
+    assert_eq!(long_paste::enter_count(fixture), 0);
+    output
+}
+
+#[test]
+fn direct_refusal_restores_the_empty_composer() {
+    let fixture = Fixture::new("claude");
+    let output = refused_direct_send(&fixture, "json");
+    let result = fixture.refused(&output, "send-composer-unobservable");
+    assert_eq!(
+        fs::read_to_string(fixture.root().join("composer")).unwrap(),
+        ""
+    );
+    let details = &result["error"]["details"];
+    assert_eq!(details["pasted"], true);
+    assert_eq!(details["paste_removed"], true);
+    assert_eq!(details["cleared"], true);
+    assert_eq!(details["remaining_input"], "empty");
+    assert_eq!(details["draft_status"], "empty");
+    assert_eq!(details["not_sent"], true);
+}
+
+#[test]
+fn direct_refusal_preserves_mixed_input_and_warns_against_retry() {
+    for format in ["json", "text"] {
+        let fixture = Fixture::new("claude");
+        fs::write(fixture.root().join("inject-draft"), "").unwrap();
+        let output = refused_direct_send(&fixture, format);
+        assert_eq!(
+            fs::read_to_string(fixture.root().join("composer")).unwrap(),
+            "synthetic prompt user addition"
+        );
+        if format == "json" {
+            let result = fixture.refused(&output, "send-composer-unobservable");
+            let details = &result["error"]["details"];
+            assert_eq!(details["draft_status"], "indeterminate");
+            assert_eq!(details["remaining_input"], "different_text");
+            assert_eq!(details["cleared"], false);
+            assert_eq!(details["paste_removed"], false);
+            assert!(details.get("not_sent").is_none());
+        } else {
+            let message = output.stderr_text();
+            assert!(message.contains("a draft may remain"), "{message}");
+            assert!(message.contains("do not resend"), "{message}");
+        }
+    }
+}
+
+#[test]
+fn direct_refusal_requires_a_verified_deletion() {
+    for (marker, remaining, deletions) in [
+        ("backspace-ignored", "pasted_text", 1),
+        ("replace-runtime-after-paste", "unobservable", 0),
+    ] {
+        let fixture = Fixture::new("claude");
+        fs::write(fixture.root().join(marker), "").unwrap();
+        let output = refused_direct_send(&fixture, "json");
+        let result = fixture.refused(&output, "send-composer-unobservable");
+        assert_eq!(
+            fs::read_to_string(fixture.root().join("composer")).unwrap(),
+            "synthetic prompt"
+        );
+        assert_eq!(
+            fixture
+                .calls()
+                .iter()
+                .filter(|call| call.last().is_some_and(|key| key == "BSpace"))
+                .count(),
+            deletions
+        );
+        let details = &result["error"]["details"];
+        assert_eq!(details["remaining_input"], remaining);
+        assert_eq!(details["draft_status"], "indeterminate");
+        assert_eq!(details["cleared"], false);
+        assert!(details.get("not_sent").is_none());
+    }
+}
+
+#[test]
+fn direct_cleanup_stops_when_the_recheck_sees_an_edit() {
+    let fixture = Fixture::new("claude");
+    // Classification, failed submit, marker lookup, then the first cleanup read.
+    fs::write(fixture.root().join("fail-post-paste-capture-once"), "2").unwrap();
+    fs::write(fixture.root().join("draft-after-capture"), "4").unwrap();
+    fs::write(fixture.root().join("draft-text"), "X").unwrap();
+    let output = fixture.send_text(Some("e\u{301}"), &[]);
+    let result = fixture.refused(&output, "send-composer-unobservable");
+    assert_eq!(long_paste::enter_count(&fixture), 0);
+    assert!(
+        fixture
+            .calls()
+            .iter()
+            .all(|call| call.last().is_none_or(|key| key != "BSpace"))
+    );
+    assert_eq!(live_composer::composer(&fixture), "e\u{301}X");
+    assert_eq!(
+        result["error"]["details"]["remaining_input"],
+        "different_text"
+    );
+    assert_eq!(result["error"]["details"]["draft_status"], "indeterminate");
+    assert!(result["error"]["details"].get("not_sent").is_none());
+}

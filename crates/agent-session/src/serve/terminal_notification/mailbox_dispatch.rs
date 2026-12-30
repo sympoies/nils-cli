@@ -225,7 +225,7 @@ pub(super) async fn defer_refused(
 
 /// Defers a wake as `recipient-coordination-not-quiescent`, naming the
 /// blocking condition when it is known.
-async fn defer_not_quiescent(
+pub(super) async fn defer_not_quiescent(
     state: &ServeState,
     candidate: &crate::coordination::NotificationCandidate,
     condition: Option<String>,

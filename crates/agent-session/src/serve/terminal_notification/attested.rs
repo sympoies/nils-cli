@@ -14,14 +14,14 @@ pub(super) async fn dispatch(
     let context = state.context.clone();
     let response = match submit(&state, &record, &candidate, expected_turn).await {
         Ok(response) => response,
-        Err(deferral) => {
-            // The receiver verified the exact claim and refused before writing the prompt.
+        Err((reason, detail)) => {
+            // Only a proven pre-write refusal can release the claimed generation.
             let _ = tokio::task::spawn_blocking(move || {
                 crate::coordination::mark_notification_known_failure(
                     &context,
                     &candidate,
-                    deferral.reason(),
-                    None,
+                    reason,
+                    detail,
                     COORDINATION_NOTIFICATION_RETRY,
                 )
             })
@@ -41,6 +41,17 @@ pub(super) async fn dispatch(
             COORDINATION_NOTIFICATION_RETRY,
         )
         .await;
+        return;
+    }
+    // A pre-claim block must not mark another drain's in-flight attempt
+    // unknown. Only a still-queued receipt can be deferred here.
+    if let Some(condition) = response
+        .extensions()
+        .get::<CliError>()
+        .and_then(super::mailbox_dispatch::not_quiescent_condition)
+    {
+        super::mailbox_dispatch::defer_not_quiescent(&state, &candidate, Some(condition.into()))
+            .await;
         return;
     }
     if response.status().is_success() {
@@ -70,7 +81,7 @@ async fn submit(
     record: &SessionRecord,
     candidate: &crate::coordination::NotificationCandidate,
     expected_turn: Option<String>,
-) -> Result<Response, ComposerDeferral> {
+) -> Result<Response, (&'static str, Option<&'static str>)> {
     if codex_app_server::thread_attached_path(record).is_some_and(Path::is_file)
         && let Err(error) = codex_app_server::guarded::Client::attached_thread(record)
     {
@@ -165,7 +176,7 @@ async fn submit(
             &fence.target_session_id,
             &fence.target_incarnation,
         )?;
-        if let Some(condition) = quiescence.notification_block(turn.is_some()) {
+        if let Some(condition) = quiescence.codex_notification_block(&context, turn.is_some()) {
             return Err(CliError::unavailable(
                 crate::coordination::NOTIFICATION_NOT_QUIESCENT_CODE,
                 "the recipient is not quiescent for a notification",
@@ -220,16 +231,24 @@ async fn submit(
         handle
             .steer_prompt(&text, turn, Some(prepared.client_id()), Some(write))
             .await
-            .map_err(|_| PromptSubmissionFailure::NotConfirmed)
     } else {
         handle
             .mailbox_prompt(&text, prepared.client_id(), write)
             .await
     };
     let context = state.context.clone();
-    if let Err(PromptSubmissionFailure::MailboxComposerBlocked(deferral)) = submitted {
+    let refusal = match &submitted {
+        Err(PromptSubmissionFailure::MailboxComposerBlocked(deferral)) => {
+            Some((deferral.reason(), None))
+        }
+        Err(PromptSubmissionFailure::NotDispatched) => {
+            Some(("provider-not-ready", Some("notice-attempt-not-admitted")))
+        }
+        _ => None,
+    };
+    if let Some(refusal) = refusal {
         let _ = tokio::task::spawn_blocking(move || prepared.drop_without_write(&context)).await;
-        return Err(deferral);
+        return Err(refusal);
     }
     Ok(
         match tokio::task::spawn_blocking(move || match submitted {

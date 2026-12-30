@@ -117,6 +117,8 @@ impl Bindings {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 images: Vec::new(),
+                audio: Vec::new(),
+                audio_row: None,
                 parts: include_parts.then(Vec::new),
                 human_prompt: false,
             }));
@@ -178,6 +180,8 @@ impl Bindings {
             text: row.text,
             timestamp: row.timestamp,
             images: Vec::new(),
+            audio: Vec::new(),
+            audio_row: None,
             parts: include_parts.then(Vec::new),
             human_prompt: false,
         }))

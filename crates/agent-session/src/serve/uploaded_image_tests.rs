@@ -4,6 +4,9 @@ use base64::Engine;
 use pretty_assertions::assert_eq;
 use tower::ServiceExt;
 
+#[path = "history_audio_tests.rs"]
+mod history_audio_tests;
+
 const TOKEN: &str = "fixture-image-token";
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aC1cAAAAASUVORK5CYII=";
@@ -28,8 +31,12 @@ impl Fixture {
     /// Place the fixture under `parent` instead of the process temp root, for a
     /// test whose workload scales with the length of the fixture paths.
     fn for_provider_in(provider: &str, parent: Option<&Path>) -> Self {
+        Self::with_prefix(provider, parent, "history image $` ")
+    }
+
+    fn with_prefix(provider: &str, parent: Option<&Path>, prefix: &str) -> Self {
         let mut builder = tempfile::Builder::new();
-        builder.prefix("history image $` ");
+        builder.prefix(prefix);
         let temp = match parent {
             Some(parent) => builder.tempdir_in(parent),
             None => builder.tempdir(),

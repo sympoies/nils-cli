@@ -18,6 +18,20 @@ impl SessionQuiescenceGuard {
         })
     }
 
+    /// The Codex caller holds the record lock through the claim or socket
+    /// write. Resume takes that lock before fencing input, then releases it
+    /// for the proxy. The receiver checks again after the queue handoff.
+    pub(crate) fn codex_notification_block(
+        &self,
+        context: &crate::CliContext,
+        claim_blocks: bool,
+    ) -> Option<&'static str> {
+        self.notification_block(claim_blocks).or_else(|| {
+            crate::conversation::resume_input_fenced(&crate::session_dir(context, &self.session_id))
+                .then_some("resume-fenced")
+        })
+    }
+
     /// The first recipient condition that forbids a wake attempt. With
     /// `claim_blocks` false the recipient's own claim, which says what it
     /// works on rather than that it is busy, is not a condition; only an

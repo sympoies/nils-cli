@@ -754,6 +754,12 @@ impl Model {
         if self.on("replace-after-paste") {
             return;
         }
+        if self.on("draft-after-capture")
+            && pasted
+            && self.count("draft-capture-count") == self.number("draft-after-capture")
+        {
+            self.append("composer", &self.draft_text());
+        }
         if self.on("draft-after-exact") && pasted && !self.on("draft-injected") {
             self.append("composer", &self.draft_text());
             self.touch("draft-injected");
