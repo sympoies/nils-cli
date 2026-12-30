@@ -117,7 +117,18 @@ async fn command_items_are_correlated_only_with_the_open_turn() {
             .await
             .unwrap();
         assert_eq!(read(), Value::Null);
+        observer
+            .observe_server(&context, &record, &start(done), None)
+            .await
+            .unwrap();
+        assert_eq!(read(), Value::Null);
     }
+    // The unmatched completion above arrived before this item's first start.
+    observer
+        .observe_server(&context, &record, &start("other"), None)
+        .await
+        .unwrap();
+    assert_eq!(read(), Value::Null);
     observer
         .observe_server(&context, &record, &start("private-lost"), None)
         .await

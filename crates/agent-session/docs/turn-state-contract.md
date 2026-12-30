@@ -737,7 +737,12 @@ on `PostToolUse`, `PostToolUseFailure` or denial. Managed Codex uses
 Approval requests alone and Claude clarification hooks do not establish a start.
 
 As overlapping calls finish, the next oldest keeps its original timestamp.
-Retries, other progress and quiet reads cannot refresh it. A lost result may
+Retries, other progress and quiet reads cannot refresh it. The activity
+snapshot retains the last 64 distinct finished identities (turn, call and
+main or subagent scope), including reconciled denials and results received
+before their starts. A matching start is ignored. A turn or runtime change
+clears this history. Evicting the oldest identity leaves open calls intact,
+but a replay after eviction can appear as a new call. A lost result may
 leave it visible until the turn or runtime ends. Consumers choose an age limit.
 The field is absent without reliable evidence, including when call tracking
 is incomplete. Absence does not prove idle or grant permission to send input.

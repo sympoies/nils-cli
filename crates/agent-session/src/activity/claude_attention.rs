@@ -46,6 +46,7 @@ pub(super) fn late_claude_attention_for_closed_turn(
 // `PermissionDenied`, or its exact primary error result during continued work.
 
 const MAX_OPEN_TOOL_CALLS: usize = 64;
+const MAX_FINISHED_TOOL_CALLS: usize = 64;
 const TOOL_CALL_TRACKING_INCOMPLETE: &str = "tool_call_tracking_incomplete";
 
 pub(super) fn tool_call_tracking_incomplete(turn: &CurrentTurn) -> bool {
@@ -101,6 +102,42 @@ struct OpenToolCall {
     /// The pending approval bound to this call, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approval_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct FinishedToolCall {
+    turn_id: String,
+    call_id: String,
+    subagent: bool,
+}
+
+/// Reject late starts before they can trigger approval reconciliation.
+pub(super) fn finished_start(document: &ActivityDocument, event: &TurnEvent) -> bool {
+    let (Some(call), Some(turn)) = (&event.tool_call, &event.provider_turn_id) else {
+        return false;
+    };
+    call.phase == ToolCallPhase::Started
+        && document.finished_tool_calls.iter().any(|done| {
+            &done.turn_id == turn
+                && Some(&done.call_id) == call.call_id.as_ref()
+                && done.subagent == call.subagent
+        })
+}
+
+fn remember_finished(history: &mut Vec<FinishedToolCall>, turn: &str, id: &str, subagent: bool) {
+    let done = FinishedToolCall {
+        turn_id: turn.to_owned(),
+        call_id: id.to_owned(),
+        subagent,
+    };
+    if history.contains(&done) {
+        return;
+    }
+    // Expiring replay protection loses no open call or approval binding.
+    if history.len() == MAX_FINISHED_TOOL_CALLS {
+        history.remove(0);
+    }
+    history.push(done);
 }
 
 fn evidence(event: &TurnEvent) -> Option<(&ToolCallEvidence, &String)> {
@@ -178,6 +215,13 @@ pub(super) fn observe_tool_progress(document: &mut ActivityDocument, event: &Tur
             unbind_approval(document, evicted);
         }
         (ToolCallPhase::Finished, Some(call_id)) => {
+            // The provider can deliver the result before the start.
+            remember_finished(
+                &mut document.finished_tool_calls,
+                turn,
+                call_id,
+                call.subagent,
+            );
             let calls = &mut document.open_tool_calls.0;
             let Some(position) = calls.iter().position(|open| {
                 &open.turn_id == turn && &open.call_id == call_id && open.subagent == call.subagent
@@ -242,6 +286,12 @@ pub(super) fn reconcile_denials(
             && results.contains(&open.call_id)
             && let Some(id) = &open.approval_id
         {
+            remember_finished(
+                &mut document.finished_tool_calls,
+                turn,
+                &open.call_id,
+                open.subagent,
+            );
             document.pending_attention.retain(|p| &p.id != id);
             return false;
         }

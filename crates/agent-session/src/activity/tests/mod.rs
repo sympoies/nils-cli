@@ -55,6 +55,7 @@ fn document() -> ActivityDocument {
         runtime_unhealthy_reason: None,
         operator_provider_turn_receipts: Vec::new(),
         open_tool_calls: Default::default(),
+        finished_tool_calls: Vec::new(),
         extra: Map::new(),
     }
 }

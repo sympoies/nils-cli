@@ -24,7 +24,7 @@ use crate::{CliContext, CliError, SessionRecord, load_session_record, session_di
 pub(crate) mod claude_attention;
 pub(crate) mod in_flight_tool;
 use claude_attention::{
-    claude_attention_supersedes_open_turn, late_claude_attention_for_closed_turn,
+    OpenToolCalls, claude_attention_supersedes_open_turn, late_claude_attention_for_closed_turn,
 };
 #[path = "activity/claude_completion.rs"]
 mod claude_completion;
@@ -378,11 +378,11 @@ struct ActivityDocument {
     runtime_unhealthy_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     operator_provider_turn_receipts: Vec<OperatorProviderTurnReceipt>,
-    #[serde(
-        default,
-        skip_serializing_if = "claude_attention::OpenToolCalls::is_empty"
-    )]
-    open_tool_calls: claude_attention::OpenToolCalls,
+    #[serde(default, skip_serializing_if = "OpenToolCalls::is_empty")]
+    open_tool_calls: OpenToolCalls,
+    /// Turn-local replay protection, independent of the open-call limit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    finished_tool_calls: Vec<claude_attention::FinishedToolCall>,
     #[serde(default, flatten)]
     extra: Map<String, Value>,
 }
@@ -1253,14 +1253,17 @@ fn semantic_event_is_duplicate(
     if !matches!(event.source_kind, SourceKind::ProviderHook) {
         return false;
     }
+    if claude_attention::finished_start(document, event) {
+        return true;
+    }
+    let open = document
+        .state
+        .current_turn
+        .as_ref()
+        .and_then(|turn| turn.provider_turn_id.as_ref());
     if event.kind == TurnEventKind::TurnStarted
         && event.provider_turn_id.is_some()
-        && document
-            .state
-            .current_turn
-            .as_ref()
-            .and_then(|turn| turn.provider_turn_id.as_ref())
-            == event.provider_turn_id.as_ref()
+        && open == event.provider_turn_id.as_ref()
     {
         return true;
     }
@@ -1268,12 +1271,7 @@ fn semantic_event_is_duplicate(
         event.kind,
         TurnEventKind::TurnCompleted | TurnEventKind::TurnFailed
     ) && let Some(event_turn_id) = event.provider_turn_id.as_ref()
-        && document
-            .state
-            .current_turn
-            .as_ref()
-            .and_then(|turn| turn.provider_turn_id.as_ref())
-            != Some(event_turn_id)
+        && open != Some(event_turn_id)
         && document.state.last_turn.as_ref().is_some_and(|turn| {
             turn.provider_turn_id.as_ref() == Some(event_turn_id)
                 && matches!(turn.outcome.as_str(), "completed" | "failed")
@@ -1434,6 +1432,7 @@ fn activity_document_for_runtime(
         runtime_unhealthy_reason: None,
         operator_provider_turn_receipts: Vec::new(),
         open_tool_calls: Default::default(),
+        finished_tool_calls: Vec::new(),
         extra,
     })
 }
@@ -2128,6 +2127,7 @@ pub(crate) fn operator_reconcile_provider_turn_locked(
     document.state.diagnostic = None;
     document.state.shadow_observation = None;
     document.state.current_turn = None;
+    document.finished_tool_calls.clear();
     let mut last_turn_extra = Map::new();
     last_turn_extra.insert(
         "operator_reconciliation".to_string(),

@@ -108,6 +108,7 @@ pub(super) fn reconciles_claude_idle(
 pub(super) fn close_turn(document: &mut ActivityDocument, event: &TurnEvent, at: &str) {
     let pending = document.pending_completion.take();
     let current = document.state.current_turn.take();
+    document.finished_tool_calls.clear();
     // idle_prompt may confirm the interrupt before the sampler, or arrive
     // after the sampler has already settled the same turn.
     let confirms_interrupt = event.kind == TurnEventKind::TurnCompleted

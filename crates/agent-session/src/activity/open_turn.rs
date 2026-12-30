@@ -54,6 +54,7 @@ pub(super) fn open_provider_turn(
     if document.state.source.provider.as_deref() == Some("codex") {
         document.open_tool_calls.close_at_turn_end();
     }
+    document.finished_tool_calls.clear();
     document.pending_attention.clear();
     document.overflow_attention = None;
     document.state.current_turn = Some(CurrentTurn {
