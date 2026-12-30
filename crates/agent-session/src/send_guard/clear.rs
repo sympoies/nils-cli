@@ -219,17 +219,16 @@ impl Admission<'_> {
         let identity =
             || self.bounded_call("cleanup", timed_out, |_| self.identity("cleanup").ok());
         let capture = |stage: &str| {
-            let pane = self.bounded_call(stage, timed_out, |timeout| {
+            self.bounded_call(stage, timed_out, |timeout| {
                 capture_styled(self.tmux_bin, &target, timeout)
-            })?;
-            self.check_fork(&pane, stage).ok()?;
-            Some(pane)
+            })
         };
         let observe = |stage: &str, navigate: bool| {
             if !exact_draft && self.record.agent == "codex" && self.args.notice_envelope {
                 return Some((self.codex_notice_input(text, stage)?, false));
             }
             let pane = capture(stage)?;
+            self.check_fork(&pane, stage).ok()?;
             if self.args.codex_idle_prompt {
                 // Joining unproven rows must not authorize Backspace.
                 return Some((send_submit::exact_composer_input("codex", &pane)?, false));
@@ -305,11 +304,13 @@ impl Admission<'_> {
         let recheck = if terminal_proven || moved {
             None
         } else {
-            let pane = capture("cleanup");
-            if self.record.agent == "claude" && pane.is_none() {
-                return None;
+            match capture("cleanup") {
+                Some(pane) => {
+                    self.check_fork(&pane, "cleanup").ok()?;
+                    send_submit::exact_composer_input(&self.record.agent, &pane)
+                }
+                None => None,
             }
-            pane.and_then(|pane| send_submit::exact_composer_input(&self.record.agent, &pane))
         };
         let ready_to_delete = terminal_proven
             || recheck.as_ref().is_some_and(|current| {
@@ -333,6 +334,20 @@ impl Admission<'_> {
             return Some((recheck.unwrap_or(input), false));
         }
         if forward {
+            // A missing exact recheck requires a cursor proof. Establish
+            // focus independently before its first navigation key.
+            if self.record.agent == "claude" && recheck.is_none() {
+                self.bounded_call("cleanup", timed_out, |timeout| {
+                    super::check_claude_focus(
+                        self.context,
+                        self.record,
+                        self.tmux_bin,
+                        "cleanup",
+                        timeout,
+                    )
+                    .ok()
+                })?;
+            }
             self.check_conversation("cleanup").ok()?;
             let mut home = std::process::Command::new(self.tmux_bin);
             home.args(["send-keys", "-t", &target, "C-a"]);
