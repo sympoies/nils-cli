@@ -327,7 +327,7 @@ fn idle_delete_serializes_a_concurrent_send_behind_the_record_lock() {
         }
         // Retirement holds the record lock here, so a send has to wait for it.
         let mut command =
-            std::process::Command::new(nils_test_support::bin::resolve("agent-session"));
+            crate::claude_env::command(nils_test_support::bin::resolve("agent-session"));
         nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
         let mut send = command
             .args([

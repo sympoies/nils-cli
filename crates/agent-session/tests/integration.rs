@@ -1,3 +1,5 @@
+#[path = "common/claude_env.rs"]
+mod claude_env;
 #[path = "common/serve_fixture.rs"]
 mod serve_fixture;
 #[path = "common/serve_shutdown.rs"]

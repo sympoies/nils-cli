@@ -218,6 +218,8 @@ pub(super) fn add_runtime_tmux_environment(
 }
 
 #[cfg(test)]
+pub(crate) const CLAUDE_LAUNCH_KEYS: &[&str] = &provider_facts::CLAUDE_KEYS;
+#[cfg(test)]
 mod claude_config_dir_tests;
 #[cfg(test)]
 pub(crate) mod local_claude_fixture;
