@@ -182,8 +182,10 @@ fn ordinary_macos_close_stops_only_marked_session_orphans() {
     let blocking = details["blocking_processes"].as_array().unwrap();
     assert_eq!(blocking.len(), 1);
     assert_eq!(blocking[0]["pid"], orphan_pid);
+    let hint = refusal.0.hint.unwrap();
+    assert!(hint.contains("process_inventory.boundary"));
     assert_eq!(
-        refusal.0.hint.unwrap(),
+        hint.lines().last().unwrap(),
         format!(
             "To close while leaving the listed processes running, run `agent-session delete --leave-processes -- {}`.",
             record.id

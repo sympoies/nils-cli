@@ -366,3 +366,40 @@ fn refusal_burst_does_not_block_authenticated_archive() {
         assert!((1..=129).contains(&count));
     });
 }
+
+#[tokio::test]
+async fn cutover_delete_checks_body_before_any_native_effect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(tmp.path(), Some(TOKEN), tmp.path().join("no-tmux"));
+    let request = |body: &str, authorized: bool| {
+        let mut builder = Request::builder()
+            .method("DELETE")
+            .uri("/sessions/ghost")
+            .header("content-type", "application/json");
+        if authorized {
+            builder = builder.header("authorization", format!("Bearer {TOKEN}"));
+        }
+        builder.body(Body::from(body.to_owned())).unwrap()
+    };
+    for body in [
+        r#"{"request_id":null}"#,
+        r#"{"request_id":""}"#,
+        r#"{"request_id":"private-marker#bad"}"#,
+        r#"{"request_id":"one","request_id":"two"}"#,
+        r#"{"grant":true}"#,
+        "null",
+        "[]",
+        "{",
+    ] {
+        let (status, response) = call(router(st.clone()), request(body, true)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(!response.to_string().contains("private-marker"));
+    }
+    for body in ["", "{}", r#"{"request_id":"close:1.a_b-C"}"#] {
+        let (status, response) = call(router(st.clone()), request(body, true)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{response}");
+        assert_eq!(response["error"]["code"], "session-not-found");
+    }
+    let (status, _) = call(router(st), request("{", false)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

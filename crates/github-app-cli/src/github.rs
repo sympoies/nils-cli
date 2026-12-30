@@ -2,6 +2,9 @@
 //! installation access tokens. All calls are blocking and authenticated with a
 //! short-lived App JWT (see [`nils_common::github_app_jwt`]).
 
+mod limits;
+pub use limits::TokenLimits;
+
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -83,14 +86,50 @@ impl Client {
         &self,
         jwt: &str,
         installation_id: &str,
+        limits: &TokenLimits<'_>,
     ) -> Result<InstallationToken, CommandError> {
         let url = format!(
             "{}/app/installations/{}/access_tokens",
             self.api_base, installation_id
         );
-        let resp = self.send(self.http.post(&url), jwt)?;
+        let request = self.http.post(&url);
+        if let Some(requested) = limits.requested() {
+            // Do not reflect any provider-controlled text in a scoped failure.
+            let resp = self.request(request.json(limits), jwt)?;
+            if !resp.status().is_success() {
+                return Err(CommandError::unavailable(
+                    "github-api",
+                    format!(
+                        "GitHub API returned HTTP {} for the requested {requested} limits",
+                        resp.status().as_u16()
+                    ),
+                ));
+            }
+            let invalid = || {
+                CommandError::unavailable(
+                    "decode",
+                    format!("invalid token response for the requested {requested} limits"),
+                )
+            };
+            let response = resp.json::<serde_json::Value>().map_err(|_| invalid())?;
+            limits.verify(&response)?;
+            return serde_json::from_value(response).map_err(|_| invalid());
+        }
+        let resp = self.send(request, jwt)?;
         resp.json::<InstallationToken>()
             .map_err(|e| CommandError::unavailable("decode", format!("decode token response: {e}")))
+    }
+
+    fn request(
+        &self,
+        req: reqwest::blocking::RequestBuilder,
+        jwt: &str,
+    ) -> Result<reqwest::blocking::Response, CommandError> {
+        req.bearer_auth(jwt)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", API_VERSION)
+            .send()
+            .map_err(|e| CommandError::unavailable("network", format!("request failed: {e}")))
     }
 
     fn send(
@@ -98,12 +137,7 @@ impl Client {
         req: reqwest::blocking::RequestBuilder,
         jwt: &str,
     ) -> Result<reqwest::blocking::Response, CommandError> {
-        let resp = req
-            .bearer_auth(jwt)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", API_VERSION)
-            .send()
-            .map_err(|e| CommandError::unavailable("network", format!("request failed: {e}")))?;
+        let resp = self.request(req, jwt)?;
 
         let status = resp.status();
         if status.is_success() {
@@ -304,7 +338,7 @@ mod tests {
 
         let client = Client::new(&format!("{}/", stub.base)).expect("client");
         let token = client
-            .mint_installation_token("jwt-token", "12345")
+            .mint_installation_token("jwt-token", "12345", &TokenLimits::default())
             .expect("token");
         let requests = stub.requests();
 
@@ -328,7 +362,7 @@ mod tests {
 
         let client = Client::new(&stub.base).expect("client");
         let err = client
-            .mint_installation_token("jwt-token", "1")
+            .mint_installation_token("jwt-token", "1", &TokenLimits::default())
             .expect_err("unauthorized");
         stub.requests();
 

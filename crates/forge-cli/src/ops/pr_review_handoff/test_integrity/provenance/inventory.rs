@@ -3,7 +3,10 @@
 use super::{
     BackendRunner, ForgeError, ProviderContext, commit_tree, files, read, residual, valid_sha,
 };
-use crate::ops::review_risk::invalid;
+use crate::ops::review_risk::{
+    approvers::{self, Approvers},
+    invalid,
+};
 use agent_workflow_primitives::review_risk::{ChangedPath, POLICY_PATH, TierPolicy};
 use serde::Deserialize;
 
@@ -53,12 +56,18 @@ pub(crate) fn default_tip<R: BackendRunner>(
     Ok(tip.object.sha)
 }
 
+pub(crate) struct RepositoryPolicy {
+    pub tiers: TierPolicy,
+    pub digest: String,
+    pub approvers: Option<Approvers>,
+}
+
 pub(crate) fn policy<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     repo: &str,
     tip: &str,
-) -> Result<Option<(TierPolicy, String)>, ForgeError> {
+) -> Result<Option<RepositoryPolicy>, ForgeError> {
     let tree = commit_tree(runner, ctx, repo, tip, unavailable, unavailable)?;
     let Some(entry) = tree.get(POLICY_PATH) else {
         return Ok(None);
@@ -71,10 +80,21 @@ pub(crate) fn policy<R: BackendRunner>(
     let bytes = residual::bytes(runner, ctx, POLICY_PATH, tip, Some(&entry.sha))?;
     let source =
         std::str::from_utf8(&bytes).map_err(|_| invalid("expected UTF-8 review policy"))?;
-    Ok(Some((
-        TierPolicy::parse(source).map_err(invalid)?,
-        super::sha256_digest(&bytes),
-    )))
+    let tiers = TierPolicy::parse(source).map_err(invalid)?;
+    let approvers = if let Some(config) = tree.get(".forge-cli.toml") {
+        if config.mode != "100644" || config.kind != "blob" {
+            return Err(approvers::malformed());
+        }
+        let bytes = residual::bytes(runner, ctx, ".forge-cli.toml", tip, Some(&config.sha))?;
+        Approvers::parse(&bytes)?
+    } else {
+        None
+    };
+    Ok(Some(RepositoryPolicy {
+        tiers,
+        digest: super::sha256_digest(&bytes),
+        approvers,
+    }))
 }
 
 pub(crate) fn comparison<R: BackendRunner>(

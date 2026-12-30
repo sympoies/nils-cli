@@ -1960,6 +1960,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (delete)
 _arguments "${_arguments_options[@]}" : \
+'--request-id=[Caller operation key (1-128 ASCII letters, digits, dots, underscores, colons or hyphens)]:KEY:_default' \
 '--expected-incarnation=[Refuse deletion if the session runtime incarnation has changed]:EXPECTED_INCARNATION:_default' \
 '--tmux-bin=[tmux binary override]:PATH:_files' \
 '--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"

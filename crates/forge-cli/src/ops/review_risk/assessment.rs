@@ -51,6 +51,7 @@ fn evidence(
         reason: reason.into(),
         raised: requested,
         exemption: None,
+        review_loop: snapshot.review_loop,
     })
 }
 
@@ -94,6 +95,7 @@ pub(crate) fn excepted(
         production_lines: verdict.production_lines,
         reason: "verified_no_review".into(),
         raised: None,
+        review_loop: false,
         exemption: Some(crate::ops::review_state::tier::ReviewExemption {
             owner_digest,
             reason,
@@ -186,6 +188,7 @@ mod tests {
                 old_mode: None,
                 new_mode: Some("100644".into()),
             }],
+            review_loop: false,
             policy: TierPolicy::parse(SAMPLE).unwrap(),
         }
     }

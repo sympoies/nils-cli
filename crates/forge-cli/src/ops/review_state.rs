@@ -21,6 +21,7 @@ use crate::error::ForgeError;
 
 pub mod acceptance;
 pub mod correction;
+pub mod grant;
 pub mod rebase;
 mod stopped_attempt;
 pub mod supersession;
@@ -135,6 +136,8 @@ pub struct ReviewLoopFinding {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewLoopExtension {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<grant::Grant>,
     pub proposal_digest: String,
     pub approval_reference: String,
     pub budget_field: String,
@@ -876,6 +879,7 @@ pub fn parse_chain<'a>(
         supersession::validate_record(&ordered, record)?;
         rebase::validate_record(&ordered, record)?;
         acceptance::validate_record(&ordered, record)?;
+        grant::validate_record(&ordered, record)?;
         ordered.push((*record).clone());
         let candidates = children
             .get(&Some(digest.clone()))
@@ -1405,6 +1409,7 @@ pub fn apply_review_loop_extension(
         )
     })?;
     state.extensions.push(ReviewLoopExtension {
+        grant: None,
         proposal_digest,
         approval_reference,
         budget_field: budget_field.to_string(),

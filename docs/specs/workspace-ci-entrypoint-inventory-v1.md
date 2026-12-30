@@ -31,7 +31,7 @@ out of scope for this governance inventory; flag it as a follow-up.
 | `test_suite` | Linux affected checks | `scripts/ci/nils-cli-checks-entrypoint.sh --ci-merge-plan` | keep | PR and combined merge-group candidate; accepted-base plan, strict binding and full Linux fallback. Docs/release PR shortcuts retain their proven audits. |
 | `test` | required Linux verdict | workflow-local result check | keep | 5 minutes, no tests. Runs with `always()` and passes only when `changes` and `test_suite` both succeeded, so a failed, cancelled or skipped need fails the required check rather than becoming an accepted skip. |
 | `test_containment` | Linux cgroup canary | workflow-local test command and systemd setup | keep | Required alongside `test`; steps skip on docs-only/proven release-only PRs. |
-| `cargo_deny` | dependency policy | `scripts/ci/cargo-deny-audit.sh` | keep | Required name is `cargo-deny (advisories + bans)`. |
+| `cargo_deny` | dependency policy | `scripts/ci/cargo-deny-audit.sh` | keep | Required name is `cargo-deny (advisories + bans)`. Only a verified dependency-neutral diff permits advisory warnings. |
 | `full_validation` | exact-candidate merge queue and full nightly/manual validation | `.github/workflows/full-validation.yml` | keep | Runs on every merge group and nightly or on dispatch on main. Release groups and nightly/manual runs use the full suite. Ordinary code groups require the plain macOS partitions and Clippy, and exact-base prose-only groups skip macOS. In a merge group, `test_suite` polls the final `gate` job until its wait budget ends. It accepts only one completed, successful gate from the same run ID, run attempt and commit. |
 | `nightly_report` | failure tracking and recovery | `.github/scripts/nightly-tracker.cjs` | keep | Serialized bot-owned issue, failed SHA and last green scheduled range; closes on full recovery, reopens on later failure. Records success only when the final `gate` job passes the same run, attempt and commit check; otherwise it records a failure. Skipped when the whole run is cancelled. |
 | `main_push` | lightweight main status | workflow-local summary | keep | Main pushes do not repeat the test matrix. |
@@ -58,7 +58,7 @@ out of scope for this governance inventory; flag it as a follow-up.
 | --- | --- | --- | --- | --- |
 | `verify_ci` | authorize release invocation and find reusable full validation | `.github/scripts/validate-release-invocation.sh` + `.github/scripts/release-validation-reuse.cjs` | keep | Authorizes the stable tag and trusted invocation/rerun first, then looks for successful same-repository `ci.yml` merge-group evidence at the exact release commit or a commit whose tree is verified identical through the commit API. Reuse requires exactly one completed successful `full_validation /` job for each of `test`, `test_macos`, `coverage`, `test_containment`, `cargo-deny (advisories + bans)`, `macos_check`, and `gate`, plus successful full-validation markers in `test`, `test_macos`, and `coverage`; PR leaf checks or names alone are insufficient. |
 | `full_validation` | fallback full tagged-commit tests | `.github/workflows/full-validation.yml` | keep | After authorization, runs on the immutable tag SHA unless complete reusable evidence was verified. Missing, failed, incomplete, unverifiable, or unavailable evidence falls back to full tag validation. |
-| `validation_gate` | require authorized full validation | `.github/scripts/release-validation-reuse.cjs` `requireReleaseValidation` | keep | Runs with `always()` and requires successful authorization plus either verified reuse with the fallback skipped, or a successful full tag fallback. When a recovered macOS retry leaves the fallback result non-success, it reads the final `full_validation / gate` job of the exact run attempt and commit (`actions: read`). Builds depend on this gate. |
+| `validation_gate` | require authorized full validation | `.github/scripts/release-validation-reuse.cjs` `requireReleaseValidation` | keep | Runs with `always()` and requires successful authorization plus either verified reuse with the fallback skipped, or a successful full tag fallback. When a recovered macOS retry leaves the fallback result non-success, it reads the final `full_validation / gate` job of the exact run attempt and commit (`actions: read`). A fresh `scripts/ci/cargo-deny-audit.sh` check blocks on advisories and bans even after reuse. Builds depend on this gate. |
 | `build` | ripgrep bootstrap | inline OS bootstrap shell | keep | Platform package manager differences remain workflow-local. |
 | `build` | `Regenerate third-party artifacts` | `scripts/generate-third-party-artifacts.sh` | keep | Canonical artifact generation gate. |
 | `build_macos` and retries | shared `build` steps | hosted macOS matrix | keep | Same commit, toolchain, packaging and artifact name on each attempt. |
@@ -77,6 +77,12 @@ out of scope for this governance inventory; flag it as a follow-up.
 | Job | Step | Canonical owner | Decision | Notes |
 | --- | --- | --- | --- | --- |
 | `warm` | `Cache cargo`, `Build (release)` | `Swatinem/rust-cache` + the release build command | keep | Runs daily, on dispatch, and when the workflow itself changes on `main`. For each `release.yml` target it runs `cargo build --release --workspace --locked --target <target>`, saving the dependency cache under `release-<target>`. On an exact cache hit it skips the build. It does not trigger on `Cargo.lock`, because every release bump rewrites it, and warming then would start two macOS jobs beside the release. The restore key omits the lockfile hash, so the cache stays mostly warm across dependency bumps. |
+
+### `.github/workflows/rustsec.yml`
+
+| Job | Step | Owner | Status | Notes |
+| --- | --- | --- | --- | --- |
+| `audit` | Audit main and open new advisory issues | `scripts/ci/cargo-deny-audit.sh` + `.github/scripts/rustsec.cjs` | keep | Every six hours, report new advisories once and surface monitoring failures. |
 
 ### `.github/workflows/peekaboo-release-check.yml`
 

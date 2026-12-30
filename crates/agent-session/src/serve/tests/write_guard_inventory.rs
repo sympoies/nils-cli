@@ -5,7 +5,12 @@ use pretty_assertions::assert_eq;
 /// keep their cache write guard by construction. This inventory fails when a
 /// guard is deleted; the behavioural pins live beside the routes they drive.
 const GUARDS: &[(&str, &str, usize)] = &[
-    ("serve.rs", include_str!("../../serve.rs"), 10),
+    ("serve.rs", include_str!("../../serve.rs"), 9),
+    (
+        "lifecycle_request.rs",
+        include_str!("../lifecycle_request.rs"),
+        1,
+    ),
     ("cleanup.rs", include_str!("../cleanup.rs"), 1),
     ("console_start.rs", include_str!("../console_start.rs"), 1),
     ("attach_input.rs", include_str!("../attach_input.rs"), 1),

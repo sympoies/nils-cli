@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Barrier};
 mod codex_dispatch_attention;
 mod doctor;
+mod in_flight_tool;
 mod readiness_marker_guard;
 fn event(kind: TurnEventKind, event_id: &str) -> TurnEvent {
     TurnEvent {
@@ -54,6 +55,7 @@ fn document() -> ActivityDocument {
         runtime_unhealthy_reason: None,
         operator_provider_turn_receipts: Vec::new(),
         open_tool_calls: Default::default(),
+        finished_tool_calls: Vec::new(),
         extra: Map::new(),
     }
 }
