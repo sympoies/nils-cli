@@ -275,7 +275,11 @@ fn send_refuses_a_same_named_runtime_on_another_server() {
             serde_json::from_slice::<serde_json::Value>(&record).unwrap()
         };
         let old = start("state", true);
-        let other = start("other", false);
+        // Exercise a symlinked temporary root like the one used on macOS.
+        fs::create_dir(root.join("physical")).unwrap();
+        std::os::unix::fs::symlink("physical", root.join("alias")).unwrap();
+        let other_state = "alias/other";
+        let other = start(other_state, false);
         assert_eq!(old["tmux_session"], other["tmux_session"]);
         assert_ne!(old["runtime"]["launch_id"], other["runtime"]["launch_id"]);
 
@@ -319,7 +323,7 @@ fn send_refuses_a_same_named_runtime_on_another_server() {
         }
 
         // A matching launch is sufficient without a saved teardown snapshot.
-        let path = root.join("other/sessions/routing/session.json");
+        let path = root.join("physical/other/sessions/routing/session.json");
         let mut record = other;
         record
             .as_object_mut()
@@ -327,7 +331,7 @@ fn send_refuses_a_same_named_runtime_on_another_server() {
             .remove("delete_tmux_identity");
         write_private(&path, &record.to_string());
         let matching = command()
-            .env("AGENT_SESSION_STATE_DIR", root.join("other"))
+            .env("AGENT_SESSION_STATE_DIR", root.join(other_state))
             .args(["send", "routing", "--text", "matching-launch"])
             .output()
             .unwrap();
@@ -339,7 +343,7 @@ fn send_refuses_a_same_named_runtime_on_another_server() {
             .unwrap()
             .remove("launch_id");
         write_private(&path, &record.to_string());
-        refused("other", ["--key", "enter"], "send-identity-unobservable");
+        refused(other_state, ["--key", "enter"], "send-identity-unobservable");
         assert!(!root.join("probed-caller").exists());
     });
 }
