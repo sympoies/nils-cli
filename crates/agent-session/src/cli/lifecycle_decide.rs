@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
+use crate::lifecycle::{identifier, valid_work_id};
 use nils_common::cli_contract::OutputFormat;
 use nils_common::lifecycle::*;
 use serde::Deserialize;
@@ -77,20 +78,14 @@ struct Row {
     retry_at: Option<i64>,
 }
 
-fn identifier(s: &str) -> bool {
-    (1..=128).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
-}
-
 fn identity(id: &Identity) -> bool {
     identifier(&id.machine) && identifier(&id.session_id) && identifier(&id.incarnation)
 }
 
 fn valid_action(action: &Action) -> bool {
     match action {
-        Action::Start { work_id } => identifier(work_id),
-        Action::Transfer { successor, work_id } => identity(successor) && identifier(work_id),
+        Action::Start { work_id } => valid_work_id(work_id),
+        Action::Transfer { successor, work_id } => identity(successor) && valid_work_id(work_id),
         Action::Resume { conversation_id } => identifier(conversation_id),
         Action::SwitchAccount { binding_id } => identifier(binding_id),
         Action::Send { message_id } | Action::Wake { message_id } => identifier(message_id),

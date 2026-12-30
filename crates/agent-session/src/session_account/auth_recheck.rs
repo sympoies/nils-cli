@@ -105,10 +105,7 @@ pub(super) fn restart(
     {
         Ok(replacement) => replacement,
         Err(error) => {
-            if let Some(original) = restore {
-                restore_queued_switch(context, &original)?;
-            }
-            return Err(match deferred(&error) {
+            let mut refusal = match deferred(&error) {
                 Some(reason) => recheck::adoption_required(
                     id,
                     "restart_deferred",
@@ -123,7 +120,17 @@ pub(super) fn restart(
                     last_published_at.as_deref(),
                     error.details().is_some_and(|d| d.get("receipt").is_some()),
                 ),
-            });
+            };
+            if let Some(original) = restore
+                && let Err(restore_error) = restore_queued_switch(context, &original)
+            {
+                refusal.0.message = format!(
+                    "{}. The queued switch may still be cancelled because restoration failed ({}).",
+                    refusal.message(),
+                    restore_error.code()
+                );
+            }
+            return Err(refusal);
         }
     };
     // Readiness is not release: the replacement must be the restart's own and

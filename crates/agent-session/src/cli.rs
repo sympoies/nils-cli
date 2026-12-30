@@ -16,6 +16,7 @@ pub(crate) mod send_key;
 mod service_mailbox;
 
 pub use delete::DeleteArgs;
+pub(crate) use delete::DeleteRequest;
 pub use message_audit::MessageAuditArgs;
 pub use message_defer_wake::MessageDeferWakeArgs;
 pub use message_send::MessageSendArgs;

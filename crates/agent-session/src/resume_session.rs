@@ -317,7 +317,7 @@ pub(super) fn resume_runtime<T>(
             } else if let Err(err) = release_held_runtime(
                 context,
                 &record,
-                LaunchKind::for_restore(plan.conversation.is_some()),
+                LaunchKind::for_restore(plan.restores_history()),
             )
             .and_then(|()| crate::agy::resume::wait_resumed(context, &mut record))
             {

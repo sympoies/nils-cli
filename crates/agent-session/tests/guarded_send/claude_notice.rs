@@ -12,6 +12,8 @@ mod clear;
 mod composer;
 #[path = "claude_notice/not_ready.rs"]
 mod not_ready;
+#[path = "claude_notice/provider_event.rs"]
+mod provider_event;
 #[path = "claude_notice/refusals.rs"]
 mod refusals;
 use std::fs;

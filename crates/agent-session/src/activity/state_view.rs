@@ -4,7 +4,7 @@ pub(crate) mod claude_quiet;
 #[path = "completion_uncertainty.rs"]
 pub(crate) mod completion_uncertainty;
 #[path = "runtime_stopped.rs"]
-mod runtime_stopped;
+pub(super) mod runtime_stopped;
 #[path = "session_ready.rs"]
 mod session_ready;
 pub(crate) use session_ready::{settle_resumed_starting, settle_starting};
@@ -53,6 +53,26 @@ pub(crate) fn archive_provider_matches(
         });
     }
     true
+}
+
+/// SessionStart settles readiness without appending a turn event. The journal
+/// survives runtime changes, even if a later activity snapshot was rebuilt.
+pub(crate) fn claude_before_first_turn(context: &CliContext, record: &SessionRecord) -> bool {
+    let dir = session_dir(context, &record.id);
+    match fs::symlink_metadata(dir.join(ACTIVITY_JOURNAL_FILE)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(meta) if meta.is_file() && meta.len() == 0 => {}
+        _ => return false,
+    }
+    bound_claude_state(context, record).is_some_and(|state| {
+        state.current_turn.is_none()
+            && state.last_turn.is_none()
+            && (matches!(state.phase, TurnPhase::Starting | TurnPhase::Waiting)
+                || state
+                    .diagnostic
+                    .as_ref()
+                    .is_some_and(|d| d.reason == "claude_runtime_stopped"))
+    })
 }
 
 /// Queued terminal admission requires activity bound to the exact Claude conversation.
@@ -143,6 +163,9 @@ fn read_state(context: &CliContext, record: &SessionRecord, quiet: bool) -> Opti
                 }
             }
             runtime_stopped::project(context, record, &mut document.state);
+            if quiet {
+                super::in_flight_tool::project(context, record, &mut document);
+            }
             Some(document.state)
         }
         Ok(_) | Err(_) => Some(unknown_state_with_reason(
