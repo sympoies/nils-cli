@@ -94,6 +94,59 @@ fn run(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> nils_test_support::c
     super::run(dir, args, &isolated)
 }
 
+// The fake tmux does not run the app server. Answer the readiness probe
+// on the new generation's actual socket, never the recycled selector.
+async fn serve_resumed_thread(path: PathBuf) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let record = loop {
+        let record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        if record["runtime"]["generation"] == 3 {
+            break record;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let runtime = &record["runtime"];
+    let id = record["provider_resume"]["session_id"].as_str().unwrap();
+    let listener =
+        tokio::net::UnixListener::bind(runtime["codex_app_server_socket"].as_str().unwrap())
+            .unwrap();
+    fs::write(
+        runtime["codex_app_server_thread_attached"]
+            .as_str()
+            .unwrap(),
+        sha256_hex(&format!("agent-session-codex-thread-v1\0{id}")),
+    )
+    .unwrap();
+    // Admission checks idle on both sides of the terminal observation.
+    loop {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        while let Some(Ok(Message::Text(text))) = socket.next().await {
+            let request: Value = serde_json::from_str(&text).unwrap();
+            let Some(request_id) = request.get("id") else {
+                continue;
+            };
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => json!({}),
+                "thread/loaded/list" => json!({"data":[id],"nextCursor":null}),
+                "thread/read" => {
+                    assert_eq!(request["params"]["threadId"], id);
+                    json!({"thread":{"id":id,"status":{"type":"idle"}}})
+                }
+                method => panic!("unexpected readiness request {method}"),
+            };
+            socket
+                .send(Message::Text(
+                    json!({"id":request_id,"result":result}).to_string().into(),
+                ))
+                .await
+                .unwrap();
+        }
+    }
+}
+
 pub(super) fn run_generation_two_prior_boot_cli_resume_and_delete_ignore_reused_selectors() {
     let tmp_parent = tempfile::tempdir_in("/tmp").expect("short fixture parent");
     let parent_len = tmp_parent.path().as_os_str().len();
@@ -173,6 +226,22 @@ exit 0
         });
         fs::write(&path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
         fs::write(&log, b"").unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let provider = (operation == "resume").then(|| {
+            let path = path.clone();
+            thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        tokio::select! {
+                            _ = stopped => (),
+                            _ = serve_resumed_thread(path) => panic!("app server stopped early"),
+                        }
+                    });
+            })
+        });
         let output = run(
             tmp.path(),
             &[
@@ -192,6 +261,10 @@ exit 0
                 ("AGENT_SESSION_CODEX_RUNTIME", "app-server"),
             ],
         );
+        drop(stop);
+        if let Some(provider) = provider {
+            provider.join().unwrap();
+        }
         assert_eq!(
             output.code,
             0,

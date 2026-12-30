@@ -3125,7 +3125,7 @@ fn codex_listing_broker(lock: &GlobalStateLock, dir: &Path, accounts: &[&str]) -
 }
 
 pub(super) mod startup_fixtures;
-use startup_fixtures::{PROVIDER_ENV_CONSUME, resume_tmux};
+use startup_fixtures::{PROVIDER_ENV_CONSUME, RESUME_READY, resume_tmux};
 
 fn fake_agent(dir: &Path, name: &str) -> PathBuf {
     executable(
@@ -7978,6 +7978,7 @@ async fn fresh_profile_session_resume_fixture(malformed_broker_identity: bool) {
         &format!(
             r#"#!/usr/bin/env sh
 printf '%s\n' "$*" >> {log}
+{RESUME_READY}
 case "$1" in
   has-session)
     if test -f {running}; then
@@ -8109,9 +8110,8 @@ esac
 
     let resumed_pane = TestProcessGroup::spawn();
     fs::write(&pane_pid, resumed_pane.pid().to_string()).unwrap();
-    // Real tmux reaps its pane child after kill-session. Keep a concurrent
-    // waiter so macOS does not report the terminated child as a live zombie
-    // process group while the resume path verifies the boundary is empty.
+    // Real tmux reaps its pane child after kill-session. Reap concurrently
+    // here so macOS does not count a zombie as a live process group.
     let mut resumed_pane = resumed_pane.into_background_reaper();
     let (resume_status, resume_body) = call(
         router(st),
@@ -13403,7 +13403,7 @@ async fn resume_transition_serializes_concurrent_title_mutation() {
     let tmux = executable(
         &tmp.path().join("tmux-resume-lock"),
         &format!(
-            "#!/usr/bin/env sh\n{pane_stub}\ncase \"$1\" in\n  has-session) [ -f {running} ] && exit 0; printf '%s\\n' \"can't find session: fixture\" >&2; exit 1 ;;\n  new-session) : > {started}; while [ ! -f {release} ]; do sleep 0.01; done; : > {running}; heartbeat=''; slot=0; for arg in \"$@\"; do if [ \"$slot\" = 2 ]; then incarnation=\"$arg\"; break; elif [ \"$slot\" = 1 ]; then slot=2; else case \"$arg\" in */coordination/heartbeat) heartbeat=\"$arg\"; slot=1 ;; esac; fi; done; if [ -n \"$heartbeat\" ] && [ -n \"$incarnation\" ]; then mkdir -p \"$(dirname \"$heartbeat\")\"; printf '%s:%s\\n' \"$incarnation\" \"$(date +%s)\" > \"$heartbeat\"; chmod 600 \"$heartbeat\"; fi; start_live_pane || exit 1; printf '%s\\t%s\\t%s\\n' '$77' '%77' \"$NILS_TEST_PANE_PID\"; exit 0 ;;\n  display-message) set -- $(cat \"$NILS_TEST_PANE_PARENT/.pane-identity\"); printf '%s\\t%s\\t%s\\n' '$77' '%77' \"$1\"; exit 0 ;;\n  *) exit 0 ;;\nesac\n",
+            "#!/usr/bin/env sh\n{pane_stub}\n{RESUME_READY}\ncase \"$1\" in\n  has-session) [ -f {running} ] && exit 0; printf '%s\\n' \"can't find session: fixture\" >&2; exit 1 ;;\n  new-session) : > {started}; while [ ! -f {release} ]; do sleep 0.01; done; : > {running}; heartbeat=''; slot=0; for arg in \"$@\"; do if [ \"$slot\" = 2 ]; then incarnation=\"$arg\"; break; elif [ \"$slot\" = 1 ]; then slot=2; else case \"$arg\" in */coordination/heartbeat) heartbeat=\"$arg\"; slot=1 ;; esac; fi; done; if [ -n \"$heartbeat\" ] && [ -n \"$incarnation\" ]; then mkdir -p \"$(dirname \"$heartbeat\")\"; printf '%s:%s\\n' \"$incarnation\" \"$(date +%s)\" > \"$heartbeat\"; chmod 600 \"$heartbeat\"; fi; start_live_pane || exit 1; printf '%s\\t%s\\t%s\\n' '$77' '%77' \"$NILS_TEST_PANE_PID\"; exit 0 ;;\n  display-message) set -- $(cat \"$NILS_TEST_PANE_PARENT/.pane-identity\"); printf '%s\\t%s\\t%s\\n' '$77' '%77' \"$1\"; exit 0 ;;\n  *) exit 0 ;;\nesac\n",
             started = shell_words::quote(&started.to_string_lossy()),
             release = shell_words::quote(&release.to_string_lossy()),
             running = shell_words::quote(&running.to_string_lossy()),
