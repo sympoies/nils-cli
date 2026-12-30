@@ -608,10 +608,10 @@ const PROJECTION_QUEUE: usize = 256;
 /// projection retries until this deadline before giving up.
 const PROJECTION_DEADLINE: Duration = Duration::from_secs(30);
 /// The longest the bridge waits for queued observations to be projected
-/// after its loop ends. The projector retries an observation for
-/// [`PROJECTION_DEADLINE`] before giving up, so waiting that long gives
-/// every queued record its full retry budget; a shorter wait could lose a
-/// record the projector would still have written.
+/// after its loop ends. The limit bounds the total wait for the whole
+/// queue: each report retries for its own [`PROJECTION_DEADLINE`] budget,
+/// so waiting this long does not give every queued record its full retry
+/// budget — later records can still be unwritten when the limit elapses.
 const PROJECTION_DRAIN_LIMIT: Duration = PROJECTION_DEADLINE;
 const PROJECTION_RETRY: Duration = Duration::from_millis(100);
 
@@ -627,20 +627,34 @@ pub(super) fn projection_drain_limit() -> Duration {
         .unwrap_or(PROJECTION_DRAIN_LIMIT)
 }
 
+/// The retry deadline the projector applies to each report. Tests inject
+/// a short deadline so a projection that cannot land exhausts its retries
+/// quickly instead of waiting the production budget.
+pub(super) fn projection_deadline() -> Duration {
+    std::env::var("NILS_AGENT_SESSION_TEST_AGY_PROJECTION_DEADLINE_MS")
+        .ok()
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .filter(|millis| *millis > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(PROJECTION_DEADLINE)
+}
+
 /// The projector thread's queue end, kept so the bridge can wait for the
 /// queue to drain when its loop ends. Closing the queue ends the thread
 /// once every queued report has been projected.
 pub(super) struct ProjectionDrain {
     shared: Arc<Mutex<Option<std::sync::mpsc::SyncSender<Report>>>>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handle: Option<std::thread::JoinHandle<bool>>,
 }
 
 impl ProjectionDrain {
     /// Close the queue and wait up to `limit` for the projector thread to
     /// project every queued report. Returns false when the limit is
-    /// reached with the thread still running: some records may be
+    /// reached with the thread still running — some records may be
     /// unwritten, and the thread is left to finish on its own retry
-    /// deadline.
+    /// deadline — and also when the thread finished by exhausting a
+    /// report's retry deadline: finishing is not success, and the
+    /// remaining queue was dropped unprojected.
     pub(super) fn drain(mut self, limit: Duration) -> bool {
         if let Ok(mut shared) = self.shared.lock() {
             shared.take();
@@ -652,8 +666,10 @@ impl ProjectionDrain {
                 .as_ref()
                 .is_some_and(|handle| handle.is_finished())
             {
-                let _ = self.handle.take().map(|handle| handle.join());
-                return true;
+                return self
+                    .handle
+                    .take()
+                    .is_some_and(|handle| handle.join().unwrap_or(false));
             }
             if Instant::now() >= deadline {
                 return false;
@@ -694,7 +710,7 @@ pub(super) fn projector(
                     continue;
                 }
             };
-            let deadline = Instant::now() + PROJECTION_DEADLINE;
+            let deadline = Instant::now() + projection_deadline();
             loop {
                 // The live conversation: a clear before an observation lands
                 // projects it against the conversation the bridge now serves.
@@ -712,11 +728,14 @@ pub(super) fn projector(
                     if let Ok(mut shared) = view.lock() {
                         *shared = View::Closed;
                     }
-                    return;
+                    // The remaining queue is dropped unprojected: report
+                    // the failure so the drain does not call it success.
+                    return false;
                 }
                 std::thread::sleep(PROJECTION_RETRY);
             }
         }
+        true
     });
     let sink_shared = shared.clone();
     let sink: Sink<'static> = Box::new(move |report| match sink_shared.lock() {
@@ -957,6 +976,7 @@ impl<'a> Turns<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nils_test_support::{EnvGuard, GlobalStateLock};
     use pretty_assertions::assert_eq;
     use serde_json::json;
 
@@ -1385,6 +1405,39 @@ mod tests {
         // limit instead of waiting for the projector.
         let started = Instant::now();
         assert!(!drain.drain(Duration::from_millis(200)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn drain_reports_failure_when_the_worker_exhausts_its_retry_deadline() {
+        let lock = GlobalStateLock::new();
+        // Shorten the per-report retry deadline so the worker gives up
+        // quickly instead of waiting the production budget.
+        let _deadline = EnvGuard::set(
+            &lock,
+            "NILS_AGENT_SESSION_TEST_AGY_PROJECTION_DEADLINE_MS",
+            "200",
+        );
+        let (mut sink, drain) = projector_fixture();
+        let observation = Observation {
+            request: FIRST_PROMPT_REQUEST,
+            sequence: 1,
+            kind: TurnEventKind::TurnStarted,
+            turn: AgyTurn {
+                restricted_denial_count: 0,
+                stop_reason: None,
+                continuation_refused: None,
+                usage_resets_at: None,
+            },
+            failure: None,
+        };
+        assert!((sink)(Report::Turn(observation)));
+        // No session record exists, so every ingest fails. The worker
+        // exhausts its retry deadline and drops the rest of the queue;
+        // the drain must propagate that failure instead of reporting
+        // success once the worker finishes.
+        let started = Instant::now();
+        assert!(!drain.drain(Duration::from_secs(10)));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

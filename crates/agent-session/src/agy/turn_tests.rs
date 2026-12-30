@@ -815,8 +815,68 @@ fn a_drain_limit_that_elapses_still_exits_without_the_record() {
         "bridge exited before its drain limit: {waited:?}"
     );
     drop(lock);
+    let stderr = bridge_stderr_reports_unwritten_records(&h, "agy-turn");
+    assert!(
+        stderr.contains("queued turn records were not written"),
+        "bridge stderr: {stderr}"
+    );
     let state = h.turn_state("agy-turn");
     assert_eq!(state["phase"], "working");
     assert!(state["current_turn"].is_object());
+    assert!(state["last_turn"].is_null());
+}
+
+/// The bridge pane's stderr, polled until it holds the unwritten-records
+/// report: the pane's tail collector flushes after the bridge exits.
+fn bridge_stderr_reports_unwritten_records(h: &Harness, id: &str) -> String {
+    let path = crate::session_dir(&h.context, id).join(".startup-stderr.log");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        if text.contains("queued turn records were not written") || Instant::now() >= deadline {
+            return text;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn a_worker_retry_exhaustion_reports_the_unwritten_records_on_stderr() {
+    let h = harness_with(&exit_after_finish_provider());
+    // Shorten the projector's per-report retry deadline so holding the
+    // activity lock through worker expiry takes seconds, not 30 s. The
+    // turn-start observation lands before the lock is held.
+    let _deadline = EnvGuard::set(
+        &h.lock,
+        "NILS_AGENT_SESSION_TEST_AGY_PROJECTION_DEADLINE_MS",
+        "2000",
+    );
+    h.start_with("agy-turn", &["exit-after-finish"]);
+    h.wait_file("prompt-seen");
+    h.wait_phase("agy-turn", "working");
+    let record = crate::load_session_record(&h.context, "agy-turn").unwrap();
+    let lock = ActivityLock::acquire(&h, "agy-turn");
+    h.touch("finish");
+    // The provider exits right after the terminal response, but the lock
+    // stays held past the worker's retry deadline: the record cannot land
+    // and the worker gives up, dropping the rest of the queue. The bridge
+    // must report that on its stderr instead of exiting as if the queue
+    // had drained.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while super::control::verify_stopped(&record).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "bridge outlived the worker retry deadline"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    drop(lock);
+    let stderr = bridge_stderr_reports_unwritten_records(&h, "agy-turn");
+    assert!(
+        stderr.contains("queued turn records were not written"),
+        "bridge stderr: {stderr}"
+    );
+    let state = h.turn_state("agy-turn");
+    assert_eq!(state["phase"], "working");
     assert!(state["last_turn"].is_null());
 }

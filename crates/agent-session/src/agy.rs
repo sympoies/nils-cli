@@ -695,9 +695,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         .and_then(|mut cell| cell.take())
         && !drain.drain(turn::projection_drain_limit())
     {
-        eprintln!(
-            "agy-acp-bridge: queued turn records were not written before the drain limit elapsed"
-        );
+        eprintln!("agy-acp-bridge: queued turn records were not written before the bridge exited");
     }
     result
 }
