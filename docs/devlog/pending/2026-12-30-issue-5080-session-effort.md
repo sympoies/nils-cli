@@ -10,6 +10,9 @@
 
 - A resolved model can come from an alias. Recording whether the provider
   reported a choice lets the alias resolve again on the next launch.
+- On Linux the activity helper accepted the event but discarded its settings
+  when the first switch carried `to_model`. The receiver now admits that field
+  so the model observer can distinguish a switch from alias resolution.
 
 ### Evidence
 
