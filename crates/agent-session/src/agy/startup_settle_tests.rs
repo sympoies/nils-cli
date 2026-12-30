@@ -153,6 +153,7 @@ fn a_first_prompt_after_readiness_records_one_turn() {
     h.touch("finish");
     let state = h.wait_phase(ID, "waiting");
     assert!(state["last_turn"].is_object(), "{state}");
+    send_tests::wait_journal_row(&h, ID, "turn_completed");
     assert_eq!(turn_rows(&h, ID, "turn_started"), 1);
     assert_eq!(turn_rows(&h, ID, "turn_completed"), 1);
 }
