@@ -270,6 +270,7 @@ pub(super) async fn session_capabilities(
         "resume_blocked_reason": true,
         "last_prompt": true,
         "telegram_message_id": true,
+        "require_unblocked": true,
         "last_message": true,
         "history": true,
         "archive": true,

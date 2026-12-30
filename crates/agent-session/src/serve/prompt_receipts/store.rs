@@ -26,6 +26,9 @@ struct ClaimRecord {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Payload {
     pub(super) fingerprint: String,
+    // Claim equality includes admission policy. Provider evidence only proves input.
+    #[serde(default)]
+    pub(super) require_unblocked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     boundary: Option<String>,
 }
@@ -34,6 +37,7 @@ impl Payload {
     pub(super) fn shell(text: &str) -> Self {
         Self {
             fingerprint: format!("shell:{}", digest(&text)),
+            require_unblocked: false,
             boundary: None,
         }
     }
@@ -50,12 +54,13 @@ impl Payload {
         };
         Self {
             fingerprint,
+            require_unblocked: false,
             boundary: boundary.map(str::to_owned),
         }
     }
 
     pub(super) fn matches(&self, text: &str, require_idle: bool) -> bool {
-        self == &Self::new(text, require_idle, self.boundary.as_deref())
+        self.fingerprint == Self::new(text, require_idle, self.boundary.as_deref()).fingerprint
     }
 
     pub(super) fn delivery_kind(&self) -> Option<super::DeliveryKind> {

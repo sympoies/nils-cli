@@ -1,12 +1,14 @@
-//! The service accepts only a lost acknowledgement when the exact runtime stopped.
+//! Codex prompt outcomes with and without the provider attention check.
 use super::*;
 use crate::codex_app_server::tests::control_fixture;
 use pretty_assertions::assert_eq;
 
 #[derive(Clone, Copy)]
 enum PeerOutcome {
+    DrainExpiredPrompt,
     RejectPrompt,
     DropAcknowledgement,
+    DisconnectAfterWrite,
     CloseBeforePrompt,
     AcceptPrompt { api_key: bool },
 }
@@ -110,6 +112,21 @@ async fn serve_codex_peer(
             // Keep the peer connected until the control handle is dropped.
             assert!(!matches!(socket.next().await, Some(Ok(frame)) if !frame.is_close()));
         }
+        PeerOutcome::DrainExpiredPrompt => {
+            // A second usage request is a FIFO barrier behind the expired prompt.
+            let mut writes = 0;
+            loop {
+                let request = receive_json(&mut socket).await;
+                if request["method"] == "account/rateLimits/read" {
+                    respond(&mut socket, &request, json!({"rateLimits": {}})).await;
+                    break;
+                }
+                assert_eq!(request["method"], "turn/start");
+                writes += 1;
+                respond(&mut socket, &request, json!({"turn": {"id": "late"}})).await;
+            }
+            assert_eq!(writes, 0, "expired prompt reached turn/start");
+        }
         PeerOutcome::CloseBeforePrompt => {
             fs::write(stopped_marker, "").unwrap();
             let _ = socket.send(ClientMessage::Close(None)).await;
@@ -130,25 +147,26 @@ async fn serve_codex_peer(
                 .await
                 .unwrap();
         }
-        PeerOutcome::DropAcknowledgement => {
+        PeerOutcome::DropAcknowledgement | PeerOutcome::DisconnectAfterWrite => {
             let prompt = receive_json(&mut socket).await;
             assert_eq!(prompt["method"], "turn/start");
-            fs::write(stopped_marker, "").unwrap();
+            if matches!(outcome, PeerOutcome::DropAcknowledgement) {
+                fs::write(stopped_marker, "").unwrap();
+            }
             drop(socket);
         }
     }
 }
 
-async fn fixture(
+fn socket_fixture(
     root: &Path,
     id: &str,
-    outcome: PeerOutcome,
 ) -> (
     nils_test_support::tempdir::ScopedTempDir,
+    tokio::net::UnixListener,
     Arc<ServeState>,
+    SessionRecord,
     String,
-    tokio::task::JoinHandle<Result<(), String>>,
-    tokio::task::JoinHandle<()>,
 ) {
     let launch = seed_codex_app_server_session(root, id);
     let (socket_dir, socket_path) = nils_test_support::short_socket_path(format!("{id}.sock"));
@@ -175,7 +193,6 @@ async fn fixture(
     codex_app_server::replace_thread_binding(&record, "thread-codex-outcomes").unwrap();
 
     let stopped_marker = root.join("stopped");
-    let peer = tokio::spawn(serve_codex_peer(listener, outcome, stopped_marker.clone()));
     let tmux = empty_composer_tmux(root);
     let script = fs::read_to_string(&tmux).unwrap().replace(
         "has-session) exit 0 ;;",
@@ -188,6 +205,22 @@ async fn fixture(
     observe_fixture_pane(&tmux, &record.tmux_session, 96);
     nils_test_support::make_executable_and_warm(&tmux);
     let st = state(root, Some(TOKEN), tmux);
+    (socket_dir, listener, st, record, launch)
+}
+
+async fn fixture(
+    root: &Path,
+    id: &str,
+    outcome: PeerOutcome,
+) -> (
+    nils_test_support::tempdir::ScopedTempDir,
+    Arc<ServeState>,
+    String,
+    tokio::task::JoinHandle<Result<(), String>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (socket_dir, listener, st, record, launch) = socket_fixture(root, id);
+    let peer = tokio::spawn(serve_codex_peer(listener, outcome, root.join("stopped")));
     crate::activity::activate_runtime(&st.context, &record).unwrap();
     let (handle, commands, ready) = codex_app_server::starting_control_channel();
     let control = tokio::spawn(codex_app_server::run_control(
@@ -483,6 +516,101 @@ fn closed_websocket_with_stopped_runtime_remains_unknown() {
         let (status, body) = submit(st, "closed-websocket-exit", &launch).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
         assert_eq!(body["error"]["code"], "structured-prompt-outcome-unknown");
+        control.abort();
+        let _ = control.await;
+    });
+}
+
+#[test]
+fn queued_codex_attention_timeout_prevents_late_native_write() {
+    control_fixture::run_short(async |root| {
+        let id = "expired-prompt";
+        let (_dir, listener, st, record, launch) = socket_fixture(root, id);
+        let (handle, commands, ready) = codex_app_server::starting_control_channel();
+        ready.send_replace(codex_app_server::Readiness::Ready { shell: false });
+        st.codex_controls.lock().unwrap().insert(
+            id.into(),
+            CodexControlEntry {
+                launch_id: launch.clone(),
+                handle: handle.clone(),
+            },
+        );
+        let mut request = keyed_body(&launch);
+        request["require_unblocked"] = true.into();
+        tokio::time::pause();
+        let pending = tokio::spawn(call(
+            router(st.clone()),
+            post_json(&format!("/sessions/{id}/prompt/v2"), Some(TOKEN), request),
+        ));
+        while commands.is_empty() {
+            assert!(!pending.is_finished(), "prompt must reach the queue");
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_secs(31)).await;
+        let (status, result) = pending.await.unwrap();
+        tokio::time::resume();
+        block_on_provider_attention(&st, id, "codex");
+
+        let peer = tokio::spawn(serve_codex_peer(
+            listener,
+            PeerOutcome::DrainExpiredPrompt,
+            root.join("stopped"),
+        ));
+        let control = tokio::spawn(codex_app_server::run_control(
+            st.context.clone(),
+            record,
+            commands,
+            ready,
+        ));
+        handle.usage().await.unwrap();
+        peer.await.unwrap();
+        assert_eq!(status, StatusCode::CONFLICT, "{result}");
+        assert_eq!(result["error"]["code"], "structured-prompt-unavailable");
+        assert_eq!(result["error"]["details"]["receipt"]["outcome"], "refused");
+        control.abort();
+        let _ = control.await;
+    });
+}
+
+#[test]
+fn queued_codex_attention_lost_ack_after_write_remains_unknown() {
+    control_fixture::run_short(async |root| {
+        let id = "written-prompt";
+        let (_dir, st, launch, control, peer) =
+            fixture(root, id, PeerOutcome::DisconnectAfterWrite).await;
+        let mut request = keyed_body(&launch);
+        request["require_unblocked"] = true.into();
+        let (status, result) = call(
+            router(st),
+            post_json(&format!("/sessions/{id}/prompt/v2"), Some(TOKEN), request),
+        )
+        .await;
+        peer.await.unwrap();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{result}");
+        assert_eq!(result["error"]["details"]["receipt"]["outcome"], "unknown");
+        control.abort();
+        let _ = control.await;
+    });
+}
+
+#[test]
+fn queued_codex_attention_lost_ack_with_stopped_runtime_remains_unknown() {
+    control_fixture::run_short(async |root| {
+        let id = "written-exit";
+        let (_dir, st, launch, control, peer) =
+            fixture(root, id, PeerOutcome::DropAcknowledgement).await;
+        let mut request = keyed_body(&launch);
+        request["require_unblocked"] = true.into();
+        let (status, result) = call(
+            router(st),
+            post_json(&format!("/sessions/{id}/prompt/v2"), Some(TOKEN), request),
+        )
+        .await;
+        peer.await.unwrap();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{result}");
+        let receipt = &result["error"]["details"]["receipt"];
+        assert_eq!(receipt["outcome"], "unknown");
+        assert!(receipt.get("delivery_proof").is_none());
         control.abort();
         let _ = control.await;
     });
