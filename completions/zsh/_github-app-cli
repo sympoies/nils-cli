@@ -36,6 +36,8 @@ _arguments "${_arguments_options[@]}" : \
 '--key=[Path to the App'\''s RSA private-key PEM. Overridden by GITHUB_APP_PRIVATE_KEY]:PATH:_files' \
 '--api-url=[GitHub REST API base URL (set for GitHub Enterprise)]:URL:_default' \
 '--installation-id=[Installation ID to mint a token for (discover via \`installations\`)]:ID:_default' \
+'*--repository=[Limit the token to this repository name (no owner). Repeat for more repositories]:NAME:_default' \
+'*--permission=[Limit token permissions, e.g. actions=read or issues=write. Repeat for more permissions]:NAME=LEVEL:_default' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '-h[Print help (see more with '\''--help'\'')]' \

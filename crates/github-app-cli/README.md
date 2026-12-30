@@ -30,6 +30,25 @@ github-app-cli token --app-id <ID> --installation-id <ID> --key <path-to.pem>
   `permissions`). The raw token is **never** included in JSON, per the workspace
   output contract.
 
+#### Limit access
+
+To read Actions data in one repository, request both limits.
+
+```bash
+github-app-cli token --repository widget --permission actions=read
+```
+
+Repeat either flag to include more repositories or permissions. Use a repository
+name without its owner and a permission such as `issues=write`. The CLI rejects
+malformed values and duplicate names before connecting. Omit either flag to keep
+the installation's access for that dimension. With neither flag, the POST has no
+body.
+
+Before printing a token or metadata, the CLI checks that GitHub reports the
+requested repositories and permission levels. The only extra permission allowed
+is `metadata: read`. A missing or mismatched grant fails with exit code 69 and
+identifies the failed limit without printing the token or response body.
+
 ### `installations`
 
 List the App's installations and their installation IDs (no secrets):
@@ -50,12 +69,14 @@ github-app-cli completion <bash|zsh>
 
 ## Options and environment
 
-Every flag has an environment-variable fallback so a wrapper can stay terse:
+Authentication and API settings can come from the environment.
 
 | Flag | Env var | Notes |
 | --- | --- | --- |
 | `--app-id` | `GITHUB_APP_ID` | App ID or Client ID (JWT issuer). |
 | `--installation-id` | `GITHUB_APP_INSTALLATION_ID` | `token` only. |
+| `--repository <NAME>` | — | Repeat for each repository, up to 500. |
+| `--permission <NAME=LEVEL>` | — | Repeat for each permission. Use `read`, `write` or, where supported, `admin`. |
 | `--key` | `GITHUB_APP_PRIVATE_KEY_PATH` | Path to the RSA private-key PEM. |
 | _(none)_ | `GITHUB_APP_PRIVATE_KEY` | Inline PEM contents; overrides `--key`. |
 | `--api-url` | `GITHUB_API_URL` | REST base URL (default `https://api.github.com`; set for GitHub Enterprise). |
@@ -75,7 +96,7 @@ Implements the workspace output contract
 | `0` | success |
 | `64` | command-line usage error (e.g. no private key supplied) |
 | `65` | invalid input data (unreadable or malformed key) |
-| `69` | GitHub API or network unavailable |
+| `69` | GitHub API or network unavailable, or requested limits unconfirmed |
 | `70` | internal software error |
 
 ## Dependencies
