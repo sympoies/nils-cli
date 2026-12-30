@@ -83,6 +83,7 @@ fn paste_prompt_file_observing(
             && record.agent == "claude"
         {
             send_guard::check_claude_focus(
+                context,
                 record,
                 tmux_bin,
                 "admission",

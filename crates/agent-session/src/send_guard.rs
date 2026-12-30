@@ -202,7 +202,13 @@ impl Admission<'_> {
         let observe =
             self.args.require_empty_composer || self.verify_composer || pasted_text.is_some();
         if !observe && self.record.agent == "claude" {
-            check_claude_focus(self.record, self.tmux_bin, stage, self.timeout(stage)?)?;
+            check_claude_focus(
+                self.context,
+                self.record,
+                self.tmux_bin,
+                stage,
+                self.timeout(stage)?,
+            )?;
         }
         if observe {
             let target = format!("{}:0.0", self.record.tmux_session);
@@ -825,6 +831,7 @@ fn refusal(
 /// Key-only input, native notices and the last check before a direct paste
 /// have no composer proof of their own.
 pub(crate) fn check_claude_focus(
+    context: &CliContext,
     record: &SessionRecord,
     tmux: &Path,
     stage: &str,
@@ -833,12 +840,21 @@ pub(crate) fn check_claude_focus(
     let target = crate::managed_tmux_pane_target(&record.tmux_session);
     match crate::capture_visible_pane_with_timeout(tmux, &target, timeout) {
         Some(pane) => check_fork(record, &pane, stage),
-        None => Err(observation::unobserved_composer(
-            record,
-            send_submit::Unobserved::CaptureFailed,
-            stage,
-            false,
-        )),
+        None => {
+            // For a pending approval, the missing screen is the permission
+            // dialog. Preserve that refusal without authorizing any key.
+            if let Some(_ingress) = activity::pending::probe_lock(context, &record.id)?
+                && activity::claude_attention::has_permission(context, record)?
+            {
+                return Err(crate::cli::permission::unobservable_dialog());
+            }
+            Err(observation::unobserved_composer(
+                record,
+                send_submit::Unobserved::CaptureFailed,
+                stage,
+                false,
+            ))
+        }
     }
 }
 

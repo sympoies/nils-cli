@@ -31,13 +31,7 @@ pub(crate) fn input_admission(
                 None,
             ));
         }
-        None => {
-            return Err(CliError::runtime(
-                "permission-dialog-unobservable",
-                "Claude permission dialog is not visible; inspect the attached terminal before retrying",
-                None,
-            ));
-        }
+        None => return Err(unobservable_dialog()),
     }
     crate::write_private_file(
         &crate::session_dir(context, &record.id).join("permission-terminal-admission.json"),
@@ -51,6 +45,14 @@ pub(crate) fn input_admission(
         .expect("terminal admission serializes"),
     )?;
     Ok(ingress)
+}
+
+pub(crate) fn unobservable_dialog() -> CliError {
+    CliError::runtime(
+        "permission-dialog-unobservable",
+        "Claude permission dialog is not visible; inspect the attached terminal before retrying",
+        None,
+    )
 }
 
 pub(super) fn input_key(text: Option<&str>, keys: &[SpecialKey]) -> Result<SpecialKey, CliError> {
