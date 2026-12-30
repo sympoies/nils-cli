@@ -84,6 +84,7 @@ agent-session refresh <id> --format json   # re-read model, effort and title on 
 agent-session title set <id> "Review the parser" --if-revision 0 --format json
 agent-session title auto <id> --if-revision 1 --format json
 agent-session command <id>
+agent-session context-usage <id> --format json   # read current context tokens without refreshing the session
 agent-session attach <id>
 agent-session logs <id>
 agent-session tmp sweep --format json   # reclaim per-session TMPDIR dirs (24 h grace)

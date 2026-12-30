@@ -15,6 +15,7 @@ pub(crate) fn command_name(command: &Command) -> Option<&'static str> {
         }),
         Command::Archive(args) => Some(args.name()),
         Command::AuthAlert(args) => Some(cli::auth_alert::name(args)),
+        Command::ContextUsage(_) => Some("context-usage"),
         Command::Rules(_) => Some("rules"),
         Command::LifecycleDecide(_) => Some(cli::lifecycle_decide::COMMAND),
         Command::ResumeMove(args) => Some(args.name()),
@@ -93,6 +94,7 @@ pub(crate) fn command_name(command: &Command) -> Option<&'static str> {
 pub(crate) fn parse_error(args: &[OsString], err: &clap::Error) -> (Option<&'static str>, String) {
     let leaf = leaf_from_raw_args(args);
     let message = match leaf {
+        Some("context-usage") => "Expected context-usage <ID> [--format text|json]".into(),
         Some(cli::lifecycle_decide::COMMAND) => {
             "Expected lifecycle-decide --batch-stdin --format json".into()
         }
@@ -110,6 +112,7 @@ pub(crate) fn leaf_from_raw_args(args: &[OsString]) -> Option<&'static str> {
                 root_args.next()?;
             }
             arg if arg.starts_with(b"--state-dir=") || arg.starts_with(b"--host=") => {}
+            b"context-usage" => return Some("context-usage"),
             b"rules" => return Some("rules"),
             b"lifecycle-decide" => return Some(cli::lifecycle_decide::COMMAND),
             b"auto-resume" => return Some("auto-resume"),
@@ -206,7 +209,7 @@ pub(crate) fn command_format(command: &Command) -> OutputFormat {
         Command::List(args) => args.format,
         Command::Board(args) => args.format,
         Command::Previews(args) => args.format,
-        Command::Show(args) | Command::Refresh(args) => args.format,
+        Command::Show(args) | Command::ContextUsage(args) | Command::Refresh(args) => args.format,
         Command::Logs(args) => args.format,
         Command::Diagnose(args) => args.format,
         Command::Input(args) => crate::send::input_origin::format(args),

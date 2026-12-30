@@ -324,6 +324,17 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ':id -- Session id:_default' \
 && ret=0
 ;;
+(context-usage)
+_arguments "${_arguments_options[@]}" : \
+'--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
+'--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':id -- Session id:_default' \
+&& ret=0
+;;
 (attach)
 _arguments "${_arguments_options[@]}" : \
 '--tmux-bin=[tmux binary override]:PATH:_files' \
@@ -2037,6 +2048,7 @@ _agent-session_commands() {
 'previews:Print one session'\''s \`last_prompt\` and History START/LATEST preview rows, read locally from the same projection \`serve\` uses (no daemon or token)' \
 'board:Show which sessions exist, where they run, and what they are doing, including recently closed ones (session board v1)' \
 'command:Print the attach command for a session' \
+'context-usage:Print current context tokens or unavailable without refreshing session state' \
 'attach:Attach to a tmux session from the current terminal' \
 'logs:Print captured tmux pane output or a one-shot run log' \
 'diagnose:Print the redacted control-plane diagnostic bundle' \
@@ -2308,6 +2320,11 @@ _agent-session__subcmd__command_commands() {
 _agent-session__subcmd__completion_commands() {
     local commands; commands=()
     _describe -t commands 'agent-session completion commands' commands "$@"
+}
+(( $+functions[_agent-session__subcmd__context-usage_commands] )) ||
+_agent-session__subcmd__context-usage_commands() {
+    local commands; commands=()
+    _describe -t commands 'agent-session context-usage commands' commands "$@"
 }
 (( $+functions[_agent-session__subcmd__delegation_commands] )) ||
 _agent-session__subcmd__delegation_commands() {
