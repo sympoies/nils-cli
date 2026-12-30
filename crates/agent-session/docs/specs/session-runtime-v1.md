@@ -348,7 +348,10 @@ Yes/No choices, a selected numbered choice and an escape-to-cancel footer.
 For Claude Code 2.1.354's unnumbered tool dialog, the only rows after the
 question are `No`, then `Yes` (exactly one prefixed with `❯` and a space), then either
 `tab to amend · esc to cancel` or `esc to cancel` as a whole row. Blank lines
-and an optional trailing session title rule are ignored.
+are ignored. Only one optional title row may follow the footer. It must start
+with at least three `─` characters and end with exactly one `─`, with a single
+space on each side of the title, as in `─── Session title ─`. The title must
+be nonempty and contain no `─` or control characters.
 
 For `ExitPlanMode` with current approval attention outside the reviewed range,
 `send` and authenticated `/send` admit **one Escape only**. The Claude Code

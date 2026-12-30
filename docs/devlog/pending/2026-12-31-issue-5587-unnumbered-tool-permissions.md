@@ -11,12 +11,16 @@
 - The numbered matcher rejected both selections. Requiring the entire
   unnumbered block and an exact footer prevents a quoted dialog above a
   composer from admitting input.
+- The shared title check discarded trailing output such as `─ draft`.
+  The unnumbered matcher now checks the original title row against the
+  observed border and spacing before admitting a key.
 
 ### Evidence
 
 - The synthetic pane failed for all eight key and selection pairs before the
-  change. All 56 focused tests passed afterward, including refusal when the
-  pane changes before the next key.
+  change. A separate regression test recorded one Enter after `─ draft`
+  before the title check and zero writes afterward. All 58 focused tests
+  passed, including refusal when the pane changes before the next key.
 
 ### Links
 

@@ -3,6 +3,7 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 const DIALOG: &str = include_str!("../../fixtures/claude-permission-2.1.354.txt");
+const TITLE: &str = "──────────────────────────────── Session title ─";
 
 fn pending(screen: &str) -> Fixture {
     let f = Fixture::new("claude");
@@ -64,6 +65,44 @@ fn unnumbered_permission_requires_the_whole_live_block() {
         );
     }
     f.no_delivery();
+}
+
+#[test]
+fn unnumbered_permission_refuses_output_after_the_footer() {
+    let f = pending(DIALOG);
+    for row in [
+        "─ draft",
+        "── draft ─",
+        "─── draft",
+        "───draft ─",
+        "─── draft─",
+        "───  draft ─",
+        "─── draft  ─",
+        "───  ─",
+        "─── ─ ─",
+        "─── draft\ttext ─",
+        "─── draft ──",
+        "─── draft ─ more",
+        " ─── draft ─",
+        "─── draft ─ ",
+        "─── first ─\n─── second ─",
+    ] {
+        fence::pane(&f, &DIALOG.replace(TITLE, row));
+        let out = send(&f, &["--key", "enter"]);
+        std::assert_eq!(writes(&f), Vec::<String>::new(), "{row:?}");
+        f.refused(&out, "permission-dialog-unobservable");
+    }
+    f.no_delivery();
+}
+
+#[test]
+fn unnumbered_permission_accepts_a_short_title_rule_or_no_title() {
+    for row in ["─── A long session title ─", ""] {
+        let f = pending(&DIALOG.replace(TITLE, row));
+        let out = send(&f, &["--key", "enter"]);
+        assert_eq!(out.code, 0, "{}", out.stdout_text());
+        assert_eq!(writes(&f), ["Enter"]);
+    }
 }
 
 #[test]
