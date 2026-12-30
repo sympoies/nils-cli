@@ -167,12 +167,6 @@ fn parent(record: &SessionRecord) -> Option<crate::lineage::SessionRef> {
 }
 
 impl Operation {
-    fn local_parent(&self) -> Option<&crate::lineage::SessionRef> {
-        self.parent
-            .as_ref()
-            .filter(|p| p.machine == self.target.machine)
-    }
-
     /// Bind a fresh record. Existing sessions enter through for_target
     /// so retries can recover even after the record is gone.
     pub(crate) fn new(
@@ -331,8 +325,7 @@ impl Proof {
         } = self
         {
             let link = crate::lineage::parent_of(&record).ok_or_else(uncertain)?;
-            if link.machine != successor.machine
-                || link.session_id != successor.session_id
+            if link.session_id != successor.session_id
                 || link.session_created_at != successor.created_at
                 || record.lineage.as_ref().map(|l| l.parent_revision) != Some(*revision)
             {

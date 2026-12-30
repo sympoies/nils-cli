@@ -172,7 +172,9 @@ pub(crate) fn freeze(context: &CliContext, record: &SessionRecord) -> Result<()>
         let parent = close
             .plan
             .op
-            .local_parent()
+            .parent
+            .as_ref()
+            .filter(|parent| parent.session_id != record.id)
             .map(|parent| {
                 crate::try_acquire_session_record_lock(context, &parent.session_id)
                     .ok()

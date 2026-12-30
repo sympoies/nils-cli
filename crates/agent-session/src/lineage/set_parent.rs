@@ -157,8 +157,8 @@ fn change(
             if expected.is_some() {
                 let other = crate::load_session_record(context, &parent.session_id)
                     .map_err(|_| CliError::runtime("lifecycle-changed", "Changed", None))?;
-                if other.created_at != parent.session_created_at
-                    || super::own_machine(context, &other) != parent.machine
+                if other.id != parent.session_id
+                    || other.created_at != parent.session_created_at
                     || parent
                         .session_incarnation
                         .as_deref()

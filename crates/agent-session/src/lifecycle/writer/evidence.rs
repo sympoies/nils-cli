@@ -26,7 +26,7 @@ impl Gates {
         };
         let lineage = super::policy::mutation_lock(context)?;
         let mut ids = vec![&op.target.session_id];
-        if let Some(parent) = op.local_parent() {
+        if let Some(parent) = &op.parent {
             ids.push(&parent.session_id)
         }
         if let Change::Reparent { successor, .. } = &op.change {
@@ -224,6 +224,34 @@ impl Native {
     }
 }
 
+// Only a missing directory or a different creation time means the linked
+// session is absent. A broken record cannot establish absence.
+fn parent_present(context: &CliContext, op: &Operation) -> Result<bool> {
+    let Some(link) = &op.parent else {
+        return Ok(false);
+    };
+    let id = &link.session_id;
+    crate::validate_id(id).map_err(|_| changed())?;
+    let present = match fs::symlink_metadata(crate::session_dir(context, id)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Err(changed()),
+        Ok(_) => {
+            let record = crate::load_session_record(context, id).map_err(|_| changed())?;
+            // The general loader also accepts unique prefixes.
+            if record.id != *id {
+                return Err(changed());
+            }
+            record.created_at == link.session_created_at
+        }
+    };
+    // Existing orphans can be detached. Only a new local link requires
+    // its parent to exist, and the label is a hint only after lookup.
+    if !present && matches!(op.change, Change::Start { .. }) && link.machine == op.target.machine {
+        return Err(changed());
+    }
+    Ok(present)
+}
+
 pub(super) struct Snapshot {
     pub managed: Vec<Target>,
     records: Vec<Native>,
@@ -237,31 +265,7 @@ impl Snapshot {
             target: op.target.clone(),
             rows: BTreeMap::new(),
         };
-        // An existing link may already be orphaned. Observe that separately
-        // from a parent lost during admission. Never resolve a remote link
-        // against a local record that happens to have the same name.
-        let parent_present = if let Some(link) = op.local_parent() {
-            let id = &link.session_id;
-            crate::validate_id(id).map_err(|_| changed())?;
-            match fs::symlink_metadata(crate::session_dir(context, id)) {
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::NotFound
-                        && !matches!(op.change, Change::Start { .. }) =>
-                {
-                    false
-                }
-                Ok(_) => {
-                    let local = crate::load_session_record(context, id).map_err(|_| changed())?;
-                    if local.id != *id || local.created_at != link.session_created_at {
-                        return Err(changed());
-                    }
-                    true
-                }
-                Err(_) => return Err(changed()),
-            }
-        } else {
-            false
-        };
+        let parent_present = parent_present(context, op)?;
         let mut records = Vec::new();
         if op.steps()[position] == Step::Reserve {
             let path = crate::session_dir(context, &op.target.session_id);

@@ -60,8 +60,8 @@ pub(crate) fn reparent(
         let record = crate::load_session_record(context, &next.session_id)
             .map_err(|_| missing("successor"))?;
         let successor = Target::from_record(&record)?;
-        if next.session_created_at != successor.created_at
-            || next.machine != successor.machine
+        if next.session_id != successor.session_id
+            || next.session_created_at != successor.created_at
             || next
                 .session_incarnation
                 .as_ref()
