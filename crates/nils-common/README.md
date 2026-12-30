@@ -213,7 +213,9 @@ The credential itself can be absent. Two paths through aliases of the same direc
 - With `CODEX_AUTH_LOCK_DIR` unset, append `.lock` to the credential path. For example, `auth.json` uses `auth.json.lock`.
 - With `CODEX_AUTH_LOCK_DIR` set, use an existing private directory shared by all participants. Hash the normalized absolute
   credential path as raw Unix bytes with SHA-256, without a trailing newline or NUL. Use the 64 lowercase hex digits followed by
-  `.lock` as the filename there. A resolution or open error aborts acquisition.
+  `.lock` as the filename there. For an existing credential, require the exact filename bytes listed in its parent directory
+  before hashing, even on case-insensitive filesystems. For a missing credential, use the intended filename.
+  A spelling mismatch, resolution error or open error aborts acquisition.
 
 For external writers, resolve all lock paths, remove duplicates and sort by absolute lock path bytes in ascending order.
 Open each lock file without following a final symlink, create it with mode `0600` if absent and take an exclusive `flock`.

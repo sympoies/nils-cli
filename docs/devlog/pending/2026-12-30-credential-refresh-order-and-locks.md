@@ -4,19 +4,24 @@
 ### Result
 
 - Auth sync keeps the stored credential and timestamp on ambiguous refresh
-  order. Shared credential locks support a configurable directory and ordered
-  acquisition.
+  order or a changed stored snapshot. Shared credential locks support a
+  configurable directory and ordered acquisition. The override requires
+  exact directory-entry spelling for existing credentials.
 
 ### Why / context
 
 - Whole-second timestamps can tie after different token rotations. A missing or
-  invalid time also gives no basis for choosing between tokens.
+  invalid time also gives no basis for choosing between tokens. Separate
+  reads can mix identities across an active switch or miss a rotation.
+  Hashing case aliases separately can bypass a held backup lock.
 
 ### Evidence
 
 - The pre-fix persistence test failed for eight timestamp pairs. The CLI
   contract test verified the refusal reason, explicit replacement guidance and
-  preservation of a shared timestamp.
+  preservation of a shared timestamp. Synthetic file replacements reproduced
+  both sync races. A mixed-case removal deleted a locked backup on a
+  case-insensitive Linux FUSE fixture before the spelling check.
 
 ### Links
 

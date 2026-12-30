@@ -41,8 +41,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
         TimestampPolicy::Strict,
     ) {
         Ok(result) => result,
-        Err(SyncSecretsError::HashAuthFile { path, .. })
-        | Err(SyncSecretsError::HashSecretFile { path, .. }) => {
+        Err(SyncSecretsError::HashSecretFile { path, .. }) => {
             if output_json {
                 output::emit_error(
                     "auth sync",

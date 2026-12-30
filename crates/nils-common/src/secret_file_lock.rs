@@ -38,12 +38,25 @@ pub fn lock_path(secret_file: &Path) -> io::Result<PathBuf> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let credential = parent.canonicalize()?.join(name);
+    let parent = parent.canonicalize()?;
+    let credential = parent.join(name);
     let Some(dir) = env::var_os("CODEX_AUTH_LOCK_DIR") else {
         let mut path = credential.into_os_string();
         path.push(".lock");
         return Ok(path.into());
     };
+    // A case-insensitive lookup can succeed with a different spelling. Hashing
+    // that spelling would bypass the lock held for the enumerated backup.
+    if credential.try_exists()?
+        && !parent
+            .read_dir()?
+            .any(|entry| entry.is_ok_and(|e| e.file_name() == name))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected the exact credential filename",
+        ));
+    }
     let digest: String = Sha256::digest(credential.as_os_str().as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))

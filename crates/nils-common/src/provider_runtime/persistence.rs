@@ -6,9 +6,9 @@ use thiserror::Error;
 
 use crate::fs as shared_fs;
 
+use super::auth;
 use super::paths;
 use super::profile::ProviderProfile;
-use super::{auth, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimestampPolicy {
@@ -25,6 +25,8 @@ pub enum SyncRefusal {
     ActiveOlderThanSecret,
     /// Missing or invalid refresh times, or equal times with different tokens.
     RefreshOrderUnknown,
+    /// The stored file changed after its identity was checked.
+    SecretChanged,
 }
 
 impl SyncRefusal {
@@ -33,6 +35,7 @@ impl SyncRefusal {
             Self::ActiveLacksRefreshToken => "active-missing-refresh-token",
             Self::ActiveOlderThanSecret => "active-older-than-secret",
             Self::RefreshOrderUnknown => "refresh-order-unknown",
+            Self::SecretChanged => "secret-changed",
         }
     }
 }
@@ -80,12 +83,6 @@ impl SyncSecretsResult {
 
 #[derive(Debug, Error)]
 pub enum SyncSecretsError {
-    #[error("failed to hash auth file {path}: {source}")]
-    HashAuthFile {
-        path: PathBuf,
-        #[source]
-        source: shared_fs::FileHashError,
-    },
     #[error("failed to read auth file {path}: {source}")]
     ReadAuthFile {
         path: PathBuf,
@@ -122,16 +119,6 @@ pub fn sync_auth_to_matching_secrets(
         return Ok(SyncSecretsResult::auth_file_missing());
     }
 
-    let auth_key = match auth::identity_key_from_auth_file(auth_file).ok().flatten() {
-        Some(value) => value,
-        None => return Ok(SyncSecretsResult::auth_identity_missing()),
-    };
-
-    let auth_hash =
-        shared_fs::sha256_file(auth_file).map_err(|source| SyncSecretsError::HashAuthFile {
-            path: auth_file.to_path_buf(),
-            source,
-        })?;
     let auth_contents = fs::read(auth_file).map_err(|source| SyncSecretsError::ReadAuthFile {
         path: auth_file.to_path_buf(),
         source,
@@ -140,6 +127,13 @@ pub fn sync_auth_to_matching_secrets(
     let Ok(active) = serde_json::from_slice::<Value>(&auth_contents) else {
         return Ok(SyncSecretsResult::auth_identity_missing());
     };
+    let Some(auth_key) = auth::identity_key_from_auth_json(&active) else {
+        return Ok(SyncSecretsResult::auth_identity_missing());
+    };
+    let auth_hash = shared_fs::sha256_bytes(&auth_contents);
+    #[cfg(test)]
+    tests::after_snapshot(auth_file);
+
     let auth_last_refresh = active["last_refresh"].as_str();
 
     let mut result = SyncSecretsResult {
@@ -160,7 +154,11 @@ pub fn sync_auth_to_matching_secrets(
                 continue;
             }
 
-            let Ok(secret) = json::read_json(&path) else {
+            let Ok(contents) = fs::read(&path) else {
+                result.skipped += 1;
+                continue;
+            };
+            let Ok(secret) = serde_json::from_slice::<Value>(&contents) else {
                 result.skipped += 1;
                 continue;
             };
@@ -169,12 +167,25 @@ pub fn sync_auth_to_matching_secrets(
                 continue;
             }
 
+            let snapshot_hash = shared_fs::sha256_bytes(&contents);
+            #[cfg(test)]
+            tests::after_snapshot(&path);
+
             let secret_hash = shared_fs::sha256_file(&path).map_err(|source| {
                 SyncSecretsError::HashSecretFile {
                     path: path.clone(),
                     source,
                 }
             })?;
+            // The file may have rotated since we read its identity and refresh time.
+            if secret_hash != snapshot_hash {
+                result.skipped += 1;
+                result.refused.push(RefusedSync {
+                    path,
+                    reason: SyncRefusal::SecretChanged,
+                });
+                continue;
+            }
             if secret_hash == auth_hash {
                 result.skipped += 1;
                 continue;
@@ -489,6 +500,49 @@ mod tests {
             "refresh_keep",
             "2025-01-19T12:34:56Z",
         )
+    }
+
+    thread_local! {
+        static REPLACEMENT: std::cell::Cell<Option<(&'static str, String)>> = const { std::cell::Cell::new(None) };
+    }
+
+    // Reproduce a rename between reads without timing a second thread.
+    pub(super) fn after_snapshot(path: &std::path::Path) {
+        if let Some((name, bytes)) = REPLACEMENT.take() {
+            if path.file_name().unwrap() == name {
+                crate::fs::write_atomic(path, bytes.as_bytes(), crate::fs::SECRET_FILE_MODE)
+                    .unwrap();
+            } else {
+                REPLACEMENT.set(Some((name, bytes)));
+            }
+        }
+    }
+
+    #[test]
+    fn sync_during_active_switch_keeps_stored_account() {
+        let old = auth_json(PAYLOAD_ALPHA, "acct_001", "old", "2025-01-18T12:34:56Z");
+        let next = auth_json(PAYLOAD_BETA, "acct_002", "new", "2025-01-20T12:34:56Z");
+        REPLACEMENT.set(Some(("auth.json", next)));
+        let (before, after, result) = sync_active_over_secret(old, refresh_capable_secret());
+        assert!(REPLACEMENT.take().is_none());
+        assert!(after == before);
+        assert_eq!(result.synced, 0);
+        assert_eq!(result.refused[0].reason, SyncRefusal::ActiveOlderThanSecret);
+    }
+
+    #[test]
+    fn sync_during_stored_rotation_keeps_rotated_secret() {
+        let active = auth_json(PAYLOAD_ALPHA, "acct_001", "active", "2025-01-20T12:34:56Z");
+        let rotated = auth_json(PAYLOAD_ALPHA, "acct_001", "rotated", "2025-01-21T12:34:56Z");
+        REPLACEMENT.set(Some(("alpha.json", rotated.clone())));
+        let (_, after, result) = sync_active_over_secret(active, refresh_capable_secret());
+        assert!(REPLACEMENT.take().is_none());
+        assert!(after == rotated.as_bytes());
+        assert_eq!(result.synced, 0);
+        assert_eq!(result.skipped, 1);
+        assert_eq!(result.refused.len(), 1);
+        assert_eq!(result.refused[0].reason, SyncRefusal::SecretChanged);
+        assert!(result.updated_files.is_empty());
     }
 
     #[test]

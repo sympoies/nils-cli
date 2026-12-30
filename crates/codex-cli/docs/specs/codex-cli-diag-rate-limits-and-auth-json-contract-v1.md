@@ -125,6 +125,8 @@ Stable (safe for strict parsing):
     - `active-older-than-secret` means the active login has an earlier `last_refresh`.
     - `refresh-order-unknown` means either time is missing, blank or invalid, or the times denote the same instant
       with different refresh tokens. Check the login before explicitly replacing it with `auth save --yes <name>`.
+    - `secret-changed` means the stored bytes changed between the identity read and the digest check. Run sync again
+      to compare the current files.
     - Equal valid times with the same token permit replacement. Identical files are ordinary skips.
       Empty `updated_files` and `refused` arrays are omitted.
   - `auth remote pull`: `ssh`, `name`, `access_only`, `write_active`, `auth_file`,
@@ -510,7 +512,8 @@ and returns the live result with the usual output format and exit status.
 
 Removal uses the [credential lock protocol](../../../nils-common/README.md#credential-locks). The default lock is
 `<credential>.lock`. With `CODEX_AUTH_LOCK_DIR`, hash the absolute path bytes after canonicalizing only the parent
-and use `<lowercase SHA-256 hex>.lock` in that directory.
+and use `<lowercase SHA-256 hex>.lock` in that directory. If the filesystem resolves a name whose spelling differs
+from the directory entry, removal reports `remove-failed` before opening an override lock.
 
 ### auth remove (sole refresh token, failure)
 

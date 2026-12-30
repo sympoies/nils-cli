@@ -187,6 +187,13 @@ pub enum FileHashError {
     },
 }
 
+/// Hash an in-memory snapshot in the same format as `sha256_file`.
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex_encode(&hasher.finalize())
+}
+
 /// Compute a lowercase SHA-256 digest for a file.
 pub fn sha256_file(path: &Path) -> Result<String, FileHashError> {
     let mut file = File::open(path).map_err(|source| FileHashError::OpenFile {

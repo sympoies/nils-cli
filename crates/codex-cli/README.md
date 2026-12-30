@@ -164,7 +164,9 @@ Agent flag notes:
 - `sync` copies `CODEX_AUTH_FILE` to matching secrets. To replace a refresh token, the active login needs a real refresh token and
   a later `last_refresh`. Equal times allow an update only when the token is the same. Missing, blank or invalid times on either side
   and ties with different tokens report `refresh-order-unknown`. Check the active login before explicitly replacing a stored login
-  with `auth save --yes <name>`.
+  with `auth save --yes <name>`. Sync reads the active login once. If a matching secret changes between the initial read and
+  the digest check, sync reports `secret-changed` and leaves the secret and timestamp untouched. Run sync again to compare
+  the current files.
 - `remote pull --ssh <host> --name <secret> --access-only --write-active [--refresh]`: Pull access-only auth from a remote token authority
   over SSH and write it to `CODEX_AUTH_FILE`. The local file never receives `refresh_token`; the remote authority remains the only
   refresh-token writer. `--refresh` explicitly asks the remote authority to refresh the named secret before export; without it, pull only
@@ -292,7 +294,8 @@ Auth examples:
 - `CODEX_AUTH_LOCK_DIR` selects an existing private directory for [credential locks](../nils-common/README.md#credential-locks).
   By default, `alpha.json` uses the sibling `alpha.json.lock`. With the override, the filename is the lowercase SHA-256 hex digest
   of the absolute credential path bytes followed by `.lock`. Resolve the parent directory and keep the filename unchanged.
-  This applies to the locks used by `auth remove`. Other writers do not yet participate.
+  With the override, `auth remove` requires the exact filename spelling listed in the secret directory, even on
+  case-insensitive filesystems. Other writers do not yet participate.
 - `CODEX_SECRET_DIR`: secret directory path (default: `~/.config/codex_secrets`).
 - `CODEX_AUTH_FILE`: active auth file path (default: `~/.agents/auth.json`).
 - `CODEX_SECRET_CACHE_DIR`: secret timestamp cache directory. If unset, resolver order is:
