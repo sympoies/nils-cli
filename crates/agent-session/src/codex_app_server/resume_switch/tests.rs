@@ -13,6 +13,7 @@ struct Fixture {
     _tmux_status: crate::tmux_probe_fixture::StatusGuard,
     _env: nils_test_support::EnvGuard,
     _lock: nils_test_support::GlobalStateLock,
+    _socket_dir: nils_test_support::tempdir::ScopedTempDir,
     _tmp: tempfile::TempDir,
 }
 
@@ -30,6 +31,10 @@ fn bound_to(record: &SessionRecord, thread_id: &str) -> Option<ProviderResume> {
 
 fn fixture() -> Fixture {
     let tmp = tempfile::TempDir::new().unwrap();
+    // The ack socket is derived from the runtime socket path, so both must
+    // stay short regardless of TMPDIR length. `_socket_dir` removes the
+    // short-path directory when the fixture ends.
+    let (socket_dir, socket) = nils_test_support::short_socket_path("server.sock");
     let context = CliContext {
         state_dir: tmp.path().join("state"),
         host: None,
@@ -42,7 +47,7 @@ fn fixture() -> Fixture {
         &tmux,
         crate::tmux_probe_fixture::Status::Running,
     );
-    let mut record = record_with_runtime("beta", &tmp.path().join("server.sock"));
+    let mut record = record_with_runtime("beta", &socket);
     record.provider_resume = bound_to(&record, OLD);
     fs::create_dir_all(crate::session_dir(&context, &record.id)).unwrap();
     crate::write_session_record(&context, &record).unwrap();
@@ -55,6 +60,7 @@ fn fixture() -> Fixture {
         _tmux_status: status,
         _env: env,
         _lock: lock,
+        _socket_dir: socket_dir,
         _tmp: tmp,
     }
 }

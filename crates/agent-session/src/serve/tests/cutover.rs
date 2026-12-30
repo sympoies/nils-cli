@@ -216,6 +216,76 @@ fn cli(dir: &Path, args: &[&str]) -> i32 {
     crate::run_with_args(argv)
 }
 
+#[test]
+fn cutover_claude_settings_refusal_leaves_no_start_attempt() {
+    use clap::Parser;
+
+    let lock = GlobalStateLock::new();
+    let _unset = EnvGuard::remove(&lock, "AGENT_SESSION_ID");
+    let (tmp, _runtime) = account_switch::short_runtime_tempdir(&lock);
+    let dir = tmp.path();
+    let broker = claude_broker_fixture(&lock, dir);
+    let log = dir.join("tmux.log");
+    let tmux = startup_fixtures::live_resume_tmux(dir, &log);
+    let context = &CliContext {
+        state_dir: dir.to_owned(),
+        host: None,
+    };
+    let conversation = "00000000-0000-4000-8000-000000000007";
+    seed_bound_claude_session(dir, "source", dir, "alpha");
+    let mut source = load_session_record(context, "source").unwrap();
+    let provider = source.provider_resume.as_mut().unwrap();
+    provider.session_id = conversation.into();
+    provider.resume_args = vec!["--resume".into(), conversation.into()];
+    let config = broker.config_dir("alpha");
+    crate::claude_account::bind_prepared_initial(&mut source, "alpha", "explicit", &config)
+        .unwrap();
+    crate::claude_account::queue_next(&mut source, "beta").unwrap();
+    let guard = crate::acquire_session_record_lock(context, "source").unwrap();
+    crate::write_session_record(context, &source).unwrap();
+    drop(guard);
+    write_claude_session_transcript(&config, "project", conversation, dir);
+    let before = session_record_json(dir, "source");
+    fs::write(dir.join("rules.json"), "{}").unwrap();
+    policy(dir, true, true);
+    authority(dir, "pass");
+
+    for resume in [true, false] {
+        let mut argv = vec![
+            "agent-session",
+            "start",
+            "--agent",
+            "claude",
+            "--id",
+            "worker",
+            "--work-id",
+            "resident:primary:ops",
+            "--tmux-bin",
+            tmux.to_str().unwrap(),
+            "--agent-arg=--settings=rules.json",
+        ];
+        if resume {
+            argv.extend(["--resume", conversation, "--account", "alpha"]);
+        } else {
+            argv.extend(["--cwd", dir.to_str().unwrap()]);
+        }
+        let crate::cli::Command::Start(mut args) = crate::cli::Cli::parse_from(argv).command else {
+            unreachable!()
+        };
+        args.initial_lineage = Some(create_body_lineage(MACHINE, None, None, None).unwrap());
+        let error =
+            crate::start_session(context, *args, crate::StartFailureDisposition::ReturnError)
+                .unwrap_err();
+        assert_eq!(error.code(), "invalid-claude-settings");
+        assert_eq!(session_record_json(dir, "source"), before);
+        assert!(!broker.calls().contains("materialize"));
+        assert!(!fs::read_to_string(&log).unwrap().contains("new-session"));
+        assert!(!dir.join("sessions/worker").exists());
+        let operations = dir.join("lifecycle-operations");
+        assert!(!operations.exists() || fs::read_dir(operations).unwrap().next().is_none());
+    }
+}
+
 #[tokio::test]
 async fn cutover_managed_opt_in_and_start_replay_across_daemon_restart() {
     let tmp = tempfile::tempdir().unwrap();

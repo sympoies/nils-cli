@@ -43,9 +43,16 @@ pub fn is_real_refresh_token(value: &str) -> bool {
 /// Whether the auth document carries a real refresh token, either under
 /// `tokens.refresh_token` or at the top level.
 pub fn auth_json_has_real_refresh_token(value: &Value) -> bool {
-    [&["tokens", "refresh_token"][..], &["refresh_token"][..]]
+    real_refresh_tokens(value).next().is_some()
+}
+
+pub(super) fn real_refresh_tokens(value: &Value) -> impl Iterator<Item = &str> {
+    [value.get("tokens"), Some(value)]
         .into_iter()
-        .any(|path| json::string_at(value, path).is_some_and(|token| is_real_refresh_token(&token)))
+        .flatten()
+        .filter_map(|object| object.get("refresh_token")?.as_str())
+        // Keep the file reader's first-line presence check, but compare whole tokens.
+        .filter(|token| is_real_refresh_token(&json::strip_newlines(token)))
 }
 
 /// Whether the auth file carries a real refresh token. An unreadable or

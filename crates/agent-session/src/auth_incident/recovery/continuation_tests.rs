@@ -428,6 +428,29 @@ fn post(isolated: &Isolated, socket: &str, path: &str, value: &Value) -> Option<
 }
 
 #[test]
+fn automatic_recovery_checks_claude_settings_before_stopping() {
+    let mut fixture = Fixture::new();
+    fixture.native(json!({"status": "idle"}));
+    fs::write(
+        fixture.root.join("rules.json"),
+        r#"{"model":"fixture-only"}"#,
+    )
+    .unwrap();
+    fixture.record.agent_args = vec!["--settings".into(), "rules.json".into()];
+    crate::write_session_record(&fixture.context, &fixture.record).unwrap();
+    fixture.publish(2);
+    fixture.tick(100);
+
+    let receipt = fixture.receipt();
+    let journal = crate::lifecycle::read(&fixture.context, ID, 100).unwrap();
+    let rows = journal["records"].as_array().unwrap();
+    assert!(rows.iter().all(|row| row["operation"] != "stop"));
+    assert_eq!(receipt["last_reason"], "invalid-claude-settings");
+    assert_eq!(receipt["state"], "deferred_until_idle");
+    fixture.assert_untouched("invalid settings");
+}
+
+#[test]
 fn background_work_gets_one_continuation_in_the_running_process() {
     let fixture = Fixture::new();
     fixture.tick(100);

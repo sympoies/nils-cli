@@ -217,6 +217,18 @@ pub(crate) fn interactive(
     let Some(settings) = args.lifecycle.classify(context)? else {
         return Ok(None);
     };
+    // Inspection persists the request binding. Refuse bad settings before
+    // binding a new key, but let the writer resolve replays without reopening
+    // a live conversation or reading a settings file that may have changed.
+    if args.agent == AgentKind::Claude && !args.agent_args.is_empty() {
+        let existing = match args.lifecycle.request_id.as_deref() {
+            Some(key) => receipts::original(context, key)?.is_some(),
+            None => false,
+        };
+        if !existing {
+            crate::start_resume::check_claude_start_settings(context, args)?;
+        }
+    }
     let prompt = crate::read_prompt(&args.prompt, args.prompt_file.as_deref(), args.prompt_stdin)?;
     args.prompt = prompt;
     args.prompt_file = None;

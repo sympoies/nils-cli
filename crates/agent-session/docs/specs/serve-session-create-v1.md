@@ -74,6 +74,9 @@ before sending notice metadata; the preceding release ignores those fields.
 
   A fresh `{"agent":"agy","account":"sample"}` selects the exact access-only nickname under
   `AGENT_SESSION_AGY_ACCOUNT_ROOT` on the destination. Omit `account` to use the default home.
+  `GET /sessions` reports `capabilities.agy_create_account: true` only while `agy_create` is `true` and
+  the root is an absolute path; a missing field means unsupported, and the field does not promise that a
+  given nickname has a usable login.
   The destination checks `agy usage --json` in the selected home before ACP, for at most 20 seconds.
   A five-hour row marked `disabled` is recognized only if the same model group reports
   exactly zero weekly quota. Missing usage, an unmatched `disabled` row or any other

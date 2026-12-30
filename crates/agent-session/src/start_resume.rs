@@ -741,6 +741,29 @@ fn run_check(context: &CliContext, args: &cli::StartArgs) -> i32 {
     }
 }
 
+pub(crate) fn check_claude_start_settings(
+    context: &CliContext,
+    args: &cli::StartArgs,
+) -> Result<(), CliError> {
+    let cwd = if args.resume.is_some() {
+        // A relative settings file belongs to the admitted conversation.
+        // Drop source locks before the writer contacts the authority.
+        account_broker::adopt_serve_brokers(&context.state_dir);
+        admit(
+            context,
+            &Request::from_args(args),
+            &resolve_tmux_bin(args.tmux_bin.as_deref()),
+            args.initial_resume_account_explicit.unwrap_or(true),
+            args.agent_bin.as_deref(),
+        )?
+        .cwd
+    } else {
+        resolve_cwd(args.cwd.as_deref())?
+    };
+    startup::claude_settings::prepare(&cwd, &args.agent_args, None)?;
+    Ok(())
+}
+
 pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<StartView, CliError> {
     if args.agent == AgentKind::Agy {
         return agy::resume::start(context, args);
@@ -777,6 +800,10 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         account_explicit,
         args.agent_bin.as_deref(),
     )?;
+    if args.agent == AgentKind::Claude {
+        // Refuse before materialization or settling a source's pending account switch.
+        startup::claude_settings::prepare(&admitted.cwd, &args.agent_args, None)?;
+    }
     let selected_account = admitted.account.clone();
     args.cwd = Some(admitted.cwd.clone());
     request.cwd = args.cwd.clone();
