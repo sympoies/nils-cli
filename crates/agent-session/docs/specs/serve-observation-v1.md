@@ -360,11 +360,15 @@ recorded in `sympoies/nils-cli#1409`.
   content-free `oversized_snapshot` reset that requires immediate polling rather than entering replay or
   broadcast retention. Notification storms converge through a trailing quiet debounce and refresh starts
   spaced by an explicit minimum cadence. Backend rescan flags force a full refresh; sessions-root loss
-  re-arms a replacement recursive watcher or degrades the stream. Watcher or snapshot-source failures
-  send existing streams one reset before closing, stop heartbeats, and make new stream requests return
-  the polling-fallback error.
+  re-arms a replacement recursive watcher or degrades the stream. A runtime refresh failure sends
+  existing subscribers one terminal reset followed by EOF, pauses heartbeats and returns 503
+  `activity-stream-unavailable` to new subscribers. The broker retries one collection at a time after
+  250 ms, doubling the delay up to 15 seconds while the watcher remains healthy. It logs one timestamped
+  warning with a safe error code per episode. A successful refresh installs the snapshot before
+  heartbeats and new subscriptions resume, even if sessions are unchanged. Startup failures, watcher
+  errors, failed root rearming and closed notification channels keep the stream unavailable until restart.
 
-  The stream and `/sessions` share one snapshot source; degraded resets use unique sequences while
+  The stream and `/sessions` share one snapshot source. Terminal resets use unique sequences while
   retaining the last successful snapshot observation anchor, and typed projection omits absent nested
   leaves while preserving session-level `turn_state: null`. The existing `/sessions` read remains the
   old-peer and gap-reconciliation path. The exact wire/privacy contract is
