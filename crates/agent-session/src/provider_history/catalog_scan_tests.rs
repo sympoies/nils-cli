@@ -4,15 +4,19 @@ use pretty_assertions::{assert_eq, assert_ne};
 const PROVIDER_ID: &str = "12345678-1234-1234-1234-123456789abc";
 
 fn registry_record(state: &Path) -> PathBuf {
-    let dir = state.join("sessions/managed-fixture");
+    register_claude(state, "managed-fixture", PROVIDER_ID)
+}
+
+fn register_claude(state: &Path, name: &str, id: &str) -> PathBuf {
+    let dir = state.join("sessions").join(name);
     fs::create_dir_all(&dir).unwrap();
     let record = serde_json::json!({
         "schema_version": crate::SESSION_DOCUMENT_VERSION,
-        "id": "managed-fixture", "agent": "claude", "mode": "interactive",
+        "id": name, "agent": "claude", "mode": "interactive",
         "title": null, "cwd": "/work/repo", "tmux_session": "fixture",
         "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
         "provider_resume": {
-            "provider": "claude", "session_id": PROVIDER_ID,
+            "provider": "claude", "session_id": id,
             "captured_at": "2026-01-01T00:00:00Z", "capture_method": "fixture", "resume_args": []
         }
     });
@@ -135,7 +139,7 @@ fn managed_probes_share_entry_and_deadline_limits() {
         (0, Instant::now() - Duration::from_secs(1)),
     ] {
         let mut truncated = false;
-        let sessions = managed_sessions(
+        let managed = managed_sessions(
             &sources,
             Some(tmp.path()),
             &BTreeMap::new(),
@@ -143,7 +147,7 @@ fn managed_probes_share_entry_and_deadline_limits() {
             &mut visited,
             &mut truncated,
         );
-        assert!(sessions.is_empty());
+        assert!(managed.sessions.is_empty());
         assert!(truncated);
         assert!(visited <= SCAN_MAX_ENTRIES);
     }
@@ -197,7 +201,7 @@ fn managed_priority_rejects_linked_or_unbounded_registry_inputs_and_transcripts(
             _ => unreachable!(),
         }
         let mut truncated = false;
-        let sessions = managed_sessions(
+        let managed = managed_sessions(
             &[src],
             Some(tmp.path()),
             &BTreeMap::new(),
@@ -205,13 +209,16 @@ fn managed_priority_rejects_linked_or_unbounded_registry_inputs_and_transcripts(
             &mut 0,
             &mut truncated,
         );
-        assert!(sessions.is_empty(), "accepted {invalid}");
+        assert!(managed.sessions.is_empty(), "accepted {invalid}");
     }
 }
 
 // Advance only this test thread's scan deadline at the managed-probe boundary.
 // No wall-clock sleeps or large/slow fixtures are needed to exercise cutoff.
 thread_local! {
+    pub(super) static NAMED_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static PROJECT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static EXPIRE_IN_SECOND_PROJECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static EXPIRE_AFTER_MANAGED_PROBES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -450,4 +457,193 @@ fn local_claude_history_pinned_transcript_gets_the_managed_scan_budget() {
     assert!(page.truncated);
     assert_eq!(page.sessions.len(), 1);
     assert!(page.sessions[0].transcript_path.starts_with(local.root));
+}
+
+fn claude_project(root: &Path, index: u128) -> String {
+    let project = root.join(format!("project-{index}"));
+    fs::create_dir_all(&project).unwrap();
+    let id = uuid::Uuid::from_u128(index).to_string();
+    fs::write(
+        project.join(format!("{id}.jsonl")),
+        serde_json::json!({"sessionId": id, "cwd": "/work"}).to_string(),
+    )
+    .unwrap();
+    id
+}
+
+#[test]
+fn managed_claude_catalog_lists_every_transcript_across_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    let projects = state.join("projects");
+    let codex = state.join("codex");
+    let mut expected = BTreeSet::new();
+    for i in 0..600 {
+        let id = claude_project(&projects, i);
+        if i < 16 {
+            register_claude(state, &format!("managed-{i}"), &id);
+        }
+        expected.insert(stable_history_id("claude", None, &id));
+    }
+    fs::create_dir_all(&codex).unwrap();
+    for i in 600..604 {
+        let id = uuid::Uuid::from_u128(i).to_string();
+        let at = "2026-01-01T00:00:00Z";
+        fs::write(
+            codex.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl")),
+            serde_json::json!({"timestamp": at, "type": "session_meta",
+                "payload": {"id": id, "cwd": "/work", "source": "cli", "timestamp": at}})
+            .to_string(),
+        )
+        .unwrap();
+        expected.insert(stable_history_id("codex", None, &id));
+    }
+    let sources = vec![
+        HistorySource {
+            provider: "codex".into(),
+            agent_profile: None,
+            root: codex,
+        },
+        HistorySource {
+            provider: "claude".into(),
+            agent_profile: None,
+            root: projects,
+        },
+    ];
+    let _clock = FrozenScanClock::new();
+    let catalog = HistoryCatalog::new(sources, archive_root(state), star_root(state))
+        .with_session_state_dir(state.into());
+    let mut cursor = None;
+    let mut listed = BTreeSet::new();
+    loop {
+        let page = catalog
+            .list("fixture", None, None, cursor.as_deref(), 50)
+            .unwrap();
+        assert!(!page.truncated);
+        for session in page.sessions {
+            assert!(listed.insert(session.id));
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(listed, expected);
+}
+
+#[test]
+fn managed_claude_work_grows_only_with_added_registry_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    let root = state.join("projects");
+    for i in 0..24 {
+        claude_project(&root, i);
+    }
+    let sources = [HistorySource {
+        provider: "claude".into(),
+        agent_profile: None,
+        root,
+    }];
+    let _clock = FrozenScanClock::new();
+    for i in 0..8 {
+        register_claude(
+            state,
+            &format!("managed-{i}"),
+            &uuid::Uuid::from_u128(i).to_string(),
+        );
+        if i == 1 || i == 7 {
+            NAMED_PROBES.with(|count| count.set(0));
+            PROJECT_READS.with(|count| count.set(0));
+            let mut visited = 0;
+            let mut truncated = false;
+            let managed = managed_sessions(
+                &sources,
+                Some(state),
+                &BTreeMap::new(),
+                Instant::now() + SCAN_MAX_DURATION,
+                &mut visited,
+                &mut truncated,
+            );
+            assert!(!truncated);
+            assert_eq!(managed.sessions.len(), i as usize + 1);
+            assert_eq!(visited, 48 + i as usize + 1);
+            assert_eq!(NAMED_PROBES.with(std::cell::Cell::get), 0);
+            assert_eq!(PROJECT_READS.with(std::cell::Cell::get), 24);
+        }
+    }
+}
+
+#[test]
+fn managed_batch_reaches_later_projects_before_a_crowded_project_exhausts_the_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    registry_record(state);
+    register_claude(state, "second", &uuid::Uuid::from_u128(2).to_string());
+    let crowded = state.join("crowded");
+    let project = crowded.join("project");
+    fs::create_dir_all(&project).unwrap();
+    for i in 0..128 {
+        fs::File::create(project.join(format!("{i}.jsonl"))).unwrap();
+    }
+    let sources = [
+        HistorySource {
+            provider: "claude".into(),
+            agent_profile: None,
+            root: crowded,
+        },
+        source(state.join("later"), None),
+    ];
+    let _clock = FrozenScanClock::new();
+    let mut visited = SCAN_MAX_ENTRIES - 100;
+    let mut truncated = false;
+    let managed = managed_sessions(
+        &sources,
+        Some(state),
+        &BTreeMap::new(),
+        Instant::now() + SCAN_MAX_DURATION,
+        &mut visited,
+        &mut truncated,
+    );
+    assert!(truncated);
+    assert_eq!(visited, SCAN_MAX_ENTRIES);
+    assert_eq!(managed.sessions.len(), 1);
+    assert_eq!(managed.sessions[0].provider_session_id, PROVIDER_ID);
+}
+
+pub(super) fn project_deadline_reached() -> bool {
+    EXPIRE_IN_SECOND_PROJECT.with(std::cell::Cell::get)
+        && PROJECT_READS.with(std::cell::Cell::get) >= 2
+}
+
+#[test]
+fn deadline_during_managed_discovery_keeps_completed_overlays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    registry_record(state);
+    register_claude(state, "second", &uuid::Uuid::from_u128(2).to_string());
+    let sources = vec![
+        source(state.join("first"), Some("profile-a")),
+        source(state.join("second"), Some("profile-b")),
+        source(state.join("third"), None),
+    ];
+    let id = saved_overlays(state);
+    PROJECT_READS.with(|count| count.set(0));
+    EXPIRE_IN_SECOND_PROJECT.with(|expire| expire.set(true));
+    let snapshot = scan_catalog(
+        &sources,
+        &[],
+        &state.join("archives"),
+        &state.join("stars"),
+        Some(state),
+    );
+    EXPIRE_IN_SECOND_PROJECT.with(|expire| expire.set(false));
+    assert!(snapshot.truncated);
+    assert_eq!(PROJECT_READS.with(std::cell::Cell::get), 2);
+    assert_eq!(snapshot.sessions.len(), 1);
+    assert_eq!(snapshot.sessions[0].id, id);
+    assert_eq!(snapshot.sessions[0].title.as_deref(), Some("Saved title"));
+    assert_eq!(
+        snapshot.sessions[0].starred_at.as_deref(),
+        Some("2026-01-03T00:00:00Z")
+    );
 }
