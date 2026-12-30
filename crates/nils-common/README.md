@@ -41,9 +41,7 @@ Workspace-level keep/delete ownership decisions are tracked in
   returns a structured result; callers own error text and retain the RAII guard
   through launch/registration/rollback or deletion. Persistent lock files use
   the shared session state root and must not be unlinked.
-- `secret_file_lock`: per-account advisory writer lock for secret files: an exclusive `flock` on the sibling `<secret file>.lock`,
-  held across a writer's read-modify-write and released on drop. Waits about ten seconds, then fails with `TimedOut`. Lock files are
-  never unlinked. Consumer: `codex-cli` rate-limit writeback.
+- `secret_file_lock` provides [credential locks](#credential-locks) for one or more paths. `codex-cli auth remove` uses the single-file lock.
 - `forge_identity`: optional strict user policy, shared principal/profile resolution, credential actor verification, process-local
   Git identity, dedicated replay-commit authorization/execution, and private metadata audit;
   [contract](docs/specs/forge-identity-policy-v1.md). Replay binds the original branch's remote while detached;
@@ -206,3 +204,18 @@ These mirror the workspace shared-crate-boundary spec
 
 - [Docs index](docs/README.md)
 - [markdown helpers contract v1](docs/specs/markdown-helpers-contract-v1.md)
+
+## Credential locks
+
+`secret_file_lock::lock_path` canonicalizes the existing parent directory and appends the original filename.
+The credential itself can be absent. Two paths through aliases of the same directory therefore share one lock.
+
+- With `CODEX_AUTH_LOCK_DIR` unset, append `.lock` to the credential path. For example, `auth.json` uses `auth.json.lock`.
+- With `CODEX_AUTH_LOCK_DIR` set, use an existing private directory shared by all participants. Hash the normalized absolute
+  credential path as raw Unix bytes with SHA-256, without a trailing newline or NUL. Use the 64 lowercase hex digits followed by
+  `.lock` as the filename there. A resolution or open error aborts acquisition.
+
+For external writers, resolve all lock paths, remove duplicates and sort by absolute lock path bytes in ascending order.
+Open each lock file without following a final symlink, create it with mode `0600` if absent and take an exclusive `flock`.
+Hold all descriptors from before the read through the last write. Close them to release the locks and never unlink the files.
+`lock_many` waits about ten seconds per contended lock. On any error or timeout, release all acquired locks and abort the write.

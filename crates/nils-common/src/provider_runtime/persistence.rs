@@ -1,13 +1,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
 use thiserror::Error;
 
 use crate::fs as shared_fs;
 
-use super::auth;
 use super::paths;
 use super::profile::ProviderProfile;
+use super::{auth, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimestampPolicy {
@@ -22,6 +23,8 @@ pub enum SyncRefusal {
     ActiveLacksRefreshToken,
     /// Both carry a refresh token and the active file's `last_refresh` is older.
     ActiveOlderThanSecret,
+    /// Missing or invalid refresh times, or equal times with different tokens.
+    RefreshOrderUnknown,
 }
 
 impl SyncRefusal {
@@ -29,6 +32,7 @@ impl SyncRefusal {
         match self {
             Self::ActiveLacksRefreshToken => "active-missing-refresh-token",
             Self::ActiveOlderThanSecret => "active-older-than-secret",
+            Self::RefreshOrderUnknown => "refresh-order-unknown",
         }
     }
 }
@@ -123,7 +127,6 @@ pub fn sync_auth_to_matching_secrets(
         None => return Ok(SyncSecretsResult::auth_identity_missing()),
     };
 
-    let auth_last_refresh = auth::last_refresh_from_auth_file(auth_file).ok().flatten();
     let auth_hash =
         shared_fs::sha256_file(auth_file).map_err(|source| SyncSecretsError::HashAuthFile {
             path: auth_file.to_path_buf(),
@@ -134,7 +137,10 @@ pub fn sync_auth_to_matching_secrets(
         source,
     })?;
 
-    let auth_has_refresh_token = auth::auth_file_has_real_refresh_token(auth_file);
+    let Ok(active) = serde_json::from_slice::<Value>(&auth_contents) else {
+        return Ok(SyncSecretsResult::auth_identity_missing());
+    };
+    let auth_last_refresh = active["last_refresh"].as_str();
 
     let mut result = SyncSecretsResult {
         auth_file_present: true,
@@ -154,14 +160,11 @@ pub fn sync_auth_to_matching_secrets(
                 continue;
             }
 
-            let candidate_key = match auth::identity_key_from_auth_file(&path).ok().flatten() {
-                Some(value) => value,
-                None => {
-                    result.skipped += 1;
-                    continue;
-                }
+            let Ok(secret) = json::read_json(&path) else {
+                result.skipped += 1;
+                continue;
             };
-            if candidate_key != auth_key {
+            if auth::identity_key_from_auth_json(&secret).as_ref() != Some(&auth_key) {
                 result.skipped += 1;
                 continue;
             }
@@ -177,9 +180,7 @@ pub fn sync_auth_to_matching_secrets(
                 continue;
             }
 
-            if let Some(reason) =
-                refusal_for_secret(&path, auth_has_refresh_token, auth_last_refresh.as_deref())
-            {
+            if let Some(reason) = refusal_for_secret(&active, &secret) {
                 result.skipped += 1;
                 result.refused.push(RefusedSync { path, reason });
                 continue;
@@ -191,44 +192,43 @@ pub fn sync_auth_to_matching_secrets(
                     source,
                 }
             })?;
-            write_timestamp_for_target(
-                profile,
-                &path,
-                auth_last_refresh.as_deref(),
-                timestamp_policy,
-            )?;
+            write_timestamp_for_target(profile, &path, auth_last_refresh, timestamp_policy)?;
             result.synced += 1;
             result.updated_files.push(path);
         }
     }
 
-    write_timestamp_for_target(
-        profile,
-        auth_file,
-        auth_last_refresh.as_deref(),
-        timestamp_policy,
-    )?;
+    // The cache is keyed by basename. A refused secret can own this same timestamp.
+    let active_timestamp = paths::resolve_secret_timestamp_path(profile, auth_file);
+    if !result.refused.iter().any(|target| {
+        paths::resolve_secret_timestamp_path(profile, &target.path) == active_timestamp
+    }) {
+        write_timestamp_for_target(profile, auth_file, auth_last_refresh, timestamp_policy)?;
+    }
 
     Ok(result)
 }
 
-/// A refresh-capable secret is never replaced by a document that cannot renew
-/// itself, nor by an older refresh-capable document. Missing or unparseable
-/// `last_refresh` values carry no ordering, so they do not refuse.
-fn refusal_for_secret(
-    secret: &Path,
-    auth_has_refresh_token: bool,
-    auth_last_refresh: Option<&str>,
-) -> Option<SyncRefusal> {
-    if !auth::auth_file_has_real_refresh_token(secret) {
-        return None;
-    }
-    if !auth_has_refresh_token {
+fn refusal_for_secret(active: &Value, secret: &Value) -> Option<SyncRefusal> {
+    let mut stored_tokens = auth::real_refresh_tokens(secret);
+    let stored = stored_tokens.next()?;
+    let mut active_tokens = auth::real_refresh_tokens(active);
+    let Some(candidate) = active_tokens.next() else {
         return Some(SyncRefusal::ActiveLacksRefreshToken);
+    };
+    let refresh_time = |doc: &Value| doc["last_refresh"].as_str().and_then(parse_refresh_time);
+    match (refresh_time(active), refresh_time(secret)) {
+        (Some(a), Some(b)) if a > b => None,
+        (Some(a), Some(b)) if a < b => Some(SyncRefusal::ActiveOlderThanSecret),
+        (Some(_), Some(_))
+            if candidate == stored
+                && stored_tokens.all(|token| token == stored)
+                && active_tokens.all(|token| token == stored) =>
+        {
+            None
+        }
+        _ => Some(SyncRefusal::RefreshOrderUnknown),
     }
-    let secret_last_refresh = auth::last_refresh_from_auth_file(secret).ok().flatten();
-    refresh_is_older(auth_last_refresh, secret_last_refresh.as_deref())
-        .then_some(SyncRefusal::ActiveOlderThanSecret)
 }
 
 /// Only two parseable last_refresh timestamps can prove a candidate is older.
@@ -444,6 +444,8 @@ mod tests {
         std::fs::write(&auth_file, active).expect("auth");
         std::fs::write(&alpha, secret).expect("alpha");
         let before = std::fs::read(&alpha).expect("alpha before");
+        let timestamp = cache_dir.join("alpha.json.timestamp");
+        std::fs::write(&timestamp, "original").expect("seed timestamp");
 
         let _secret = EnvGuard::set(
             &lock,
@@ -462,6 +464,9 @@ mod tests {
             TimestampPolicy::Strict,
         )
         .expect("sync");
+        if result.synced == 0 {
+            assert_eq!(std::fs::read_to_string(timestamp).unwrap(), "original");
+        }
         (before, std::fs::read(&alpha).expect("alpha after"), result)
     }
 
@@ -538,23 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_replaces_a_refresh_capable_secret_when_last_refresh_gives_no_ordering() {
-        let active = format!(
-            r#"{{"tokens":{{"access_token":"{}","id_token":"{}","refresh_token":"refresh_new","account_id":"acct_001"}}}}"#,
-            token(PAYLOAD_ALPHA),
-            token(PAYLOAD_ALPHA),
-        );
-        let (_, after, result) = sync_active_over_secret(active.clone(), refresh_capable_secret());
-        assert_eq!(after, active.into_bytes());
-        assert_eq!(result.synced, 1);
-        assert!(result.refused.is_empty());
-    }
-
-    /// `(active last_refresh, secret last_refresh)` pairs that must still
-    /// replace a refresh-capable secret because they give no usable ordering
-    /// against it, or because the active file is not older.
-    #[test]
-    fn sync_replaces_a_refresh_capable_secret_unless_the_active_file_is_provably_older() {
+    fn sync_refuses_a_refresh_capable_secret_when_last_refresh_gives_no_ordering() {
         let doc = |refresh_token: &str, last_refresh: Option<&str>| match last_refresh {
             Some(value) => auth_json(PAYLOAD_ALPHA, "acct_001", refresh_token, value),
             None => format!(
@@ -563,35 +552,68 @@ mod tests {
                 token(PAYLOAD_ALPHA),
             ),
         };
+        let valid = Some("2025-01-19T12:34:56Z");
+        let mut failures = Vec::new();
+        for (active, secret) in [
+            (None, valid),
+            (valid, None),
+            (Some("  "), valid),
+            (valid, Some("  ")),
+            (Some("not a time"), valid),
+            (valid, Some("not a time")),
+            (valid, valid),
+            (Some("2025-01-19T14:34:56+02:00"), valid),
+        ] {
+            let (before, after, result) =
+                sync_active_over_secret(doc("refresh_new", active), doc("refresh_old", secret));
+            if after != before
+                || result.synced != 0
+                || result.skipped != 1
+                || !result.updated_files.is_empty()
+                || result.refused.len() != 1
+                || result.refused[0].reason.code() != "refresh-order-unknown"
+            {
+                failures.push((active, secret));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "unexpected sync results for {failures:?}"
+        );
+    }
+
+    #[test]
+    fn identical_documents_skip_even_when_refresh_order_is_unknown() {
+        let doc = auth_json(PAYLOAD_ALPHA, "acct_001", "refresh_keep", "");
+        let (before, after, result) = sync_active_over_secret(doc.clone(), doc);
+        assert_eq!(after, before);
+        assert_eq!(result.skipped, 1);
+        assert_eq!(result.synced, 0);
+        assert!(result.refused.is_empty());
+    }
+
+    #[test]
+    fn sync_replaces_on_equal_times_only_for_the_same_refresh_token() {
+        let active = auth_json(
+            PAYLOAD_ALPHA,
+            "acct_001",
+            "refresh_keep",
+            "2025-01-19T14:34:56+02:00",
+        );
+        let (_, after, result) = sync_active_over_secret(active.clone(), refresh_capable_secret());
+        assert_eq!(after, active.into_bytes());
+        assert_eq!(result.synced, 1);
+        assert!(result.refused.is_empty());
+    }
+
+    #[test]
+    fn sync_compares_fractional_seconds_and_time_zones() {
+        let doc = |token, time| auth_json(PAYLOAD_ALPHA, "acct_001", token, time);
         for (case, (active, secret, replaced)) in [
-            (
-                Some("2025-01-19T12:34:56Z"),
-                Some("2025-01-19T12:34:56Z"),
-                true,
-            ),
-            (Some("2025-01-19T12:34:56Z"), None, true),
-            (Some("2025-01-19T12:34:56Z"), Some("not a time"), true),
-            (Some("not a time"), Some("2025-01-19T12:34:56Z"), true),
-            (
-                Some("2025-01-19T12:34:56.5Z"),
-                Some("2025-01-19T12:34:56Z"),
-                true,
-            ),
-            (
-                Some("2025-01-19T12:34:56Z"),
-                Some("2025-01-19T12:34:56.5Z"),
-                false,
-            ),
-            (
-                Some("2025-01-19T13:00:00+02:00"),
-                Some("2025-01-19T12:00:00Z"),
-                false,
-            ),
-            (
-                Some("2025-01-19T13:00:00Z"),
-                Some("2025-01-19T14:00:00+02:00"),
-                true,
-            ),
+            ("2025-01-19T12:34:56.5Z", "2025-01-19T12:34:56Z", true),
+            ("2025-01-19T12:34:56Z", "2025-01-19T12:34:56.5Z", false),
+            ("2025-01-19T13:00:00+02:00", "2025-01-19T12:00:00Z", false),
+            ("2025-01-19T13:00:00Z", "2025-01-19T14:00:00+02:00", true),
         ]
         .into_iter()
         .enumerate()
@@ -606,6 +628,7 @@ mod tests {
             } else {
                 assert_eq!(after, before, "{context}");
                 assert_eq!(result.refused.len(), 1, "{context}");
+                assert_eq!(result.refused[0].reason, SyncRefusal::ActiveOlderThanSecret);
             }
         }
     }

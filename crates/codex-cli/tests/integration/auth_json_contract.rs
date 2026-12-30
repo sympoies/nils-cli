@@ -682,6 +682,55 @@ fn auth_json_contract_sync_reports_refused_targets_with_a_reason() {
 }
 
 #[test]
+fn auth_sync_reports_unknown_refresh_order_and_explains_explicit_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = dir.path().join("secrets");
+    let cache = dir.path().join("cache");
+    fs::create_dir(&secrets).unwrap();
+    fs::create_dir(&cache).unwrap();
+    let auth = dir.path().join("auth.json");
+    // Cache keys use the basename, so the active and stored files share a timestamp.
+    let secret = secrets.join("auth.json");
+    let timestamp = cache.join("auth.json.timestamp");
+    fs::write(&timestamp, "original").unwrap();
+    let time = "2025-01-20T12:34:56Z";
+    let kept = auth_json(PAYLOAD_ALPHA, "acct_001", "refresh_keep", time);
+    fs::write(&secret, &kept).unwrap();
+    fs::write(
+        &auth,
+        auth_json(PAYLOAD_ALPHA, "acct_001", "refresh_other", time),
+    )
+    .unwrap();
+    let env = [
+        ("CODEX_AUTH_FILE", auth.as_path()),
+        ("CODEX_SECRET_DIR", secrets.as_path()),
+        ("CODEX_SECRET_CACHE_DIR", cache.as_path()),
+    ];
+
+    let output = run(&["auth", "sync", "--json"], &env);
+    assert_eq!(output.code, 0);
+    assert!(output.stderr_text().is_empty());
+    let payload: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(
+        payload["result"],
+        serde_json::json!({
+            "auth_file": auth, "synced": 0, "skipped": 1, "failed": 0,
+            "refused": [{"file": secret, "reason": "refresh-order-unknown"}],
+        })
+    );
+
+    let output = run(&["auth", "sync"], &env);
+    assert_eq!(output.code, 0);
+    assert!(output.stderr_text().contains("refresh-order-unknown"));
+    assert!(output.stderr_text().contains("auth save --yes <name>"));
+    assert!(!output.stderr_text().contains("refresh_keep"));
+    assert!(!output.stderr_text().contains("refresh_other"));
+    assert_eq!(fs::read_to_string(&secret).unwrap(), kept);
+    assert_eq!(fs::read_to_string(timestamp).unwrap(), "original");
+}
+
+#[test]
 fn auth_json_contract_use_not_found_is_structured() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let secrets = dir.path().join("secrets");

@@ -120,8 +120,13 @@ Stable (safe for strict parsing):
   - `auth current`: `auth_file`, `matched`, `matched_secret`, `match_mode`, and optional `email` from the matched stored login's identity claims
   - `auth sync`: `auth_file`, `synced`, `skipped`, `failed`, `updated_files`, and
     `refused[*]` (`file`, `reason`) for same-identity secrets kept unchanged to
-    protect their refresh token; `skipped` includes them. Reasons:
-    `active-missing-refresh-token`, `active-older-than-secret`
+    protect their refresh token. Each refusal counts once toward `skipped` and leaves the secret and timestamp unchanged.
+    - `active-missing-refresh-token` means the active login lacks a usable refresh token.
+    - `active-older-than-secret` means the active login has an earlier `last_refresh`.
+    - `refresh-order-unknown` means either time is missing, blank or invalid, or the times denote the same instant
+      with different refresh tokens. Check the login before explicitly replacing it with `auth save --yes <name>`.
+    - Equal valid times with the same token permit replacement. Identical files are ordinary skips.
+      Empty `updated_files` and `refused` arrays are omitted.
   - `auth remote pull`: `ssh`, `name`, `access_only`, `write_active`, `auth_file`,
     `has_oauth_access_token`, `has_oauth_refresh_token`
 - Prompt segment:
@@ -503,10 +508,14 @@ and returns the live result with the usual output format and exit status.
 }
 ```
 
+Removal uses the [credential lock protocol](../../../nils-common/README.md#credential-locks). The default lock is
+`<credential>.lock`. With `CODEX_AUTH_LOCK_DIR`, hash the absolute path bytes after canonicalizing only the parent
+and use `<lowercase SHA-256 hex>.lock` in that directory.
+
 ### auth remove (sole refresh token, failure)
 
 Before confirmation, removal checks stored logins and the active auth file for another real refresh token with the same identity
-and account. Access-only placeholders and provably older copies do not count. As with `auth sync`, a missing or unparseable
+and account. Access-only placeholders and provably older copies do not count. For removal, a missing or unparseable
 `last_refresh` cannot prove a copy older. An unreadable target identity or malformed sibling also triggers this refusal.
 The command exits `1` and keeps the file, even with `--yes`. Only `--force` overrides this check.
 JSON mode still requires `--yes` to confirm removal.
