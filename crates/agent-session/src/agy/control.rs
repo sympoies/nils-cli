@@ -502,6 +502,7 @@ pub(super) fn verify_status(
 /// The bridge runs on one thread. Publication and the in-memory swap have
 /// no await point between them. Each request snapshots the pair after reading.
 pub(super) struct LiveStatus {
+    pub(super) boundary: Option<super::boundary::Boundary>,
     pub(super) current: std::cell::RefCell<BridgeStatus>,
     pub(super) gap: std::cell::Cell<bool>,
 }

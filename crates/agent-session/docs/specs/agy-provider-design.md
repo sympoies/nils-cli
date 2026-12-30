@@ -337,14 +337,28 @@ close/load exchange, the bridge can replace it once for the failed prompt.
 The original renewal deadline stays in force. A worker exit alone does not
 prove that the front process exited.
 
-The bridge captures the worker tree at the start of recovery and tracks
-children observed during the wait. Before replacement it reaps the front,
-checks that its output ended at a frame boundary and verifies that all
-captured processes have exited. A front that died before capture, a surviving
-command, an incomplete frame or late work prevents replacement. The bridge
-stops with `agy-login-expired` if it cannot prove a safe replacement, the
-login fails to arrive or the replacement fails. An unrelated exit keeps
-the ordinary provider failure.
+Before starting the first provider, the bridge records the PID and start
+time of each live member of the pane's process session, process group and
+any recorded Linux scope. It also captures the worker tree at the start of
+recovery and tracks children observed during the wait. After reaping the
+front, it verifies that all captured workers and descendants have exited,
+including any that moved outside the pane's runtime.
+
+Immediately before replacement, under the session record lock, two
+consecutive listings of the same runtime must agree. Every live member
+must match a process recorded before launch. This catches a worker started
+during close or load even if its parent has exited and it redirected stdout.
+Missing or unreadable membership blocks replacement. As with stop, a process
+that left every recorded boundary before it was observed escapes detection.
+The replacement check sends no signals.
+
+Output must end at a frame boundary. A reload timeout blocks replacement
+even if the pipe then reaches EOF, since a cancelled read may have consumed
+part of a tool update. A front that died before capture, a surviving command
+or late work also prevents replacement. The bridge stops with
+`agy-login-expired` if it cannot prove a safe replacement, the login fails to
+arrive or the replacement fails. An unrelated exit keeps the ordinary provider
+failure.
 
 The bridge keeps its socket and conversation writer leases. While the
 front is absent, only an interrupt of the pending recovery can pass. It

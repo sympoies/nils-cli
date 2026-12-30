@@ -58,7 +58,7 @@ fn listing() -> Option<Listing> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn listing() -> Option<Listing> {
+pub(super) fn listing() -> Option<Listing> {
     let mut command = Command::new("/bin/ps");
     command.args(["-axo", "pid=,ppid="]);
     let output =

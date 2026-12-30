@@ -26,9 +26,8 @@ pub(in crate::agy) struct Login<'a> {
     /// A closed worker that is not proved to have ended. Without its
     /// processes that proof stays impossible.
     old: Option<Option<OldWorker>>,
-    // If the transport fails before load succeeds, late work must still
-    // prevent an automatic continuation on another connection.
-    pub(super) late_work: bool,
+    // Late work or a cancelled read makes an automatic continuation unsafe.
+    pub(super) replacement_blocked: bool,
 }
 
 /// Tool calls that a worker still reported while it was being closed.
@@ -72,7 +71,7 @@ impl<'a> Login<'a> {
                 loaded,
                 front: None,
                 old: None,
-                late_work: false,
+                replacement_blocked: false,
             })),
             None if !named => Ok(None),
             _ => Err(expired()),
@@ -88,7 +87,7 @@ impl<'a> Login<'a> {
         self.front = Some(front);
         self.loaded = expiry;
         self.old = None;
-        self.late_work = false;
+        self.replacement_blocked = false;
     }
 
     fn usable_expiry(&self) -> Option<Timestamp> {
@@ -232,7 +231,7 @@ impl<'a> Login<'a> {
         // A new worker can discover workspace customizations added by
         // earlier turns. Repeat launch admission before closing the old one.
         config::verify(self.context, Path::new(self.cwd), self.home)?;
-        self.late_work = false;
+        self.replacement_blocked = false;
         let late = tokio::time::timeout(crate::agy::RELOAD_TIMEOUT, async {
             // Only an abandoned clear can account for a partial frame here.
             // Finish it within the reload budget before closing the worker.
@@ -244,7 +243,7 @@ impl<'a> Login<'a> {
                 clear_state.handle_late_answer(&message, &[conversation]);
             }
             let late = close(
-                &mut self.late_work,
+                &mut self.replacement_blocked,
                 input,
                 &mut frames.output,
                 conversation,
@@ -267,7 +266,12 @@ impl<'a> Login<'a> {
             Ok::<_, CliError>(late)
         })
         .await
-        .map_err(|_| provider_unavailable())??;
+        .map_err(|_| {
+            // Cancellation can drop a temporary reader after it consumed
+            // part of a frame. Later EOF on the outer reader proves nothing.
+            self.replacement_blocked = true;
+            provider_unavailable()
+        })??;
         self.loaded = current;
         Ok(late)
     }

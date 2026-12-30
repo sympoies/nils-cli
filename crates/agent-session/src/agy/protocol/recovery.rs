@@ -163,7 +163,7 @@ pub(in crate::agy) async fn recover(
             }
             Err(error)
                 if error.code() == "agy-acp-provider-unavailable"
-                    && !login.late_work
+                    && !login.replacement_blocked
                     && !interrupted =>
             {
                 confirm_exit(child, frames).await?;
@@ -269,11 +269,13 @@ async fn replace(
             || crate::persisted_tmux_termination_state(&current)
                 .map_err(|_| expired())?
                 .is_some()
-            || !old.gone()
         {
             return Err(expired());
         }
         let expiry = login.newer_expiry().ok_or_else(expired)?;
+        if !old.gone() || !live.boundary.as_ref().is_some_and(|b| b.clear(&current)) {
+            return Err(expired());
+        }
         *provider = Provider::launch(context, record, login.home, true)?;
         let mut next = status.clone();
         next.processes.child = provider.identity(&current)?;

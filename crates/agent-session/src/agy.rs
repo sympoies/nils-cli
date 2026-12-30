@@ -10,6 +10,7 @@ pub(super) use account::select as select_account;
 mod approval;
 #[cfg(test)]
 mod approval_tests;
+mod boundary;
 pub(crate) mod clear;
 mod config;
 mod control;
@@ -568,6 +569,9 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
     let model = crate::runtime_extra_string(&record, MODEL_KEY);
     let login =
         protocol::Login::at_launch(context, home, &record.cwd, model, bound(&record).is_some())?;
+    let boundary = login
+        .as_ref()
+        .and_then(|_| boundary::Boundary::capture(&record));
     let mut provider = provider::Provider::launch(context, &record, home, login.is_some())?;
     // The usage capture outlives the handshake: the protocol binds it to the
     // conversation and persists bounded `usage_update` facts (#4928).
@@ -642,6 +646,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         let mut login = login.map(|login| login.served_by(child_pid));
         let listener = control::Listener::bind(&socket)?;
         let live = control::LiveStatus {
+            boundary,
             current: status.into(),
             gap: false.into(),
         };

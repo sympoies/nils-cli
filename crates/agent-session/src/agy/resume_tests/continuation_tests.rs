@@ -109,6 +109,13 @@ start_idle_worker() {
   worker=$!
 }
 
+leave_worker() {
+  trap '' HUP
+  start_idle_worker
+  echo "$worker" > survivor-pid
+  exit 15
+}
+
 prompt=0
 news=0
 failed=no
@@ -189,6 +196,13 @@ while IFS= read -r line; do
       deliver_clear_answer close
       if [ -e late-on-close ]; then late_call; fi
       if [ -n "$worker" ] && [ ! -e worker-lingers ]; then kill -9 "$worker"; worker=; fi
+      if [ -e partial-close ]; then
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call_update",' "$sid"
+        # Exit inside the confirmation window after the reload deadline.
+        sleep 5.15
+        exit 15
+      fi
+      if [ -e survivor-on-close ]; then leave_worker; fi
       closed=yes
       response '' ;;
     session/load)
@@ -200,6 +214,7 @@ while IFS= read -r line; do
         continue
       fi
       deliver_clear_answer load
+      if [ "$closed" = yes ] && [ -e survivor-on-load ]; then leave_worker; fi
       start_idle_worker
       update '"sessionUpdate":"tool_call_update","toolCallId":"command-1","status":"completed","rawOutput":{"exit_code":0}'
       response "$modes" ;;
@@ -1555,12 +1570,16 @@ fn failed_turn() -> [(String, Option<String>); 2] {
     ]
 }
 
-fn expect_replacement(h: &Harness, before: &SessionRecord) {
+fn wait_for_stop_or_continuation(h: &Harness, before: &SessionRecord) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while prompts(h).len() < 2 && control::verify_stopped(before).is_err() {
         assert!(Instant::now() < deadline, "provider did not settle");
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+fn expect_replacement(h: &Harness, before: &SessionRecord) {
+    wait_for_stop_or_continuation(h, before);
     assert_eq!(prompts(h).len(), 2, "one continuation after provider exit");
     let frames = prompt_frames_after_turn(h);
     assert_eq!(frames.len(), 2);
@@ -1657,6 +1676,46 @@ fn provider_exit_without_renewal_stops_with_the_expired_login() {
         "no_newer_login"
     );
     assert_eq!(prompts(&h).len(), 1);
+}
+
+#[test]
+fn provider_exit_ambiguous_reload_worker() {
+    for phase in ["load", "close"] {
+        let h = start(
+            &[&format!("survivor-on-{phase}")],
+            Some("2099-01-01T00:00:00Z"),
+        );
+        h.wait_file("survivor-pid");
+        wait_for_stop_or_continuation(&h, &record(&h));
+        let pid = fs::read_to_string(h.root.join("survivor-pid")).unwrap();
+        assert!(
+            control::process_identity(pid.trim().parse().unwrap())
+                .unwrap()
+                .is_some()
+        );
+        kill_fixture(&h, "survivor-pid");
+        let calls = methods(&h);
+        assert_eq!(
+            (
+                calls.iter().filter(|m| *m == "initialize").count(),
+                prompts(&h).len()
+            ),
+            (1, 1),
+            "{phase}"
+        );
+        assert_eq!(calls.last().unwrap(), &format!("session/{phase}"));
+        wait_stopped(&h, "agy-login-expired");
+    }
+}
+
+#[test]
+fn provider_exit_ambiguous_reload_partial_close() {
+    let h = start(&["partial-close"], Some("2099-01-01T00:00:00Z"));
+    h.wait_file("expiry-answer");
+    wait_for_stop_or_continuation(&h, &record(&h));
+    assert_eq!(prompts(&h).len(), 1);
+    assert_eq!(methods(&h).last().unwrap(), "session/close");
+    wait_stopped(&h, "agy-login-expired");
 }
 
 #[test]
