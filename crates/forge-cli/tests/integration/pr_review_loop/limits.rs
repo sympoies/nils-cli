@@ -32,7 +32,7 @@ import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 bodies = p.read_text().splitlines() if p.exists() else []
 nodes = [dict(author=dict(login="forge-bot"), authorAssociation="OWNER",
-              body=json.loads(b), createdAt="2026-07-20T12:00:00Z") for b in bodies]
+              body=json.loads(b), lastEditedAt=None, createdAt="2026-07-20T12:00:00Z") for b in bodies]
 comments = dict(nodes=nodes, pageInfo=dict(hasNextPage=False, endCursor=None))
 print(json.dumps(dict(data=dict(viewer=dict(login="forge-bot"),
                                 repository=dict(pullRequest=dict(comments=comments))))))

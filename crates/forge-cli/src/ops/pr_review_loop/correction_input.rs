@@ -195,7 +195,13 @@ impl ObservationInput {
         Option<std::borrow::Cow<'a, review_state::ReviewLoopState>>,
         Result<review_state::ReviewLoopTransition, ForgeError>,
     ) {
-        let previous = review_state::tier::observation_previous(chain, tier);
+        let previous = match review_state::tier::observation_previous(chain, tier)
+            .map(|state| review_state::grant::extension_state(&chain.records, state))
+            .transpose()
+        {
+            Ok(previous) => previous,
+            Err(error) => return (None, Err(error)),
+        };
         let result = self
             .transition(runner, ctx, repository, chain, args, previous.as_deref())
             .map(|transition| {

@@ -20,8 +20,9 @@ pub(super) fn current<R: BackendRunner>(
     ctx: &ProviderContext,
     repo: &str,
     chain: &review_state::ReviewStateChain,
+    head: &str,
 ) -> Result<Option<(RiskTier, review_risk::approvers::Approvers)>, ForgeError> {
-    Ok(policy(runner, ctx, repo, chain)?.and_then(|p| p.approvers.map(|a| (p.tier, a))))
+    Ok(policy(runner, ctx, repo, chain, head)?.and_then(|p| p.approvers.map(|a| (p.tier, a))))
 }
 
 struct Policy {
@@ -35,6 +36,7 @@ fn policy<R: BackendRunner>(
     ctx: &ProviderContext,
     repo: &str,
     chain: &review_state::ReviewStateChain,
+    head: &str,
 ) -> Result<Option<Policy>, ForgeError> {
     if !chain.enrolled() {
         return Ok(None);
@@ -44,15 +46,23 @@ fn policy<R: BackendRunner>(
     let _scope = crate::identity::api_read_scope(&resolved.host, repo)?;
     let tip = inventory::default_tip(runner, &resolved, repo)?;
     let policy = inventory::policy(runner, &resolved, repo, &tip)?;
+    let mut tier =
+        review_state::grant::approval_floor(&chain.records).ok_or_else(inventory::unavailable)?;
+    if let Some(policy) = &policy {
+        let number = chain.records[0].pr;
+        let base = pr_review_handoff::provider_base(runner, &resolved, number)?;
+        let (_, files) = inventory::comparison(runner, &resolved, number, head, &base)?;
+        let current = policy
+            .tiers
+            .classify(&files, None)
+            .map_err(review_risk::invalid)?;
+        tier = tier.max(current.tier);
+    }
     if inventory::default_tip(runner, &resolved, repo)? != tip {
         return Err(review_risk::invalid(
             "repository policy moved during approval verification",
         ));
     }
-    let tier = chain
-        .last_tier()
-        .ok_or_else(inventory::unavailable)?
-        .effective;
     Ok(Some(Policy {
         tier,
         commit: tip,
@@ -85,13 +95,14 @@ pub(super) fn authorize<R: BackendRunner>(
     ctx: &ProviderContext,
     repo: &str,
     chain: &review_state::ReviewStateChain,
+    head: &str,
     approval: &ApprovalComment,
 ) -> Result<Option<Grant>, ForgeError> {
     let Some(Policy {
         tier,
         commit,
         approvers,
-    }) = policy(runner, ctx, repo, chain)?
+    }) = policy(runner, ctx, repo, chain, head)?
     else {
         return Ok(None);
     };

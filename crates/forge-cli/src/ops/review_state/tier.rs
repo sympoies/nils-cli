@@ -55,13 +55,18 @@ pub enum RaiseRole {
     Reviewer,
 }
 
+pub(crate) fn first_review(records: &[ReviewStateRecord]) -> Option<&ReviewStateRecord> {
+    records.iter().find(|row| {
+        super::acceptance::record_state(row).is_some()
+            && !row.tier.as_ref().is_some_and(|t| t.exemption.is_some())
+    })
+}
+
 impl ReviewStateChain {
     /// Only the first review enrolls a PR. Assignment and extension records
     /// cannot opt an existing review in or erase an earlier enrollment.
     pub(crate) fn enrolled(&self) -> bool {
-        self.records
-            .iter()
-            .find(|r| super::acceptance::record_state(r).is_some())
+        first_review(&self.records)
             .and_then(|r| r.tier.as_ref())
             .is_some_and(|t| t.review_loop)
     }
@@ -149,6 +154,10 @@ pub(crate) fn observation_previous<'a>(
     chain: &'a ReviewStateChain,
     tier: Option<&TierEvidence>,
 ) -> Option<Cow<'a, ReviewLoopState>> {
+    if tier.is_some_and(|t| t.review_loop) && first_review(&chain.records).is_none() {
+        // A retained exemption is a delivery receipt, not round zero.
+        return None;
+    }
     let previous = latest_review_loop_state(chain)?;
     let Some(tier) = tier else {
         return Some(Cow::Borrowed(previous));

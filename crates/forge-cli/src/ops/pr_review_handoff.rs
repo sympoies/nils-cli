@@ -357,24 +357,15 @@ fn assigned(chain: &review_state::ReviewStateChain) -> Result<Option<&ReviewHand
 pub(crate) fn owned_state(
     chain: &review_state::ReviewStateChain,
 ) -> Option<&review_state::ReviewLoopState> {
-    chain
-        .records
-        .iter()
-        .rev()
-        .take_while(|r| {
-            !matches!(
-                r.payload,
-                review_state::ReviewStatePayload::ReviewHandoff { .. }
-            )
-        })
-        .find_map(|r| match &r.payload {
-            review_state::ReviewStatePayload::ReviewLoop { state }
-            | review_state::ReviewStatePayload::ReviewLoopCorrection { state, .. }
-            | review_state::ReviewStatePayload::ReviewLoopAcceptance { state, .. }
-            | review_state::ReviewStatePayload::ReviewLoopSupersession { state, .. }
-            | review_state::ReviewStatePayload::ReviewLoopRebase { state, .. } => Some(state),
-            _ => None,
-        })
+    let observed = review_state::grant::last_reviewer_record(&chain.records)?;
+    if let Some(handoff) = latest(chain)
+        && (handoff.surrendered
+            || handoff.returned_reason.is_some()
+            || observed.assignment_generation != Some(handoff.assignment_generation))
+    {
+        return None;
+    }
+    review_state::latest_review_loop_state(chain)
 }
 
 pub(crate) fn ensure_observation(
@@ -419,6 +410,7 @@ fn require_generation(handoff: &ReviewHandoff) -> Result<(), ForgeError> {
 pub(crate) fn ensure_grant_writer(
     chain: &review_state::ReviewStateChain,
     grant: Option<&review_state::grant::Grant>,
+    head: &str,
     outcome: bool,
 ) -> Result<(), ForgeError> {
     let Some(grant) = grant.filter(|g| g.session()) else {
@@ -438,10 +430,18 @@ pub(crate) fn ensure_grant_writer(
         return Err(conflict());
     }
     if let Some(owner) = assigned(chain)? {
-        if owned_state(chain).is_none() || owner.reviewer_digest == grant.approver_digest {
+        require_generation(owner)?;
+        if review_state::grant::reviewer_conflict(&chain.records, &grant.approver_digest) {
             return Err(conflict());
         }
-        require_generation(owner)?;
+        if owned_state(chain).is_none() {
+            let stop = review_state::latest_review_loop_state(chain)
+                .and_then(|s| s.hard_stop.as_ref())
+                .ok_or_else(conflict)?;
+            if stop.attempted_head_sha != head || owner.assigned_head != head {
+                return Err(conflict());
+            }
+        }
     }
     Ok(())
 }

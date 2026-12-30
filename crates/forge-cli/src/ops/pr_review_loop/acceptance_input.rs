@@ -74,7 +74,8 @@ pub(super) fn transition<R: BackendRunner>(
             acceptance.approval_reference.clone(),
         );
     }
-    let proposal = acceptance::proposal_digest(request, &args.expected_head, findings)?;
+    let proposal =
+        acceptance::current_proposal(&chain.records, request, &args.expected_head, findings)?;
     let marker = acceptance::approval_marker(&proposal);
     let id = request
         .approval_comment
@@ -102,7 +103,14 @@ pub(super) fn transition<R: BackendRunner>(
     super::replay::verify(runner, ctx, repository, &state_view)?;
     validate_marker_approval(&approval, state_view.tip_created_at.as_deref(), &marker)
         .map_err(|error| map_approval_error(error, &marker))?;
-    let grant = authority::authorize(runner, ctx, repository, chain, &approval)?;
+    let grant = authority::authorize(
+        runner,
+        ctx,
+        repository,
+        chain,
+        &args.expected_head,
+        &approval,
+    )?;
     let mut transition = acceptance::apply(
         chain,
         &args.expected_head,
@@ -121,6 +129,7 @@ pub(super) fn transition<R: BackendRunner>(
             super::super::pr_review_handoff::ensure_grant_writer(
                 chain,
                 receipt.grant.as_ref(),
+                &args.expected_head,
                 args.body.is_some() || args.body_file.is_some(),
             )?;
         } else {

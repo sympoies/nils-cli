@@ -56,21 +56,7 @@ fn generated_review_never_inherits_five_unapproved_repairs() {
 
 #[test]
 fn signed_replacement_of_a_medium_stop_retains_the_high_floor() {
-    let (stub, data) = stopped(MEDIUM);
-    let tip = data["state_tip_digest"].as_str().unwrap();
-    let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    provider(&stub, head, Some(HIGH), Some(ENABLED));
-    let script = fs::read_to_string(stub.tempdir.path().join("gh")).unwrap();
-    let compare = json!({"status":"ahead","ahead_by":1,"behind_by":0,"total_commits":1,
-        "base_commit":{"sha":REPAIR},"merge_base_commit":{"sha":REPAIR},
-        "commits":[{"sha":head,"commit":{"verification":{"verified":true,"reason":"valid"}}}]});
-    stub.write_stub("gh",&script.replacen("case \"$*\" in", &format!(
-        "case \"$*\" in\n  \"api repos/acme/widgets/compare/{REPAIR}...{head}?per_page=100&page=1\") echo '{compare}'; exit 0 ;;"),1));
-    let input = json!({"schema_version":"forge-cli.review-loop-supersession.v1",
-        "supersession":{"superseded_record":tip,"reason":"signed-fast-forward"},
-        "findings":serde_json::from_str::<Value>(BLOCKER).unwrap()});
-    let out = submit(&stub, head, &input.to_string(), &["--expected-state", tip]);
-    assert_eq!(out.code, 0, "{}", out.stdout);
+    let (stub, data, head) = replacement(Some(ENABLED));
     let observed = inspect(&stub);
     assert_eq!(observed["tier"]["effective"], "high");
     assert_eq!(observed["required_approver"], "maintainer");
@@ -197,17 +183,21 @@ fn assigned_stop() -> (StubEnv, Value) {
 }
 
 fn as_lead(stub: StubEnv) -> StubEnv {
+    as_actor(stub, "lead-session")
+}
+
+fn as_actor(stub: StubEnv, id: &str) -> StubEnv {
     install(&stub);
     let reply = json!({"schema_version":"cli.agent-session.broker-identity.v1","ok":true,
-        "data":{"schema_version":"agent-session.forge-binding.v1","session_id":"lead-session",
+        "data":{"schema_version":"agent-session.forge-binding.v1","session_id":id,
         "session_incarnation":"current","session_created_at":"2026-07-20T10:00:00Z",
-        "root":{"machine":"source","session_id":"lead-session","session_created_at":"2026-07-20T10:00:00Z"},
+        "root":{"machine":"source","session_id":id,"session_created_at":"2026-07-20T10:00:00Z"},
         "parent":null,"initiator":"operator","role":"lead","attested_role":"lead"}});
     let path = stub.write_stub(
         "agent-session",
         &format!("#!/bin/sh\ncat <<'JSON'\n{reply}\nJSON\n"),
     );
-    stub.env("AGENT_SESSION_ID", "lead-session")
+    stub.env("AGENT_SESSION_ID", id)
         .env("AGENT_SESSION_RUNTIME_ID", "current")
         .env("FORGE_IDENTITY_AGENT_SESSION_BIN", path.to_string_lossy())
 }
@@ -462,3 +452,25 @@ fn author_comment_cannot_accept_their_own_blocker() {
     );
     assert_eq!(ledger(&stub), before);
 }
+
+fn replacement(config: Option<&str>) -> (StubEnv, Value, &'static str) {
+    let (stub, data) = stopped(MEDIUM);
+    let tip = data["state_tip_digest"].as_str().unwrap();
+    let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    provider(&stub, head, Some(HIGH), config);
+    let script = fs::read_to_string(stub.tempdir.path().join("gh")).unwrap();
+    let compare = json!({"status":"ahead","ahead_by":1,"behind_by":0,"total_commits":1,
+        "base_commit":{"sha":REPAIR},"merge_base_commit":{"sha":REPAIR},
+        "commits":[{"sha":head,"commit":{"verification":{"verified":true,"reason":"valid"}}}]});
+    stub.write_stub("gh",&script.replacen("case \"$*\" in", &format!(
+        "case \"$*\" in\n  \"api repos/acme/widgets/compare/{REPAIR}...{head}?per_page=100&page=1\") echo '{compare}'; exit 0 ;;"),1));
+    let input = json!({"schema_version":"forge-cli.review-loop-supersession.v1",
+        "supersession":{"superseded_record":tip,"reason":"signed-fast-forward"},
+        "findings":serde_json::from_str::<Value>(BLOCKER).unwrap()});
+    let out = submit(&stub, head, &input.to_string(), &["--expected-state", tip]);
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    (stub, data, head)
+}
+
+#[path = "grants/transitions.rs"]
+mod transitions;

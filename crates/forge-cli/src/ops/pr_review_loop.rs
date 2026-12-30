@@ -1,5 +1,6 @@
 //! Durable provider-visible review-loop ledger operations.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs;
 
@@ -432,8 +433,14 @@ pub fn run_inspect_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     let (view, repository) = resolve_pr(runner, &ctx, args.id)?;
     let state_view =
         pr_review::read_review_loop_state_view(runner, &ctx, &repository, view.number)?;
-    let required = authority::current(runner, &ctx, &repository, &state_view.chain)?
-        .map(|(tier, _)| authority::role(tier));
+    let required = authority::current(
+        runner,
+        &ctx,
+        &repository,
+        &state_view.chain,
+        view.head_sha.as_deref().unwrap_or_default(),
+    )?
+    .map(|(tier, _)| authority::role(tier));
     emit_state(
         &ctx,
         view.number,
@@ -547,7 +554,7 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
                 .as_ref()
                 .filter(|stop| !stop.extension_applied)
             {
-                return Err(durable_hard_stop_error(
+                return Err(tier::durable_hard_stop_error(
                     &error,
                     stop,
                     limits,
@@ -588,7 +595,7 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
                 },
                 tier,
             )?;
-            return Err(durable_hard_stop_error(
+            return Err(tier::durable_hard_stop_error(
                 &error,
                 &stop,
                 limits,
@@ -811,7 +818,14 @@ pub fn run_extend_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             proposal.budget_field,
             proposal.increment,
         )?;
-        let grant = authority::authorize(runner, &ctx, &repository, &state_view.chain, &approval)?;
+        let grant = authority::authorize(
+            runner,
+            &ctx,
+            &repository,
+            &state_view.chain,
+            &args.expected_head,
+            &approval,
+        )?;
         let mut extended = previous.clone();
         extended.budget.max_no_progress_rounds = extended
             .budget
@@ -856,6 +870,9 @@ pub fn run_extend_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             format,
         );
     }
+    let rebound =
+        review_state::grant::extension_state(&state_view.chain.records, Cow::Borrowed(previous))?;
+    let previous = rebound.as_ref();
     let hard_stop = previous.hard_stop.as_ref().ok_or_else(|| {
         ForgeError::validation(
             schema_err(),
@@ -901,7 +918,14 @@ pub fn run_extend_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         &args.budget_field,
         args.increment,
     )?;
-    let grant = authority::authorize(runner, &ctx, &repository, &state_view.chain, &approval)?;
+    let grant = authority::authorize(
+        runner,
+        &ctx,
+        &repository,
+        &state_view.chain,
+        &args.expected_head,
+        &approval,
+    )?;
     let mut extended = review_state::apply_review_loop_extension(
         previous,
         args.proposal_digest,
@@ -1003,8 +1027,10 @@ pub fn ensure_merge_ready<R: BackendRunner>(
         }
         return Ok(None);
     };
-    if let Some(stop) = state.hard_stop.as_ref() {
-        let error = durable_hard_stop_error(
+    let active =
+        review_state::grant::extension_state(&state_view.chain.records, Cow::Borrowed(state))?;
+    if let Some(stop) = active.hard_stop.as_ref() {
+        let error = tier::durable_hard_stop_error(
             &ForgeError::validation(
                 schema_err(),
                 match stop.code.as_str() {
@@ -1019,7 +1045,7 @@ pub fn ensure_merge_ready<R: BackendRunner>(
                 None,
             ),
             stop,
-            authority::current(runner, ctx, &repository, &state_view.chain)?
+            authority::current(runner, ctx, &repository, &state_view.chain, expected_head)?
                 .map(|(t, _)| (t, state.budget.max_repair_rounds)),
             state_view.chain.tip_digest.as_deref(),
         );
@@ -1362,45 +1388,6 @@ fn parse_finding_status(value: &str) -> Result<review_state::ReviewFindingStatus
         })
 }
 
-fn durable_hard_stop_error(
-    error: &ForgeError,
-    stop: &review_state::ReviewLoopHardStop,
-    tier: Option<(review_state::tier::RiskTier, u32)>,
-    stopped_tip: Option<&str>,
-) -> ForgeError {
-    let message = match tier {
-        Some((tier, limit)) => format!(
-            "{} (tier={}, repair limit={limit}, required approver={})",
-            error.message(),
-            stats::tier_label(tier),
-            authority::role(tier)
-        ),
-        None => error.message().to_string(),
-    };
-    let code = match error.kind() {
-        "review_round_limit_exceeded" => "review_round_limit_exceeded",
-        "review_no_progress" => "review_no_progress",
-        "review_finding_reopened" => "review_finding_reopened",
-        _ => "review_state_conflict",
-    };
-    ForgeError::validation(
-        schema_err(),
-        code,
-        message,
-        Some(format!(
-            "{}; stopped_state={}; attempted_head={}; observation_digest={}; proposal_digest={}; budget_field={}; increment={}; approval_marker={}",
-            error.detail().unwrap_or(""),
-            stopped_tip.unwrap_or("<missing>"),
-            stop.attempted_head_sha,
-            stop.observation_digest,
-            stop.proposal_digest,
-            stop.budget_field,
-            stop.increment,
-            extension_approval_marker(&stop.proposal_digest, &stop.budget_field, stop.increment)
-        )),
-    )
-}
-
 fn extension_approval_marker(proposal: &str, budget_field: &str, increment: u32) -> String {
     format!(
         "{EXTENSION_MARKER_PREFIX}proposal={proposal} field={budget_field} increment={increment} -->"
@@ -1571,7 +1558,10 @@ fn emit_state(
     format: OutputFormat,
 ) -> Result<i32, ForgeError> {
     let generation = chain.records.last().map(|record| record.generation);
-    let state = review_state::latest_review_loop_state(&chain).cloned();
+    let state = review_state::latest_review_loop_state(&chain)
+        .map(|s| review_state::grant::extension_state(&chain.records, Cow::Borrowed(s)))
+        .transpose()?
+        .map(|s| s.into_owned());
     let ceiling_proposal = if schema == SCHEMA_INSPECT {
         match (state.as_ref(), chain.tip_digest.as_deref()) {
             (Some(state), Some(tip)) => ceiling_proposal(state, tip)?,

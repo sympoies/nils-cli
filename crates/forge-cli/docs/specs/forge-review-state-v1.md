@@ -799,11 +799,15 @@ commit. A missing risk policy disables the section. Neither a local checkout
 nor a global config supplies approvals. An invalid section, unknown key, missing
 list, empty list or invalid selector fails with `review_loop_policy_invalid`.
 
-The first review observation records `tier.review_loop: true` when enabled.
-Assignments do not enroll a PR. Existing reviews without this initial marker
-keep their original rules. Removing the section restores the ordinary rules
-and preserves stops, receipts and enrollment history. Restoring the section
-reactivates enrolled reviews without reducing an existing budget.
+The first actual review decides enrollment. It records `tier.review_loop: true`
+when enabled. Assignments and verified no-review exemptions leave this
+decision open. After an exemption the first ordinary review starts at round
+zero with its own budget. The exemption stays in the ledger at its original
+head. A PR first reviewed before activation keeps its original rules.
+
+Removing the section restores the ordinary rules and preserves stops, receipts
+and enrollment history. Restoring the section reactivates enrolled reviews
+without reducing an existing budget.
 
 | Highest tier | Initial repair limit | Required approver |
 | --- | ---: | --- |
@@ -814,16 +818,17 @@ reactivates enrolled reviews without reducing an existing budget.
 Genesis is round zero. An ordinary review of generated output starts at one
 repair even if the calculated tier is `none`. A verified no-review exception
 is separate. A raise to high allows two repairs in total plus approved extra
-rounds. A signed fast-forward replacement records any higher tier of the
-new head and keeps the stop. Its new proposal requires that higher authority. The
-no-progress limit starts at two for every tier. An open blocker on the last
+rounds. On an enrolled PR a signed fast-forward replacement keeps the stop
+and records the new head's tier even while the approval section is absent.
+The no-progress limit starts at two for every tier. An open blocker on the last
 permitted repair records the reviewed round and a durable stop together.
 A clean last repair can converge. Inspect the recorded tier, state budget and
 `required_approver` before requesting another round.
 
-Both `extend` and terminal risk acceptance check the current policy in
-addition to the existing provider association, exact marker, freshness and
-single-use checks. `high_approvers` covers every tier. `medium_approvers`
+For both `extend` and terminal risk acceptance, classify the current PR head
+under the current default-branch policy. The higher of this classification
+and the recorded maximum determines who can approve. Provider association,
+exact marker, freshness and single-use checks still apply. `high_approvers` covers every tier. `medium_approvers`
 also covers low. Each list accepts the following selectors.
 
 - `login:` matches the provider approval comment author only if the login
@@ -839,6 +844,14 @@ only the exact extension or terminal acceptance. Use the active assignment
 generation. The approver cannot attach an outcome, change the assignment,
 review the repair or publish the review through this permission.
 
+After reassignment a session approver can act before the successor reviews
+only if the PR still points at the stopped head. The approver must be distinct
+from both reviewers and supply the current assignment generation. Obtain a
+fresh proposal bound to the current chain tip. Run `inspect` for the extension
+or `observe --dry-run` for acceptance, keeping `stopped_record` set to the
+original stopped review. An earlier approval cannot follow the handoff.
+The successor must still record an observation before publishing a review.
+
 A session ID from the environment alone grants no authority.
 `review_tier_approval_required` names the tier and required role and leaves
 the ledger unchanged.
@@ -852,8 +865,8 @@ to check the findings against the PR and its policy.
 
 #### Approval trust boundary
 
-The checks protect against self-approval through ordinary CLI commands,
-flags and environment settings. For approval only, the CLI resolves its
+The session identity check protects against selecting a different identity
+broker through flags or environment settings. For approval only, the CLI resolves its
 own executable and invokes the adjacent installed `agent-session` directly.
 A missing broker refuses session authority. Neither `PATH` nor
 `FORGE_IDENTITY_AGENT_SESSION_BIN` selects this program. Other identity

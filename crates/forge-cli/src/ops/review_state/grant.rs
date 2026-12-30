@@ -2,6 +2,7 @@
 //! Its approval URL and proposal digest are covered by the same record digest.
 use super::acceptance::record_state;
 use super::*;
+use std::borrow::Cow;
 use tier::RiskTier;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -23,13 +24,13 @@ impl Grant {
 }
 
 pub(crate) fn new_grant<'a>(
-    chain: &ReviewStateChain,
+    prefix: &[ReviewStateRecord],
     payload: &'a ReviewStatePayload,
 ) -> Option<&'a Grant> {
     match payload {
         ReviewStatePayload::ReviewLoopAcceptance { acceptance, .. } => acceptance.grant.as_ref(),
         ReviewStatePayload::ReviewLoop { state } => {
-            let previous = latest_review_loop_state(chain)?;
+            let previous = prefix.iter().rev().find_map(record_state)?;
             state
                 .extensions
                 .get(previous.extensions.len())?
@@ -38,6 +39,63 @@ pub(crate) fn new_grant<'a>(
         }
         _ => None,
     }
+}
+
+/// A separate session may extend and then accept. Neither action
+/// establishes the assigned reviewer's observation in this interval.
+pub(crate) fn last_reviewer_record(prefix: &[ReviewStateRecord]) -> Option<&ReviewStateRecord> {
+    prefix.iter().enumerate().rev().find_map(|(i, row)| {
+        record_state(row)?;
+        (!new_grant(&prefix[..i], &row.payload).is_some_and(Grant::session)).then_some(row)
+    })
+}
+
+/// The latest handoff changes the approval subject even on the same head.
+pub(crate) fn reassigned_tip(prefix: &[ReviewStateRecord]) -> Option<&str> {
+    let tip = prefix.last()?;
+    prefix
+        .iter()
+        .rev()
+        .find_map(record_state)?
+        .hard_stop
+        .as_ref()?;
+    (tip.assignment_generation != last_reviewer_record(prefix)?.assignment_generation
+        && tier::first_review(prefix)?.tier.as_ref()?.review_loop)
+        .then_some(tip.record_digest.as_str())
+}
+
+pub(crate) fn extension_state<'a>(
+    prefix: &[ReviewStateRecord],
+    mut state: Cow<'a, ReviewLoopState>,
+) -> Result<Cow<'a, ReviewLoopState>, ForgeError> {
+    if state
+        .hard_stop
+        .as_ref()
+        .is_some_and(|s| !s.extension_applied)
+        && let Some(tip) = reassigned_tip(prefix)
+        && let Some(stop) = &mut state.to_mut().hard_stop
+    {
+        stop.proposal_digest =
+            extension_proposal_digest(tip, &stop.code, &stop.budget_field, stop.increment)?;
+    }
+    Ok(state)
+}
+
+/// The current reviewer cannot approve a grant. For an inherited stop
+/// exclude the reviewer who left it as well, including after surrender.
+pub(crate) fn reviewer_conflict(prefix: &[ReviewStateRecord], digest: &str) -> bool {
+    let mut handoffs = prefix.iter().rev().filter_map(|r| match &r.payload {
+        ReviewStatePayload::ReviewHandoff { handoff } => Some(handoff),
+        _ => None,
+    });
+    let Some(current) = handoffs.next() else {
+        return false;
+    };
+    current.reviewer_digest == digest
+        || (reassigned_tip(prefix).is_some()
+            && handoffs
+                .find(|h| h.assignment_generation != current.assignment_generation)
+                .is_some_and(|h| h.reviewer_digest == digest))
 }
 
 pub(crate) fn invalid() -> ForgeError {
@@ -54,20 +112,39 @@ pub(crate) fn comment_id(url: &str) -> Result<u64, ForgeError> {
         .ok_or_else(invalid)
 }
 
+/// A fresh comparison can raise the authority for a grant before the
+/// reviewer records the next observation. Retain that floor across rollback.
+pub(crate) fn approval_floor(records: &[ReviewStateRecord]) -> Option<RiskTier> {
+    records
+        .iter()
+        .filter_map(|row| {
+            let grant = match &row.payload {
+                ReviewStatePayload::ReviewLoopAcceptance { acceptance, .. } => {
+                    acceptance.grant.as_ref()
+                }
+                ReviewStatePayload::ReviewLoop { state } => {
+                    state.extensions.last().and_then(|e| e.grant.as_ref())
+                }
+                _ => None,
+            };
+            row.tier
+                .as_ref()
+                .map(|t| t.effective)
+                .max(grant.map(|g| g.tier))
+        })
+        .max()
+}
+
 fn check(prefix: &[ReviewStateRecord], grant: Option<&Grant>, url: &str) -> Result<(), ForgeError> {
     let grant = grant.ok_or_else(invalid)?;
     let id = comment_id(url)?;
-    let tier = prefix
-        .iter()
-        .rev()
-        .find_map(|r| r.tier.as_ref())
-        .ok_or_else(invalid)?;
+    let tier = approval_floor(prefix).ok_or_else(invalid)?;
     let hex = |s: &str, n| {
         s.len() == n
             && s.bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     };
-    if grant.tier != tier.effective
+    if grant.tier < tier
         || !hex(&grant.policy_commit, 40)
         || !grant
             .approver_digest
@@ -86,12 +163,7 @@ fn check(prefix: &[ReviewStateRecord], grant: Option<&Grant>, url: &str) -> Resu
     {
         return Err(invalid());
     }
-    if grant.session()
-        && prefix.iter().rev().find_map(|row| match &row.payload {
-            ReviewStatePayload::ReviewHandoff { handoff } => Some(&handoff.reviewer_digest),
-            _ => None,
-        }) == Some(&grant.approver_digest)
-    {
+    if grant.session() && reviewer_conflict(prefix, &grant.approver_digest) {
         return Err(invalid());
     }
     for row in prefix {
@@ -119,14 +191,12 @@ pub(crate) fn validate_record(
     let Some(state) = record_state(record) else {
         return Ok(());
     };
-    let first = prefix
-        .iter()
-        .find(|r| record_state(r).is_some())
-        .unwrap_or(record);
+    let prior = tier::first_review(prefix);
+    let first = prior.unwrap_or(record);
     if !first.tier.as_ref().is_some_and(|t| t.review_loop) {
         return Ok(());
     }
-    let Some(previous) = prefix.iter().rev().find_map(record_state) else {
+    let Some(previous) = prior.and_then(|_| prefix.iter().rev().find_map(record_state)) else {
         let tier = first.tier.as_ref().ok_or_else(invalid)?;
         let expected = ReviewLoopBudget {
             max_repair_rounds: tier::repair_limit(tier),
@@ -167,7 +237,7 @@ pub(crate) fn validate_record(
             check(prefix, entry.grant.as_ref(), &entry.approval_reference)?;
             let mut expected = if let Some(stop) = &previous.hard_stop {
                 apply_review_loop_extension(
-                    previous,
+                    extension_state(prefix, Cow::Borrowed(previous))?.as_ref(),
                     entry.proposal_digest.clone(),
                     entry.approval_reference.clone(),
                     &stop.code,

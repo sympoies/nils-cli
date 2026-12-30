@@ -72,6 +72,22 @@ pub fn proposal_digest(
     Ok(sha256_digest(&bytes))
 }
 
+/// Keep the receipt's stopped_record pointing at the inventory. Bind the
+/// approval itself to the new tip, which commits to that record as well.
+pub(crate) fn current_proposal(
+    prefix: &[ReviewStateRecord],
+    request: &AcceptanceRequest,
+    head: &str,
+    findings: &[ReviewFindingObservation],
+) -> Result<String, ForgeError> {
+    if let Some(tip) = grant::reassigned_tip(prefix) {
+        let mut bound = request.clone();
+        bound.stopped_record = tip.into();
+        return proposal_digest(&bound, head, findings);
+    }
+    proposal_digest(request, head, findings)
+}
+
 pub fn approval_marker(proposal: &str) -> String {
     format!("<!-- forge-cli:review-loop-acceptance:v1 proposal={proposal} -->")
 }
@@ -158,24 +174,32 @@ pub fn apply(
             "acceptance proof does not match the stopped head and inventory",
         ));
     }
+    let index = chain
+        .records
+        .iter()
+        .rposition(|r| record_state(r).is_some())
+        .ok_or_else(|| invalid("acceptance requires an existing stopped state"))?;
+    let latest = &chain.records[index];
+    let prefix = if matches!(
+        latest.payload,
+        ReviewStatePayload::ReviewLoopAcceptance { .. }
+    ) {
+        &chain.records[..index]
+    } else {
+        &chain.records[..]
+    };
     let mut receipt = AcceptanceReceipt {
         grant: None,
         request: AcceptanceRequest {
             attempted_findings: attempted.values().cloned().collect(),
             ..request.clone()
         },
-        proposal_digest: proposal_digest(request, head, findings)?,
+        proposal_digest: current_proposal(prefix, request, head, findings)?,
         original_stop: stop.clone(),
         approval_reference,
         accepted_fingerprints,
         findings: current.values().cloned().collect(),
     };
-    let latest = chain
-        .records
-        .iter()
-        .rev()
-        .find(|r| record_state(r).is_some())
-        .ok_or_else(|| invalid("acceptance requires an existing stopped state"))?;
     if let ReviewStatePayload::ReviewLoopAcceptance { acceptance, .. } = &latest.payload {
         receipt.grant = acceptance.grant.clone();
     }
