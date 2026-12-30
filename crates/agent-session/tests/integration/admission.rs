@@ -20,6 +20,8 @@ use std::{
 mod claude;
 #[path = "admission/replacement.rs"]
 mod replacement;
+#[path = "admission/resume_readiness.rs"]
+mod resume_readiness;
 
 struct Fixture {
     dir: tempfile::TempDir,

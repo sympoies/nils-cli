@@ -1,4 +1,5 @@
 //! Bounded context-window facts from provider-owned session transcripts.
+pub(crate) mod cli;
 pub(crate) mod session_metrics;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -43,6 +44,28 @@ impl ContextUsage {
         usage.observed_at = usage.observed_at.as_deref().and_then(timestamp);
         Some(usage)
     }
+}
+
+// Used only for equality, never included in responses, errors or evidence.
+fn binding(record: &SessionRecord) -> serde_json::Value {
+    serde_json::json!((
+        &record.id,
+        &record.created_at,
+        &record.agent,
+        record
+            .runtime
+            .as_ref()
+            .map(|r| (&r.launch_id, r.generation)),
+        record
+            .provider_resume
+            .as_ref()
+            .map(|r| (&r.provider, &r.session_id)),
+        crate::session_provider_config_dir(record),
+        crate::session_effective_provider_config_dir(record),
+        crate::session_agent_profile(record),
+        crate::codex_sessions_root(),
+        crate::claude_projects_root(),
+    ))
 }
 
 #[derive(Default)]

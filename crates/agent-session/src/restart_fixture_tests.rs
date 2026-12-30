@@ -86,6 +86,7 @@ fn fake_tmux_new_session_consumes_the_provider_transport_under_ambient_keys() {
     let context = context(fixture.path());
     let tmux = fake_tmux(fixture.path());
     seed_exited_session(&context, fixture.path());
+    on_relaunch(&context, OLD, session_ready);
     let launch = crate::resume_session_by_id(&context, ID, &tmux);
     let failure = launch.err().map(|error| error.message().to_string());
     assert_eq!(

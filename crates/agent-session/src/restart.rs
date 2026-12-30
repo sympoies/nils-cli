@@ -963,6 +963,41 @@ pub(crate) fn codex_prompt_ready(pane: &str) -> bool {
     false
 }
 
+/// Leave room for launch and transport in a ten-second HTTP request.
+pub(crate) fn await_resume_ready(
+    context: &CliContext,
+    record: &SessionRecord,
+    tmux: &Path,
+) -> Result<(), CliError> {
+    #[cfg(all(test, target_os = "linux"))]
+    let _clock = test_control::enter(context);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let launch = launch_id(record).unwrap_or_default();
+    await_ready(context, record, &launch, tmux, deadline).map_err(|cause| {
+        let (outcome, message) = if cause == "provider-exited" {
+            (
+                "relaunch-exited",
+                "the resumed provider exited before it was ready",
+            )
+        } else if Instant::now() >= deadline {
+            (
+                "not-ready",
+                "the resumed provider was not ready within 5 seconds. Resume did not stop the session",
+            )
+        } else {
+            (
+                "not-ready",
+                "the resumed provider's readiness could not be verified",
+            )
+        };
+        CliError::runtime(
+            "resume-not-ready",
+            message,
+            Some(json!({"id": record.id, "outcome": outcome, "cause": cause})),
+        )
+    })
+}
+
 /// Wait for the replacement's ready prompt. Plain tmux Codex draws its
 /// composer before the first turn hook. Keep every probe within `deadline`.
 fn await_ready(

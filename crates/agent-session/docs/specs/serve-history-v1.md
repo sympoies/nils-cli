@@ -39,13 +39,25 @@ The daemon inspects managed Claude transcripts before ordinary transcripts
 and directory stamps. A private identity stays pinned to its validated root.
 For one managed identity the daemon checks its filename in each project.
 For multiple identities it matches filenames against the set of IDs in
-batches across projects. The general scan reuses files found in that pass.
+batches across projects. It finishes these batches across all roots before
+scanning subdirectories inside Claude projects. The general scan reuses
+files found in that pass.
 Only validated transcripts produce rows, attributed to their configured source.
 
-The remaining walk follows configured roots and inspects paths in lexical
-order within each root. An incomplete scan reports `truncated: true` even
-when the deadline expires below the entry limit. Catalog snapshots remain
-cached for 30 seconds.
+Discovery takes bounded turns across roots. It visits Codex date directories
+newest first and Claude projects by descending directory modification time.
+Claude projects take turns within a root, as do their subdirectories.
+It inspects the ordinary transcripts it found by descending **file**
+modification time across all roots. Ties use configured source order and
+then lexical path. Overlapping sources retain their original attribution.
+These priorities govern discovery and inspection. The list still puts
+starred conversations first and uses the same cursor order.
+
+If discovery or inspection runs out of entries or time, the response reports
+`truncated: true`. Priority applies only to files reached within those limits.
+Appending to an old transcript can leave its directory's modification time
+unchanged, so a recent conversation in an older directory may be missed.
+Catalog snapshots remain cached for 30 seconds.
 
 The query never searches arbitrary conversation text or the latest-user-prompt preview. Optional
 `provider`, `cursor`, and `limit` further bound the
@@ -245,6 +257,41 @@ list projection.
 
 [History change stream v1](history-change-stream-v1.md) defines a separate
 authenticated invalidation stream for Claude and Codex history.
+
+### User text authorship
+
+Every `role: "user"` message has an `author`, with or without `parts=v1`.
+A missing field identifies an older daemon. Authorship is display information
+and grants no permission. Other roles omit the field.
+
+| `author` | Meaning |
+| --- | --- |
+| `person` | All text is attributable to a person. |
+| `added` | All text came from the provider or a tool. |
+| `unknown` | No text could be attributed, including a row with no text evidence. |
+| `mixed` | Source blocks have different authorship, including known and unknown together. |
+
+With `parts=v1`, each user text part carries its own `author`. Non-text parts
+omit it. A block containing inseparable typed and added text is `unknown`.
+Only a row can be `mixed`. The row accounts for all original text blocks,
+including those beyond the returned parts or text limits. Missing or
+misaligned Codex metadata alone cannot establish human authorship.
+
+Example with selected response fields
+
+```json
+{
+  "role": "user",
+  "author": "mixed",
+  "text": "Explain this\n<system-reminder>context</system-reminder>",
+  "parts": [
+    { "kind": "text", "author": "person", "text": "Explain this" },
+    { "kind": "text", "author": "added", "text": "<system-reminder>context</system-reminder>" }
+  ]
+}
+```
+
+### Typed parts
 
 Clients may opt into typed transcript parts with `?parts=v1` on the messages route. Each message then
 adds an ordered `parts` array, including an empty array when no typed part is available. Parts include

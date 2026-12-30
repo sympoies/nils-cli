@@ -1,0 +1,9 @@
+ Tool use
+ Example — Read sample Tool: (MCP)
+   sample: "fixture"
+ Do you want to proceed?
+ ❯ No
+   Yes
+
+ tab to amend · esc to cancel
+──────────────────────────────── Session title ─

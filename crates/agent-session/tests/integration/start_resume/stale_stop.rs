@@ -185,36 +185,43 @@ fn resume_replacement_by_id_with_retained_stop_gaps() {
             stop_replacement(&f, &before);
             let (_runtime, socket) = nils_test_support::short_socket_path("resume.sock");
             let broker = json!([f.broker]).to_string();
-            let resumed = crate::cli::run(
-                f.tmp.path(),
-                &[
-                    "--state-dir",
-                    f.state.to_str().unwrap(),
-                    "--host",
-                    "test-machine",
-                    "resume",
-                    "replacement",
-                    "--tmux-bin",
-                    f.tmux.to_str().unwrap(),
-                    "--format",
-                    "json",
-                ],
-                &[
-                    ("HOME", f.tmp.path().to_str().unwrap()),
-                    ("CODEX_HOME", f.root.to_str().unwrap()),
-                    (
-                        "XDG_RUNTIME_DIR",
-                        socket.parent().unwrap().to_str().unwrap(),
-                    ),
-                    ("AGENT_SESSION_CODEX_ACCOUNT_BROKER", &broker),
-                    ("AGENT_SESSION_CLAUDE_ACCOUNT_BROKER", &broker),
-                    (
-                        "AGENT_SESSION_FAKE_TMUX_LOG",
-                        f.tmp.path().join("tmux.log").to_str().unwrap(),
-                    ),
-                    ("AGENT_SESSION_FAKE_TMUX_ABSENT_BEFORE_LAUNCH", "1"),
-                ],
-            );
+            let resume = || {
+                crate::cli::run(
+                    f.tmp.path(),
+                    &[
+                        "--state-dir",
+                        f.state.to_str().unwrap(),
+                        "--host",
+                        "test-machine",
+                        "resume",
+                        "replacement",
+                        "--tmux-bin",
+                        f.tmux.to_str().unwrap(),
+                        "--format",
+                        "json",
+                    ],
+                    &[
+                        ("HOME", f.tmp.path().to_str().unwrap()),
+                        ("CODEX_HOME", f.root.to_str().unwrap()),
+                        (
+                            "XDG_RUNTIME_DIR",
+                            socket.parent().unwrap().to_str().unwrap(),
+                        ),
+                        ("AGENT_SESSION_CODEX_ACCOUNT_BROKER", &broker),
+                        ("AGENT_SESSION_CLAUDE_ACCOUNT_BROKER", &broker),
+                        (
+                            "AGENT_SESSION_FAKE_TMUX_LOG",
+                            f.tmp.path().join("tmux.log").to_str().unwrap(),
+                        ),
+                        ("AGENT_SESSION_FAKE_TMUX_ABSENT_BEFORE_LAUNCH", "1"),
+                    ],
+                )
+            };
+            let resumed = if agent == "codex" {
+                crate::resumed_thread::with_provider(&f.state, "replacement", 2, resume)
+            } else {
+                resume()
+            };
             if resumed.code != 0 {
                 failures.push(format!("{agent} {gap}: {}", resumed.stdout_text()));
                 continue;

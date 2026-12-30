@@ -51,6 +51,7 @@ impl Event {
         HistoryMessage {
             id: format!("{history}-shell-{}-{}", self.key(), self.anchor),
             paging_offset: self.anchor,
+            author: Some(history_images::author::Author::shell(&shell)),
             role: "user".into(),
             text: display_text(&shell),
             row_class: Some(RowClass::ShellCommand),

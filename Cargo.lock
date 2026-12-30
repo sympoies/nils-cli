@@ -1935,6 +1935,7 @@ dependencies = [
  "nils-common",
  "nils-provider-resume",
  "nils-test-support",
+ "nix",
  "pretty_assertions",
  "regex",
  "serde",
@@ -2740,6 +2741,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

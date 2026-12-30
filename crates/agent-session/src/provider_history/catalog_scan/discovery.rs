@@ -1,143 +1,157 @@
-//! Match registry IDs without probing every ID in every project.
+//! Bounded directory turns across roots, followed by newest-file inspection.
 use super::*;
 use std::collections::VecDeque;
 
 #[derive(Default)]
 pub(super) struct Managed {
     pub sessions: Vec<HistorySession>,
-    pub walked: HashMap<PathBuf, Walk>,
+    pub sources: Vec<HistorySource>,
+    pub files: Vec<Candidate>,
 }
 
-#[derive(Default)]
-pub(super) struct Walk {
-    pub paths: Vec<PathBuf>,
-    pub remaining: Vec<(PathBuf, usize)>,
+pub(super) struct Candidate {
+    pub source: usize,
+    pub path: PathBuf,
+    modified: SystemTime,
 }
 
-struct Project<'a> {
-    source: &'a HistorySource,
+struct Root<'a> {
+    source: usize,
     ids: &'a BTreeSet<String>,
-    entries: fs::ReadDir,
+    pending: VecDeque<Directory>,
+    nested: VecDeque<Directory>,
+}
+
+struct Directory {
+    path: PathBuf,
+    depth: usize,
+    entries: Option<fs::ReadDir>,
+    children: Vec<(SystemTime, PathBuf)>,
+}
+
+impl Directory {
+    fn new(path: PathBuf, depth: usize) -> Self {
+        Self {
+            path,
+            depth,
+            entries: None,
+            children: Vec::new(),
+        }
+    }
 }
 
 impl Managed {
     pub(super) fn discover<'a>(
         &mut self,
-        roots: impl Iterator<Item = (&'a HistorySource, &'a BTreeSet<String>)>,
+        roots: impl Iterator<Item = (HistorySource, &'a BTreeSet<String>)>,
         visited: &mut usize,
         deadline: Instant,
         truncated: &mut bool,
     ) {
-        let mut seen = HashSet::new();
-        let mut projects = VecDeque::new();
+        let mut active = VecDeque::new();
         for (source, ids) in roots {
-            if *truncated || deadline_expired(deadline) {
+            if deadline_expired(deadline) || active.len() >= SCAN_MAX_ENTRIES {
                 *truncated = true;
-                return;
+                break;
             }
-            let Ok(entries) = fs::read_dir(&source.root) else {
-                continue;
-            };
-            let walk = self.walked.entry(source.root.clone()).or_default();
-            for entry in entries.flatten() {
-                if !scan_step(visited, deadline, truncated) {
-                    return;
-                }
-                let Ok(kind) = entry.file_type() else {
-                    continue;
-                };
-                let path = entry.path();
-                if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
-                    walk.paths.push(path);
-                } else if kind.is_dir() {
-                    if ids.len() == 1 {
-                        // One named lookup reaches a later project even if an
-                        // earlier one has more files than the entire budget.
-                        if !scan_step(visited, deadline, truncated) {
-                            return;
-                        }
-                        let file = path.join(format!("{}.jsonl", ids.first().unwrap()));
-                        walk.remaining.push((path, 1));
-                        #[cfg(test)]
-                        tests::NAMED_PROBES.with(|count| count.set(count.get() + 1));
-                        if fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
-                            inspect(
-                                source,
-                                file,
-                                &mut seen,
-                                &mut self.sessions,
-                                deadline,
-                                truncated,
-                            );
-                        }
-                    } else {
-                        // Do not let a later root spend the remaining budget
-                        // before this project's first turn.
-                        #[cfg(test)]
-                        tests::PROJECT_READS.with(|count| count.set(count.get() + 1));
-                        let Ok(entries) = fs::read_dir(path) else {
-                            continue;
-                        };
-                        let mut project = Project {
-                            source,
-                            ids,
-                            entries,
-                        };
-                        if project.read_batch(
-                            walk,
-                            &mut seen,
-                            &mut self.sessions,
-                            visited,
-                            deadline,
-                            truncated,
-                        ) {
-                            projects.push_back(project);
-                        }
-                        if *truncated {
-                            return;
-                        }
-                    }
-                }
-            }
+            active.push_back(Root {
+                source: self.sources.len(),
+                ids,
+                pending: VecDeque::from([Directory::new(source.root.clone(), 0)]),
+                nested: VecDeque::new(),
+            });
+            self.sources.push(source);
         }
-
-        while let Some(mut project) = projects.pop_front() {
+        let mut seen = HashSet::new();
+        let mut managed_roots = active.iter().filter(|root| root.ids.len() > 1).count();
+        let mut deferred = VecDeque::new();
+        while let Some(mut root) = active.pop_front() {
             if deadline_expired(deadline) {
                 *truncated = true;
-                return;
+                break;
             }
-            let walk = self.walked.get_mut(&project.source.root).unwrap();
-            if project.read_batch(
-                walk,
-                &mut seen,
-                &mut self.sessions,
-                visited,
-                deadline,
-                truncated,
-            ) {
-                projects.push_back(project);
+            if !self.turn(&mut root, &mut seen, visited, deadline, truncated) {
+                break;
             }
-            if *truncated {
-                return;
+            if !root.pending.is_empty() {
+                active.push_back(root);
+                continue;
+            }
+            // A finished root must not spend another root's project turns
+            // on nested entries. Resume those roots together once all direct
+            // multi-ID batches finish, even if Codex is still scanning.
+            if managed_roots > 0 && root.ids.len() > 1 {
+                managed_roots -= 1;
+            }
+            if !root.nested.is_empty() {
+                root.pending = std::mem::take(&mut root.nested);
+                deferred.push_back(root);
+            }
+            if managed_roots == 0 {
+                active.append(&mut deferred);
             }
         }
+        // Keep the first configured source for overlapping physical paths.
+        // A file has the same mtime through either spelling.
+        self.files.sort_unstable_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| a.source.cmp(&b.source))
+                .then_with(|| a.path.cmp(&b.path))
+        });
     }
-}
 
-impl Project<'_> {
-    // Only cursors that consumed a full batch stay open (at most 10_000 / 64).
-    fn read_batch(
+    // A paused directory has consumed a full batch, so at most 10_000 / 64
+    // directory handles can remain open between turns.
+    fn turn(
         &mut self,
-        walk: &mut Walk,
+        root: &mut Root<'_>,
         seen: &mut HashSet<PathBuf>,
-        sessions: &mut Vec<HistorySession>,
         visited: &mut usize,
         deadline: Instant,
         truncated: &mut bool,
     ) -> bool {
+        let source = &self.sources[root.source];
+        let codex = source.provider == "codex";
+        let max_depth = if codex { 6 } else { 2 };
+        let mut dir = root.pending.pop_front().unwrap();
+        let mut entries = match dir.entries.take() {
+            Some(entries) => entries,
+            None => {
+                #[cfg(test)]
+                if dir.depth == 1 && root.ids.len() > 1 {
+                    tests::PROJECT_READS.with(|count| count.set(count.get() + 1));
+                }
+                let Ok(entries) = fs::read_dir(&dir.path) else {
+                    return true;
+                };
+                entries
+            }
+        };
         for _ in 0..64 {
-            let Some(entry) = self.entries.next() else {
-                return false;
+            let Some(entry) = entries.next() else {
+                // Codex YYYY/MM/DD components sort chronologically. Claude
+                // project names carry no date, so use directory mtimes.
+                dir.children.sort_unstable_by(|(at, a), (bt, b)| {
+                    if codex {
+                        a.cmp(b)
+                    } else {
+                        at.cmp(bt).then_with(|| b.cmp(a))
+                    }
+                });
+                if !codex && dir.depth == 1 {
+                    root.nested.extend(
+                        dir.children
+                            .into_iter()
+                            .rev()
+                            .map(|(_, path)| Directory::new(path, 2)),
+                    );
+                } else {
+                    for (_, path) in dir.children {
+                        root.pending.push_front(Directory::new(path, dir.depth + 1));
+                    }
+                }
+                return true;
             };
             let Ok(entry) = entry else { continue };
             if !scan_step(visited, deadline, truncated) {
@@ -147,22 +161,60 @@ impl Project<'_> {
                 continue;
             };
             let path = entry.path();
-            if kind.is_dir() {
-                walk.remaining.push((path, 2));
-            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
-                if path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|id| self.ids.contains(id))
-                {
-                    inspect(self.source, path, seen, sessions, deadline, truncated);
+            if kind.is_dir() && dir.depth < max_depth {
+                if dir.depth == 0 && root.ids.len() == 1 {
+                    // A direct probe still reaches a later managed project
+                    // even when the first project exceeds the entry limit.
+                    if !scan_step(visited, deadline, truncated) {
+                        return false;
+                    }
+                    let file = path.join(format!("{}.jsonl", root.ids.first().unwrap()));
+                    #[cfg(test)]
+                    tests::NAMED_PROBES.with(|count| count.set(count.get() + 1));
+                    if fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
+                        inspect(source, file, seen, &mut self.sessions, deadline, truncated);
+                    }
+                }
+                let modified = if codex {
+                    SystemTime::UNIX_EPOCH
                 } else {
-                    walk.paths.push(path);
+                    modified(&entry)
+                };
+                dir.children.push((modified, path));
+            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
+                if dir.depth == 1
+                    && root.ids.len() > 1
+                    && path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|id| root.ids.contains(id))
+                {
+                    inspect(source, path, seen, &mut self.sessions, deadline, truncated);
+                } else {
+                    self.files.push(Candidate {
+                        source: root.source,
+                        path,
+                        modified: modified(&entry),
+                    });
                 }
             }
         }
+        dir.entries = Some(entries);
+        if !codex && dir.depth > 0 {
+            // Rotate both projects and their deferred subdirectories.
+            root.pending.push_back(dir);
+        } else {
+            root.pending.push_front(dir);
+        }
         true
     }
+}
+
+fn modified(entry: &fs::DirEntry) -> SystemTime {
+    entry
+        .metadata()
+        .and_then(|meta| meta.modified())
+        .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 fn inspect(
