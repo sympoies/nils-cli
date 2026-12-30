@@ -2,7 +2,9 @@
 
 This integration note complements the [Serve API v1](serve-api-v1.md) prompt
 contract. A client that wants immediate provider handoff uses the authenticated
-keyed prompt route with `require_idle` omitted or false:
+keyed prompt route with `require_idle` omitted or false. Include the optional
+`require_unblocked` field shown below only when `GET /sessions` advertises
+`data.capabilities.require_unblocked: true`.
 
 ```json
 {
@@ -37,7 +39,8 @@ routing; they do not establish live acceptance by an installed provider.
 ## Fences and receipt recovery
 
 For queued replies, `require_unblocked: true` asks the daemon to check for
-pending Codex approvals or questions at admission. After a definite
+any pending Codex attention (`approval`, `clarification`, `authentication`
+or `other`) before the native write. After a definite
 `agent-blocked` refusal, wait for attention to clear and retry with a fresh
 request ID. Omitting the flag allows deliberate native delivery during a
 prompt for input.

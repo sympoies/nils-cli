@@ -1,5 +1,5 @@
 use super::*;
-use crate::codex_app_server::prompt_submit::image_input;
+use crate::codex_app_server::prompt_submit::{PromptSubmissionFailure, image_input};
 use crate::prompt_delivery::{compaction, provider_event};
 use agent_memory::capture::Origin;
 
@@ -280,17 +280,35 @@ pub(super) async fn submit_structured_prompt_locked(
         .filter(|resume| resume.provider == "codex")
         .map(|resume| resume.session_id.clone());
     let _mutation = tmux_cache::Mutation(state.tmux_cache.clone());
-    let response = match handle
-        .submit_prompt(text, client_message_id.as_deref(), input)
-        .await
-    {
+    let result = if guards.require_unblocked {
+        handle
+            .submit_prompt_with_admission(
+                text,
+                client_message_id.as_deref(),
+                input,
+                Some(record_lock),
+            )
+            .await
+    } else {
+        handle
+            .submit_prompt(text, client_message_id.as_deref(), input)
+            .await
+    };
+    match result {
         Ok(history_turn_id) => Ok(StructuredPromptAcceptance {
             session_incarnation,
             history_turn_id: Some(history_turn_id),
             history_session_id,
         }),
+        Err(PromptSubmissionFailure::NotDispatched) if guards.require_unblocked => {
+            Err(status_json(
+                StatusCode::CONFLICT,
+                "structured-prompt-unavailable",
+                "structured prompt control did not start the write",
+            ))
+        }
         Err(error) => {
-            let exited = matches!(error, crate::codex_app_server::prompt_submit::PromptSubmissionFailure::AcknowledgementUnknown)
+            let exited = matches!(error, PromptSubmissionFailure::AcknowledgementUnknown)
                 && recorded_runtime_stopped(state, &record).await;
             if exited {
                 Ok(StructuredPromptAcceptance {
@@ -306,9 +324,7 @@ pub(super) async fn submit_structured_prompt_locked(
                 ))
             }
         }
-    };
-    drop(record_lock);
-    response
+    }
 }
 
 #[derive(Debug)]

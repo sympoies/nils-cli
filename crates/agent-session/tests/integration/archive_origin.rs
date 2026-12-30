@@ -309,6 +309,7 @@ fn advertised_telegram_input_is_validated_on_every_prompt_route() {
             .to_vec()
     );
     assert_eq!(list["data"]["capabilities"]["telegram_message_id"], true);
+    assert_eq!(list["data"]["capabilities"]["require_unblocked"], true);
 }
 
 #[test]

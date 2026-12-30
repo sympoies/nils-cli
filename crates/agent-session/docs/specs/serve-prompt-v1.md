@@ -227,12 +227,26 @@ the contract below describes implemented behavior.
   boolean, default false. Malformed JSON/types or other unknown fields return
   `400 invalid-json-body` before dispatch.
 
-  For immediate native Codex replies, set `require_unblocked: true` to
-  check provider attention under the session lock before dispatch. A pending
-  approval or question returns `409 agent-blocked` with a `refused` receipt
-  for keyed requests. Retry with a fresh request ID after attention clears.
-  A running turn alone does not block delivery. The flag defaults to false.
-  It does not relax idle or terminal admission checks.
+  Native Codex `/prompt` (v1) and immediate `/prompt/v2` replies admit
+  input during `needs_input` by default. Check `GET /sessions` for
+  `data.capabilities.require_unblocked: true` before adding
+  `"require_unblocked": true` to an immediate `/prompt/v2` request.
+  Omit the field when the capability is absent. An unrecognized field
+  returns `400 invalid-json-body`.
+
+  With this opt-in, the daemon checks provider attention after control
+  becomes ready and holds the session record lock through the native write.
+  Any pending `approval`, `clarification`, `authentication` or `other` event
+  in `needs_input` returns `409 agent-blocked`. A running turn alone is
+  admitted. If the control wait expires before the consumer takes the lock,
+  the queued write is canceled with `409 structured-prompt-unavailable`.
+  Both definite refusals produce a `refused` receipt for keyed requests.
+  Once the blocking condition clears, retry with a fresh request ID.
+  The original ID replays the refusal. An `unknown` outcome after a
+  possible write does not authorize a retry with a fresh ID.
+
+  The flag defaults to false. It leaves `require_idle`, Claude pane
+  admission and coordination checkpoints unchanged.
 
   A keyed attempt is scoped to the canonical session ID, exact expected
   incarnation and request ID. The daemon durably claims that key before

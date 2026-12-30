@@ -2426,7 +2426,7 @@ pub(crate) async fn run_control(
                         ).await;
                         let _ = response.send(result.map(|value| usage_snapshot(&value)));
                     }
-                    ControlCommand::Prompt { message, client_message_id, image_input, write, response } => {
+                    ControlCommand::Prompt { message, client_message_id, image_input, write, admission, response } => {
                         if let Err(error) = control_account_ready(
                             &context,
                             &record,
@@ -2438,9 +2438,9 @@ pub(crate) async fn run_control(
                             let _ = response.send(Err(prompt_submit::PromptSubmissionFailure::NotDispatched));
                             continue;
                         }
-                        let write_lock = match mailbox_notice::lock(&context, &thread_id, &message, write.as_deref()).await {
+                        let write_lock = match prompt_submit::write_guard(&context, &thread_id, &message, write.as_deref(), admission).await {
                             Ok(lock) => lock,
-                            Err(error) => { let _ = response.send(Err(mailbox_notice::prompt_failure(&error))); continue; }
+                            Err(error) => { let _ = response.send(Err(error)); continue; }
                         };
                         request_id = request_id.saturating_add(1);
                         let result = prompt_submit::submit_prompt_request(
