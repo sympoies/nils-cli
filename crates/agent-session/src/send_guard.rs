@@ -157,6 +157,18 @@ impl Admission<'_> {
         self.check_with_draft_repair(None, stage, false, false, false)
     }
 
+    fn check_fork(&self, pane: &str, stage: &str) -> Result<(), CliError> {
+        if self.record.agent == "claude" && crate::conversation::unfollowed::fork_composer(pane) {
+            return Err(self.refusal(
+                "conversation-switch-unfollowed",
+                "Return to the main Claude conversation before sending",
+                "conversation",
+                stage,
+            ));
+        }
+        Ok(())
+    }
+
     fn check_with_draft_repair(
         &self,
         pasted_text: Option<&str>,
@@ -190,7 +202,27 @@ impl Admission<'_> {
             ));
         }
         self.idle(stage)?;
-        if self.args.require_empty_composer || self.verify_composer || pasted_text.is_some() {
+        let observe =
+            self.args.require_empty_composer || self.verify_composer || pasted_text.is_some();
+        if !observe && self.record.agent == "claude" {
+            let target = crate::managed_tmux_pane_target(&self.record.tmux_session);
+            match crate::capture_visible_pane_with_timeout(
+                self.tmux_bin,
+                &target,
+                self.timeout(stage)?,
+            ) {
+                Some(pane) => self.check_fork(&pane, stage)?,
+                // Native notices have no subsequent terminal composer check.
+                None if self.args.notice_envelope => {
+                    return Err(
+                        self.unobserved_composer(send_submit::Unobserved::CaptureFailed, stage)
+                    );
+                }
+                // Retained input recovery owns its own missing-proof refusal.
+                None => {}
+            }
+        }
+        if observe {
             let target = format!("{}:0.0", self.record.tmux_session);
             let observed = match self.observe_composer(
                 &target,
@@ -366,6 +398,7 @@ impl Admission<'_> {
             } else {
                 let pane = capture_styled(self.tmux_bin, target, timeout);
                 if let Some(pane) = &pane {
+                    self.check_fork(pane, stage)?;
                     if stage == "readiness"
                         && self.record.agent == "codex"
                         && !crate::restart::codex_prompt_ready(pane)

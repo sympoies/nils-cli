@@ -20,12 +20,18 @@ holds:
   - `conversation-owner-unknown`: the other session records could not be read.
   - `conversation-identity-hidden`: the hook sent only a digest of the
     conversation identity. An older `agent-hook` does so, and a Codex prompt hook
-    does so before its private receipt or in a side chat.
+    does so before its private receipt or in a side chat. A focused Claude
+    `/fork` composer also has no separate provider ID to bind.
   - `conversation-rebind-required`: the switch was seen but not bound;
     `agent-session rebind` can follow it.
 - `observed_provider_session_id`: the conversation the provider shows, when its
   identity is known.
 - `owner_session_id`: the other session, only with `conversation-live-elsewhere`.
+
+Managed interactive Claude launches disable agent view in the pane environment.
+The separate `claude agents --json` observer retains access to structured state.
+A focused `/fork` composer blocks guarded sends and mailbox notices. Select
+the main conversation to clear this warning. The fork label stays private.
 
 While the field is present, `restart` (also with `--force`) and an account
 switch refuse with `conversation-switch-unfollowed` before anything is typed,

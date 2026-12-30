@@ -459,7 +459,13 @@ impl Model {
                 return code;
             }
             "list-panes" => self.print("modeled-guarded|1|99|$42|100|%42|42|0|0"),
-            "list-windows" if self.on("listed-window") => self.print("modeled-guarded\t0"),
+            "list-windows" if self.on("listed-window") => {
+                if self.on("fork-candidate") {
+                    self.print("modeled-guarded|1:fork");
+                } else {
+                    self.print("modeled-guarded\t0");
+                }
+            }
             "has-session" => return self.has_session(),
             "show-environment" => return self.show_environment(),
             "load-buffer" => self.load_buffer(),

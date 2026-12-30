@@ -541,13 +541,14 @@ fn create_without_session_mode_keeps_the_claude_launch_unchanged() {
     assert_eq!(claude_launch(&fixture, "golden"), GOLDEN_CLAUDE_LAUNCH);
 }
 
-/// Captured from the release before session modes.
+/// Expected managed Claude launch without a session mode.
 const GOLDEN_CLAUDE_LAUNCH: &[&str] = &[
     "AGENT_SESSION_PRIVATE_PROVIDER_ENV=",
     "CLAUDE_CODE_MAX_CONTEXT_TOKENS=",
     "ANTHROPIC_BASE_URL=",
     "ANTHROPIC_API_KEY=",
     "ANTHROPIC_AUTH_TOKEN=",
+    "CLAUDE_CODE_DISABLE_AGENT_VIEW=1",
     "TMPDIR=<tmp>",
     "AGENT_SESSION_TOKEN",
     "AGENT_SESSION_RELAY_URL",

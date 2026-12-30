@@ -248,7 +248,7 @@ pub(crate) fn closed_record(
         record,
         "stopped".to_string(),
         None,
-        &crate::resolve_tmux_bin(None),
+        (&crate::resolve_tmux_bin(None), None),
         false,
         crate::coordination::CoordinationSummary::default(),
         crate::context_usage::projection(context, record),

@@ -51,11 +51,17 @@ pub(crate) fn view(
     context: &CliContext,
     record: &SessionRecord,
     status: &str,
-    tmux: &Path,
+    (tmux, inventory): (&Path, Option<&crate::TmuxSessionSnapshots>),
 ) -> ConversationView {
     ConversationView {
         provider_continuity: crate::provider_continuity::projection(record, status),
-        conversation_switch: projection(context, record, tmux),
+        conversation_switch: projection(
+            context,
+            record,
+            tmux,
+            status == "running"
+                && inventory.is_none_or(|rows| rows.fork_candidate(&record.tmux_session)),
+        ),
         conversation_not_opened: not_opened(context, record, tmux),
     }
 }
@@ -157,9 +163,45 @@ pub(crate) fn projection(
     context: &CliContext,
     record: &SessionRecord,
     tmux: &Path,
+    check_fork: bool,
 ) -> Option<UnfollowedSwitch> {
-    let session_id = observed(context, record)?.session_id;
-    Some(describe(context, record, &session_id, tmux))
+    if let Some(shown) = observed(context, record) {
+        return Some(describe(context, record, &shown.session_id, tmux));
+    }
+    if !check_fork || record.agent != "claude" || record.mode != "interactive" {
+        return None;
+    }
+
+    // Claude Code 2.1.354 keeps the main session ID while a /fork copy owns
+    // the composer. Its label is not a provider ID and must stay out of the view.
+    let target = crate::managed_tmux_pane_target(&record.tmux_session);
+    let pane = crate::capture_visible_pane(tmux, &target)?;
+    fork_composer(&pane).then_some(UnfollowedSwitch {
+        reason: "conversation-identity-hidden",
+        observed_provider_session_id: None,
+        owner_session_id: None,
+    })
+}
+
+pub(crate) fn fork_composer(pane: &str) -> bool {
+    use nils_common::shell::{AnsiStripMode, strip_ansi};
+    if !pane.contains('@') {
+        return false;
+    }
+    let plain = strip_ansi(pane, AnsiStripMode::CsiSgrOnly);
+    // Only the last pair of borders frames the current input. The footer
+    // may contain another selection cursor, and old prompts can remain above.
+    let mut borders = plain
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| line.starts_with("──"));
+    borders
+        .next()
+        .is_some_and(|line| line.trim_matches('─').is_empty())
+        && borders.next().is_some_and(|line| {
+            line.trim_start_matches('─').starts_with(" @") && line.ends_with(" ─")
+        })
 }
 
 fn describe(
@@ -193,7 +235,7 @@ pub(crate) fn ensure_followed(
     record: &SessionRecord,
     tmux: &Path,
 ) -> Result<(), CliError> {
-    let Some(switch) = projection(context, record, tmux) else {
+    let Some(switch) = projection(context, record, tmux, true) else {
         return Ok(());
     };
     let next_action = if crate::session_status(context, tmux, record) == "stopped" {

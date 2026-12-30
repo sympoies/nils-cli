@@ -168,6 +168,79 @@ fn mounted_module(calls: &[Vec<String>]) -> Option<PathBuf> {
 }
 
 #[test]
+fn claude_fork_focus_blocks_guarded_input_and_mailbox_until_main_returns() {
+    let fixture = super::Fixture::new("claude");
+    let root = fixture.root();
+    fs::write(root.join("listed-window"), "").unwrap();
+    fs::write(root.join("fork-candidate"), "").unwrap();
+    let display = |pane: &str| {
+        fs::write(
+            root.join("captured-layout"),
+            json!({"input":"", "pane":pane, "start":[0,0], "prefix_end":[0,0]}).to_string(),
+        )
+        .unwrap();
+        let output = run_resolved(
+            "agent-session",
+            &[
+                "--state-dir",
+                root.join("state").to_str().unwrap(),
+                "list",
+                "--format",
+                "json",
+            ],
+            &CmdOptions::new()
+                .with_cwd(root)
+                .with_env_remove_prefix("AGENT_SESSION_")
+                .with_env(
+                    "AGENT_SESSION_TMUX_BIN",
+                    root.join("tmux").to_str().unwrap(),
+                ),
+        );
+        assert_eq!(output.code, 0, "{}", output.stderr_text());
+        output.stdout_json()["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "guarded")
+            .unwrap()
+            .clone()
+    };
+    let fork = "──────── @task ─\n❯ Message @task…\n────────────────\n  ◯ main\n  ⏺ task\n";
+    let row = display(fork);
+    assert_eq!(
+        row["conversation_switch"],
+        json!({"reason":"conversation-identity-hidden"})
+    );
+    let output = fixture.send(&["--require-idle", "--require-empty-composer"]);
+    fixture.refused(&output, "conversation-switch-unfollowed");
+    let peer = Peer::start(&fixture, "accepted");
+    fixture.refused(
+        &send_notice(&fixture, "synthetic\n"),
+        "conversation-switch-unfollowed",
+    );
+    assert!(peer.text.lock().unwrap().is_empty());
+    fixture.no_delivery();
+    let main = display(&format!(
+        "{fork}────────────────\n❯ \n────────────────\n  ⏺ main\n  ◯ task\n"
+    ));
+    assert!(main["conversation_switch"].is_null());
+}
+
+#[test]
+fn managed_claude_disables_agent_view_on_start_and_resume() {
+    for resume in [false, true] {
+        let (temp, _) = nils_test_support::short_socket_path("socket");
+        let (_, calls) = launch_case(temp.path(), "unset", "2.1.354", resume);
+        let launch = calls.iter().find(|call| call[0] == "new-session").unwrap();
+        assert!(
+            launch
+                .windows(2)
+                .any(|pair| pair == ["-e", "CLAUDE_CODE_DISABLE_AGENT_VIEW=1"])
+        );
+    }
+}
+
+#[test]
 fn claude_notice_supported_writer_launch_mounts_native_module() {
     for resume in [false, true] {
         let (temp, _) = nils_test_support::short_socket_path("socket");
