@@ -158,6 +158,8 @@ fn auth_loss_real_hook_notifies_owner_once_and_reports_recovery() {
         let incidents = fs::read_to_string(incident_path).unwrap();
         let stored: Value = serde_json::from_str(&incidents).unwrap();
         assert_eq!(stored["incidents"].as_array().unwrap().len(), 1);
+        assert_eq!(stored["incidents"][0]["source"], "claude_stop_failure");
+        assert_eq!(stored["incidents"][0]["confidence"], "authoritative");
         assert_eq!(stored["incidents"][0]["status"], "recovered");
         assert_eq!(stored["incidents"][0]["recovery_result"], "healthy");
         assert!(stored["incidents"][0]["recovery_notification"]["delivered_at"].is_string());
