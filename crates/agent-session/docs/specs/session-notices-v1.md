@@ -206,6 +206,13 @@ the authenticated Claude native preclaim refusal
 `authorization-composer-not-empty`. It retries guarded admission using the
 same idempotency key. The notice leaves the draft and cursor untouched and can
 submit once the composer is empty and the target passes the idle check.
+
+If a provider event is pending at admission, the queue retries for up to five
+seconds from the first such refusal. Time spent waiting for a busy turn before
+that refusal does not count. On expiry, `send-provider-event-pending` keeps
+`stage=admission` and `safe_to_retry=true`. The key remains available.
+A pending event after the claim never triggers a retry.
+
 Other failures stop the request, including an unsupported Claude transport
 once idle. Queue mode requires `--idempotency-key`, which the guarded send path
 claims when delivery proceeds so a caller retry cannot submit the notice again.
