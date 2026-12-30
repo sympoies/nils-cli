@@ -12,7 +12,7 @@ mod notice {
     include!("mailbox_notice.rs");
 }
 
-mod fixture {
+pub(crate) mod fixture {
     include!("mailbox_fixture.rs");
 }
 mod steer {

@@ -40,11 +40,22 @@ fn normalize_bash_completion(script: String) -> String {
 }
 
 fn hide_auth_remote_export_bash(script: String) -> String {
+    // Keep export out of the command list, but retain clap's flags for users
+    // who type the hidden transport command explicitly.
+    let export_opts = script
+        .split_once("codex__cli__auth__remote__export)\n")
+        .and_then(|(_, arm)| arm.lines().next())
+        .map(str::trim)
+        .filter(|line| line.starts_with("opts="))
+        .expect("generated Bash export options");
+    let remote_opts = format!(
+        r#"opts="-h --help pull help"
+            if [[ ${{COMP_CWORD}} -gt 3 && ${{COMP_WORDS[3]}} == export ]]; then
+                {export_opts}
+            fi"#
+    );
     let without_candidates = script
-        .replace(
-            "opts=\"-h --help pull export help\"",
-            "opts=\"-h --help pull help\"",
-        )
+        .replace("opts=\"-h --help pull export help\"", &remote_opts)
         .replace("opts=\"pull export help\"", "opts=\"pull help\"")
         .replace("opts=\"pull export\"", "opts=\"pull\"");
 

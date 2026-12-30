@@ -41,6 +41,8 @@ pub(crate) fn status_for(error: &CliError) -> StatusCode {
         | "history-session-not-found" => StatusCode::NOT_FOUND,
         "board-service-denied"
         | "mailbox-service-forbidden"
+        | "mailbox-service-scope-denied"
+        | "mailbox-service-recipient-scope-denied"
         | "console-create-attestation-forbidden"
         | "console-create-binding-mismatch"
         | "console-create-role-forbidden" => StatusCode::FORBIDDEN,

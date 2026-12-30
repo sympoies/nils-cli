@@ -9488,6 +9488,6 @@ async fn remote_peers_handler(
     }
 }
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use terminal_notification::begin_mailbox_notice;

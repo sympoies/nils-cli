@@ -355,7 +355,7 @@ async fn coordination_notification_working_codex_uses_safe_in_turn_checkpoint() 
             .expect("same projected active turn")
     );
     response
-        .send(Err("provider rejected stale turn".to_string()))
+        .send(Err(codex_app_server::prompt_submit::not_confirmed("provider rejected stale turn")))
         .expect("reject steer");
     drain.await.expect("unknown steer drain");
     assert_eq!(notification_fixture(tmp.path())["state"], "attempt_unknown");
@@ -374,7 +374,7 @@ async fn coordination_notification_working_codex_uses_safe_in_turn_checkpoint() 
         joined = duplicate_drain => joined.expect("empty notification drain"),
         command = commands.recv() => match command {
             Some(codex_app_server::ControlCommand::Steer { response, .. }) => {
-                let _ = response.send(Err("duplicate test steer".to_string()));
+                let _ = response.send(Err(codex_app_server::prompt_submit::not_confirmed("duplicate test steer")));
                 panic!("an unresolved steer must not be submitted twice");
             }
             Some(_) => panic!("an unresolved steer emitted another control command"),

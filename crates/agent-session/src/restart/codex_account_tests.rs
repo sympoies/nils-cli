@@ -152,15 +152,7 @@ async fn request_exit(
         status,
     ));
     let result = tokio::task::spawn_blocking(move || {
-        let result = request_provider_exit(
-            &context,
-            &record,
-            AgentKind::Codex,
-            "runtime-binding-fixture",
-            &tmux,
-            false,
-        );
-        let sent = result.map(|(sent, _fence)| sent);
+        let sent = test_request_provider_exit(&context, &record, &tmux);
         // Restart admission must never authorize ordinary terminal or turn input.
         let current = load_session_record(&context, &record.id).unwrap();
         assert_eq!(

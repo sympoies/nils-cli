@@ -52,7 +52,7 @@ async fn board(
         if let Some(config) = &owner.federation {
             forbidden.extend([config.token.as_str(), config.ingress_token.as_str()]);
         }
-        service::authenticate_inbox(
+        service::authenticate_board(
             owner.service_files.mailbox.as_deref(),
             &args.service_id,
             &args.service_generation,

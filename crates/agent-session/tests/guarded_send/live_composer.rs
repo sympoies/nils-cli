@@ -145,6 +145,7 @@ fn refusal_after_paste_removes_its_prefix_and_preserves_the_draft() {
     assert_eq!(details["cleared"], true);
     assert_eq!(details["remaining_input"], "different_text");
     assert_eq!(details["pasted_text_present"], false);
+    assert_eq!(details["draft_status"], "preserved");
     assert_eq!(details["remaining_characters"], " user addition".len());
     assert_eq!(deletions(&fixture), "continue-fixture".len());
     assert_eq!(composer(&fixture), " user addition");

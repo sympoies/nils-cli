@@ -142,6 +142,7 @@ fn running_session(context: &CliContext, tmux: &Path) -> String {
 fn restart_args(tmux: &Path, force: bool, ready_timeout: u64) -> RestartArgs {
     RestartArgs {
         id: ID.to_string(),
+        expected_incarnation: None,
         force,
         stop_timeout: 5,
         ready_timeout,
@@ -274,7 +275,9 @@ fn idle_restart_relaunches_in_place_and_reports_a_ready_receipt() {
     session_ready(&context, &old_launch);
     let watcher = on_relaunched_prompt(&context, tmp.path(), &old_launch);
 
-    let receipt = restart(&context, &restart_args(&tmux, false, 30));
+    let mut args = restart_args(&tmux, false, 30);
+    args.expected_incarnation = Some(old_launch.clone());
+    let receipt = restart(&context, &args);
     watcher.join().unwrap();
 
     let receipt = match receipt {
@@ -327,6 +330,43 @@ fn idle_restart_relaunches_in_place_and_reports_a_ready_receipt() {
 }
 
 #[test]
+fn relaunch_rechecks_the_observed_incarnation_after_locking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let context = context(tmp.path());
+    let observed = seed_exited_session(&context, tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let current = running_session(&context, &tmux);
+    let before = log(tmp.path());
+    let Err(error) = crate::session_record::lock_for_relaunch(&context, &observed, Some(OLD))
+    else {
+        panic!("admitted the replacement against a stale observation");
+    };
+    assert_eq!(error.code(), "session-incarnation-conflict");
+    assert_eq!(details(&error)["actual_session_incarnation"], current);
+    assert_eq!(log(tmp.path()), before);
+}
+
+#[test]
+fn matching_incarnation_does_not_admit_a_restart_over_a_draft() {
+    let tmp = tempfile::tempdir().unwrap();
+    let context = context(tmp.path());
+    seed_exited_session(&context, tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let launch = running_session(&context, &tmux);
+    session_ready(&context, &launch);
+    let screen = tmp.path().join("screen");
+    let draft = fs::read_to_string(&screen).unwrap().replace('❯', "❯ draft");
+    fs::write(&screen, &draft).unwrap();
+    let mut args = restart_args(&tmux, false, 1);
+    args.expected_incarnation = Some(launch);
+    let error = restart(&context, &args).unwrap_err();
+    assert_eq!(error.code(), "restart-session-not-idle");
+    assert_eq!(details(&error)["cause"], "send-composer-not-empty");
+    assert_eq!(fs::read_to_string(screen).unwrap(), draft);
+    assert!(!log(tmp.path()).contains("paste-buffer"));
+}
+
+#[test]
 fn busy_session_is_refused_without_force_and_left_running() {
     let tmp = tempfile::TempDir::new().unwrap();
     let context = context(tmp.path());
@@ -340,7 +380,9 @@ fn busy_session_is_refused_without_force_and_left_running() {
         json!({"hook_event_name": "UserPromptSubmit", "session_id": CONVERSATION, "prompt": "work"}),
     );
 
-    let error = restart(&context, &restart_args(&tmux, false, 1)).unwrap_err();
+    let mut args = restart_args(&tmux, false, 1);
+    args.expected_incarnation = Some(launch.clone());
+    let error = restart(&context, &args).unwrap_err();
 
     assert_eq!(error.code(), "restart-session-not-idle");
     assert_eq!(details(&error)["cause"], "send-session-not-idle");
@@ -622,7 +664,9 @@ fn ready_timeout_bounds_a_stalled_readiness_observation() {
     let staller = on_relaunch(&context, &old_launch, move |_, _| {
         fs::write(root.join("stall"), "").unwrap();
     });
-    let error = restart(&context, &restart_args(&tmux, false, 2)).unwrap_err();
+    let mut args = restart_args(&tmux, false, 2);
+    args.expected_incarnation = Some(old_launch.clone());
+    let error = restart(&context, &args).unwrap_err();
     staller.join().unwrap();
 
     assert_eq!(error.code(), "restart-not-ready");

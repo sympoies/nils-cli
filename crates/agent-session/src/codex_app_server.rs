@@ -2259,12 +2259,12 @@ pub(crate) async fn run_control(
                     let _ = response.send(Err(interrupt::Error::Unavailable));
                 }
                 ControlCommand::Shell(request) => request.refuse(shell::Error::Unavailable),
-                ControlCommand::Prompt { response, .. } => {
+                ControlCommand::Prompt { response, .. }
+                | ControlCommand::Steer { response, .. } => {
                     let _ =
                         response.send(Err(prompt_submit::PromptSubmissionFailure::NotDispatched));
                 }
-                ControlCommand::Steer { response, .. }
-                | ControlCommand::NoticeContinue { response, .. } => {
+                ControlCommand::NoticeContinue { response, .. } => {
                     let _ = response.send(Err(
                         "Codex account binding is not ready; retry the account switch".to_string(),
                     ));
@@ -2474,25 +2474,26 @@ pub(crate) async fn run_control(
                         write,
                         response,
                     } => {
-                        if let Err(error) = control_terminal_account_ready(
+                        use prompt_submit::PromptSubmissionFailure::{NotDispatched, NotConfirmed};
+                        if control_terminal_account_ready(
                             &context,
                             &record,
                             external_auth_account.as_deref(),
                         )
-                        .await
+                        .await.is_err()
                         {
-                            let _ = response.send(Err(error));
+                            let _ = response.send(Err(NotDispatched));
                             continue;
                         }
                         if reducer.active_turn_id.is_none() {
                             request_id = request_id.saturating_add(1);
-                            if let Err(error) = send_json(
+                            if send_json(
                                 &mut websocket,
                                 latest_turn_request(request_id, &thread_id),
                             )
-                            .await
+                            .await.is_err()
                             {
-                                let _ = response.send(Err(error));
+                                let _ = response.send(Err(NotDispatched));
                                 return Err("Codex active turn recovery write failed".to_string());
                             }
                             let recovered = receive_response_with_timeout(
@@ -2514,8 +2515,8 @@ pub(crate) async fn run_control(
                             });
                             match recovered {
                                 Ok(turn_id) => reducer.note_started(&turn_id),
-                                Err(error) => {
-                                    let _ = response.send(Err(error));
+                                Err(_) => {
+                                    let _ = response.send(Err(NotDispatched));
                                     continue;
                                 }
                             }
@@ -2529,22 +2530,21 @@ pub(crate) async fn run_control(
                             .raw_turn_for_projection(runtime_id, &expected_turn_id)
                         {
                             Ok(turn_id) => turn_id,
-                            Err(error) => {
-                                let _ = response.send(Err(error));
+                            Err(_) => {
+                                let _ = response.send(Err(NotDispatched));
                                 continue;
                             }
                         };
                         request_id = request_id.saturating_add(1);
                         let write_lock = match mailbox_notice::lock(&context, &thread_id, &message, write.as_deref()).await {
                             Ok(lock) => lock,
-                            Err(error) => { let _ = response.send(Err(error.message().to_owned())); continue; }
+                            Err(error) => { let _ = response.send(Err(mailbox_notice::prompt_failure(&error))); continue; }
                         };
                         let mut request = steering_request(request_id, &thread_id, &raw_turn_id, &message);
                         if let Some(client) = client_message_id.as_deref() { request["params"]["clientUserMessageId"] = json!(client); }
-                        if let Err(err) = mailbox_notice::send(&mut websocket, request, write_lock)
-                        .await
+                        if mailbox_notice::send(&mut websocket, request, write_lock).await.is_err()
                         {
-                            let _ = response.send(Err(err));
+                            let _ = response.send(Err(NotConfirmed));
                             return Err("Codex turn steering request write failed".to_string());
                         }
                         let result = receive_response_with_timeout(
@@ -2573,7 +2573,7 @@ pub(crate) async fn run_control(
                             }
                             Ok(if client_message_id.is_some() { raw_turn_id } else { expected_turn_id })
                         });
-                        let _ = response.send(result);
+                        let _ = response.send(result.map_err(|_| NotConfirmed));
                     }
                     ControlCommand::NoticeContinue { message, client_message_id, expected, tmux_bin, recovery, deadline, response } => {
                         request_id = request_id.saturating_add(1);
