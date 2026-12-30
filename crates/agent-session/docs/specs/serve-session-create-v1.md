@@ -72,6 +72,8 @@ before sending notice metadata; the preceding release ignores those fields.
   option must already match or confirm the set with the exact ID or an advertised family
   ending at a dash boundary. An unknown ID, rejected set, missing echo or mismatched echo
   returns HTTP 422 `agy-model-unverified` before readiness or initial prompt delivery.
+  A failed listing with agy's sign-in request returns `agy-not-logged-in`.
+  Other listing failures retain `agy-model-unverified`. Neither error includes provider output.
 
   The server resolves the profile's executable, provider config root, readiness command, and auto-resume
   capability; callers cannot submit or override those fields. A fresh Codex create may additionally

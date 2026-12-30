@@ -171,6 +171,10 @@ fn child_command(path: &Path, cwd: &Path, home: &Path) -> Command {
     // app-data, gemini-dir, permission, plugin or credential environment.
     let mut command = Command::new(path);
     command.env_clear().env("HOME", home).current_dir(cwd);
+    // Linux agy 1.6.4 and 1.6.5 otherwise use the parent marker in a clean
+    // environment. Match agy-cli renewal and the access-only admission check.
+    #[cfg(target_os = "linux")]
+    command.env(nils_common::provider_runtime::agy::FORCE_FILE_STORAGE, "1");
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
     }
@@ -264,6 +268,19 @@ fn verify_model_listed(
         crate::run_output_with_timeout_and_strict_cap(command, MODELS_TIMEOUT, MODELS_LIMIT)
             .map_err(|_| protocol::model_unverified())?;
     if !output.status.success() {
+        // agy 1.6.4 and 1.6.5 use this diagnostic for a signed-out listing.
+        // Never forward the provider's output.
+        for stream in [&output.stderr, &output.stdout] {
+            if String::from_utf8_lossy(stream).lines().any(|line| {
+                let line = line.trim();
+                let message = line.strip_prefix("Error: ").unwrap_or(line);
+                matches!(message, "Please sign in to view available models"
+                    | "Please sign in to view available models."
+                    | "Please sign in to view available models. Launch the CLI without arguments to sign in.")
+            }) {
+                return Err(protocol::not_logged_in());
+            }
+        }
         return Err(protocol::model_unverified());
     }
     let stdout = std::str::from_utf8(&output.stdout).map_err(|_| protocol::model_unverified())?;
