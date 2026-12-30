@@ -29,7 +29,9 @@ pub(crate) fn deliver<R: BackendRunner>(
         crate::ops::pr_hold::ensure_clear(runner, &resolved, pr.number, &pr.base, holds)?;
         publish(runner, &resolved, pr, &repo, head)?;
     }
-    required_tip(runner, &resolved, &pr.url, pr.number, head)?;
+    // Delivery preflight only. The shared merge gate verifies history before
+    // either mutation, once the actual merge subject is known.
+    required_tip(runner, &resolved, &pr.url, pr.number, head, None)?;
     Ok(())
 }
 

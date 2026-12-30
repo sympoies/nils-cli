@@ -5,6 +5,8 @@ use crate::ops::{pr_comments::github_repo_slug_from_url, pr_review, review_risk,
 use crate::provider::ProviderContext;
 use review_state::tier::RiskTier;
 
+use crate::ops::pr_review_loop::enrollment;
+pub(crate) use proof::canonical;
 mod checks;
 mod proof;
 mod record;
@@ -22,6 +24,7 @@ pub(crate) fn required_tip<R: BackendRunner>(
     url: &str,
     number: u64,
     head: &str,
+    history: Option<&mut enrollment::Cache>,
 ) -> Result<Option<String>, ForgeError> {
     let repo = github_repo_slug_from_url(url)
         .ok_or_else(|| review_risk::invalid("cannot bind the provider repository"))?;
@@ -33,7 +36,24 @@ pub(crate) fn required_tip<R: BackendRunner>(
     let Some(subject) = subject else {
         return Ok(None);
     };
-    let ledger = pr_review::read_review_loop_state_view(runner, &resolved, &repo, number)?;
+    let ledger = if subject.review_loop
+        && let Some(history) = history
+    {
+        // The strict snapshot counts every comment, including non-ledger rows.
+        let ledger = pr_review::read_handoff_state_view(runner, &resolved, &repo, number).map_err(
+            |err| {
+                if err.kind() == "review_ledger_unavailable" {
+                    enrollment::unavailable()
+                } else {
+                    err
+                }
+            },
+        )?;
+        history.verify(runner, &resolved, &repo, &ledger, &subject)?;
+        ledger
+    } else {
+        pr_review::read_review_loop_state_view(runner, &resolved, &repo, number)?
+    };
     let (row, tier) = ledger
         .chain
         .records
