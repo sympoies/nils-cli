@@ -25,6 +25,7 @@ mod old_worker;
 #[cfg(test)]
 mod policy_tests;
 mod protocol;
+mod provider;
 #[cfg(test)]
 mod quota_tests;
 mod write_approval;
@@ -560,56 +561,14 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         .map(|id| resume::writer_lock(context, id))
         .transpose()?;
     protocol::prepare_pane();
-    let path = record
-        .agent_bin
-        .as_deref()
-        .map(Path::new)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(launch::executable_unavailable)?;
-    let expected = record
-        .runtime
-        .as_ref()
-        .and_then(|rt| rt.extra.get(BINARY_KEY));
     let home = crate::runtime_extra_string(&record, HOME_KEY)
         .map(Path::new)
         .filter(|path| path.is_absolute())
         .ok_or_else(|| config::Reason::HomeUnavailable.error())?;
-    let cwd = Path::new(&record.cwd);
-    let workspace = config::verify(context, cwd, home)?;
-    launch::verify_binary(path, workspace)?;
-    if expected != Some(&binary_identity(path)?) {
-        return Err(launch::executable_unavailable());
-    }
-    let mut provider = child_command(path, cwd, home);
-    let mut launch_env = crate::launch_env::from_record(&record)?;
-    launch_env.remove(MODEL_ENV);
-    // The bridge verified this exact managed runtime. Give the child the
-    // same mailbox identity as the pane without inheriting daemon credentials.
-    provider
-        .envs(&launch_env)
-        .env("AGENT_SESSION_ID", &record.id)
-        .env("AGENT_SESSION_RUNTIME_ID", &binding.launch_id)
-        .env("AGENT_SESSION_STATE_DIR", &context.state_dir)
-        .env("AGENT_SESSION_BIN", crate::current_runtime_helper()?)
-        .env(
-            crate::coordination::CAPABILITY_ENV,
-            crate::coordination::capability_path(context, &record.id, &binding.launch_id),
-        );
     let model = crate::runtime_extra_string(&record, MODEL_KEY);
     let login =
         protocol::Login::at_launch(context, home, &record.cwd, model, bound(&record).is_some())?;
-    provider.args(["acp", launch::LAUNCH_FLAG]);
-    if login.is_some() {
-        provider.arg("--process-per-session");
-    }
-    let mut child = tokio::process::Command::from(provider)
-        .current_dir(&record.cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| protocol::provider_unavailable())?;
+    let mut provider = provider::Provider::launch(context, &record, home, login.is_some())?;
     // The usage capture outlives the handshake: the protocol binds it to the
     // conversation and persists bounded `usage_update` facts (#4928).
     let capture = usage::Capture::new(context, &record.id);
@@ -621,27 +580,14 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let projection_drain_cell = projection_drain.clone();
     let result = async {
-        let child_pid = child.id().ok_or_else(protocol::provider_unavailable)? as libc::pid_t;
-        let child_identity = control::capture_process(&record, child_pid)?;
-        let mut input = child
-            .stdin
-            .take()
-            .ok_or_else(protocol::provider_unavailable)?;
-        let mut output = tokio::io::BufReader::new(
-            child
-                .stdout
-                .take()
-                .ok_or_else(protocol::provider_unavailable)?,
-        );
-        // Install the bound approval policy before ACP setup so setup
-        // requests are rejected and audited too.
-        let policy = approval::Policy::load(context, &record.id, workspace)?;
+        let child_identity = provider.identity(&record)?;
+        let child_pid = child_identity.pid;
         let session = open_conversation(
             CONVERSATION_TIMEOUT,
             resumed,
-            &mut input,
-            &mut output,
-            &policy,
+            &mut provider.input,
+            &mut provider.frames.output,
+            &provider.policy,
             &binding.cwd,
             model,
             &capture,
@@ -693,23 +639,58 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         }
         let mut turns =
             turn::Turns::new(tracker, command_receiver, sink).guard_settings(home.to_path_buf());
-        let mut frames = protocol::FrameReader::new(output);
-        let login = login.map(|login| login.served_by(child_pid));
+        let mut login = login.map(|login| login.served_by(child_pid));
         let listener = control::Listener::bind(&socket)?;
+        let live = control::LiveStatus {
+            current: status.into(),
+            gap: false.into(),
+        };
         println!("{}", ready_line(session.mode));
+        let run = async {
+            let mut state = protocol::DrainState::default();
+            let mut initial = prompt.as_deref();
+            loop {
+                let result = tokio::select! {
+                    biased;
+                    result = protocol::drain(
+                        context, &mut provider.input, &mut provider.frames, &conversation,
+                        &record.cwd, model, session.mode, &mut turns, initial.take(),
+                        &provider.policy, &capture, login.as_mut(), &mut state,
+                    ) => result,
+                    _ = provider.child.wait() => Err(protocol::provider_unavailable()),
+                };
+                if let Err(error) = result {
+                    return Err(if turns.login_expired() || turns.continuing() {
+                        protocol::login_expired()
+                    } else {
+                        error
+                    });
+                }
+                let Some(login) = login.as_mut() else {
+                    turns.finish_recovery();
+                    continue;
+                };
+                protocol::recover(
+                    &mut provider,
+                    &live,
+                    &record,
+                    &conversation.get(),
+                    &mut turns,
+                    &capture,
+                    login,
+                    &mut state,
+                )
+                .await?;
+            }
+        };
         tokio::select! {
             biased;
-            result = protocol::drain(
-                context, &mut input, &mut frames, &conversation, &status.binding.cwd, model,
-                session.mode, &mut turns, prompt.as_deref(), &policy, &capture, login,
-            ) => result,
-            _ = child.wait() => Err(protocol::provider_unavailable()),
-            result = listener.serve(context, &record.id, &status, &control) => result,
+            result = listener.serve(context, &record.id, &live, &control) => result,
+            result = run => result,
         }
     }
     .await;
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(CONTROL_TIMEOUT, child.wait()).await;
+    provider.stop().await;
     // The loop has ended, so no new observation can be queued. Wait for
     // the queued records to land before returning: `run_bridge`'s caller
     // ends the process, which would kill the projector thread mid-retry

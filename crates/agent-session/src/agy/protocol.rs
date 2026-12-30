@@ -27,6 +27,7 @@ const WIRE_LIMIT: usize = 8 * FRAME_LIMIT;
 mod login;
 pub(super) use login::{Login, expired as login_expired};
 mod recovery;
+pub(super) use recovery::recover;
 
 pub(super) fn provider_unavailable() -> CliError {
     CliError::runtime(
@@ -643,7 +644,7 @@ async fn set_model_option(
 /// when the first bytes arrived. Read on the bridge task so a parked reader
 /// cannot retag already queued provider output after the next prompt starts.
 pub(super) struct FrameReader<R> {
-    output: R,
+    pub(super) output: R,
     bytes: Vec<u8>,
     received_turn: Option<u64>,
     size: usize,
@@ -1048,6 +1049,16 @@ async fn old_worker_ended(
     }
 }
 
+#[derive(Default)]
+pub(super) struct DrainState {
+    // A clear's writer leases outlive a change of provider.
+    conversation_locks: Vec<std::fs::File>,
+    clear_state: ClearState,
+    replacement_prompt: bool,
+}
+
+/// Yield to the bridge only for an eligible recovery. It owns the child
+/// handle as well as both pipes, and can replace all three together.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn drain(
     context: &CliContext,
@@ -1061,17 +1072,14 @@ pub(super) async fn drain(
     mut initial_prompt: Option<&str>,
     policy: &Policy,
     capture: &Capture,
-    mut login: Option<Login<'_>>,
+    mut login: Option<&mut Login<'_>>,
+    state: &mut DrainState,
 ) -> Result<(), CliError> {
-    // Writer locks of conversations a clear created, held for the bridge's
-    // lifetime like the resumed conversation's lock at launch.
-    let mut conversation_locks: Vec<std::fs::File> = Vec::new();
-    // Clear-attempt bookkeeping: each attempt takes a free request-id block
-    // and a failed attempt's ids and created conversation are recorded, so
-    // the late frames of the attempt — its answers and its updates — are
-    // dropped instead of closing the tracker or answering a later attempt
-    // (#4934).
-    let mut clear_state = ClearState::default();
+    let DrainState {
+        conversation_locks,
+        clear_state,
+        replacement_prompt,
+    } = state;
     loop {
         clear_state.send_pending_closes(input, turns).await;
         let turn = turns.approval_turn();
@@ -1122,23 +1130,18 @@ pub(super) async fn drain(
                     capture,
                 )
                 .await?;
+                if *replacement_prompt && !turns.continuing() {
+                    *replacement_prompt = false;
+                    if turns.login_expired() {
+                        return Err(login_expired());
+                    }
+                }
                 if turns.needs_worker() && login.is_none() {
                     // Without an access-only login no worker can be replaced.
                     turns.close();
                 }
                 if turns.recovering() {
-                    recovery::resume(
-                        input,
-                        frames,
-                        &current_conversation,
-                        mode,
-                        turns,
-                        policy,
-                        capture,
-                        login.as_mut(),
-                        &mut clear_state,
-                    )
-                    .await?;
+                    return Ok(());
                 }
             }
             Event::InitialPrompt => {
@@ -1151,7 +1154,7 @@ pub(super) async fn drain(
                 reply,
                 finished,
             }) => {
-                if let Some(login) = login.as_mut() {
+                if let Some(login) = login.as_deref_mut() {
                     if reply.is_closed() {
                         continue;
                     }
@@ -1166,7 +1169,7 @@ pub(super) async fn drain(
                         turns,
                         policy,
                         capture,
-                        &mut clear_state,
+                        clear_state,
                     )
                     .await;
                     match ready {
@@ -1192,7 +1195,7 @@ pub(super) async fn drain(
             Event::Command(super::turn::Command::ReadyWorker(reply)) => {
                 // The listener ends with the bridge, which the sender reads
                 // as unavailable.
-                let ready = match login.as_mut() {
+                let ready = match login.as_deref_mut() {
                     Some(login) => {
                         ready_worker(
                             login,
@@ -1203,7 +1206,7 @@ pub(super) async fn drain(
                             turns,
                             policy,
                             capture,
-                            &mut clear_state,
+                            clear_state,
                         )
                         .await?
                     }
@@ -1225,9 +1228,9 @@ pub(super) async fn drain(
                     model,
                     policy,
                     capture,
-                    login.as_mut(),
-                    &mut conversation_locks,
-                    &mut clear_state,
+                    login.as_deref_mut(),
+                    conversation_locks,
+                    clear_state,
                 )
                 .await;
                 let switched = result

@@ -69,7 +69,7 @@ those checks. [Send contract](send-v1.md),
 
 | Situation | Required behavior |
 | --- | --- |
-| Startup or provider death | Readiness requires the ACP version, exact provider identity, verified launch mode, and initial idle evidence. Child exit, EOF, or a malformed handshake fences further input and invalidates idle. Record the exit category and preserve any unresolved send receipt. |
+| Startup or provider death | Readiness requires the ACP version, exact provider identity, verified launch mode, and initial idle evidence. Child exit, EOF, or a malformed handshake fences further input and invalidates idle. Only a confirmed exit during eligible login recovery can lead to one verified replacement as described below. Record the exit category and preserve any unresolved send receipt. |
 | Hung turn | Time-bound the client request and preserve an uncertain receipt after a possibly effective write. Keep admission closed. The interrupt path can cancel the exact turn. A missing terminal response leaves the outcome unknown and routes recovery through verified stop or restart. |
 | Serve restart | Reconnect to the live bridge after verifying its socket, runtime generation, and conversation. Reconcile the current frontier and outstanding receipt before authorizing input. An uncertain or replaced bridge cannot authorize replay or a second writer. |
 | Orphan cleanup | The child stays inside the recorded runtime ownership boundary. Bridge exit closes ACP and requests child termination. Reuse verified runtime teardown to reap remaining descendants and remove the bound socket. Missing stop proof blocks another writer even if the pane has vanished. |
@@ -332,9 +332,37 @@ expiry, also while a recovery is pending, leads to the same state. The state
 is not idle: shell reservations and interrupts are refused as unavailable.
 
 The bridge reads provider output during the renewal wait. A late tool update
-or the end of the front process's output ends the wait at once. Other late
-output of the failed worker is ignored. A worker that exits while the front
-process keeps running gives no such signal, so the wait then runs to its limit.
+ends the wait. If the ACP front process exits during the wait or the
+close/load exchange, the bridge can replace it once for the failed prompt.
+The original renewal deadline stays in force. A worker exit alone does not
+prove that the front process exited.
+
+The bridge captures the worker tree at the start of recovery and tracks
+children observed during the wait. Before replacement it reaps the front,
+checks that its output ended at a frame boundary and verifies that all
+captured processes have exited. A front that died before capture, a surviving
+command, an incomplete frame or late work prevents replacement. The bridge
+stops with `agy-login-expired` if it cannot prove a safe replacement, the
+login fails to arrive or the replacement fails. An unrelated exit keeps
+the ordinary provider failure.
+
+The bridge keeps its socket and conversation writer leases. While the
+front is absent, only an interrupt of the pending recovery can pass. It
+must match the live bridge, the recorded process pair, the launch and
+the served conversation. Stop and delete retain their usual runtime
+boundary. The session record lock serializes them with replacement.
+The new child inherits the pane process group and runtime scope, so
+teardown covers it even before its identity is published.
+
+Under that lock the bridge rereads the record and checks the old pair,
+generation and conversation. It repeats launch admission for the bound
+binary, workspace, settings, policy and environment. It verifies the new
+child in the same process group and publishes its identity before writing
+any ACP request. A failed publication ends the child. Setup initializes
+the new connection and loads only the served conversation, drains history
+and verifies model and mode. An interrupt during replacement setup stops
+recovery without a prompt. No further replacement follows a failed
+continuation.
 
 If the late update arrives before the response to `session/close`, the reload
 finishes but the continuation is not sent. The next send then needs no other
@@ -923,7 +951,7 @@ standalone guarded send is enabled.
 
 | Slice | Size | Fake-provider assertion | Manual smoke on real agy |
 | --- | --- | --- | --- |
-| N3 Launch and identity | L | Bind one bridge and child to the managed incarnation. Refuse missing policy, invalid peer or runtime binding, and unproved teardown. Verify read-only attach metadata and input refusal, serve reconnect, and bounded buffering. | Run `agent-session start --agent agy`, check its read-only pane and identity, reconnect serve, and verify teardown. |
+| N3 Launch and identity | L | Bind one bridge and one current child to the managed incarnation. Verify and publish a replacement child before ACP setup after an eligible login expiry. Refuse missing policy, invalid peer or runtime binding, and unproved teardown. Verify read-only attach metadata and input refusal, serve reconnect, and bounded buffering. | Run `agent-session start --agent agy`, check its read-only pane and identity, reconnect serve, and verify teardown. |
 | N4 Idle, completion and interrupt | M | Correlate work, denial counts and terminal events. Cancel only the active turn and return the typed interrupt refusals. Missing evidence, transport loss, or background activity keeps admission closed. | Observe working and idle through `activity status`. Trigger a denial, interrupt an active turn, and observe its terminal result. |
 | N5 Guarded send | M | Dispatch one eligible text prompt. Busy, identity drift and a possible write followed by timeout preserve guard, claim and receipt semantics. | Send a harmless prompt and verify receipts and refusal while another turn runs. |
 | N6 Mailbox wake | M | Send one body-free wake per eligible generation to the exact idle recipient. Busy defers, and ambiguity retains the claim. | Deliver a test message, observe wake, and have the recipient read its inbox. |

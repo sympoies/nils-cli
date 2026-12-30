@@ -109,6 +109,7 @@ async fn either_provider_mode_update_can_fence_a_ready_bridge() {
             &policy,
             &capture,
             None,
+            &mut DrainState::default(),
         )
         .await
         .unwrap_err();
@@ -151,6 +152,7 @@ async fn permission_outside_a_turn_is_rejected_and_audited() {
             &policy,
             &capture,
             None,
+            &mut DrainState::default(),
         )
         .await
         .is_err()
@@ -208,6 +210,7 @@ async fn idle_permission_queue_is_refused_queue_before_a_prompt() {
             &policy,
             &capture,
             None,
+            &mut DrainState::default(),
         )
         .await;
         let response = input
@@ -512,6 +515,7 @@ async fn an_oversized_permission_cannot_approve_an_otherwise_allowed_command() {
         &policy,
         &Capture::new(&context, "fixture"),
         None,
+        &mut DrainState::default(),
     )
     .await
     .unwrap_err();

@@ -5,6 +5,7 @@
 //! worker. The bridge ends a process only when its descent from the closed
 //! worker is proved, and otherwise reports that the worker is not settled.
 
+#[cfg(not(target_os = "linux"))]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,35 @@ struct Snapshot {
     after: Listing,
 }
 
+// Spawning ps while a stop is pinning the Linux runtime can change the
+// membership under that proof. Read the parent links without adding a child.
+#[cfg(target_os = "linux")]
+fn listing() -> Option<Listing> {
+    let mut rows = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()? {
+        let entry = entry.ok()?;
+        let Some(pid) = entry.file_name().to_str()?.parse::<libc::pid_t>().ok() else {
+            continue;
+        };
+        let stat = match std::fs::read(entry.path().join("stat")) {
+            Ok(stat) => stat,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ESRCH) =>
+            {
+                continue;
+            }
+            Err(_) => return None,
+        };
+        // The command name can contain spaces, parentheses or non-UTF-8 bytes.
+        let end = stat.iter().rposition(|byte| *byte == b')')?;
+        let fields = std::str::from_utf8(&stat[end + 1..]).ok()?;
+        rows.push((pid, fields.split_whitespace().nth(1)?.parse().ok()?));
+    }
+    Some(rows)
+}
+
+#[cfg(not(target_os = "linux"))]
 fn listing() -> Option<Listing> {
     let mut command = Command::new("/bin/ps");
     command.args(["-axo", "pid=,ppid="]);
@@ -135,6 +165,34 @@ impl OldWorker {
                 .filter(|trees| !trees.is_empty())
                 .map(Self)
         })
+    }
+
+    /// After a front exit there is no close acknowledgement. Keep the
+    /// identities already seen, including children that were reparented.
+    /// Never signal them on this path. A survivor vetoes automatic recovery.
+    pub(super) fn refresh(&mut self, front: libc::pid_t) -> bool {
+        let Some(next) = Self::capture(front) else {
+            return false;
+        };
+        for tree in next.0 {
+            if let Some(previous) = self.0.iter_mut().find(|item| item.root == tree.root) {
+                previous.below.retain(live);
+                for process in tree.below {
+                    if !previous.below.contains(&process) {
+                        previous.below.push(process);
+                    }
+                }
+            } else {
+                self.0.push(tree);
+            }
+        }
+        true
+    }
+
+    pub(super) fn gone(&self) -> bool {
+        self.0
+            .iter()
+            .all(|tree| !live(&tree.root) && !tree.below.iter().any(live))
     }
 
     /// Wait until the closed worker has exited, and end what it left behind.

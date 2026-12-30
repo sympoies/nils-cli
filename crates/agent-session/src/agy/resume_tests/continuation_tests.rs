@@ -42,6 +42,23 @@ tool() {
 end_failed_turn() {
   response '"stopReason":"end_turn"'
   : > expiry-answer
+  if [ -e exit-in-wait ] && [ ! -e exited ]; then
+    # The response to this unknown method proves the bridge has reached
+    # the wait and had its chance to capture the original worker.
+    printf '%s\n' '{"jsonrpc":"2.0","id":777,"method":"fixture/barrier"}'
+    IFS= read -r barrier || exit 18
+    case "$barrier" in *'"id":777'*) ;; *) exit 19 ;; esac
+    gate leave
+    : > exited
+    exit_front
+  fi
+}
+exit_front() {
+  if [ -n "$worker" ]; then
+    kill "$worker"
+    wait "$worker" 2>/dev/null || :
+  fi
+  exit 15
 }
 late_call() {
   update '"sessionUpdate":"tool_call_update","toolCallId":"late-1","kind":"execute","status":"in_progress"'
@@ -82,7 +99,12 @@ start_worker() {
 
 # Every session has a worker below the front process.
 start_idle_worker() {
-  if [ -e live-command ] || [ -e no-worker ]; then return; fi
+  if [ -e live-command ] || [ -e no-worker ] || [ -e no-capture ]; then return; fi
+  if [ -e survivor ]; then
+    sh -c 'trap "" HUP; sleep 60 & echo "$!" > survivor-pid; wait' > /dev/null &
+    worker=$!
+    return
+  fi
   sleep 600 > /dev/null &
   worker=$!
 }
@@ -90,6 +112,7 @@ start_idle_worker() {
 prompt=0
 news=0
 failed=no
+[ -e expiry-answer ] && failed=yes
 closed=no
 worker=
 echo "$$" > front-pid
@@ -99,6 +122,10 @@ while IFS= read -r line; do
   printf '%s\n' "$method" >> methods.log
   case "$method" in
     initialize)
+      if [ "$failed" = yes ]; then
+        if [ -e exit-again ]; then exit 16; fi
+        if [ -e hold-setup ]; then : > setup-entered; IFS= read -r ignored; exit 20; fi
+      fi
       response '"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"close":{}}}' ;;
     session/new)
       news=$((news + 1))
@@ -155,7 +182,10 @@ while IFS= read -r line; do
       fi
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
       if [ -e hold-reload ]; then gate reload; fi
-      if [ -e exit-on-close ]; then exit 15; fi
+      if [ -e exit-on-close ]; then
+        if [ -e late-on-close ]; then late_call; fi
+        exit_front
+      fi
       deliver_clear_answer close
       if [ -e late-on-close ]; then late_call; fi
       if [ -n "$worker" ] && [ ! -e worker-lingers ]; then kill -9 "$worker"; worker=; fi
@@ -210,6 +240,7 @@ while IFS= read -r line; do
         fi
         if [ -e open-tool ]; then tool open; fi
         if [ -e newer-login ]; then mv newer-login "$login"; fi
+        if [ -e unrelated-exit ]; then gate leave; exit_front; fi
         if [ -e quoted-answer ]; then
           answer "The logged failure was $expiry"
         elif [ -e unrelated-failure ]; then
@@ -239,6 +270,7 @@ while IFS= read -r line; do
         ) &
         continue
       fi
+
       if [ "$failed" = yes ]; then end_failed_turn; else response '"stopReason":"end_turn"'; fi ;;
   esac
 done
@@ -1521,6 +1553,245 @@ fn failed_turn() -> [(String, Option<String>); 2] {
         ("turn_started".into(), None),
         ("turn_failed".into(), Some(EXPIRED.into())),
     ]
+}
+
+fn expect_replacement(h: &Harness, before: &SessionRecord) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while prompts(h).len() < 2 && control::verify_stopped(before).is_err() {
+        assert!(Instant::now() < deadline, "provider did not settle");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(prompts(h).len(), 2, "one continuation after provider exit");
+    let frames = prompt_frames_after_turn(h);
+    assert_eq!(frames.len(), 2);
+    assert_ne!(frames[0]["id"], frames[1]["id"]);
+    assert_eq!(frames[1]["params"]["sessionId"], SID);
+    let text = frames[1]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(text.contains("history") && !text.contains("synthetic prompt"));
+    assert_eq!(
+        fs::read_to_string(h.root.join("effects")).unwrap(),
+        "command effect\n"
+    );
+    let calls = methods(h);
+    assert_eq!(calls.iter().filter(|m| *m == "initialize").count(), 2);
+    assert!(calls.ends_with(&[
+        "initialize".into(),
+        "session/load".into(),
+        "session/set_mode".into(),
+        "session/prompt".into(),
+    ]));
+    let after = record(h);
+    assert_eq!(launch_id(&after), launch_id(before));
+    assert_ne!(control::front(&after), control::front(before));
+    assert_eq!(
+        control::inspect(&h.context, before).unwrap_err().code(),
+        "agy-runtime-binding-invalid"
+    );
+    assert_eq!(
+        control::inspect(&h.context, &after)
+            .unwrap()
+            .conversation_id,
+        SID
+    );
+    assert_eq!(terminal_events(h).last().unwrap().0, "turn_completed");
+}
+
+#[test]
+fn provider_exit_in_wait_continues_once_on_later_renewal() {
+    let (h, _wait) = start_with_long_wait(&["complete-command", "exit-in-wait"], "60000");
+    failure_observed(&h);
+    let before = record(&h);
+    h.touch("leave-release");
+    h.wait_file("exited");
+    let pid = control::front(&before).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while control::process_identity(pid).unwrap().is_some() {
+        assert!(Instant::now() < deadline, "fixture provider still alive");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(!methods(&h).iter().any(|m| m == "session/close"));
+    renew_login(&h);
+    expect_replacement(&h, &before);
+}
+
+#[test]
+fn provider_exit_in_reload_continues_once_with_current_renewal() {
+    let h = start(
+        &["complete-command", "hold-reload", "exit-on-close"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    bridge_entered_reload(&h);
+    let before = record(&h);
+    h.touch("reload-release");
+    expect_replacement(&h, &before);
+}
+
+fn wait_stopped(h: &Harness, code: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while control::verify_stopped(&record(h)).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "bridge or provider still running"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let error = crate::agy::startup_refusal(&h.context, &record(h), false).unwrap();
+    assert_eq!(error.code(), code);
+}
+
+fn wait_gap(h: &Harness) {
+    failure_observed(h);
+    h.touch("leave-release");
+    h.wait_file("exited");
+    wait_for_admission(h, Readiness::Unobservable);
+}
+
+#[test]
+fn provider_exit_without_renewal_stops_with_the_expired_login() {
+    let h = start(&["exit-in-wait"], None);
+    wait_gap(&h);
+    wait_stopped(&h, "agy-login-expired");
+    assert_eq!(terminal_events(&h), failed_turn());
+    assert_eq!(
+        h.turn_state(ID)["last_turn"]["continuation_refused"],
+        "no_newer_login"
+    );
+    assert_eq!(prompts(&h).len(), 1);
+}
+
+#[test]
+fn provider_exit_with_uncertain_work_never_restarts() {
+    for switch in ["survivor", "no-capture", "late-on-close"] {
+        let h = start(
+            &["exit-on-close", "hold-reload", switch],
+            Some("2099-01-01T00:00:00Z"),
+        );
+        h.touch("reload-release");
+        wait_stopped(&h, "agy-login-expired");
+        assert_eq!(terminal_events(&h), failed_turn());
+        assert_eq!(methods(&h).last().unwrap(), "session/close", "{switch}");
+        assert_eq!(prompts(&h).len(), 1);
+        if switch == "survivor" {
+            let pid = fs::read_to_string(h.root.join("survivor-pid")).unwrap();
+            assert!(
+                control::process_identity(pid.trim().parse().unwrap())
+                    .unwrap()
+                    .is_some()
+            );
+            kill_fixture(&h, "survivor-pid");
+        }
+    }
+}
+
+#[test]
+fn provider_exit_after_an_unconfirmed_command_or_open_tool_cannot_continue() {
+    for switch in ["unconfirmed-command", "open-tool"] {
+        let h = start(&[switch], Some("2099-01-01T00:00:00Z"));
+        failure_observed(&h);
+        kill_fixture(&h, "front-pid");
+        wait_stopped(&h, "agy-login-expired");
+        assert_eq!(terminal_events(&h), failed_turn());
+        assert_eq!(methods(&h).last().unwrap(), "session/prompt");
+        assert_eq!(prompts(&h).len(), 1);
+    }
+}
+
+#[test]
+fn provider_exit_with_no_expiry_keeps_the_ordinary_failure() {
+    let h = start(&["unrelated-exit"], Some("2099-01-01T00:00:00Z"));
+    h.touch("leave-release");
+    wait_stopped(&h, "agy-acp-provider-unavailable");
+    assert_eq!(methods(&h).last().unwrap(), "session/prompt");
+    assert_eq!(prompts(&h).len(), 1);
+}
+
+#[test]
+fn provider_exit_never_starts_a_third_front() {
+    for switch in ["exit-again", "expire-again"] {
+        let h = start(
+            &["exit-on-close", "hold-reload", switch],
+            Some("2099-01-01T00:00:00Z"),
+        );
+        h.touch("reload-release");
+        wait_stopped(&h, "agy-login-expired");
+        assert_eq!(methods(&h).iter().filter(|m| *m == "initialize").count(), 2);
+        assert_eq!(
+            prompts(&h).len(),
+            if switch == "exit-again" { 1 } else { 2 }
+        );
+        assert_eq!(
+            h.turn_state(ID)["last_turn"]["provider_failure_kind"],
+            EXPIRED
+        );
+    }
+}
+
+#[test]
+fn provider_exit_allows_interrupt_stop_and_delete_in_gap_and_setup() {
+    for setup in [false, true] {
+        for action in ["interrupt", "stop", "delete"] {
+            let (h, _wait) = start_with_long_wait(&["exit-in-wait", "hold-setup"], "60000");
+            wait_gap(&h);
+            if setup {
+                renew_login(&h);
+                h.wait_file("setup-entered");
+            }
+            let current = record(&h);
+            let start = Instant::now();
+            match action {
+                "interrupt" => {
+                    assert_eq!(
+                        control::interrupt(&h.context, &current),
+                        Ok(Outcome::Interrupted)
+                    );
+                    wait_stopped(&h, "agy-login-expired");
+                }
+                "stop" => stop(&h, ID),
+                _ => assert!(
+                    crate::delete_session(&h.context, ID, h.tmux.0.clone())
+                        .unwrap()
+                        .deleted
+                ),
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{action} waited for setup"
+            );
+            assert!(control::verify_stopped(&current).is_ok());
+            assert_eq!(prompts(&h).len(), 1);
+        }
+    }
+}
+
+#[test]
+fn provider_exit_with_failed_publication_leaves_no_child_or_acp_request() {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, _wait) = start_with_long_wait(&["exit-in-wait"], "60000");
+    wait_gap(&h);
+    let before = record(&h);
+    let dir = crate::session_dir(&h.context, ID);
+    let original = fs::metadata(&dir).unwrap().permissions();
+    // The record remains readable but atomic replacement cannot create its
+    // temporary file. The refusal lives in the writable coordination subdir.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    renew_login(&h);
+    wait_stopped(&h, "agy-login-expired");
+    fs::set_permissions(&dir, original).unwrap();
+    assert_eq!(control::front(&record(&h)), control::front(&before));
+    assert_eq!(methods(&h).iter().filter(|m| *m == "initialize").count(), 1);
+    let group = crate::persisted_tmux_runtime_identity(&before)
+        .unwrap()
+        .unwrap()
+        .process_group_id
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !matches!(
+        crate::process_group_status(group),
+        crate::ProcessGroupStatus::Stopped
+    ) {
+        assert!(Instant::now() < deadline, "unpublished provider survived");
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 #[test]
