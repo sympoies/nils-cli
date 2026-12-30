@@ -34,6 +34,7 @@ pub(crate) const MAX_REASONS: usize = 64;
 const MAX_HANDLER_OUTPUT: usize = 256 * 1024;
 const MAX_EXECUTABLE_CAPABILITIES: usize = 17;
 const MAX_DISPATCH_CHILD_OUTPUT: usize = 512 * 1024;
+const ADMITTED_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(50);
 const SESSION_COORDINATION_HANDLER: &str = "session-coordination-guard.py";
 pub(crate) const ACTIVITY_STOP_RECONCILIATION_REQUIRED: &str =
     "activity-stop-reconciliation-required";
@@ -1667,7 +1668,7 @@ fn run_child(
     // SCM_TIMESTAMPNS uses the realtime clock. Keep the actual wait bounded
     // by the monotonic budget, including the final nonblocking queue check.
     let cutoff = std::time::SystemTime::now() + timeout;
-    let mut deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + timeout;
     let mut child = command
         .spawn()
         .map_err(|_| HookError::runtime("capability-unavailable", "capability could not start"))?;
@@ -1701,7 +1702,7 @@ fn run_child(
         .map(|stderr| thread::spawn(move || read_capped(stderr, output_limit + 1)));
     use private_activity::display::Completion;
     let mut stalled = false;
-    let status = loop {
+    let (status, admitted) = loop {
         let expired = Instant::now() >= deadline;
         if let Some(offer) = display.as_mut()
             && let Some(result) = offer.finish_if_admitted(&mut child, cutoff)
@@ -1715,14 +1716,13 @@ fn run_child(
                         "capability exceeded its fixed timeout",
                     ));
                 }
-                Completion::Exited(status, elapsed) | Completion::Stalled(status, elapsed) => {
-                    deadline += elapsed;
-                    break status;
+                Completion::Exited(status) | Completion::Stalled(status) => {
+                    break (status, true);
                 }
             }
         }
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => break (status, false),
             Ok(None) if !expired => {
                 let delay = Duration::from_millis(10);
                 if let Some(offer) = &display {
@@ -1752,6 +1752,13 @@ fn run_child(
         }
     };
     terminate_descendants(child.id());
+    // A timely request can be dequeued after the event deadline. Give all
+    // pipe workers one shared window to observe closure after group cleanup.
+    let deadline = if admitted {
+        Instant::now() + ADMITTED_PIPE_DRAIN_TIMEOUT
+    } else {
+        deadline
+    };
     if let Some(handle) = input_handle {
         wait_for_thread(&handle, deadline)?;
         handle.join().map_err(|_| {

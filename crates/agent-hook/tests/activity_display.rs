@@ -39,7 +39,7 @@ def reject():
 
 def display(data):
     capture(["display", data])
-    if mode in ("stall", "queued", "missing-result"):
+    if mode in ("stall", "queued", "queued-pipe-stall", "missing-result"):
         time.sleep(30)
     if mode == "lost":
         sys.exit(1)
@@ -81,7 +81,19 @@ if mode in ("descendant", "other-event"):
 
 if mode not in ("reject-after", "missing-result"):
     print('{"schema_version":"cli.agent-session.activity-event.v1","ok":true,"data":{"id":"fixture"}}', flush=True)
-if mode in ("queued", "late"):
+if mode.startswith("queued-pipe"):
+    # Hold stdout across helper exit, even when the dispatcher kills the
+    # group. Synchronize on helper exit instead of guessing its duration.
+    closed, writer = os.pipe()
+    if not os.fork():
+        os.setpgid(0, 0)
+        os.close(writer)
+        channel.close()
+        if select.select([closed], [], [], 3)[0]:
+            time.sleep(0.015 if mode != "queued-pipe-held" else 1)
+        os._exit(0)
+    os.close(closed)
+if mode.startswith("queued") or mode == "late":
     # Freeze only our fixture's dispatcher. It cannot inspect the queue
     # until the entire shortened event budget has elapsed.
     parent = os.getppid()
@@ -90,7 +102,7 @@ if mode in ("queued", "late"):
     try:
         while "\nState:\tT" not in open(f"/proc/{parent}/status").read():
             time.sleep(0.001)
-        if mode == "queued":
+        if mode != "late":
             # Untrusted stderr traffic must not hide a valid queued result.
             channel.send(b"diagnostic")
             reader = request(event)
@@ -125,7 +137,7 @@ fn dispatch(mode: &str) -> (String, Vec<Value>) {
             ("AGENT_SESSION_RUNTIME_ID", "fixture-runtime"),
             ("AGENT_SESSION_BIN", helper.to_str().unwrap()),
             ("FIXTURE_MODE", mode),
-            ("AGENT_HOOK_HANDLER_TIMEOUT_MS", if matches!(mode, "queued" | "late") { "750" } else { "5000" }),
+            ("AGENT_HOOK_HANDLER_TIMEOUT_MS", if mode.starts_with("queued") || mode == "late" { "750" } else { "5000" }),
         ],
     );
     let calls = fs::read_to_string(fixture.root.join("calls")).unwrap();
@@ -208,6 +220,37 @@ fn queued_admission_before_deadline_survives_a_stalled_display() {
     assert_eq!(reason, "activity-recorded");
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[1][0], "display");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn queued_admission_drains_inherited_stdout_after_exit() {
+    assert_inherited_stdout("queued-pipe", "activity-recorded");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn queued_admission_drains_inherited_stdout_after_display_timeout() {
+    assert_inherited_stdout("queued-pipe-stall", "activity-recorded");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn queued_admission_cannot_wait_indefinitely_for_inherited_stdout() {
+    assert_inherited_stdout(
+        "queued-pipe-held",
+        "session.activity:capability-timeout-closed",
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn assert_inherited_stdout(mode: &str, expected: &str) {
+    let (reason, calls) = dispatch(mode);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0][0], "event");
+    assert_eq!(calls[1][0], "display");
+    assert_eq!(calls[1][1]["model"], "fixture-model");
+    assert_eq!(reason, expected);
 }
 
 #[cfg(target_os = "linux")]

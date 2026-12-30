@@ -92,7 +92,7 @@ impl<'a> Offer<'a> {
         }
         loop {
             match child.try_wait() {
-                Ok(Some(status)) => return Some(Completion::Exited(status, start.elapsed())),
+                Ok(Some(status)) => return Some(Completion::Exited(status)),
                 Ok(None) if start.elapsed() < DISPLAY_TIMEOUT => {
                     std::thread::sleep(
                         Duration::from_millis(10)
@@ -103,7 +103,7 @@ impl<'a> Offer<'a> {
                     // Only this forced stop needs the helper's rendered status.
                     // The caller also requires the matching success envelope.
                     super::super::terminate_process_group(child);
-                    return Some(Completion::Stalled(rendered, start.elapsed()));
+                    return Some(Completion::Stalled(rendered));
                 }
                 Err(_) => return None,
             }
@@ -113,8 +113,8 @@ impl<'a> Offer<'a> {
 
 pub(in crate::evaluator) enum Completion {
     Late,
-    Exited(ExitStatus, Duration),
-    Stalled(ExitStatus, Duration),
+    Exited(ExitStatus),
+    Stalled(ExitStatus),
 }
 
 #[cfg(target_os = "linux")]
