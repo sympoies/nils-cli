@@ -329,6 +329,37 @@ fn auth_failover_claude_preserves_conversation_retires_claims_and_never_replays(
 }
 
 #[test]
+fn auth_failover_claude_switch_to_fork_refuses_before_candidate_selection() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = failover_broker(tmp.path(), &lock, json!("beta"));
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = failed_runtime(&context, tmp.path(), &tmux, true);
+    exhausted(&context, &record, &tmux);
+    fs::write(
+        tmp.path().join("screen"),
+        "──────── @task ─\n❯ \n────────────────\n",
+    )
+    .unwrap();
+    let broker = tmp.path().join("broker.log");
+    let before = fs::read(&broker).unwrap();
+    crate::auth_incident::failover::tick(
+        &context,
+        &record,
+        &tmux,
+        jiff::Timestamp::now().as_second(),
+    )
+    .unwrap();
+    assert_eq!(
+        failover_receipt(&context)["reason"],
+        "conversation-switch-unfollowed"
+    );
+    assert_eq!(fs::read(broker).unwrap(), before);
+    assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
+}
+
+#[test]
 fn auth_failover_claude_no_candidate_keeps_the_failed_runtime_quarantined() {
     let lock = GlobalStateLock::new();
     let tmp = tempfile::tempdir().unwrap();
@@ -346,7 +377,12 @@ fn auth_failover_claude_no_candidate_keeps_the_failed_runtime_quarantined() {
     )
     .unwrap();
     assert_eq!(failover_receipt(&context)["reason"], "no_candidate");
-    assert_eq!(log(tmp.path()), before);
+    // The shown conversation must be checked before broker selection. Only
+    // this read is allowed, even when selection returns no candidate.
+    assert_eq!(
+        log(tmp.path()),
+        format!("{before}capture-pane -p -t ={}:0.0\n", record.tmux_session)
+    );
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
 }
 
