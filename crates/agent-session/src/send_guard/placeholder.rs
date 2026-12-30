@@ -256,9 +256,7 @@ pub(crate) fn submit_after_empty(
                     None,
                 )
             })?;
-            if kind == SubmitKind::Image {
-                super::check_fork(record, &pane, "submit")?;
-            }
+            super::check_fork(record, &pane, "submit")?;
             if let Some(current) = send_submit::claude_paste_placeholder(&pane) {
                 if !navigation.identity() {
                     return Err(CliError::runtime(
@@ -306,13 +304,20 @@ pub(crate) fn submit_after_empty(
                 Err(send_submit::Unobserved::RegionNotSingleRow) if kind == SubmitKind::Direct => {
                     // A visible edit vetoes Enter. Only tmux can distinguish a
                     // soft wrap from an extra newline at the same position.
-                    super::readable_conflict(&pane, text)
-                        || super::capture_joined(tmux, &target, navigation.remaining())
+                    if super::readable_conflict(&pane, text) {
+                        true
+                    } else {
+                        let joined = super::capture_joined(tmux, &target, navigation.remaining());
+                        if let Some(pane) = &joined {
+                            super::check_fork(record, pane, "submit")?;
+                        }
+                        joined
                             .as_deref()
                             .and_then(send_submit::claude_rendered_input)
                             .is_none_or(|(input, _)| {
                                 !send_submit::composer_holds("claude", &input, text)
                             })
+                    }
                 }
                 Err(_) => false,
             } {

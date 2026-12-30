@@ -117,3 +117,75 @@ fn switch_during_post_paste_capture_preserves_input_without_keys() {
         "continue-fixture"
     );
 }
+
+fn fork_after_paste(capture: &str, draft: &str) -> Fixture {
+    let fixture = Fixture::new("claude");
+    let root = fixture.root();
+    let layout = json!({
+        "input": draft,
+        "pane": format!("──────── @task ─\n❯ {draft}\n────────────────\n")
+    });
+    for name in ["mismatch-layout", "exact-layout"] {
+        fs::write(root.join(name), layout.to_string()).unwrap();
+    }
+    fs::write(root.join("composer-mismatch-disappears-before-retry"), "").unwrap();
+    fs::write(root.join("mismatch-on-capture"), capture).unwrap();
+
+    fixture
+}
+
+#[test]
+fn focused_fork_after_paste_preserves_input_without_keys() {
+    // Capture 3 verifies the composer. Capture 4 watches for a response just before Enter.
+    for capture in ["3", "4"] {
+        let fixture = fork_after_paste(capture, "fork draft");
+        let root = fixture.root();
+        let output = fixture.send(GUARDS);
+        assert!(
+            fixture.calls().iter().all(|call| call[0] != "send-keys"),
+            "capture {capture}: {}",
+            output.stdout_text()
+        );
+        assert!(!root.join("submissions").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("composer")).unwrap(),
+            "fork draft"
+        );
+        let value = fixture.refused(&output, "conversation-switch-unfollowed");
+        let details = &value["error"]["details"];
+        assert_eq!(details["pasted"], true);
+        assert_eq!(details["submitted"], false);
+        assert_eq!(details["cleared"], false);
+        assert_eq!(details["paste_removed"], false);
+        assert_eq!(details["remaining_input"], "unobservable");
+    }
+}
+
+#[test]
+fn direct_enter_refuses_a_fork_even_when_the_draft_matches() {
+    let fixture = fork_after_paste("2", "continue-fixture");
+    let output = fixture.send(&[]);
+    assert!(fixture.calls().iter().all(|call| call[0] != "send-keys"));
+    assert!(!fixture.root().join("submissions").exists());
+    let value = fixture.refused(&output, "conversation-switch-unfollowed");
+    assert_eq!(value["error"]["details"]["pasted"], true);
+    assert_eq!(value["error"]["details"]["cleared"], false);
+}
+
+#[test]
+fn cleanup_watch_preserves_a_fork_draft_before_backspace() {
+    // Fail the submit check, then switch after marker lookup and both cleanup reads.
+    let fixture = fork_after_paste("6", "fork draft");
+    fs::write(fixture.root().join("fail-post-paste-capture-once"), "2").unwrap();
+    let output = fixture.send(&[]);
+    assert!(fixture.calls().iter().all(|call| call[0] != "send-keys"));
+    assert_eq!(
+        fs::read_to_string(fixture.root().join("composer")).unwrap(),
+        "fork draft"
+    );
+    let value = fixture.refused(&output, "send-composer-unobservable");
+    let details = &value["error"]["details"];
+    assert_eq!(details["pasted"], true);
+    assert_eq!(details["cleared"], false);
+    assert_eq!(details["paste_removed"], false);
+}

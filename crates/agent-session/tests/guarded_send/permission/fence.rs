@@ -261,3 +261,15 @@ fn claude_permission_outside_fence_refuses_text_even_with_allow_blocked() {
     );
     f.no_delivery();
 }
+
+#[test]
+fn permission_key_refuses_a_dialog_over_a_focused_fork() {
+    let f = pending("2.1.354");
+    pane(
+        &f,
+        &format!("──────── @task ─\n❯ fork draft\n────────────────\n{DIALOG}"),
+    );
+    let output = f.send_text(None, &[]);
+    f.no_delivery();
+    f.refused(&output, "permission-dialog-unobservable");
+}

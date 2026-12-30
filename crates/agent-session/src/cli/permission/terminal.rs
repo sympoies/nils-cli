@@ -107,6 +107,9 @@ pub(super) fn observe(record: &SessionRecord, tmux: &Path) -> Option<Dialog> {
     let target = format!("{}:0.0", record.tmux_session);
     let pane =
         crate::send_guard::capture_styled(tmux, &target, crate::PANE_OBSERVATION_COMMAND_TIMEOUT)?;
+    if crate::conversation::unfollowed::fork_composer(&pane) {
+        return None;
+    }
     let plain =
         nils_common::shell::strip_ansi(&pane, nils_common::shell::AnsiStripMode::CsiAnyTerminator);
     let rows: Vec<_> = plain
