@@ -40,12 +40,25 @@ const SETTLE_OBSERVATIONS: u32 = 3;
 /// Report the bridge's readiness from a worker thread: an observed idle
 /// bridge settles the startup phase, and nothing else ever does.
 pub(super) fn spawn(context: CliContext, record: SessionRecord, view: SharedView) {
-    std::thread::spawn(move || settle(context, record, view));
+    std::thread::spawn(move || {
+        settle(
+            context,
+            record,
+            view,
+            #[cfg(test)]
+            None,
+        )
+    });
 }
 
 /// Visible to the sibling test module: the contention regression drives this
 /// observer over a record no bridge owns instead of racing a launched one.
-pub(super) fn settle(context: CliContext, record: SessionRecord, view: SharedView) {
+pub(super) fn settle(
+    context: CliContext,
+    record: SessionRecord,
+    view: SharedView,
+    #[cfg(test)] before_lock: Option<std::sync::mpsc::Sender<()>>,
+) {
     let deadline = Instant::now() + SETTLE_WINDOW;
     let mut idle_streak: u32 = 0;
     loop {
@@ -80,6 +93,10 @@ pub(super) fn settle(context: CliContext, record: SessionRecord, view: SharedVie
                                 .ok()
                                 .is_some_and(|observed| *observed == View::Idle)
                     };
+                    #[cfg(test)]
+                    if let Some(signal) = &before_lock {
+                        signal.send(()).expect("notify contention test");
+                    }
                     if settle_starting_observed(
                         &context,
                         &record,

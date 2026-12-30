@@ -73,20 +73,9 @@ fn a_closed_bridge_never_reports_waiting() {
     assert_eq!(h.turn_state(ID)["phase"], "starting");
 }
 
-/// A settle waits behind the activity lock like every writer, and that wait
-/// can outlive the observation that triggered it: an observation that went
-/// stale while the settle contended never receives the authoritative waiting,
-/// and the startup phase stays.
-///
-/// The test drives the observer itself over a record no bridge owns, so the
-/// outcome never depends on winning a race against a launched observer: the
-/// activity lock is held before the observer thread exists, and the view is
-/// closed before the lock is released. The observer then either contends
-/// (its revalidation under the lock sees the closed view and writes nothing)
-/// or never reached the lock at all (it samples the closed view first and
-/// exits) — neither path writes, whatever the scheduler did in between. The
-/// wait below only chooses which of the two paths runs; it is not what makes
-/// the assertion hold.
+/// Hold the activity lock until the observer has sampled idle three times
+/// and is about to settle. Closing the view before releasing the lock must
+/// make the under-lock recheck reject that stale observation.
 #[test]
 fn a_close_during_settle_contention_never_reports_waiting() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -124,15 +113,18 @@ fn a_close_during_settle_contention_never_reports_waiting() {
     let observer_view = std::sync::Arc::clone(&view);
     let observer_context = context.clone();
     let observer_record = record.clone();
+    let (before_lock, ready) = std::sync::mpsc::channel();
     let handle = std::thread::spawn(move || {
-        super::startup_settle::settle(observer_context, observer_record, observer_view)
+        super::startup_settle::settle(
+            observer_context,
+            observer_record,
+            observer_view,
+            Some(before_lock),
+        )
     });
-    // The idle observations take two poll intervals; by half a second the
-    // observer is inside its bounded lock acquisition and contending.
-    std::thread::sleep(Duration::from_millis(500));
-    // The close lands while the settle contends: published before the
-    // release, so the revalidation under the lock reads Closed and writes
-    // nothing.
+    ready
+        .recv_timeout(Duration::from_secs(5))
+        .expect("observer must reach the settle attempt before the view closes");
     *view.lock().expect("view lock") = super::turn::View::Closed;
     drop(held);
     handle.join().expect("observer joins");
