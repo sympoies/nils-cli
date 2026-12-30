@@ -57,7 +57,7 @@ pub(super) const ALLOWLIST: &[(&str, &str)] = &[
 #[serde(deny_unknown_fields)]
 pub(crate) struct StartRequest {
     schema_version: String,
-    pub(super) operation_id: String,
+    pub(crate) operation_id: String,
     pub(super) machine: String,
     caller: Caller,
     pub(crate) session: Session,
@@ -80,6 +80,10 @@ fn member_present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D:
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Session {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) work_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lifecycle_managed: Option<bool>,
     pub(crate) move_id: String,
     pub(crate) agent: Provider,
     pub(crate) resume: String,

@@ -1,6 +1,6 @@
 mod admission;
 mod history_archive;
-use admission::create_record_with_lineage;
+use admission::{RecordRequest, create_record_with_lineage};
 use history_archive::prepare_session_archive;
 mod account_broker;
 #[doc(hidden)]
@@ -1492,7 +1492,13 @@ pub(crate) fn start_session_with_claude_account(
     failure_disposition: StartFailureDisposition,
     claude_account: Option<InitialClaudeAccount>,
 ) -> Result<StartView, CliError> {
+    let mut args = args;
     session_mode::admit_start(context, &args)?;
+    if args.move_id.is_none()
+        && let Some(view) = lifecycle::writer::start::interactive(context, &mut args)?
+    {
+        return Ok(view);
+    }
     if args.resume.is_some() {
         return start_resume::start(context, args);
     }
@@ -1556,6 +1562,7 @@ fn start_session_inner_unjournaled(
         provider_plan.move_lineage,
         args.replaces.as_deref(),
         Some(&tmux_bin),
+        args.lifecycle.prepared,
     )?;
     created
         .record
@@ -1626,6 +1633,7 @@ fn start_session_inner_unjournaled(
         return Err(err);
     }
 
+    let lineage_guard = created.reservation.launch(context)?;
     let launch_identity = match start_interactive_tmux(
         &tmux_bin,
         &agent_bin,
@@ -1694,6 +1702,7 @@ fn start_session_inner_unjournaled(
             };
         }
     };
+    drop(lineage_guard);
     if let Err(err) = persist_launched_tmux_identity(context, &mut created.record, &launch_identity)
     {
         let cleanup = recover_failed_tmux_launch_bounded(
@@ -1797,6 +1806,7 @@ fn start_session_inner_unjournaled(
     reconcile_owned_startup_projection(context, &mut created.record, &status);
     let mut result = session_view(context, &created.record, Some(status), Some(&tmux_bin));
     notice::start::project(&args.notice, &created.record, &mut result);
+    created.reservation.launched(context)?;
     record_workdir_usage(context, &cwd);
     // Keep the app-server bootstrap marker valid for the entire create-lock
     // lifetime. Explicit ordering avoids Rust's reverse local-drop order from
@@ -1832,7 +1842,7 @@ fn start_run_session_unjournaled(
 ) -> Result<StartView, CliError> {
     validate_agent_args(args.agent, &args.agent_args, Invocation::Run)?;
     let cwd = resolve_cwd(args.cwd.as_deref())?;
-    let _worktree_lifecycle = acquire_worktree_lifecycle(context, &cwd)?;
+    let mut args = args;
     let prompt = read_prompt(&args.prompt, args.prompt_file.as_deref(), args.prompt_stdin)?;
     let prompt = prompt
         .filter(|value| !value.trim().is_empty())
@@ -1851,6 +1861,12 @@ fn start_run_session_unjournaled(
     if let Some(warning) = warning {
         eprintln!("warning: {warning}");
     }
+    if let Some(view) =
+        lifecycle::writer::start::run(context, &mut args, &initial_lineage, &cwd, &prompt)?
+    {
+        return Ok(view);
+    }
+    let _worktree_lifecycle = acquire_worktree_lifecycle(context, &cwd)?;
     let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
     let mut created = create_record_with_lineage(
         RecordRequest {
@@ -1872,6 +1888,7 @@ fn start_run_session_unjournaled(
         None,
         None,
         Some(&tmux_bin),
+        args.lifecycle.prepared,
     )?;
 
     let agent_bin = resolve_agent_bin(args.agent, args.agent_bin.as_deref());
@@ -1879,6 +1896,7 @@ fn start_run_session_unjournaled(
         cleanup_created_record(context, &created);
         return Err(err);
     }
+    let lineage_guard = created.reservation.launch(context)?;
     let launch_identity = match start_run_tmux(
         &tmux_bin,
         &agent_bin,
@@ -1912,6 +1930,7 @@ fn start_run_session_unjournaled(
             return Err(with_failed_launch_cleanup(err, cleanup));
         }
     };
+    drop(lineage_guard);
     if let Err(err) = persist_launched_tmux_identity(context, &mut created.record, &launch_identity)
     {
         let cleanup = recover_failed_tmux_launch_bounded(
@@ -1965,17 +1984,29 @@ fn start_run_session_unjournaled(
         Some("running".to_string()),
         Some(&tmux_bin),
     );
+    created.reservation.launched(context)?;
     record_workdir_usage(context, &cwd);
     Ok(StartView::new(args.format, result, None))
 }
 
 pub(crate) fn start_provider_resume_session(
     context: &CliContext,
+    archived: Option<history_archive::ArchivedAccount>,
     mut args: ProviderResumeImportArgs,
 ) -> Result<StartView, CliError> {
     args.provider_resume_id = normalize_provider_resume_id(&args.provider_resume_id)?;
     if args.ordinary_start.is_some() {
         return start_provider_resume_session_unjournaled(context, args);
+    }
+    if let Some(view) = lifecycle::writer::start::import(context, &mut args, archived.as_ref())? {
+        return Ok(view);
+    }
+    if let Some(account) = archived {
+        args.history_account = history_archive::ResumeAccount::prepare(
+            args.agent,
+            account,
+            args.provider_config_dir.as_deref(),
+        )?;
     }
     let bound = matches!(
         args.history_account,
@@ -2091,6 +2122,7 @@ fn start_resolved_provider_resume_session(
         None,
         args.replaces.as_deref(),
         Some(&tmux_bin),
+        args.lifecycle.prepared,
     )?;
 
     created
@@ -2142,6 +2174,7 @@ fn start_resolved_provider_resume_session(
         return Err(err);
     }
 
+    let lineage_guard = created.reservation.launch(context)?;
     let launch = if app_server_managed {
         start_interactive_tmux(
             &tmux_bin,
@@ -2187,6 +2220,7 @@ fn start_resolved_provider_resume_session(
             return Err(with_failed_launch_cleanup(err, cleanup));
         }
     };
+    drop(lineage_guard);
     if let Err(err) = persist_launched_tmux_identity(context, &mut created.record, &launch_identity)
     {
         let cleanup = recover_failed_tmux_launch_bounded(
@@ -2238,6 +2272,7 @@ fn start_resolved_provider_resume_session(
     let status = session_status(context, &tmux_bin, &created.record);
     reconcile_owned_startup_projection(context, &mut created.record, &status);
     let result = session_view(context, &created.record, Some(status), Some(&tmux_bin));
+    created.reservation.launched(context)?;
     record_workdir_usage(context, &cwd);
     Ok(StartView::new(args.format, result, None))
 }
@@ -2327,6 +2362,7 @@ struct CreatedRecord {
     prompt_file: Option<PathBuf>,
     session_storage: PrivateSessionDirGuard,
     _lifecycle_lock: Option<SessionRecordLock>,
+    reservation: Box<lifecycle::writer::start::Reservation>,
 }
 
 impl CreatedRecord {
@@ -2443,25 +2479,9 @@ impl PrivateSessionDirGuard {
     }
 }
 
-struct RecordRequest<'a> {
-    context: &'a CliContext,
-    agent: AgentKind,
-    mode: &'a str,
-    coordination_mode: cli::CoordinationMode,
-    title: Option<&'a str>,
-    title_state: Option<SessionTitleState>,
-    explicit_id: Option<&'a str>,
-    cwd: &'a Path,
-    prompt: Option<&'a str>,
-    log_file_name: Option<&'a str>,
-    provider_resume: Option<ProviderResume>,
-    agent_args: Vec<String>,
-    agent_bin: Option<String>,
-}
-
 #[cfg(test)]
 fn create_record(request: RecordRequest<'_>) -> Result<CreatedRecord, CliError> {
-    create_record_with_lineage(request, None, None, None, None)
+    create_record_with_lineage(request, None, None, None, None, None)
 }
 
 /// The lineage and work a new record is created with
@@ -6446,6 +6466,7 @@ where
         .map_err(|error| contention::close_error(error, close_reason))?;
 
     let registry_fence = SessionRegistryFence::from_record(&record);
+    lifecycle::writer::close::freeze(context, &record)?;
     runtime_environment::boot_recovery::mark_stopped(context, &mut record)?;
     // The pane can exit before its process group empties. Stop orphans proved
     // by the current runtime's environment first, while close holds the record
@@ -7934,6 +7955,10 @@ fn recover_interrupted_tmux_termination_locked_at_cgroup_root(
     let Some(state) = persisted_tmux_termination_state(record)? else {
         return Ok(());
     };
+    if !matches!(state, TmuxTerminationState::FreezePending { .. }) {
+        lifecycle::writer::close::recovery(context, record)
+            .map_err(|_| SessionTerminationFailure::RuntimeIdentityUnavailable)?;
+    }
     #[cfg(target_os = "linux")]
     let different_boot = {
         let mut identity = persisted_tmux_runtime_identity(record)?
@@ -8022,54 +8047,7 @@ pub(crate) fn recover_interrupted_tmux_terminations(context: &CliContext) -> Res
     recover_interrupted_tmux_terminations_at_cgroup_root(context, Path::new("/sys/fs/cgroup"))
 }
 
-fn recover_interrupted_tmux_terminations_at_cgroup_root(
-    context: &CliContext,
-    cgroup_root: &Path,
-) -> Result<(), CliError> {
-    let sessions_root = context.state_dir.join("sessions");
-    if !sessions_root.exists() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(&sessions_root)
-        .map_err(|err| session_io_error("session-recovery-list-failed", &sessions_root, err))?
-    {
-        let entry = entry
-            .map_err(|err| session_io_error("session-recovery-list-failed", &sessions_root, err))?;
-        let record_path = entry.path().join("session.json");
-        if !entry.path().is_dir() || !record_path.is_file() {
-            continue;
-        }
-        let serialized = fs::read(&record_path).map_err(|err| {
-            session_io_error("session-recovery-record-read-failed", &record_path, err)
-        })?;
-        let has_termination_marker = serde_json::from_slice::<Value>(&serialized)
-            .ok()
-            .and_then(|value| {
-                value
-                    .as_object()
-                    .map(|object| object.contains_key(DELETE_TMUX_TERMINATION_STATE_KEY))
-            })
-            .unwrap_or(false);
-        if !has_termination_marker {
-            continue;
-        }
-        let id = entry.file_name().to_string_lossy().into_owned();
-        let record = load_session_record(context, &id)?;
-        let Some(_lock) = try_acquire_session_record_lock(context, &record.id)? else {
-            continue;
-        };
-        let mut record = load_session_record(context, &record.id)?;
-        recover_interrupted_tmux_termination_locked_at_cgroup_root(
-            context,
-            &mut record,
-            cgroup_root,
-        )
-        .map_err(|reason| {
-            session_termination_error(&record, reason, SessionTerminationOperation::Delete)
-        })?;
-    }
-    Ok(())
-}
+use delete_recovery::recover_interrupted_tmux_terminations_at_cgroup_root;
 
 fn valid_tmux_session_id(value: &str) -> bool {
     value.strip_prefix('$').is_some_and(|digits| {
@@ -13724,12 +13702,11 @@ exit 0
             &id,
             &wrapper,
             crate::maintenance::MaintenanceActionRequest {
+                request_id: None,
                 schema_version: crate::maintenance::MaintenanceContract::V1,
                 operation: crate::maintenance::MaintenanceOperation::Delete,
                 action: crate::maintenance::MaintenanceActionId::TerminateRuntimeThenDelete,
-                expected_session_incarnation: preview["session_incarnation"]
-                    .as_str()
-                    .map(str::to_string),
+                expected_session_incarnation: preview["session_incarnation"].as_str().map(Into::into),
                 expected_session_generation: preview["session_generation"].as_u64(),
                 expected_preview_digest: preview["preview_digest"].as_str().unwrap().to_string(),
                 confirmed: true,

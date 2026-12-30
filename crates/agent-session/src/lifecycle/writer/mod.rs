@@ -9,12 +9,17 @@ use serde::{Deserialize, Serialize};
 mod authority;
 #[cfg(test)]
 mod authority_tests;
+pub(crate) mod close;
 mod evidence;
+pub(crate) mod native;
 #[cfg(test)]
 mod native_tests;
+pub(crate) mod policy;
 mod receipts;
 #[cfg(test)]
 mod recovery_tests;
+pub(crate) mod start;
+mod steps;
 #[cfg(test)]
 mod tests;
 
@@ -111,6 +116,9 @@ pub(crate) enum Change {
         work_id: String,
         if_revision: u64,
     },
+    ClearParent {
+        if_revision: u64,
+    },
     Close {
         orphan_children: bool,
     },
@@ -141,6 +149,9 @@ pub(crate) struct Operation {
     parent: Option<(String, String)>,
     parent_revision: u64,
     change: Change,
+    parameters: String,
+    #[serde(skip)]
+    capacity: Option<(std::path::PathBuf, Option<String>)>,
 }
 
 fn management(record: &SessionRecord) -> Result<bool> {
@@ -182,6 +193,11 @@ impl Operation {
         {
             return Err(missing("principal-or-request"));
         }
+        if let Change::ClearParent { if_revision } = &change
+            && (*if_revision != parent_revision || *if_revision == u64::MAX)
+        {
+            return Err(changed());
+        }
         if let Change::Reparent {
             successor,
             if_revision,
@@ -206,6 +222,8 @@ impl Operation {
             parent: parent(record),
             parent_revision,
             change,
+            parameters: String::new(),
+            capacity: None,
         })
     }
 
@@ -220,6 +238,7 @@ impl Operation {
                 successor: successor.identity()?,
                 work_id: work_id.clone(),
             },
+            Change::ClearParent { .. } => Action::ClearParent,
             Change::Close { .. } => Action::Close,
         })
     }
@@ -227,7 +246,7 @@ impl Operation {
     fn steps(&self) -> &'static [Step] {
         match self.change {
             Change::Start { .. } => &[Step::Reserve, Step::Launch],
-            Change::Reparent { .. } => &[Step::Reparent],
+            Change::Reparent { .. } | Change::ClearParent { .. } => &[Step::Reparent],
             Change::Close { .. } => &[Step::Freeze, Step::Delete],
         }
     }
@@ -244,6 +263,10 @@ pub(crate) enum Proof {
         parent: Target,
         revision: u64,
     },
+    Cleared {
+        child: Target,
+        revision: u64,
+    },
     Frozen(Target),
     Removed(Target),
 }
@@ -254,6 +277,10 @@ impl Proof {
         Ok(match (step, &op.change) {
             (Step::Reserve, _) => Self::Reserved(target),
             (Step::Launch, _) => Self::Launched(target),
+            (Step::Reparent, Change::ClearParent { if_revision }) => Self::Cleared {
+                child: target,
+                revision: if_revision + 1,
+            },
             (Step::Freeze, _) => Self::Frozen(target),
             (Step::Delete, _) => Self::Removed(target),
             (
@@ -283,6 +310,12 @@ impl Proof {
         let record =
             crate::load_session_record(ctx, &op.target.session_id).map_err(|_| uncertain())?;
         if Target::from_record(&record).ok().as_ref() != Some(&op.target) {
+            return Err(uncertain());
+        }
+        if let Self::Cleared { revision, .. } = self
+            && (parent(&record).is_some()
+                || record.lineage.as_ref().map(|l| l.parent_revision) != Some(*revision))
+        {
             return Err(uncertain());
         }
         if let Self::Reparented {
@@ -345,12 +378,10 @@ impl<'a> Writer<'a> {
             return Ok(vec![]);
         }
         #[cfg(test)]
-        let host = self
-            .host
-            .clone()
-            .ok_or_else(|| missing("authority-config"))?;
-        #[cfg(not(test))]
-        let host = authority::Host::configured()?;
+        if let Some(host) = &self.host {
+            return host.query(op, targets).await;
+        }
+        let host = authority::Host::resolve(self.context)?;
         host.query(op, targets).await
     }
 
@@ -428,6 +459,7 @@ impl<'a> Writer<'a> {
         store.confirm(self.context, op, proof)
     }
 
+    #[cfg(test)]
     pub(crate) fn reconcile(&self, op: &Operation, proof: Proof) -> Result<()> {
         let mut store = receipts::Store::open(self.context, op)?;
         let _record = crate::try_acquire_session_record_lock(self.context, &op.target.session_id)

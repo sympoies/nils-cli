@@ -355,6 +355,13 @@ binding is invalid, archive returns HTTP 422 `claude-account-binding-invalid`
 or `codex-account-binding-invalid` before writing archive metadata or removing
 the managed session record.
 
+With [lifecycle enforcement](lifecycle-decisions-v1.md#native-writes)
+enabled, include the original `request_id` in the JSON body of DELETE,
+archive, destructive maintenance and history resume. History resume also
+accepts the creation fields `work_id` and `lifecycle_managed`. A confirmed
+delete retry reports `deleted: true` and `outcome: "Complete"`. A reused
+session ID cannot redirect an old close operation to a new runtime.
+
 Archive never deletes or rewrites the provider transcript. Existing `DELETE /sessions/{id}` remains the
 distinct permanent Console-record removal operation and likewise does not delete provider history.
 

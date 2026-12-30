@@ -102,6 +102,7 @@ pub(super) async fn create_handler_inner(
     if let Some(resp) = deny_unauthorized(&state, &headers) {
         return resp;
     }
+    body.lifecycle.serve = true;
     let replaces = match body
         .replaces
         .as_ref()
@@ -277,6 +278,7 @@ pub(super) async fn create_handler_inner(
             ));
         }
         let args = ProviderResumeImportArgs {
+            lifecycle: body.lifecycle,
             history_account: None,
             ordinary_start: None,
             replaces,
@@ -314,7 +316,7 @@ pub(super) async fn create_handler_inner(
         return match tokio::task::spawn_blocking(move || {
             let _mutation = mutation;
             let _journal_owner = crate::lifecycle::ServeGuard::enter("create");
-            start_provider_resume_session(&context, args)
+            start_provider_resume_session(&context, None, args)
         })
         .await
         {
@@ -392,7 +394,12 @@ pub(super) async fn create_handler_inner(
     };
     let prompt = body.prompt;
     let deferred_prompt = selected_account.as_ref().and_then(|_| prompt.clone());
+    body.lifecycle.deferred_prompt_digest = deferred_prompt
+        .as_deref()
+        .map(|text| crate::coordination::digest_bytes(text.as_bytes()));
+    body.lifecycle.account = claude_account.as_ref().map(|a| a.account.clone());
     let args = cli::StartArgs {
+        lifecycle: body.lifecycle,
         replaces,
         agy_account,
         model: None,
@@ -488,7 +495,7 @@ pub(super) async fn create_handler_inner(
     .await
     {
         Ok(Ok(mut view)) => {
-            if selected_account.is_some() {
+            if !view.replayed && selected_account.is_some() {
                 let Some(launch_id) = view
                     .result
                     .session_incarnation

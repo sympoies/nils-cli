@@ -178,8 +178,24 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(lifecycle-policy)
+_arguments "${_arguments_options[@]}" : \
+'--manifest=[JSON array of exact id, created_at and managed values]:MANIFEST:_files' \
+'--format=[]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--state-dir=[State directory. Defaults to AGENT_SESSION_STATE_DIR, XDG_STATE_HOME/agent-session, or ~/.local/state/agent-session]:PATH:_files -/' \
+'--host=[Hostname used in generated ssh attach commands]:HOST:_default' \
+'--check[Report policy state and verify classifications without writing session records]' \
+'--apply[Classify every session in the manifest while enforcement is explicitly disabled]' \
+'--check-authority[Also verify the authority configuration and executable without executing it]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
 (start)
 _arguments "${_arguments_options[@]}" : \
+'--work-id=[Primary issue or explicit work identifier for lifecycle admission]:WORK_ID:_default' \
+'--lifecycle-managed=[Request management under the host lifecycle policy]::LIFECYCLE_MANAGED:(true false)' \
 '--model=[Select a listed model for a fresh agy start, overriding AGENT_SESSION_AGY_MODEL]:ID:_default' \
 '--resume=[Resume this exact provider conversation in a new managed record]:PROVIDER_SESSION_ID:_default' \
 '--move-id=[Exact cross-host move ID for a verified provider resume]:UUID:_default' \
@@ -203,7 +219,7 @@ enforce\:"Require authenticated claims and mutation admission leases"
 off\:"Disable agent-session collision warnings and admission"))' \
 '--session-mode=[How the harness runs\: terminal or structured (Claude and agy only). Omitted uses the default of the host that creates the session]:MODE:_default' \
 '--paste-delay-ms=[Delay before pasting the initial prompt into the tmux pane]:PASTE_DELAY_MS:_default' \
-'--operation-id=[Canonical UUIDv7 for a Console start; replay never creates another session]:UUID:_default' \
+'--operation-id=[Canonical UUIDv7 for a start. Supply the same value when retrying]:UUID:_default' \
 '(--resume)--service=[Admitted service ID; starts a Console-owned root as that service]:ID:_default' \
 '--service-generation=[Admitted generation of the service]:GENERATION:_default' \
 '--credential-file=[Private service credential file; never a session capability]:PATH:_files' \
@@ -237,6 +253,9 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ;;
 (run)
 _arguments "${_arguments_options[@]}" : \
+'--operation-id=[Canonical UUIDv7 for a start. Supply the same value when retrying]:UUID:_default' \
+'--work-id=[Primary issue or explicit work identifier for lifecycle admission]:WORK_ID:_default' \
+'--lifecycle-managed=[Request management under the host lifecycle policy]::LIFECYCLE_MANAGED:(true false)' \
 '--agent=[Agent to run]:AGENT:(codex claude)' \
 '--cwd=[Working directory for the agent session. Defaults to the current directory]:PATH:_files -/' \
 '--title=[Human-readable session title]:TITLE:_default' \
@@ -1854,6 +1873,7 @@ _arguments "${_arguments_options[@]}" : \
 '--parent-machine=[The new parent'\''s machine, for a parent on another machine. Requires --parent-created-at]:MACHINE:_default' \
 '--parent-created-at=[The new parent'\''s creation time, for a parent on another machine. Requires --parent-machine]:TIMESTAMP:_default' \
 '--if-revision=[The session'\''s current parent revision (0 before any change)]:IF_REVISION:_default' \
+'--request-id=[Caller operation key. Required with lifecycle enforcement]:REQUEST_ID:_default' \
 '--capability-file=[Private capability file; defaults to AGENT_SESSION_CAPABILITY_FILE]:PATH:_files' \
 '--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
@@ -2031,6 +2051,7 @@ _agent-session_commands() {
 'archive:Import provider transcripts into the conversation archive and close its months' \
 'rules:Show or validate the shared operator rules file' \
 'lifecycle-decide:Preview lifecycle decisions from a read-only JSON batch. No decision grants write authority' \
+'lifecycle-policy:Check host lifecycle enforcement or classify existing sessions while it is off' \
 'start:Start an interactive tmux-backed agent session' \
 'run:Run a one-shot agent task in a tmux session and write output to a log file' \
 'auto-resume:Inspect or opt a session into daemon-owned automatic recovery' \
@@ -2371,6 +2392,11 @@ _agent-session__subcmd__input__subcmd__classify_commands() {
 _agent-session__subcmd__lifecycle-decide_commands() {
     local commands; commands=()
     _describe -t commands 'agent-session lifecycle-decide commands' commands "$@"
+}
+(( $+functions[_agent-session__subcmd__lifecycle-policy_commands] )) ||
+_agent-session__subcmd__lifecycle-policy_commands() {
+    local commands; commands=()
+    _describe -t commands 'agent-session lifecycle-policy commands' commands "$@"
 }
 (( $+functions[_agent-session__subcmd__lineage_commands] )) ||
 _agent-session__subcmd__lineage_commands() {

@@ -11,7 +11,10 @@ use super::{
     Caller, LINEAGE_DEPTH_EXCEEDED, LINEAGE_INVALID, LINEAGE_REVISION_CONFLICT, MAX_DEPTH,
     ROLE_COORDINATOR, SessionRef,
 };
-use crate::{CliContext, CliError, SessionRecord};
+use crate::{
+    CliContext, CliError, SessionRecord,
+    lifecycle::writer::{Principal, native, policy},
+};
 
 const COMMAND: &str = "lineage-set-parent";
 
@@ -45,6 +48,10 @@ pub struct SetParentArgs {
     #[arg(long)]
     pub if_revision: u64,
 
+    /// Caller operation key. Required with lifecycle enforcement.
+    #[arg(long)]
+    pub request_id: Option<String>,
+
     /// Private capability file; defaults to AGENT_SESSION_CAPABILITY_FILE.
     #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath)]
     pub capability_file: Option<PathBuf>,
@@ -70,14 +77,116 @@ fn set_parent(context: &CliContext, args: SetParentArgs) -> Result<Value, CliErr
         .as_deref()
         .map(|parent| parent_ref(context, parent, &args))
         .transpose()?;
-    // The permission is checked before the lock and again under it, where the
-    // parent it names cannot change.
-    let child = crate::load_session_record(context, &args.child)?;
-    permit(&caller, &child)?;
-    if let Some(parent) = &parent {
-        check_placement(context, &child, parent)?;
+    let settings = policy::read(context)?;
+    let actor = settings
+        .filter(|s| s.enabled)
+        .map(|s| {
+            s.cli_actor(context, args.capability_file.as_deref())
+                .map(|actor| (s, actor))
+        })
+        .transpose()?;
+    change(
+        context,
+        &args.child,
+        caller,
+        parent,
+        args.if_revision,
+        args.request_id.as_deref(),
+        None,
+        actor,
+    )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Request {
+    request_id: String,
+    expected_created_at: String,
+    expected_session_incarnation: String,
+    expected_runtime_generation: u64,
+    if_revision: u64,
+    parent: Value,
+}
+
+pub(crate) fn serve(context: &CliContext, id: &str, body: Request) -> Result<Value, CliError> {
+    crate::validate_id(id)?;
+    let key = native::key(Some(&body.request_id))?;
+    let parent = if body.parent.is_null() {
+        None
+    } else {
+        Some(super::parent_from_request(&body.parent)?)
+    };
+    let settings = policy::read(context)?;
+    let actor = settings
+        .filter(|s| s.enabled)
+        .map(|s| (s.clone(), s.operator()));
+    change(
+        context,
+        id,
+        Caller::Operator,
+        parent,
+        body.if_revision,
+        Some(key),
+        Some(&body),
+        actor,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn change(
+    context: &CliContext,
+    id: &str,
+    caller: Caller,
+    parent: Option<SessionRef>,
+    revision: u64,
+    key: Option<&str>,
+    expected: Option<&Request>,
+    actor: Option<(policy::Settings, Principal)>,
+) -> Result<Value, CliError> {
+    let check = |record: &SessionRecord| -> Result<(), CliError> {
+        if let Some(body) = expected
+            && (record.created_at != body.expected_created_at
+                || record.runtime.as_ref().is_none_or(|runtime| {
+                    runtime.launch_id != body.expected_session_incarnation
+                        || runtime.generation != body.expected_runtime_generation
+                }))
+        {
+            return Err(CliError::runtime("lifecycle-changed", "Changed", None));
+        }
+        if let Some(parent) = &parent {
+            if expected.is_some() {
+                let other = crate::load_session_record(context, &parent.session_id)
+                    .map_err(|_| CliError::runtime("lifecycle-changed", "Changed", None))?;
+                if other.created_at != parent.session_created_at
+                    || super::own_machine(context, &other) != parent.machine
+                    || parent
+                        .session_incarnation
+                        .as_deref()
+                        .is_some_and(|v| Some(v) != super::launch_id(&other))
+                {
+                    return Err(CliError::runtime("lifecycle-changed", "Changed", None));
+                }
+            }
+            check_placement(context, record, parent)?;
+        }
+        Ok(())
+    };
+    let child = crate::load_session_record(context, id)?;
+    // A confirmed replay by the former parent can only return the durable
+    // result. Any fresh operation must pass permission before authority I/O.
+    if child
+        .lineage
+        .as_ref()
+        .is_some_and(|lineage| lineage.parent_revision == revision)
+    {
+        permit(&caller, &child)?;
+        if parent.is_some() {
+            require_root_for_role(child.role.as_deref())?;
+        }
     }
-    crate::mutate_session_record(context, &args.child, |record| {
+    check(&child)?;
+    let apply = |record: &mut SessionRecord| {
+        check(record)?;
         permit(&caller, record)?;
         if parent.is_some() {
             require_root_for_role(record.role.as_deref())?;
@@ -88,17 +197,40 @@ fn set_parent(context: &CliContext, args: SetParentArgs) -> Result<Value, CliErr
             ));
         };
         let current = lineage.parent_revision;
-        if args.if_revision != current {
+        if revision != current {
             return Err(super::revision_conflict(
                 LINEAGE_REVISION_CONFLICT,
                 current,
-                args.if_revision,
+                revision,
             ));
         }
         lineage.parent = parent.clone();
-        lineage.parent_revision = current + 1;
+        lineage.parent_revision = current
+            .checked_add(1)
+            .ok_or_else(|| super::lineage_invalid("parent revision exhausted"))?;
         record.updated_at = jiff::Timestamp::now().to_string();
         Ok(json!({ "session_id": record.id, "lineage": record.lineage }))
+    };
+    if let Some(actor) = actor {
+        return native::reparent(
+            context,
+            actor,
+            native::key(key)?,
+            &child,
+            parent.as_ref(),
+            revision,
+            apply,
+        );
+    }
+    if key.is_some() {
+        native::key(key)?;
+    }
+    permit(&caller, &child)?;
+    crate::mutate_session_record(context, id, |record| {
+        if policy::read(context)?.is_some_and(|s| s.enabled) {
+            return Err(CliError::runtime("lifecycle-changed", "Changed", None));
+        }
+        apply(record)
     })
 }
 

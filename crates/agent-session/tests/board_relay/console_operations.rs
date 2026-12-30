@@ -322,6 +322,11 @@ fn console_operation_cli_replay_and_reconcile_do_not_repeat_create() {
     );
     assert!(!output.stdout_text().contains("started"));
     assert_eq!(aggregator.seen().len(), 1);
+    let seen = aggregator.seen();
+    assert_eq!(
+        seen[0].body.as_ref().unwrap()["session"]["request_id"],
+        operation()
+    );
     // The retained receipt contains metadata, not upstream response content.
     let receipt = fs::read_dir(fixture.state_dir.join("coordination"))
         .unwrap()

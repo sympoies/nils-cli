@@ -1470,3 +1470,93 @@ and starts again to pick it up.
 - For Claude sessions, provider identity/resume flags such as `--session-id`,
   `--resume`/`-r`, `--continue`/`-c`, `--fork-session`, and `--from-pr` are
   reserved for agent-session so the stored resume identity stays exact.
+
+## Lifecycle enforcement
+
+Keep enforcement off until every host has the released binary, all
+consumers send operation keys, and the authority can handle all required
+Start identifiers, including work without an issue. Verify the authority
+against the shared vectors and measure its per-host p95 response time
+before choosing the deadline. Rehearse rollback in isolated state first.
+
+### Prepare each host
+
+Only the host operator should install these files. Use either
+`/etc/agent-session` (physical `/private/etc/agent-session` on macOS) or
+`.config/agent-session` under the effective user's OS account home.
+Never install the same file in both locations. Files, the authority program
+and their containing directories must belong to root or the effective user
+and must not be writable by group or others. Use regular files, no symlinks,
+and an absolute executable path. Neither the caller's environment nor the
+session state directory selects configuration.
+
+Install `lifecycle-policy.json` with enforcement disabled. Substitute the
+host's trusted operator identity and choose the default for new sessions.
+The operator creation time is in Unix seconds.
+
+```json
+{
+  "enabled": false,
+  "managed_by_default": false,
+  "operator": {
+    "machine": "example",
+    "session_id": "operator",
+    "created_at": 1767225600,
+    "incarnation": "operator-1"
+  }
+}
+```
+
+Install `lifecycle-authority.json` with `command` set to the absolute
+executable path and `timeout_seconds` between 1 and 10 (default 5).
+The following checks are read-only and never execute the authority.
+
+```sh
+agent-session lifecycle-policy --check --format json
+agent-session lifecycle-policy --check --check-authority --format json
+```
+
+Inspect `policy` even if the count of unclassified records makes the check
+exit nonzero. `missing` means no policy is installed, `disabled` means an
+explicit switch-off and `enabled` means enforcement is on. Unreadable,
+ambiguous, unsafe or malformed policy blocks writes with `EvidenceNeeded`.
+New sessions receive the configured marker even while disabled. Without
+the policy they stay unclassified.
+
+### Classify records and verify activation
+
+Quiesce writers. Outside a session, prepare a private JSON array with one
+entry per mutable record. Use each exact stored `id` and `created_at` and an
+operator-reviewed boolean `managed`. Do not infer the choice from roles,
+lineage or a session's environment. Run this sequence separately on every
+host and state directory, with `MANIFEST` pointing to that file.
+
+```sh
+agent-session lifecycle-policy --check --manifest "$MANIFEST" --format json
+agent-session lifecycle-policy --apply --manifest "$MANIFEST" --format json
+agent-session lifecycle-policy --check --manifest "$MANIFEST" --check-authority --format json
+```
+
+Proceed to apply only when the first check reports the expected missing
+classifications. Investigate conflicts, stale creation times, duplicates
+and omissions before applying. Apply validates the whole set under locks
+and writes only missing classifications. After interruption, inspect the
+same manifest and repeat. Require a successful final check, zero
+unclassified records and verified authority configuration everywhere.
+Only then may the operator atomically replace the policy with
+`enabled` set to true. Repeat the read-only check and confirm `enabled`.
+
+### Roll back or close a broken session offline
+
+Stop new requests and inspect any outstanding receipts. An uncertain
+attempt requires exact readback before another destructive operation.
+Keep the policy file and operator identity in place. Atomically change
+only `enabled` to false and confirm `disabled` with the first read-only
+command. No marker rewrite, migration or authority call is needed.
+Check the target's exact incarnation and local children. Use the existing
+termination recovery procedure or [delete a session](#delete-a-session)
+with its normal conditions and explicit orphan acknowledgement as needed.
+Thaw remains available independently of destructive recovery. A managed
+recovery without its original key or proof returns `Reconcile` while
+enforcement is on. Reconcile local and external state and repeat the
+activation checks before reenabling.

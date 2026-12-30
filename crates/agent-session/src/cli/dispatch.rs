@@ -85,6 +85,7 @@ fn run(context: &CliContext, command: Command, attested_create_token: Option<Str
         Command::Delegation(args) => coordination::delegation::run(context, args),
         Command::Message(args) => coordination::run_message(context, args),
         Command::Metadata(args) => metadata::run_metadata(context, args),
+        Command::LifecyclePolicy(args) => lifecycle::writer::policy::run(context, args),
         Command::Lineage(args) => lineage::run_lineage(context, args),
         Command::Work(args) => lineage::run_work(context, args),
         Command::Workspace(args) => origin::run(context, args),

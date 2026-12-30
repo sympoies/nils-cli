@@ -12,6 +12,7 @@ mod source_lock;
 use source_lock::lock_source;
 
 pub(crate) struct ProviderResumeImportArgs {
+    pub(crate) lifecycle: lifecycle::writer::start::Creation,
     pub(crate) history_account: Option<history_archive::ResumeAccount>,
     pub(crate) ordinary_start: Option<Box<cli::StartArgs>>,
     pub(crate) launch_env: launch_env::LaunchEnv,
@@ -37,6 +38,7 @@ pub(crate) struct ProviderResumeImportArgs {
 
 #[derive(Debug)]
 pub struct StartView {
+    pub(crate) replayed: bool,
     pub(crate) stop_gaps: StopGaps,
     pub(crate) format: OutputFormat,
     pub result: SessionView,
@@ -53,6 +55,7 @@ impl StartView {
             format,
             result,
             prompt_delivery_observation,
+            replayed: false,
             stop_gaps: StopGaps::new(),
         }
     }
@@ -814,6 +817,7 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         .take()
         .ok_or_else(|| refusal("resume-source-unknown"))?;
     let import = ProviderResumeImportArgs {
+        lifecycle: Default::default(),
         launch_env: launch_env::from_flags(&args.launch_env)?,
         agent: args.agent,
         title_mode: if args.title_mode == "pinned" {
@@ -847,7 +851,7 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         import.title.as_deref(),
     )?;
     let mut view = lifecycle::attempt_created(context, &journal_id, "start", || {
-        start_provider_resume_session(context, import)
+        start_provider_resume_session(context, None, import)
     })?;
     view.stop_gaps = admitted.stop_gaps;
     Ok(view)

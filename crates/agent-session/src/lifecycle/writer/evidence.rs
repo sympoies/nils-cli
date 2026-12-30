@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, fs, path::Path, process::Command, time::Duratio
 /// locks, pending event and activity, then the observational registry read.
 /// Never wait on a session already held by a competing native writer.
 pub(super) struct Gates {
+    _lineage: fs::File,
     _admission: Option<fs::File>,
     _records: Vec<crate::SessionRecordLock>,
     _pending: Option<fs::File>,
@@ -23,6 +24,7 @@ impl Gates {
         } else {
             None
         };
+        let lineage = super::policy::mutation_lock(context)?;
         let mut ids = vec![&op.target.session_id];
         if let Some((id, _)) = &op.parent {
             ids.push(id)
@@ -54,6 +56,7 @@ impl Gates {
             (None, None)
         };
         Ok(Self {
+            _lineage: lineage,
             _admission: admission,
             _records: records,
             _pending: pending,
@@ -235,7 +238,7 @@ impl Snapshot {
         };
         if let Some((id, created)) = &op.parent {
             let parent = crate::load_session_record(context, id).map_err(|_| changed())?;
-            if parent.created_at != *created {
+            if parent.id != *id || parent.created_at != *created {
                 return Err(changed());
             }
         }
@@ -246,7 +249,13 @@ impl Snapshot {
             {
                 return Err(changed());
             }
-            let slots = crate::admission::writer_slots(context).ok();
+            let capacity = op.capacity.as_ref();
+            let slots = crate::admission::writer_slots(
+                context,
+                capacity.map(|(path, _)| path.as_path()),
+                capacity.and_then(|(_, replaces)| replaces.as_deref()),
+            )
+            .ok();
             primary.add(
                 Field::Slots,
                 "capacity",
@@ -264,6 +273,16 @@ impl Snapshot {
                 Change::Close { .. } => primary.close(context, &record, op.managed),
                 Change::Start { .. } => {
                     primary.add(Field::Slots, "reservation", Some((1, revision(&op.target))))
+                }
+                Change::ClearParent { .. } => {
+                    let rev = op.parent_revision;
+                    primary.add(
+                        Field::ParentRevision,
+                        "lineage",
+                        rev.try_into()
+                            .ok()
+                            .map(|n| (n, revision(&(parent(&record), rev)))),
+                    );
                 }
                 Change::Reparent { successor, .. } => {
                     let other = load(context, successor)?;
@@ -380,7 +399,7 @@ fn checks(change: &Change, managed: bool) -> (BTreeMap<Field, Rule>, Vec<Field>)
             checks.insert(Slots, AtLeast(1));
             vec![Outstanding(Work)]
         }
-        Change::Reparent { .. } => {
+        Change::Reparent { .. } | Change::ClearParent { .. } => {
             checks.insert(ParentRevision, AtLeast(0));
             vec![RouteRevision, Outstanding(Job)]
         }

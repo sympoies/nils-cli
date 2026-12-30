@@ -441,6 +441,20 @@ pub(crate) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
     {
         return Err(start_resume::refusal("resume-unsupported"));
     }
+    if !replay {
+        let moved = destination::initial_lineage(context, &verifier, request, now())?;
+        args.initial_lineage = Some(crate::lineage::moved_start(
+            moved,
+            args.initial_lineage.take(),
+        ));
+        let explicit = args.id.take();
+        args.id = Some(managed_session_id.clone());
+        if let Some(view) = crate::lifecycle::writer::start::interactive(context, &mut args)? {
+            return Ok(view);
+        }
+        args.id = explicit;
+    }
+    let request = admission_request(&args, &host)?;
     let moved = destination::admit(context, &verifier, request, now())?;
     let unknown = destination::outcome_unknown;
     let destination::Admission::New {
