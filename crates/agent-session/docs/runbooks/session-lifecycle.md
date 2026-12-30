@@ -1192,8 +1192,10 @@ as `Read(/private/**)`](https://code.claude.com/docs/en/permissions) from the
 file's directory. Relative paths resolve from the session working directory.
 Keep the file available and unchanged during launch. After an upgrade, an
 existing session keeps running. If its file lacks the key, add it before
-restart or resume. Restart refuses before stopping the session. A refused
-relaunch leaves the record intact. Clear keeps the running process.
+restart or resume. Restart, account switching and automatic authentication
+recovery check the file before cancelling auto-resume or stopping the session.
+A blocked account switch reports `invalid-claude-settings`. The launcher checks
+the file again on relaunch. Clear keeps the running process.
 
 Claude can ignore an entire invalid settings source in print mode. For
 `run` with caller settings, the launcher checks the effective source with

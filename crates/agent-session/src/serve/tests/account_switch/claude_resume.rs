@@ -40,6 +40,56 @@ fn queue_then_idle(st: &ServeState, record: &SessionRecord) {
 }
 
 #[test]
+fn idle_switch_checks_claude_settings_before_cancelling_or_stopping() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, mut record, _probe) = idle_account_fixture(&lock, tmp.path());
+    let context = &st.context;
+    let rules = Path::new(&record.cwd).join("rules.json");
+    fs::write(&rules, r#"{"model":"fixture-only"}"#).unwrap();
+    record.agent_args = vec!["--settings".into(), "rules.json".into()];
+    crate::write_session_record(context, &record).unwrap();
+    for (id, kind) in [("start", "turn_started"), ("done", "turn_completed")] {
+        crate::activity::ingest_event(context, &record.id, idle_account_event(&record, id, kind))
+            .unwrap();
+    }
+    let now = jiff::Timestamp::now().to_string();
+    crate::auto_resume::set_enabled(context, &record.id, true, &now).unwrap();
+    assert!(
+        crate::auto_resume::arm_usage_exhaustion(context, &record.id, "prior".into(), 1, &now)
+            .unwrap()
+    );
+    let auto_resume = crate::session_dir(context, &record.id).join("auto-resume.json");
+    let before = fs::read(&auto_resume).unwrap();
+    let switch = || crate::session_account::switch(context, &record.id, "beta", None, &st.tmux_bin);
+    let error = switch().unwrap_err();
+    // The fixture can verify a stop without invoking tmux kill-session.
+    let journal = crate::lifecycle::read(context, &record.id, 100).unwrap();
+    let rows = journal["records"].as_array().unwrap();
+    assert!(rows.iter().all(|row| row["operation"] != "stop"));
+    assert_eq!(error.code(), "invalid-claude-settings");
+    assert!(!error.message().contains("fixture-only"));
+    assert!(error.details().is_none());
+    let current = load_session_record(context, &record.id).unwrap();
+    let account = json!(crate::claude_account::view_for_record(&current));
+    assert_eq!(account["selected_account"], "alpha");
+    assert_eq!(account["next"]["blocking_reason"], error.code());
+    assert_eq!(json!(current.runtime), json!(record.runtime));
+    assert_eq!(fs::read(auto_resume).unwrap(), before);
+    // Reset the fixture's one-shot live probe for the retry.
+    fs::remove_file(tmp.path().join("idle-probe")).unwrap();
+    fs::write(rules, r#"{"crossSessionInbound":"refuse"}"#).unwrap();
+    let switched = json!(switch().unwrap());
+    assert_eq!(switched["claude_account"]["selected_account"], "beta");
+    let resumed = load_session_record(context, &record.id).unwrap();
+    assert_live(&resumed, &st.tmux_bin);
+    assert_ne!(
+        resumed.runtime.unwrap().launch_id,
+        record.runtime.unwrap().launch_id
+    );
+}
+
+#[test]
 fn vanished_replacement_fails_and_explicit_resume_recovers() {
     let lock = GlobalStateLock::new();
     let (tmp, _runtime) = short_runtime_tempdir(&lock);

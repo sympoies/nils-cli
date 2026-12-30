@@ -34,8 +34,8 @@ pub(crate) fn conversation_guards(
     Ok((Some(conversation), sources))
 }
 
-/// Check capacity and conversation ownership before asking the provider to
-/// exit. The relaunch takes the same guards again after the stop.
+/// Check capacity, settings and conversation ownership before provider exit.
+/// The relaunch repeats these checks after the stop.
 pub(crate) fn ensure_relaunchable(
     context: &CliContext,
     record: &SessionRecord,
@@ -49,6 +49,7 @@ pub(crate) fn ensure_relaunchable(
         Some(tmux),
         Some(&record.id),
     )?);
+    crate::startup::claude_settings::launch_args(record, &record.agent_args, None)?;
     let (Some(agent), Some(resume)) =
         (AgentKind::from_name(&record.agent), &record.provider_resume)
     else {
