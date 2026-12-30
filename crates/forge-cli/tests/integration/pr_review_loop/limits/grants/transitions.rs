@@ -103,32 +103,42 @@ fn high_review_after_exemption_requires_maintainer() {
 }
 
 fn reassigned(actor: &str, generation: &str) -> (StubEnv, Value, Value) {
+    reassigned_through(actor, generation, &["successor"])
+}
+
+fn reassigned_through(
+    actor: &str,
+    generation: &str,
+    successors: &[&str],
+) -> (StubEnv, Value, Value) {
     let (stub, stopped) = assigned_stop();
     let mut records = read_records(&stub);
     let ReviewStatePayload::ReviewHandoff { mut handoff } = records[0].payload.clone() else {
         unreachable!()
     };
-    for surrender in [true, false] {
-        handoff.surrendered = surrender;
-        if !surrender {
-            handoff.assignment_generation = 2;
-            handoff.assigned_head = REPAIR.into();
-            handoff.reviewer_digest = sha256_digest(b"successor");
-            handoff.review_author = "next-reviewer".into();
+    for successor in successors {
+        for surrender in [true, false] {
+            handoff.surrendered = surrender;
+            if !surrender {
+                handoff.assignment_generation += 1;
+                handoff.assigned_head = REPAIR.into();
+                handoff.reviewer_digest = sha256_digest(successor.as_bytes());
+                handoff.review_author = format!("reviewer-{}", handoff.assignment_generation);
+            }
+            records.push(
+                ReviewStateRecord::new(
+                    "acme/widgets",
+                    7,
+                    REPAIR,
+                    records.len() as u64,
+                    Some(records.last().unwrap().record_digest.clone()),
+                    ReviewStatePayload::ReviewHandoff {
+                        handoff: handoff.clone(),
+                    },
+                )
+                .unwrap(),
+            );
         }
-        records.push(
-            ReviewStateRecord::new(
-                "acme/widgets",
-                7,
-                REPAIR,
-                records.len() as u64,
-                Some(records.last().unwrap().record_digest.clone()),
-                ReviewStatePayload::ReviewHandoff {
-                    handoff: handoff.clone(),
-                },
-            )
-            .unwrap(),
-        );
     }
     let rows = records
         .iter()
@@ -292,4 +302,65 @@ fn successor_stop_and_inspect_offer_the_same_new_proposal() {
         "{error}"
     );
     assert_eq!(ledger(&stub), before);
+}
+
+fn twice_reassigned(actor: &str) -> (StubEnv, Value, Value) {
+    reassigned_through(actor, "3", &["interim", "successor"])
+}
+
+#[test]
+fn unobserved_handoff_cannot_let_stop_author_extend() {
+    let (stub, _, current) = twice_reassigned("review-session");
+    let before = ledger(&stub);
+    assert_eq!(
+        extend(&stub, &current, "member")["error"]["code"],
+        "review_writer_conflict"
+    );
+    assert_eq!(ledger(&stub), before);
+}
+
+#[test]
+fn unobserved_handoff_cannot_let_stop_author_accept() {
+    let (stub, stopped, current) = twice_reassigned("review-session");
+    let before = ledger(&stub);
+    assert_eq!(
+        accept(&stub, &stopped, &current, &current)["error"]["code"],
+        "review_writer_conflict"
+    );
+    assert_eq!(ledger(&stub), before);
+}
+
+#[test]
+fn unobserved_handoff_preserves_independence_on_write_and_replay() {
+    use forge_cli::ops::review_state::parse_chain;
+    for actor in ["interim", "successor"] {
+        let (stub, stopped, current) = twice_reassigned(actor);
+        let before = ledger(&stub);
+        assert_eq!(extend(&stub, &current, "member")["ok"], false);
+        assert_eq!(accept(&stub, &stopped, &current, &current)["ok"], false);
+        assert_eq!(ledger(&stub), before);
+    }
+
+    let (stub, stopped, current) = twice_reassigned("lead-session");
+    assert_eq!(accept(&stub, &stopped, &current, &current)["ok"], true);
+    let mut records = read_records(&stub);
+    let last = records.last_mut().unwrap();
+    assert_eq!(last.assignment_generation, Some(3));
+    let ReviewStatePayload::ReviewLoopAcceptance { acceptance, .. } = &mut last.payload else {
+        unreachable!()
+    };
+    acceptance.grant.as_mut().unwrap().approver_digest = sha256_digest(b"review-session");
+    last.record_digest = last.compute_digest().unwrap();
+    let markers = records
+        .iter()
+        .map(|r| r.marker().unwrap())
+        .collect::<Vec<_>>();
+    let result = parse_chain(markers.iter().map(String::as_str), "acme/widgets", 7);
+    assert_eq!(
+        result
+            .err()
+            .map(|error| error.kind().to_string())
+            .as_deref(),
+        Some("review_state_conflict")
+    );
 }

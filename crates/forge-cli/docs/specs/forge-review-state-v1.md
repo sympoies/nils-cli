@@ -845,9 +845,11 @@ generation. The approver cannot attach an outcome, change the assignment,
 review the repair or publish the review through this permission.
 
 After reassignment a session approver can act before the successor reviews
-only if the PR still points at the stopped head. The approver must be distinct
-from both reviewers and supply the current assignment generation. Obtain a
-fresh proposal bound to the current chain tip. Run `inspect` for the extension
+only if the PR still points at the stopped head. The approver must supply
+the current assignment generation. The current reviewer, the immediately
+previous reviewer and the reviewer who recorded the stop cannot approve it.
+Handing off again without a review preserves these exclusions. Obtain a fresh
+proposal bound to the current chain tip. Run `inspect` for the extension
 or `observe --dry-run` for acceptance, keeping `stopped_record` set to the
 original stopped review. An earlier approval cannot follow the handoff.
 The successor must still record an observation before publishing a review.

@@ -50,8 +50,8 @@ pub(crate) fn last_reviewer_record(prefix: &[ReviewStateRecord]) -> Option<&Revi
     })
 }
 
-/// The latest handoff changes the approval subject even on the same head.
-pub(crate) fn reassigned_tip(prefix: &[ReviewStateRecord]) -> Option<&str> {
+/// Unobserved assignments do not replace the reviewer responsible for the stop.
+fn inherited_review(prefix: &[ReviewStateRecord]) -> Option<&ReviewStateRecord> {
     let tip = prefix.last()?;
     prefix
         .iter()
@@ -59,9 +59,16 @@ pub(crate) fn reassigned_tip(prefix: &[ReviewStateRecord]) -> Option<&str> {
         .find_map(record_state)?
         .hard_stop
         .as_ref()?;
-    (tip.assignment_generation != last_reviewer_record(prefix)?.assignment_generation
+    let review = last_reviewer_record(prefix)?;
+    (tip.assignment_generation != review.assignment_generation
         && tier::first_review(prefix)?.tier.as_ref()?.review_loop)
-        .then_some(tip.record_digest.as_str())
+        .then_some(review)
+}
+
+/// The latest handoff changes the approval subject even on the same head.
+pub(crate) fn reassigned_tip(prefix: &[ReviewStateRecord]) -> Option<&str> {
+    inherited_review(prefix)?;
+    Some(&prefix.last()?.record_digest)
 }
 
 pub(crate) fn extension_state<'a>(
@@ -91,11 +98,18 @@ pub(crate) fn reviewer_conflict(prefix: &[ReviewStateRecord], digest: &str) -> b
     let Some(current) = handoffs.next() else {
         return false;
     };
-    current.reviewer_digest == digest
-        || (reassigned_tip(prefix).is_some()
-            && handoffs
-                .find(|h| h.assignment_generation != current.assignment_generation)
-                .is_some_and(|h| h.reviewer_digest == digest))
+    if current.reviewer_digest == digest {
+        return true;
+    }
+    let Some(review) = inherited_review(prefix) else {
+        return false;
+    };
+    let previous = current.assignment_generation.checked_sub(1);
+    handoffs.any(|h| {
+        let generation = Some(h.assignment_generation);
+        h.reviewer_digest == digest
+            && (generation == previous || generation == review.assignment_generation)
+    })
 }
 
 pub(crate) fn invalid() -> ForgeError {
