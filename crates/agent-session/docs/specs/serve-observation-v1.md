@@ -121,8 +121,12 @@ recorded in `sympoies/nils-cli#1409`.
   `false`. `data.capabilities.agy_version` is the version
   the resolved executable reported (`null` when none ran); it is informational and never refuses a
   launch. While creation is refused, `data.capabilities.agy_create_refusal` is `{"code": "<reason>"}`
-  and `null` otherwise. Older daemons omit both. The probe result is cached for 30 seconds per resolved binary. Creation takes no account or
-  profile selection.
+  and `null` otherwise. Older daemons omit both. The probe result is cached for 30 seconds per resolved binary.
+  `data.capabilities.agy_create_account` is `true` only while `agy_create` is `true` and
+  `AGENT_SESSION_AGY_ACCOUNT_ROOT` is set to an absolute path in the daemon's environment; otherwise it is
+  `false`, and clients treat an absent field as `false`. It does not promise that a given nickname has a
+  usable login: a nickname without one is refused at create time with the existing `agy-account-*` codes.
+  The check reads only the environment, never login files or nickname lists.
 
   `data.capabilities.session_modes`, the `session_modes` of a Claude launch
   profile summary, and each row's `session_mode`, `terminal`, `terminal_input`

@@ -228,6 +228,7 @@ fn restart_before_first_turn_preserves_the_creation_argv_and_identity() {
     assert_eq!(crate::session_status(&context, &tmux, &after), "running");
     assert_eq!(after.runtime.as_ref().unwrap().generation, 2);
     assert_eq!(json!(after.provider_resume), json!(before.provider_resume));
+    fixture::check(root, &after);
     assert_eq!(fs::read_to_string(root.join("argv")).unwrap(), argv);
     let metrics = json!(crate::startup::resume_metrics::projection(&context, &after));
     assert_eq!(metrics["kind"], "initial");

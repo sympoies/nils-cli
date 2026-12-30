@@ -49,6 +49,41 @@ fn refuse(code: &'static str, message: &'static str) -> CliError {
     CliError::data(code, message, None)
 }
 
+/// The configured account root, refusing only when unset. [`home_for`] and
+/// the `agy_create_account` capability share this check, so they cannot
+/// disagree about whether a root is configured.
+pub(super) fn configured_root() -> Result<PathBuf, CliError> {
+    crate::non_empty_env(ROOT_ENV)
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            refuse(
+                "agy-account-root-unset",
+                "AGENT_SESSION_AGY_ACCOUNT_ROOT is not configured",
+            )
+        })
+}
+
+/// The shared absolute-path check. [`home_in`] applies it after the nickname
+/// check, and the `agy_create_account` capability applies it directly, so
+/// they cannot disagree about whether a root is usable.
+fn refuse_relative(root: &Path) -> Result<(), CliError> {
+    if root.is_absolute() {
+        Ok(())
+    } else {
+        Err(refuse(
+            "agy-account-root-invalid",
+            "AGENT_SESSION_AGY_ACCOUNT_ROOT must be an absolute path",
+        ))
+    }
+}
+
+/// Whether a fresh agy create may bind an account: the root is configured
+/// and absolute. This reads only the environment; it never lists nicknames
+/// or reads logins.
+pub(crate) fn root_configured() -> bool {
+    configured_root().is_ok_and(|root| refuse_relative(&root).is_ok())
+}
+
 /// Match a pinned launch home without probing any other login. A nickname
 /// only identifies a home directly under this host's configured account root.
 pub(super) fn nickname_for_home(home: &Path) -> Result<Option<&str>, CliError> {
@@ -72,17 +107,8 @@ pub(super) fn nickname_for_home(home: &Path) -> Result<Option<&str>, CliError> {
 
 /// The isolated HOME for `nickname` under the configured root.
 pub(super) fn home_for(nickname: &str) -> Result<PathBuf, CliError> {
-    let root = crate::non_empty_env(ROOT_ENV).ok_or_else(|| {
-        refuse(
-            "agy-account-root-unset",
-            "AGENT_SESSION_AGY_ACCOUNT_ROOT is not configured",
-        )
-    })?;
-    home_in(
-        Path::new(&root),
-        nickname,
-        nils_common::fs::home_dir().as_deref(),
-    )
+    let root = configured_root()?;
+    home_in(&root, nickname, nils_common::fs::home_dir().as_deref())
 }
 
 pub(super) fn home_in(
@@ -104,12 +130,7 @@ pub(super) fn home_in(
             "agy account nickname is not an exact saved nickname",
         ));
     }
-    if !root.is_absolute() {
-        return Err(refuse(
-            "agy-account-root-invalid",
-            "AGENT_SESSION_AGY_ACCOUNT_ROOT must be an absolute path",
-        ));
-    }
+    refuse_relative(root)?;
     let home = root.join(nickname);
     let is_real_dir = fs::symlink_metadata(&home).is_ok_and(|m| m.is_dir());
     let real = home.canonicalize().map_err(|_| unusable())?;
@@ -372,6 +393,13 @@ mod tests {
         let lock = nils_test_support::GlobalStateLock::new();
         let _unset = nils_test_support::EnvGuard::remove(&lock, ROOT_ENV);
         assert_eq!(code(home_for("first")), "agy-account-root-unset");
+    }
+
+    #[test]
+    fn a_relative_root_with_a_malformed_nickname_reports_the_nickname() {
+        let lock = nils_test_support::GlobalStateLock::new();
+        let _relative = nils_test_support::EnvGuard::set(&lock, ROOT_ENV, "relative");
+        assert_eq!(code(home_for("../bound")), "agy-account-invalid");
     }
 
     #[test]
