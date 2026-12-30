@@ -35,29 +35,6 @@ touch permission-refused
 exec cat
 "#;
 
-/// The scripted provider that stays connected and idle through the startup
-/// observer's window, then asks permission outside any turn: the close lands
-/// while the settle contends on the activity lock, and the marker waits a
-/// beat longer so the closed view is published before the test releases.
-const IDLE_THEN_CLOSING_PROVIDER: &str = r#"#!/bin/sh
-if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
-if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
-[ "$*" = "acp --stdio" ] || exit 10
-SID=f9bff36a-8b35-4a34-8be3-706623580c78
-IFS= read -r line || exit 11
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
-IFS= read -r line || exit 12
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"'$SID'","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}}}'
-IFS= read -r line || exit 13
-printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'
-sleep 1
-printf '%s\n' '{"jsonrpc":"2.0","method":"session/request_permission","id":21,"params":{"options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]}}'
-IFS= read -r reply || exit 15
-sleep 1
-touch permission-refused
-exec cat
-"#;
-
 fn turn_rows(h: &Harness, id: &str, kind: &str) -> usize {
     let path = crate::session_dir(&h.context, id).join("activity.journal.jsonl");
     // A session that never ran a turn has no journal at all: zero rows.
@@ -97,25 +74,74 @@ fn a_closed_bridge_never_reports_waiting() {
 }
 
 /// A settle waits behind the activity lock like every writer, and that wait
-/// can outlive the observation that triggered it: a bridge that closes
-/// admission while the settle contends never receives the authoritative
-/// waiting, and the startup phase stays.
+/// can outlive the observation that triggered it: an observation that went
+/// stale while the settle contended never receives the authoritative waiting,
+/// and the startup phase stays.
+///
+/// The test drives the observer itself over a record no bridge owns, so the
+/// outcome never depends on winning a race against a launched observer: the
+/// activity lock is held before the observer thread exists, and the view is
+/// closed before the lock is released. The observer then either contends
+/// (its revalidation under the lock sees the closed view and writes nothing)
+/// or never reached the lock at all (it samples the closed view first and
+/// exits) — neither path writes, whatever the scheduler did in between. The
+/// wait below only chooses which of the two paths runs; it is not what makes
+/// the assertion hold.
 #[test]
 fn a_close_during_settle_contention_never_reports_waiting() {
-    let h = harness_with(IDLE_THEN_CLOSING_PROVIDER);
-    h.start_idle(ID);
-    // Contend before the observer's settle can take the lock: the idle
-    // bridge is already proving readiness by now.
-    let held = crate::activity::acquire_coordination_activity_lock(&h.context, ID)
+    let tmp = tempfile::TempDir::new().unwrap();
+    let context = crate::CliContext {
+        state_dir: tmp.path().join("state"),
+        host: None,
+    };
+    let cwd = tmp.path().join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    let mut created = crate::create_record(crate::RecordRequest {
+        context: &context,
+        agent: crate::cli::AgentKind::Agy,
+        mode: "interactive",
+        coordination_mode: crate::cli::CoordinationMode::Advisory,
+        title: None,
+        title_state: None,
+        explicit_id: Some(ID),
+        cwd: &cwd,
+        prompt: None,
+        log_file_name: None,
+        provider_resume: None,
+        agent_args: Vec::new(),
+        agent_bin: None,
+    })
+    .expect("test session");
+    created.release_lifecycle_lock();
+    let record = created.record.clone();
+    crate::activity::activate_runtime(&context, &record).expect("activate runtime");
+    // The test is the only lock holder and the only observer: the record has
+    // no bridge, so no launched observer can settle it.
+    let held = crate::activity::acquire_coordination_activity_lock(&context, ID)
         .expect("coordination activity lock");
-    // The provider closes admission while the settle contends.
-    h.wait_file("permission-refused");
-    // Releasing the lock lets the settle finish its transition: the
-    // revalidation under the lock sees the closed view and writes nothing.
-    drop(held);
-    // Give the observer its whole remaining window: the phase must not move.
+    let view: super::turn::SharedView =
+        std::sync::Arc::new(std::sync::Mutex::new(super::turn::View::Idle));
+    let observer_view = std::sync::Arc::clone(&view);
+    let observer_context = context.clone();
+    let observer_record = record.clone();
+    let handle = std::thread::spawn(move || {
+        super::startup_settle::settle(observer_context, observer_record, observer_view)
+    });
+    // The idle observations take two poll intervals; by half a second the
+    // observer is inside its bounded lock acquisition and contending.
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(h.turn_state(ID)["phase"], "starting");
+    // The close lands while the settle contends: published before the
+    // release, so the revalidation under the lock reads Closed and writes
+    // nothing.
+    *view.lock().expect("view lock") = super::turn::View::Closed;
+    drop(held);
+    handle.join().expect("observer joins");
+    let state =
+        crate::activity::activity_status_for_record(&context, &record).expect("activity status");
+    assert_eq!(
+        serde_json::to_value(&state.turn_state).expect("turn state")["phase"],
+        "starting"
+    );
 }
 
 /// A first prompt right after the settled readiness ends in the correct

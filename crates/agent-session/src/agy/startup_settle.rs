@@ -43,7 +43,9 @@ pub(super) fn spawn(context: CliContext, record: SessionRecord, view: SharedView
     std::thread::spawn(move || settle(context, record, view));
 }
 
-fn settle(context: CliContext, record: SessionRecord, view: SharedView) {
+/// Visible to the sibling test module: the contention regression drives this
+/// observer over a record no bridge owns instead of racing a launched one.
+pub(super) fn settle(context: CliContext, record: SessionRecord, view: SharedView) {
     let deadline = Instant::now() + SETTLE_WINDOW;
     let mut idle_streak: u32 = 0;
     loop {
