@@ -369,6 +369,12 @@ fn relaunch_settings_restart_passes_the_observed_effort_to_the_provider() {
     let argv = fs::read_to_string(root.join("argv")).unwrap();
     let mut expected = fixture::args();
     expected[3] = "medium".into();
+    // A managed launch defaults its final --settings source to refusing peer
+    // messages, so the replayed source carries that key as well.
+    let raw = expected.last_mut().unwrap();
+    let mut settings: serde_json::Value = serde_json::from_str(raw).unwrap();
+    settings["crossSessionInbound"] = json!("refuse");
+    *raw = settings.to_string();
     assert_eq!(argv.lines().skip(2).collect::<Vec<_>>(), expected);
 }
 
