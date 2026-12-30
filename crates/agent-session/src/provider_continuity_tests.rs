@@ -138,6 +138,7 @@ fn a_resume_says_that_it_did_not_open_the_conversation_the_user_switched_to() {
     crate::conversation::retain_observation(&context, &stopped, NEXT).unwrap();
     let tmux = fake_tmux(tmp.path());
 
+    on_relaunch(&context, OLD, session_ready);
     let view = crate::resume_session_by_id(&context, ID, &tmux).unwrap();
 
     let text = crate::resume_session::render_resumed_text(&view);
