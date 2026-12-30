@@ -698,3 +698,125 @@ fn launch_runs_an_unattended_command_and_worktree_write() {
     );
     assert_eq!(super::wake_tests::prompts(&h).len(), 1);
 }
+
+/// The scripted provider, with one addition: when `exit-after-finish` is
+/// present, the provider ends right after the terminal response, so the
+/// bridge's provider-exit branch ends the loop while the turn record is
+/// still queued for projection. The provider pid is captured before the
+/// waiter subshell spawns: inside a dash subshell `$PPID` names the main
+/// shell's parent (the bridge), so killing it would end the bridge itself
+/// instead of the provider.
+fn exit_after_finish_provider() -> String {
+    PROVIDER.replacen(
+        r#"      (
+        while [ ! -f finish ]; do sleep 0.05; done
+        printf '%s\n' '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"end_turn"}}'
+        if [ -f late-update ]; then"#,
+        r#"      provider_pid=$$
+      (
+        while [ ! -f finish ]; do sleep 0.05; done
+        printf '%s\n' '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"end_turn"}}'
+        if [ -f exit-after-finish ]; then
+          sleep 0.2
+          kill "$provider_pid"
+        fi
+        if [ -f late-update ]; then"#,
+        1,
+    )
+}
+
+/// Exclusive flock on the session's `.activity.lock`, held for the guard's
+/// life: while it lives, `ingest` cannot complete, so a queued observation
+/// stays unrecorded. The file is held only for its flock.
+struct ActivityLock {
+    _file: std::fs::File,
+}
+
+impl ActivityLock {
+    fn acquire(h: &Harness, id: &str) -> Self {
+        use std::os::fd::AsRawFd;
+        let path = crate::session_dir(&h.context, id).join(".activity.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
+        Self { _file: file }
+    }
+}
+
+#[test]
+fn a_provider_exit_after_a_turn_result_still_records_the_turn() {
+    let h = harness_with(&exit_after_finish_provider());
+    h.start_with("agy-turn", &["exit-after-finish"]);
+    h.wait_file("prompt-seen");
+    h.wait_phase("agy-turn", "working");
+    let record = crate::load_session_record(&h.context, "agy-turn").unwrap();
+    let lock = ActivityLock::acquire(&h, "agy-turn");
+    h.touch("finish");
+    // The provider exits right after the terminal response. The bridge must
+    // wait for the queued record to land before it exits; on the unfixed
+    // bridge the process exits while the record is still blocked on the lock.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        assert!(
+            super::control::verify_stopped(&record).is_err(),
+            "bridge exited while the queued turn record was still blocked"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    drop(lock);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while super::control::verify_stopped(&record).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "bridge never stopped after the lock was released"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let state = h.turn_state("agy-turn");
+    assert_eq!(state["phase"], "waiting");
+    assert_eq!(state["last_turn"]["outcome"], "completed");
+    assert!(state["current_turn"].is_null());
+}
+
+#[test]
+fn a_drain_limit_that_elapses_still_exits_without_the_record() {
+    let h = harness_with(&exit_after_finish_provider());
+    // Shorten the drain limit so the timeout is reached without waiting
+    // the production budget. The bridge reads this at drain time.
+    let _drain_limit = EnvGuard::set(
+        &h.lock,
+        "NILS_AGENT_SESSION_TEST_AGY_PROJECTION_DRAIN_MS",
+        "500",
+    );
+    h.start_with("agy-turn", &["exit-after-finish"]);
+    h.wait_file("prompt-seen");
+    h.wait_phase("agy-turn", "working");
+    let record = crate::load_session_record(&h.context, "agy-turn").unwrap();
+    let lock = ActivityLock::acquire(&h, "agy-turn");
+    h.touch("finish");
+    // The provider exits right after the terminal response and the lock
+    // stays held, so the queued record cannot land. The bridge must wait
+    // for its drain limit, report the loss on its stderr, and still exit
+    // instead of waiting out the projector's retry deadline.
+    let started = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while super::control::verify_stopped(&record).is_err() {
+        assert!(Instant::now() < deadline, "bridge outlived its drain limit");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(400),
+        "bridge exited before its drain limit: {waited:?}"
+    );
+    drop(lock);
+    let state = h.turn_state("agy-turn");
+    assert_eq!(state["phase"], "working");
+    assert!(state["current_turn"].is_object());
+    assert!(state["last_turn"].is_null());
+}
