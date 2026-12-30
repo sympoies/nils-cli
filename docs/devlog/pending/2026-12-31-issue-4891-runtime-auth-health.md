@@ -16,6 +16,9 @@
 - Four regression cases failed before the change. The focused run passed all
   165 tests, including a synthetic HTTP StopFailure and an inferred terminal
   match.
+- Two additional regression cases reproduced false confirmation after replay
+  corruption and after a later turn replaced a carried failure. Detection now
+  checks the accepted failure in the current snapshot or retained journal.
 
 ### Links
 

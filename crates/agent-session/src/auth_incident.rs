@@ -233,7 +233,7 @@ pub(crate) fn projection(
 ) {
     match read(context, record) {
         Ok(store) => {
-            let detection = Detection::for_runtime(&store, record, state);
+            let detection = Detection::for_runtime(context, &store, record, state);
             let outcome = recovery::report::from_incidents(&store.incidents, record);
             let incident = store.incidents.into_iter().rev().find(|incident| {
                 same_runtime(incident, record) || auto_settle::matches(incident, record)

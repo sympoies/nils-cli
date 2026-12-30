@@ -377,7 +377,74 @@ fn carried_failed_turn_does_not_prove_a_replacement_hook_works() {
         &mut PanePoll::default(),
     )
     .unwrap();
-    assert!(list_row(&context, &record)["auth_detection_health"] != "structured");
+    let carried = list_row(&context, &record);
+    assert!(carried["auth_detection_health"] != "structured");
+    assert_eq!(carried["auth_incident"]["source"], "claude_stop_failure");
+    fs::write(
+        session_dir(&context, &record.id).join("activity.replay.bin"),
+        b"invalid",
+    )
+    .unwrap();
+    let row = list_row(&context, &record);
+    assert_eq!(
+        row["turn_state"]["diagnostic"]["reason"],
+        "activity_state_unavailable"
+    );
+    assert_eq!(row["auth_incident"], carried["auth_incident"]);
+    assert!(row["auth_detection_health"] != "structured");
+}
+
+#[test]
+fn later_codex_turn_preserves_only_a_current_runtime_failure_as_evidence() {
+    for replace in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (context, mut record) = session(&tmp);
+        record.agent = "codex".into();
+        record.extra.clear();
+        crate::write_session_record(&context, &record).unwrap();
+        crate::activity::activate_runtime(&context, &record).unwrap();
+        let emit = |record: &SessionRecord, turn: &str, kind: &str| {
+            let event = serde_json::from_value(json!({
+                "schema_version": crate::activity::TURN_EVENT_VERSION,
+                "event_id": kind,
+                "runtime_id": record.runtime.as_ref().unwrap().launch_id,
+                "provider": "codex",
+                "provider_session_id": "conversation",
+                "provider_turn_id": turn,
+                "kind": kind,
+                "failure_reason": (kind == "turn_failed").then_some("authentication"),
+                "confidence": "authoritative",
+                "source_kind": "provider_hook",
+            }))
+            .unwrap();
+            crate::activity::ingest_event(&context, &record.id, event).unwrap();
+        };
+        emit(&record, "first", "turn_failed");
+        assert_eq!(
+            list_row(&context, &record)["auth_detection_health"],
+            "structured"
+        );
+        if replace {
+            let runtime = record.runtime.as_mut().unwrap();
+            runtime.launch_id = "replacement".into();
+            runtime.generation += 1;
+            crate::write_session_record(&context, &record).unwrap();
+            crate::activity::activate_runtime(&context, &record).unwrap();
+            sample(
+                &context,
+                &record,
+                Path::new("unused"),
+                &mut PanePoll::default(),
+            )
+            .unwrap();
+        }
+        emit(&record, "next", "turn_started");
+        emit(&record, "next", "turn_completed");
+        let row = list_row(&context, &record);
+        assert_eq!(row["turn_state"]["last_turn"]["outcome"], "completed");
+        assert_eq!(row["auth_incident"]["source"], "codex_app_server");
+        assert_eq!(row["auth_detection_health"] == "structured", !replace);
+    }
 }
 
 #[test]

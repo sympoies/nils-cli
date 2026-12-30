@@ -215,8 +215,11 @@ runtime is omitted from the current projection.
 `structured` describes the native detection source for this launch. For Claude,
 an accepted provider hook in the runtime-bound activity snapshot is enough,
 including a primary `SessionStart` that settles startup. A native incident for
-the current launch and generation also counts. A previous turn carried across
-restart, a configured provider version or a pane capture alone cannot establish
+the current launch and generation also counts. For turn failures, the validated
+activity view must confirm the failure or retain a current semantic event with
+an applied failure receipt for this launch in the bounded journal. External
+refresh incidents are independent of turn activity. A previous turn carried
+across restart, a configured provider version or a pane capture alone cannot establish
 the source. A successful capture, a capture error or an unavailable tmux
 inventory cannot downgrade confirmed native evidence. A terminal match still
 has source `terminal_pattern` and confidence `inferred`, even on a row with

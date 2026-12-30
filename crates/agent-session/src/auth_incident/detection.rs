@@ -1,6 +1,6 @@
 //! Source health is a view of runtime-bound evidence. The session-wide store
 //! only needs to remember terminal availability and queue pressure.
-use super::{AuthSource, SessionRecord, SourceKind, Store, same_runtime};
+use super::{AuthSource, CliContext, SessionRecord, SourceKind, Store, same_runtime};
 use crate::activity::TurnState;
 use serde::Serialize;
 
@@ -10,6 +10,30 @@ const UNAVAILABLE: &str = "degraded_source_unavailable";
 const STORE_ERROR: &str = "degraded_store_unavailable";
 
 impl Store {
+    fn has_native_incident(
+        &self,
+        context: &CliContext,
+        record: &SessionRecord,
+        state: Option<&TurnState>,
+    ) -> bool {
+        let mut failures = Vec::new();
+        for incident in self.incidents.iter().filter(|i| same_runtime(i, record)) {
+            match incident.source {
+                AuthSource::TerminalPattern => continue,
+                AuthSource::CodexExternalRefresh => return true,
+                AuthSource::ClaudeStopFailure | AuthSource::CodexAppServer => {
+                    failures.push(incident.observed_at.as_str());
+                }
+            }
+        }
+        // Reconciliation can stamp a predecessor's failure with this runtime.
+        // Only an accepted event can attribute the failure to this launch.
+        !failures.is_empty()
+            && state.is_some_and(|state| {
+                crate::activity::state_view::has_auth_failure(context, record, state, &failures)
+            })
+    }
+
     pub(super) fn record_terminal(&mut self, captured: bool) -> bool {
         let next = if captured { FALLBACK } else { UNAVAILABLE };
         if self.detection_health.as_deref() == Some(CAPACITY)
@@ -36,6 +60,7 @@ impl Detection {
     }
 
     pub(super) fn for_runtime(
+        context: &CliContext,
         store: &Store,
         record: &SessionRecord,
         state: Option<&TurnState>,
@@ -49,20 +74,9 @@ impl Detection {
                     && (state.source.kind == SourceKind::ProviderHook
                         || state.semantic_event.is_some())
             });
-        // Reconciliation can attach the previous launch's last failure to a
-        // starting runtime. That turn cannot establish a new native source.
-        let carried = state
-            .filter(|state| state.source.kind == SourceKind::Runtime)
-            .and_then(|state| state.last_turn.as_ref())
-            .map(|last| last.completed_at.as_str());
-        let native = store.incidents.iter().any(|incident| {
-            same_runtime(incident, record)
-                && incident.source != AuthSource::TerminalPattern
-                && Some(incident.observed_at.as_str()) != carried
-        });
         Self::new(match store.detection_health.as_deref() {
             Some(CAPACITY) => Some(CAPACITY),
-            _ if hook || native => Some("structured"),
+            _ if hook || store.has_native_incident(context, record, state) => Some("structured"),
             Some(FALLBACK) => Some(FALLBACK),
             Some(UNAVAILABLE) => Some(UNAVAILABLE),
             _ => None,
