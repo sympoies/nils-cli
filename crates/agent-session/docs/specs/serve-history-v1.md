@@ -358,6 +358,13 @@ the managed session record.
 Archive never deletes or rewrites the provider transcript. Existing `DELETE /sessions/{id}` remains the
 distinct permanent Console-record removal operation and likewise does not delete provider history.
 
+An authenticated DELETE may omit the body or send a JSON object with an
+optional `request_id`, for example `{"request_id":"close:17"}`. Use 1 to 128
+ASCII letters, digits, dots, underscores, colons or hyphens. A malformed
+body, explicit null, duplicate key, unknown field or invalid key returns
+HTTP 400 before deletion. Keep `orphan_children` in the query. With lifecycle
+enforcement off the key is validated only and provides no replay guarantee.
+
 Both routes refuse a session that sessions on this machine still name as their
 parent: HTTP 409 `session-has-live-children`, with
 `details.children` and `details.scope`, before anything is archived or

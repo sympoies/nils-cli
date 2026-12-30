@@ -1432,7 +1432,7 @@ fn router(state: Arc<ServeState>) -> Router {
         .route("/sessions/{id}/attach", get(attach_handler))
         .route(
             "/sessions/{id}",
-            patch(update_session_handler).delete(delete_handler),
+            patch(update_session_handler).delete(lifecycle_request::delete_handler),
         )
         .merge(crate::activity_ingress::router(
             state.context.clone(),
@@ -7530,61 +7530,6 @@ async fn repo_remote_url_handler(
     let cwd = cwd.to_string();
     match tokio::task::spawn_blocking(move || repo_remote_url_from_cwd(&cwd)).await {
         Ok(url) => envelope_ok(json!({ "machine": state.machine, "url": url })),
-        Err(_) => join_err(),
-    }
-}
-
-async fn delete_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    query: Result<Query<DeleteQuery>, QueryRejection>,
-) -> Response {
-    lifecycle_request::run(
-        &state,
-        &headers,
-        &id,
-        "delete",
-        delete_handler_inner(State(state.clone()), AxPath(id.clone()), query),
-    )
-    .await
-}
-
-async fn delete_handler_inner(
-    State(state): State<Arc<ServeState>>,
-    AxPath(id): AxPath<String>,
-    query: Result<Query<DeleteQuery>, QueryRejection>,
-) -> Response {
-    let Ok(Query(query)) = query else {
-        return envelope_err(CliError::usage(
-            "invalid-query",
-            "delete accepts only orphan_children=true|false",
-            None,
-        ));
-    };
-    let context = state.context.clone();
-    let tmux = state.tmux_bin.clone();
-    let delete_id = id.clone();
-    let machine = state.machine.clone();
-    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
-    match tokio::task::spawn_blocking(move || {
-        let _mutation = mutation;
-        let _owner = crate::lifecycle::archived(&context, &delete_id, &tmux, "delete");
-        crate::delete_session_guarding_children(
-            &context,
-            &machine,
-            &delete_id,
-            tmux,
-            query.orphan_children,
-        )
-    })
-    .await
-    {
-        Ok(Ok(result)) => {
-            cleanup_deleted_session_registries(&state, &result.registry_fence).await;
-            envelope_ok(json!({ "machine": state.machine, "deleted": result }))
-        }
-        Ok(Err(err)) => envelope_err(err),
         Err(_) => join_err(),
     }
 }
