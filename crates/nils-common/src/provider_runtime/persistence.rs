@@ -83,12 +83,6 @@ impl SyncSecretsResult {
 
 #[derive(Debug, Error)]
 pub enum SyncSecretsError {
-    #[error("failed to read auth file {path}: {source}")]
-    ReadAuthFile {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
     #[error("failed to hash secret file {path}: {source}")]
     HashSecretFile {
         path: PathBuf,
@@ -119,11 +113,9 @@ pub fn sync_auth_to_matching_secrets(
         return Ok(SyncSecretsResult::auth_file_missing());
     }
 
-    let auth_contents = fs::read(auth_file).map_err(|source| SyncSecretsError::ReadAuthFile {
-        path: auth_file.to_path_buf(),
-        source,
-    })?;
-
+    let Ok(auth_contents) = fs::read(auth_file) else {
+        return Ok(SyncSecretsResult::auth_identity_missing());
+    };
     let Ok(active) = serde_json::from_slice::<Value>(&auth_contents) else {
         return Ok(SyncSecretsResult::auth_identity_missing());
     };

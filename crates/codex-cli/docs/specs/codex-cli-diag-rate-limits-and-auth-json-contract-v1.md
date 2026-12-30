@@ -121,6 +121,8 @@ Stable (safe for strict parsing):
   - `auth sync`: `auth_file`, `synced`, `skipped`, `failed`, `updated_files`, and
     `refused[*]` (`file`, `reason`) for same-identity secrets kept unchanged to
     protect their refresh token. Each refusal counts once toward `skipped` and leaves the secret and timestamp unchanged.
+    - If sync cannot read the active login or determine its identity, it exits successfully with one skip,
+      zero updates and zero failures. Text mode stays silent. Stored credentials and timestamps stay unchanged.
     - `active-missing-refresh-token` means the active login lacks a usable refresh token.
     - `active-older-than-secret` means the active login has an earlier `last_refresh`.
     - `refresh-order-unknown` means either time is missing, blank or invalid, or the times denote the same instant

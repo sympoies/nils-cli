@@ -6,7 +6,8 @@
 - Auth sync keeps the stored credential and timestamp on ambiguous refresh
   order or a changed stored snapshot. Shared credential locks support a
   configurable directory and ordered acquisition. The override requires
-  exact directory-entry spelling for existing credentials.
+  exact directory-entry spelling for existing credentials. An unreadable
+  active login counts as one skip because sync cannot establish an identity.
 
 ### Why / context
 
@@ -21,7 +22,8 @@
   contract test verified the refusal reason, explicit replacement guidance and
   preservation of a shared timestamp. Synthetic file replacements reproduced
   both sync races. A mixed-case removal deleted a locked backup on a
-  case-insensitive Linux FUSE fixture before the spelling check.
+  case-insensitive Linux FUSE fixture before the spelling check. A synthetic
+  login that denied reads reproduced exit 1 in both JSON and text modes.
 
 ### Links
 
