@@ -75,6 +75,7 @@ pub(super) fn scan_catalog(
     let preferred = managed_sessions(
         sources,
         session_state_dir,
+        &archives,
         deadline,
         &mut visited,
         &mut truncated,
@@ -94,7 +95,8 @@ pub(super) fn scan_catalog(
     // or the broad scan can spend the shared deadline on an older source.
     for mut session in preferred {
         if session.agy_session_id.is_some() {
-            overlay_saved_metadata(&mut session, &archives, &stars);
+            // A restored agy launch now owns the transcript and shell ledger.
+            session.starred_at = stars.get(&session.id).cloned();
             if seen.insert(session.id.clone()) {
                 sessions.push(session);
             }
@@ -301,6 +303,7 @@ pub(super) fn overlay_saved_metadata(
 fn managed_sessions(
     sources: &[HistorySource],
     state_dir: Option<&Path>,
+    archives: &BTreeMap<String, ArchivedSession>,
     deadline: Instant,
     visited: &mut usize,
     truncated: &mut bool,
@@ -312,6 +315,7 @@ fn managed_sessions(
     let Ok(entries) = fs::read_dir(state_dir.join("sessions")) else {
         return sessions;
     };
+    let mut agy_rows = Vec::new();
     let mut identities = BTreeSet::new();
     let mut pinned = Vec::new();
     for entry in entries.flatten() {
@@ -324,7 +328,22 @@ fn managed_sessions(
             continue;
         };
         if let Some(session) = agy::catalog_session(&record, Some(&entry.path())) {
-            sessions.push(session);
+            // A fresh load leaves its stopped source in the registry. Prefer
+            // a writer over uncertain evidence, and either over a stopped row.
+            let stopped = crate::agy::verify_stopped(&record);
+            if stopped.is_ok()
+                && archives
+                    .get(&session.id)
+                    .and_then(agy::archived_home)
+                    .is_some()
+            {
+                continue;
+            }
+            let live = matches!(
+                stopped,
+                Err(crate::SessionTerminationFailure::ProcessStillRunning)
+            );
+            agy_rows.push(((live, stopped.is_err()), session));
             continue;
         }
         let Some(resume) = record.provider_resume.as_ref() else {
@@ -345,6 +364,14 @@ fn managed_sessions(
             identities.insert(id);
         }
     }
+    // The catalog keeps the first binding per History ID. Break ties by
+    // launch time and managed ID even if only retained sources remain.
+    agy_rows.sort_unstable_by(|(a, left), (b, right)| {
+        b.cmp(a)
+            .then_with(|| right.created_at.cmp(&left.created_at))
+            .then_with(|| right.agy_session_id.cmp(&left.agy_session_id))
+    });
+    sessions.extend(agy_rows.into_iter().map(|(_, session)| session));
     // A private session has exactly one root. Never probe every retained
     // directory for every managed id.
     let identities: Vec<_> = identities.into_iter().collect();

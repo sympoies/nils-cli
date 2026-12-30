@@ -1,7 +1,7 @@
 //! Managed ACP launch for agy: launch, identity, the initial prompt turn, its
 //! correlated activity, interrupt, guarded standalone send, mailbox wake,
-//! managed resume of a stopped session's recorded conversation and in-place
-//! clear. Structured prompts, `start --resume` and restart stay withheld.
+//! exact conversation resume and in-place clear. Structured prompts and
+//! restart stay withheld.
 
 mod account;
 pub(crate) use account::bound;
@@ -303,7 +303,13 @@ pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
     if args.agent != AgentKind::Agy {
         return Ok(());
     }
-    if args.resume.is_some() {
+    if args.resume.is_some()
+        && (args.move_id.is_some()
+            || args.prompt.is_some()
+            || args.prompt_file.is_some()
+            || args.prompt_stdin
+            || args.notice.notice_kind.is_some())
+    {
         return Err(resume_unsupported());
     }
     if !args.agent_args.is_empty() {
@@ -332,7 +338,7 @@ pub(super) fn model_unsupported() -> CliError {
 pub(super) fn resume_unsupported() -> CliError {
     CliError::data(
         "agy-resume-unsupported",
-        "agy exact-conversation resume has not been verified",
+        "this agy resume request or provider capability is unsupported",
         None,
     )
 }
@@ -354,8 +360,9 @@ pub(super) fn configure(
     context: &CliContext,
     record: &mut SessionRecord,
     nickname: Option<&str>,
+    load: Option<&resume::Load>,
 ) -> Result<(), CliError> {
-    configure_runtime(context, record, nickname, true)
+    configure_runtime(context, record, nickname, true, load)
 }
 
 fn configure_runtime(
@@ -363,17 +370,21 @@ fn configure_runtime(
     record: &mut SessionRecord,
     nickname: Option<&str>,
     fresh: bool,
+    load: Option<&resume::Load>,
 ) -> Result<(), CliError> {
     if !is_ours(record) {
         return Ok(());
     }
-    let cwd = Path::new(&record.cwd);
     let home = match nickname {
         Some(nickname) => account::home_for(nickname)?,
         None => provider_home()?,
     }
     .canonicalize()
     .map_err(|_| config::Reason::HomeUnavailable.error())?;
+    if let Some(load) = load {
+        load.stage(record, &home)?;
+    }
+    let cwd = Path::new(&record.cwd);
     let workspace = config::verify(context, cwd, &home)?;
     let agent_bin = record
         .agent_bin
@@ -543,11 +554,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
     }
     // A resumed conversation has one writer: take its lock before any
     // provider can load it, and hold it for the bridge's lifetime.
-    let resumed = record
-        .provider_resume
-        .as_ref()
-        .map(|_| resume::conversation(&record))
-        .transpose()?;
+    let resumed = resume::requested(&record)?;
     let _writer = resumed
         .map(|id| resume::writer_lock(context, id))
         .transpose()?;
@@ -761,7 +768,14 @@ fn startup_refusal(
 }
 
 pub(super) fn wait_ready(context: &CliContext, record: &mut SessionRecord) -> Result<(), CliError> {
-    let status = wait_bridge(context, record, true)?;
+    let requested = resume::requested(record)?;
+    let status = wait_bridge(context, record, requested.is_none())?;
+    if requested.is_some_and(|id| id != status.conversation_id) {
+        return Err(resume::conversation_mismatch());
+    }
+    if let Some(runtime) = &mut record.runtime {
+        runtime.extra.remove(resume::LOAD_KEY);
+    }
     control::publish(record, &status)?;
     if let Some(model) = status.model {
         crate::session_model::ModelSettings {

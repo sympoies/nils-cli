@@ -54,7 +54,7 @@ fn admission_reason_for_noncanonical_recorded_cwd() {
 }
 
 #[test]
-fn admit_start_refuses_resume() {
+fn admit_start_refuses_a_bootstrap_prompt_on_resume() {
     let cli::Command::Start(args) = cli::Cli::try_parse_from([
         "agent-session",
         "start",
@@ -62,6 +62,8 @@ fn admit_start_refuses_resume() {
         "agy",
         "--resume",
         RESUME_ID,
+        "--prompt",
+        "unexpected",
     ])
     .unwrap()
     .command

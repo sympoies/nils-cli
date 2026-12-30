@@ -193,6 +193,13 @@ no credential isolation. See the [launch-context contract](../specs/session-line
 
 ## New managed record from a provider conversation
 
+For an agy conversation with a stopped managed source or a private archive,
+use `agent-session start --agent agy --resume PROVIDER_SESSION_ID`. Add
+`--check-resume` for a read-only admission check. Omit the initial prompt.
+The [agy provider](../specs/agy-provider-design.md#transcript-and-resume)
+loads the original conversation in its recorded workspace and home before
+accepting a follow-up.
+
 For a Codex or Claude conversation with a retained, account-bound managed
 source, or a deleted Claude source with an explicitly selected broker account:
 
