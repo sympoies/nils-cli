@@ -1193,6 +1193,7 @@ fn console_start_creates_the_child_through_the_aggregator_as_the_calling_session
             "source_incarnation": INCARNATION,
             "machine": "host-b",
             "session": {
+                "request_id": body["data"]["operation_id"],
                 "agent": "claude", "cwd": "/work/repo", "title": "Child task",
                 "prompt": "do the thing", "agent_args": ["--verbose"],
                 "lineage": child_lineage(),
@@ -1726,7 +1727,13 @@ fn console_start_selects_the_account_for_its_agent_and_the_launch_profile() {
             .expect("body")["session"];
         assert_eq!(
             session,
-            &json!({"agent": agent, "cwd": "/w", "account": "spare", "lineage": child_lineage(), "origin":{"parent":{"session_id":SESSION,"machine":MACHINE}}, "workspace":null})
+            &json!({
+                "request_id": output.stdout_json()["data"]["operation_id"],
+                "agent": agent, "cwd": "/w", "account": "spare",
+                "lineage": child_lineage(),
+                "origin": {"parent":{"session_id":SESSION,"machine":MACHINE}},
+                "workspace": null
+            })
         );
     }
     aggregator.reply_json(201, &created);
