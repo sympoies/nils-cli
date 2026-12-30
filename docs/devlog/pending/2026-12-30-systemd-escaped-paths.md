@@ -9,8 +9,15 @@
 
 ### Why / context
 
-- TODO
+- A tracked file named `units/opt-example\x2ddata.mount` (one literal
+  backslash) deleted alongside a test made the whole test change preview
+  fail with `test_changes_limit_exceeded`, because `valid_path` rejected
+  every backslash before any finding was reported.
 
 ### Evidence
 
-- TODO
+- `cargo test -p nils-forge-cli --lib provenance_tests` — 21 passed,
+  including escaped mount-unit deletion alongside a deleted test and
+  rejection of ambiguous backslash declarations.
+- `bash scripts/ci/nils-cli-checks-entrypoint.sh --local-fast` — passed
+  (2822 tests).
