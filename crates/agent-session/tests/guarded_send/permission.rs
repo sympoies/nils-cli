@@ -6,6 +6,25 @@ use pretty_assertions::assert_eq;
 mod fence;
 #[path = "permission/plan.rs"]
 mod plan;
+#[path = "permission/unnumbered.rs"]
+mod unnumbered;
+
+fn send(f: &Fixture, input: &[&str]) -> CmdOutput {
+    let state = f.root().join("state");
+    let tmux = f.root().join("tmux");
+    let mut args = vec![
+        "--state-dir",
+        state.to_str().unwrap(),
+        "send",
+        "guarded",
+        "--tmux-bin",
+        tmux.to_str().unwrap(),
+        "--format",
+        "json",
+    ];
+    args.extend_from_slice(input);
+    run_fixture(f.root(), &args)
+}
 
 fn hook(f: &Fixture, name: &str, call: Option<&str>) {
     hook_tool(f, name, call, "Bash");

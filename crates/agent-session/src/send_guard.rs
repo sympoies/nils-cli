@@ -117,6 +117,25 @@ pub(crate) struct Admission<'a> {
     pub(crate) deadline: Instant,
 }
 
+/// Plain input skips the optional composer and idle guards, but a session
+/// name alone cannot identify a runtime across tmux servers.
+pub(crate) fn require_runtime_identity(
+    context: &CliContext,
+    record: &SessionRecord,
+    tmux_bin: &Path,
+) -> Result<(), CliError> {
+    Admission {
+        stopped_idle: &Default::default(),
+        context,
+        record,
+        args: &GuardArgs::default(),
+        tmux_bin,
+        verify_composer: false,
+        deadline: Instant::now() + PANE_OBSERVATION_COMMAND_TIMEOUT,
+    }
+    .identity("admission")
+}
+
 impl Admission<'_> {
     pub(crate) fn check_key(&self) -> Result<(), CliError> {
         key::check(

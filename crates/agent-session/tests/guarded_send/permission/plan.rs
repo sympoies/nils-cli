@@ -19,23 +19,6 @@ fn pending() -> Fixture {
     f
 }
 
-fn send(f: &Fixture, input: &[&str]) -> CmdOutput {
-    let state = f.root().join("state");
-    let tmux = f.root().join("tmux");
-    let mut args = vec![
-        "--state-dir",
-        state.to_str().unwrap(),
-        "send",
-        "guarded",
-        "--tmux-bin",
-        tmux.to_str().unwrap(),
-        "--format",
-        "json",
-    ];
-    args.extend_from_slice(input);
-    run_fixture(f.root(), &args)
-}
-
 #[test]
 fn claude_plan_escape_dismisses_once() {
     let f = pending();
