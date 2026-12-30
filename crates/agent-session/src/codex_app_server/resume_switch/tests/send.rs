@@ -45,6 +45,18 @@ esac
         while !self.keys().exists() && !send.is_finished() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        if !self.keys().exists() && send.is_finished() {
+            // The send ended before writing tmux.keys: report its error
+            // instead of only the missing file.
+            match send.await.unwrap() {
+                Err(error) => panic!(
+                    "resume send failed before writing tmux.keys: {} ({})",
+                    error.code(),
+                    error.message()
+                ),
+                Ok(_) => panic!("resume send completed without writing tmux.keys"),
+            }
+        }
         assert!(self.keys().exists());
         send
     }
