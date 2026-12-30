@@ -35,6 +35,26 @@ before sending notice metadata; the preceding release ignores those fields.
   omits the refused input and reports `session_created=false` and
   `safe_to_retry=false`. Use the `resume` field on the versioned resume endpoint.
 
+  Authenticated `POST /sessions/resume/v1` accepts
+  `{"agent":"agy","resume":"<provider-conversation-id>"}`. It creates a new
+  managed ID and loads the exact conversation once. Optional `account` and
+  `cwd` must match the [verified source](agy-provider-design.md#transcript-and-resume).
+  Omit prompts, profiles and provider arguments. The unversioned
+  `provider_resume_id` import remains unavailable for agy.
+
+  `POST /resume-preflight/v1` checks the same binding without creating a
+  session or starting ACP. Its `account` is the bound nickname or JSON
+  `null` for the host home. Missing history returns `resume-history-missing`,
+  conflicting accounts return `resume-account-mismatch` and inconclusive
+  ownership or stop evidence returns `resume-source-unknown`. This includes
+  an archive with no known account selection. A named home that becomes
+  the host default returns `resume-account-mismatch`. A live
+  source or held writer lock returns `resume-source-live` or
+  `agy-resume-writer-live`. Launch rechecks admission. Missing ACP load
+  support returns `agy-resume-unsupported` and a different conversation
+  returns `agy-resume-conversation-mismatch`. A refusal never starts a new
+  conversation.
+
   Unapproved keys return `launch-env-key-refused` (HTTP 400); invalid allowlist configuration returns
   `launch-env-allowlist-invalid` (HTTP 400). `coordination_mode` accepts `advisory`, `enforce`, or `off`
   and defaults to `advisory`. A fresh create may add an advertised `agent_profile`; the id must match the
@@ -72,6 +92,8 @@ before sending notice metadata; the preceding release ignores those fields.
   option must already match or confirm the set with the exact ID or an advertised family
   ending at a dash boundary. An unknown ID, rejected set, missing echo or mismatched echo
   returns HTTP 422 `agy-model-unverified` before readiness or initial prompt delivery.
+  A failed listing with agy's sign-in request returns `agy-not-logged-in`.
+  Other listing failures retain `agy-model-unverified`. Neither error includes provider output.
 
   The server resolves the profile's executable, provider config root, readiness command, and auto-resume
   capability; callers cannot submit or override those fields. A fresh Codex create may additionally

@@ -161,6 +161,7 @@ fn token_file_is_never_opened() {
     }
     for unified in [false, true] {
         if unified {
+            fs::write(dir.path().join(".gemini/antigravity-unified-session"), []).unwrap();
             fs::write(
                 token_dir.join("antigravity-oauth-token-unified-session"),
                 [],

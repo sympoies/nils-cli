@@ -13,6 +13,7 @@ use super::{PROCESS_KEY, control};
 use crate::{AgentKind, CliError, SessionRecord};
 
 mod continuation_tests;
+mod exact;
 
 const SID: &str = "f9bff36a-8b35-4a34-8be3-706623580c78";
 const ID: &str = "agy-resume";
@@ -63,6 +64,12 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
     session/prompt)
       [ "$sid" = "$SID" ] || exit 13
+      if [ -f exact ]; then
+        string_field text
+        transcript="$HOME/.gemini/antigravity-cli/brain/$sid/.system_generated/logs/transcript_full.jsonl"
+        printf '{"step_index":1,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","content":"<USER_REQUEST>\\n%s\\n</USER_REQUEST>"}\n' "$field" >> "$transcript"
+        [ -z "$recalled" ] || printf '%s\n' "$recalled" > recalled
+      fi
       if [ -f rotated ] && [ "$worker" != fresh ]; then
         printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","messageId":"fixture","content":{"type":"text","text":"agent executor error: generating and executing: request failed: synthetic: oauth2: token expired and refresh token is not set"}}}}\n' "$sid"
       else
@@ -72,6 +79,16 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
     session/load)
       if [ "$worker" = closed ]; then worker=fresh; fi
+      if [ -f exact ]; then
+        string_field cwd
+        [ "$field" = "$PWD" ] && [ "$sid" = "$SID" ] || exit 17
+        IFS= read -r history < "$HOME/.gemini/antigravity-cli/brain/$sid/.system_generated/logs/transcript_full.jsonl" || exit 18
+        recalled=$history
+      fi
+      if [ -f wrong-result ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s",%s}}\n' "$id" "$OTHER" "$MODES"
+        continue
+      fi
       replay=$sid
       [ -f wrong-id ] && replay=$OTHER
       for kind in user_message_chunk agent_message_chunk; do
@@ -469,6 +486,11 @@ fn resume_refuses_while_a_recorded_process_is_alive() {
         ("session-termination-failed", Some("process-still-running"))
     );
     assert_eq!(methods(&h), Vec::<String>::new(), "no launch");
+    assert_eq!(
+        exact::run(&mut exact::start(&h, "fresh"))["error"]["code"],
+        "resume-source-live"
+    );
+    assert!(methods(&h).is_empty());
     assert_rolled_back(&h, &survivor);
     drop(alive);
 }
