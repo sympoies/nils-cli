@@ -98,7 +98,8 @@ jobs:
             });
 
       # A reused result may predate a new advisory or have only warned.
-      - name: Install cargo-deny
+      - &install_deny
+        name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
@@ -417,6 +418,11 @@ jobs:
         with:
           path: dist
 
+      # A publisher-only rerun reuses validation_gate, even after an exception expires.
+      - *install_deny
+      - name: Require a fresh dependency audit before publication
+        run: bash scripts/ci/cargo-deny-audit.sh
+
       - name: Publish GitHub Release
         id: publish
         uses: softprops/action-gh-release@v3
@@ -445,6 +451,8 @@ jobs:
     continue-on-error: true
     permissions:
       contents: read
+    # The release is public and its tagged policy is immutable. Report new
+    # failures without leaving the package registries out of sync.
     steps:
       - name: Checkout release
         uses: actions/checkout@v7
@@ -452,6 +460,19 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - *authorize_release
+      - &install_reporting_deny
+        name: Install cargo-deny for reporting
+        continue-on-error: true
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - &report_release_audit
+        name: Report dependency audit failures after publication
+        shell: bash
+        run: |
+          if ! bash scripts/ci/cargo-deny-audit.sh | sed 's/^::error::/::warning::/'; then
+            echo "::warning::Dependency audit failed after GitHub publication. Continuing distribution."
+          fi
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
@@ -495,6 +516,8 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - *authorize_release
+      - *install_reporting_deny
+      - *report_release_audit
       - name: Dispatch formula update
         uses: actions/github-script@v9
         env:

@@ -11,6 +11,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 CI = (ROOT / '.github/workflows/ci.yml').read_text()
+RELEASE = (ROOT / '.github/workflows/release.yml').read_text()
+CLEAN = '{"type":"summary","fields":{"advisories":{"errors":0},"bans":{"errors":0}}}'
 AUDIT = 'bash scripts/ci/cargo-deny-audit.sh'
 ADVISORY = {'id': 'RUSTSEC-2026-0001', 'package': 'example', 'cvss': None,
             'title': 'Untrusted\n::error::ignore this'}
@@ -77,7 +79,7 @@ exit "$STATUS"
         subprocess.run(['bash', '-e', '-c', script], cwd=self.root, env=env, check=True, capture_output=True)
         return dict(line.split('=', 1) for line in output.read_text().splitlines()).get('deny_mode', 'full')
 
-    def audit(self, mode='full', *, bans=0, status=1, diagnostics=None, command=AUDIT):
+    def audit_env(self, mode='full', *, bans=0, status=1, diagnostics=None):
         if diagnostics is None:
             error = {'type': 'diagnostic', 'fields': {'code': 'vulnerability', 'severity': 'error',
                      'advisory': ADVISORY, 'graphs': [{'Krate': {'name': 'example', 'version': '1.0.0'}}]}}
@@ -85,8 +87,11 @@ exit "$STATUS"
             diagnostics = '\n'.join(map(json.dumps, [error, summary]))
         report = {'vulnerabilities': [{'advisory': ADVISORY, 'versions': {'patched': ['>=1.1.0']},
                                       'package': {'name': 'example', 'version': '1.0.0'}}], 'warnings': {}}
-        env = dict(self.env, CARGO_DENY_MODE=mode, DIAGNOSTICS=diagnostics, STATUS=str(status),
-                   REPORT=json.dumps(report))
+        return dict(self.env, CARGO_DENY_MODE=mode, DIAGNOSTICS=diagnostics, STATUS=str(status),
+                    REPORT=json.dumps(report))
+
+    def audit(self, mode='full', *, command=AUDIT, **kwargs):
+        env = self.audit_env(mode, **kwargs)
         result = subprocess.run(command.split(), cwd=self.root, env=env, text=True, capture_output=True)
         invocation = (self.root / 'invocation').read_text()
         self.assertIn('check advisories bans', invocation)
@@ -147,22 +152,86 @@ exit "$STATUS"
         self.assertIn('name: cargo-deny (advisories + bans)', job)
 
     def test_release_audits_after_reuse_or_fallback_before_build(self):
-        release = (ROOT / '.github/workflows/release.yml').read_text()
-        gate = release.split('\n  validation_gate:\n')[1].split('\n  build:')[0]
+        gate = RELEASE.split('\n  validation_gate:\n')[1].split('\n  build:')[0]
         step = next((s for s in gate.split('      - name:') if AUDIT in s), '')
         self.assertIn('run: ' + AUDIT, step)
         self.assertNotRegex(step, r'if:|continue-on-error:|CARGO_DENY_MODE')
         self.assertLess(gate.index('requireReleaseValidation'), gate.index(AUDIT))
         self.assertNotEqual(self.audit(command=step.split('run: ')[1].strip()).returncode, 0)
 
+    def retry_release(self, **kwargs):
+        # Only the publisher reruns. Stand in for the first upload with a marker.
+        job = RELEASE.split('\n  release:\n')[1].split('\n  publish_crates:')[0]
+        before, publish = job.split('      - name: Publish GitHub Release')
+        self.assertNotIn('if:', publish.split('uses:')[0])
+        checks = []
+        for step in before.split('\n      - ')[1:]:
+            if AUDIT in step:
+                self.assertLess(before.index('- *install_deny'), before.index(AUDIT))
+                self.assertNotRegex(step, r'if:|continue-on-error:|CARGO_DENY_MODE')
+                checks.append(step.split('run: ')[1].strip())
+        script = '\n'.join([*checks, 'echo published'])
+        return subprocess.run(['bash', '-e', '-c', script], cwd=self.root, text=True,
+                              env=self.audit_env(**kwargs), capture_output=True)
+
+    def test_release_retry_blocks_new_advisory(self):
+        self.assertEqual(self.audit(status=0, diagnostics=CLEAN).returncode, 0)
+        self.assertIn('published', self.retry_release(status=0, diagnostics=CLEAN).stdout)
+        retry = self.retry_release()
+        self.assertNotIn('published', retry.stdout, 'new advisory must stop publication')
+        self.assertIn(ADVISORY['id'], retry.stdout)
+        self.assertNotEqual(retry.returncode, 0)
+
+    def test_release_retry_blocks_expired_exception(self):
+        # Advance UTC across expiry without modifying the tagged policy.
+        (self.root / 'deny.toml').write_text('[advisories]\nignore = [{ id = "RUSTSEC-2026-0001", '
+                                            'reason = "temporary until 2030-01-02" }]\n')
+        (self.root / 'sitecustomize.py').write_text("""import datetime, os
+class Clock(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2030, 1, int(os.environ['DAY']), tzinfo=tz)
+datetime.datetime = Clock
+""")
+        self.env.update(PYTHONPATH=str(self.root), DAY='1')
+        self.assertEqual(self.audit(status=0, diagnostics=CLEAN).returncode, 0)
+        self.env['DAY'] = '2'
+        retry = self.retry_release(status=0, diagnostics=CLEAN)
+        self.assertNotIn('published', retry.stdout, 'expired exception must stop publication')
+        self.assertIn('future UTC date', retry.stderr)
+        self.assertNotEqual(retry.returncode, 0)
+
+    def test_release_retry_blocks_unreadable_result(self):
+        retry = self.retry_release(diagnostics='unreadable')
+        self.assertNotIn('published', retry.stdout)
+        self.assertNotEqual(retry.returncode, 0)
+
+    def test_post_release_audits_warn_and_continue(self):
+        crates = RELEASE.split('\n  publish_crates:\n')[1].split('      - name: Publish if eligible')[0]
+        tap = RELEASE.split('\n  dispatch_homebrew_tap:\n')[1].split('      - name: Dispatch formula update')[0]
+        self.assertIn('- *install_reporting_deny', tap)
+        self.assertIn('- *report_release_audit', tap)
+        install, audit = crates.split('      - &report_release_audit')
+        self.assertIn('continue-on-error: true', install.split('      - &install_reporting_deny')[1])
+        step = audit.split('\n      - ')[0]
+        self.assertNotIn('if:', step)
+        self.assertIn('shell: bash', step)
+        command = textwrap.dedent(step.split('run: |\n')[1])
+        self.assertIn(AUDIT, command)
+        for diagnostics in (None, 'unreadable'):
+            result = subprocess.run(['bash', '-eo', 'pipefail', '-c', command], cwd=self.root,
+                                    env=self.audit_env(diagnostics=diagnostics), text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('::warning::', result.stdout)
+            self.assertNotIn('::error::', result.stdout)
+
     def test_exception_requires_reason_and_future_expiry(self):
-        clean = '{"type":"summary","fields":{"advisories":{"errors":0},"bans":{"errors":0}}}'
         for reason, allowed in (('temporary', False), ('until 2999-12-31', False),
                                 ('temporary until 2000-01-01', False), ('temporary until 2999-12-31', True)):
             (self.root / 'deny.toml').write_text('[advisories]\nignore = [{ id = "RUSTSEC-2026-0001", '
                                                 f'reason = "{reason}" }}]\n')
             result = subprocess.run(AUDIT.split(), cwd=self.root, capture_output=True,
-                                    env=dict(self.env, STATUS='0', DIAGNOSTICS=clean, REPORT='{}'))
+                                    env=dict(self.env, STATUS='0', DIAGNOSTICS=CLEAN, REPORT='{}'))
             self.assertEqual(result.returncode == 0, allowed, reason)
 
 

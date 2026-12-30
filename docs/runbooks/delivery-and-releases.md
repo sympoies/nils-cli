@@ -7,7 +7,12 @@ a fresh run on its exact tagged commit, or verified reuse of a complete
 successful release-candidate merge-group full validation at the same commit or
 an identical tree. Both routes require a fresh blocking
 [dependency audit](workspace-maintenance-reference.md#41-supply-chain-audit-cargo-deny)
-on the tag before builds start. Ordinary PR or scoped queue checks do not authorize a release.
+on the tag before builds start and again before each GitHub Release publication
+attempt. Ordinary PR or scoped queue checks do not authorize a release.
+
+The crates.io and Homebrew jobs repeat the audit on each attempt and warn on
+failure. At that point the GitHub Release is public. Blocking distribution
+would leave the version partly published, and the tagged exceptions cannot change.
 
 ## What runs
 
