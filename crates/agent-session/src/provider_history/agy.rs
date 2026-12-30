@@ -657,7 +657,9 @@ pub(super) fn project(
     let text = truncate_chars(text, MAX_MESSAGE_CHARS);
     let timestamp = timestamp(&row);
     let id = format!("{}-{offset}", session.id);
+    use history_images::author::{Author, TextAuthor};
     use history_images::history_parts::HistoryPart;
+    let author = (role == "user").then_some(TextAuthor::Person);
     let parts = include_parts.then(|| {
         let mut parts = Vec::new();
         if role == "notice" {
@@ -668,6 +670,7 @@ pub(super) fn project(
             });
         } else if display_text.is_some_and(|value| !value.trim().is_empty()) {
             parts.push(HistoryPart::Text {
+                author,
                 id: format!("{id}-text-0"),
                 text: text.clone(),
                 timestamp: timestamp.clone(),
@@ -693,6 +696,7 @@ pub(super) fn project(
     Some(HistoryMessage {
         id,
         paging_offset: offset,
+        author: author.map(Author::Uniform),
         role: role.into(),
         audio_row: history_images::audio::row_identity(role == "user", &text, &row),
         text,

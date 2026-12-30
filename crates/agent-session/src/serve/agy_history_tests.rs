@@ -382,7 +382,11 @@ async fn agy_transcript_projects_duplicate_step_indices_in_all_page_directions()
     let answer = &second["messages"][0];
     assert_eq!(prompt["role"], "user");
     assert_eq!(prompt["text"], "first question");
+    assert_eq!(prompt["author"], "person");
+    assert_eq!(prompt["parts"][0]["author"], "person");
     assert_eq!(answer["role"], "assistant");
+    assert!(answer.get("author").is_none());
+    assert!(answer["parts"][0].get("author").is_none());
     assert_eq!(answer["text"], "first answer");
     assert_eq!(answer["timestamp"], TIME);
     assert_eq!(prompt["parts"][0]["kind"], "text");
@@ -1089,6 +1093,7 @@ async fn agy_shell_history_without_transcript_is_authenticated_and_pageable() {
     );
     assert_eq!(input["text"], "echo hello");
     assert_eq!(input["parts"], json!([]));
+    assert_eq!(input["author"], "person");
     let cursor = page["next_cursor"].as_str().unwrap();
     let output_page = fixture
         .page(ID, &format!("limit=1&parts=v1&cursor={cursor}"))
@@ -1102,6 +1107,7 @@ async fn agy_shell_history_without_transcript_is_authenticated_and_pageable() {
         json!({"phase":"output","stdout":"hello\n","stderr":"","truncated":false})
     );
     assert_eq!(output["parts"], json!([]));
+    assert_eq!(output["author"], "added");
     let latest = fixture.page(ID, "direction=latest&limit=1&parts=v1").await;
     assert_eq!(&latest["messages"][0], output);
     let older = latest["older_cursor"].as_str().unwrap();

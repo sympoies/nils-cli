@@ -52,7 +52,13 @@ impl HistoryCatalog {
         let mut messages = page
             .messages
             .iter()
-            .map(serde_json::to_value)
+            .map(|message| {
+                let mut row = serde_json::to_value(message)?;
+                if message.role == "user" && message.author.is_none() {
+                    row["author"] = Value::from("unknown");
+                }
+                Ok::<_, serde_json::Error>(row)
+            })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| HistoryError::Io)?;
         if let Some(state) = self.session_state_dir.as_deref() {

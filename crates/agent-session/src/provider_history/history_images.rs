@@ -14,6 +14,8 @@ pub(super) mod history_parts;
 mod compact_tests;
 
 pub(crate) mod audio;
+pub(crate) mod author;
+use author::{Author, TextAuthor};
 mod image_provenance;
 mod incremental;
 mod row_classes;
@@ -40,6 +42,8 @@ pub(crate) struct HistoryMessage {
     pub(crate) history_turn_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) prompt_request: Option<super::PromptRequestBinding>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub(crate) author: Option<Author>,
     pub(crate) role: String,
     pub(crate) text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,6 +266,7 @@ pub(super) fn read_messages(
             id: format!("{}-{line_offset}", session.id),
             paging_offset: line_offset,
             history_turn_id: projected_history_turn_id(&session.provider, &value, &role),
+            author: author::row(&session.provider, &value, &role, shell_command.as_ref()),
             prompt_request: None,
             role,
             audio_row: audio::row_identity(human_prompt, &text, &value),
@@ -447,6 +452,7 @@ fn push_incremental_message_with_notices(
         id,
         paging_offset: line_offset,
         history_turn_id: projected_history_turn_id(&session.provider, &value, &role),
+        author: author::row(&session.provider, &value, &role, shell_command.as_ref()),
         prompt_request: None,
         role,
         audio_row: audio::row_identity(human_prompt, &text, &value),
@@ -556,6 +562,7 @@ pub(super) fn push_reverse_message(
         id: format!("{}-{line_offset}", session.id),
         paging_offset: line_offset,
         history_turn_id: projected_history_turn_id(&session.provider, &value, &role),
+        author: author::row(&session.provider, &value, &role, shell_command.as_ref()),
         prompt_request: None,
         role,
         audio_row: audio::row_identity(human_prompt, &text, &value),
@@ -1511,6 +1518,7 @@ mod image_tests {
             row_class: None,
             compaction: None,
             shell_command: None,
+            author: None,
             role: "user".to_string(),
             text: "text".to_string(),
             timestamp: None,

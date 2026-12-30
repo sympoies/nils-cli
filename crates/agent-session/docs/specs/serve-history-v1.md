@@ -246,6 +246,41 @@ list projection.
 [History change stream v1](history-change-stream-v1.md) defines a separate
 authenticated invalidation stream for Claude and Codex history.
 
+### User text authorship
+
+Every `role: "user"` message has an `author`, with or without `parts=v1`.
+A missing field identifies an older daemon. Authorship is display information
+and grants no permission. Other roles omit the field.
+
+| `author` | Meaning |
+| --- | --- |
+| `person` | All text is attributable to a person. |
+| `added` | All text came from the provider or a tool. |
+| `unknown` | No text could be attributed, including a row with no text evidence. |
+| `mixed` | Source blocks have different authorship, including known and unknown together. |
+
+With `parts=v1`, each user text part carries its own `author`. Non-text parts
+omit it. A block containing inseparable typed and added text is `unknown`.
+Only a row can be `mixed`. The row accounts for all original text blocks,
+including those beyond the returned parts or text limits. Missing or
+misaligned Codex metadata alone cannot establish human authorship.
+
+Example with selected response fields
+
+```json
+{
+  "role": "user",
+  "author": "mixed",
+  "text": "Explain this\n<system-reminder>context</system-reminder>",
+  "parts": [
+    { "kind": "text", "author": "person", "text": "Explain this" },
+    { "kind": "text", "author": "added", "text": "<system-reminder>context</system-reminder>" }
+  ]
+}
+```
+
+### Typed parts
+
 Clients may opt into typed transcript parts with `?parts=v1` on the messages route. Each message then
 adds an ordered `parts` array, including an empty array when no typed part is available. Parts include
 visible `text`, `tool_call`, `tool_result`, `image`, `file`, `question`, and recognized `notice` records. Every
