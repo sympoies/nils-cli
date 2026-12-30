@@ -173,25 +173,32 @@ exit 0
         });
         fs::write(&path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
         fs::write(&log, b"").unwrap();
-        let output = run(
-            tmp.path(),
-            &[
-                "--state-dir",
-                state.to_str().unwrap(),
-                operation,
-                &id,
-                "--tmux-bin",
-                tmux.to_str().unwrap(),
-                "--format",
-                "json",
-            ],
-            &[
-                ("AGENT_SESSION_FAKE_TMUX_LOG", log.to_str().unwrap()),
-                ("AGENT_SESSION_FAKE_TMUX_ABSENT_BEFORE_LAUNCH", "1"),
-                ("XDG_RUNTIME_DIR", runtime_root.path().to_str().unwrap()),
-                ("AGENT_SESSION_CODEX_RUNTIME", "app-server"),
-            ],
-        );
+        let invoke = || {
+            run(
+                tmp.path(),
+                &[
+                    "--state-dir",
+                    state.to_str().unwrap(),
+                    operation,
+                    &id,
+                    "--tmux-bin",
+                    tmux.to_str().unwrap(),
+                    "--format",
+                    "json",
+                ],
+                &[
+                    ("AGENT_SESSION_FAKE_TMUX_LOG", log.to_str().unwrap()),
+                    ("AGENT_SESSION_FAKE_TMUX_ABSENT_BEFORE_LAUNCH", "1"),
+                    ("XDG_RUNTIME_DIR", runtime_root.path().to_str().unwrap()),
+                    ("AGENT_SESSION_CODEX_RUNTIME", "app-server"),
+                ],
+            )
+        };
+        let output = if operation == "resume" {
+            crate::resumed_thread::with_provider(&state, &id, 3, invoke)
+        } else {
+            invoke()
+        };
         assert_eq!(
             output.code,
             0,
@@ -759,25 +766,29 @@ fn recovered_private_tmux_runtime_survives_daemon_exit() {
     }
     let _server = PrivateServer(socket.clone());
     let tmux = tmp.path().join("private-tmux");
-    let real_tmux = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|dir| dir.join("tmux"))
-        .find(|path| path.is_file())
-        .expect("tmux executable");
     write_executable(
         &tmux,
         &format!(
             "#!/bin/sh\nexec {} -S {} \"$@\"\n",
-            shell_words::quote(&real_tmux.to_string_lossy()),
+            shell_words::quote(&crate::real_tmux_path().to_string_lossy()),
             shell_words::quote(&socket.to_string_lossy())
         ),
     );
     let state = tmp.path().join("state");
     let cwd = tmp.path().join("repo");
     fs::create_dir(&cwd).unwrap();
-    let agent = fake_agent(tmp.path(), "claude");
+    let agent = tmp.path().join("claude");
+    fs::write(tmp.path().join("fake-composer.py"), FAKE_COMPOSER_TUI).unwrap();
     write_executable(
         &agent,
-        "#!/bin/sh\n[ \"$1\" = --version ] && { echo '9.9.9 (Fixture)'; exit 0; }\nsleep 60\n",
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo '9.9.9 (Fixture)'; exit 0; fi
+test "$1" = --resume
+printf '{"hook_event_name":"SessionStart","source":"resume","session_id":"%s"}\n' "$2" |
+    "$AGENT_SESSION_BIN" activity hook --agent claude
+exec python3 "${0%/*}/fake-composer.py" claude normal /dev/null
+"#,
     );
     let session = write_resumable_session_record_with_agent_bin(
         &state,

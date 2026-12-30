@@ -885,8 +885,7 @@ fn sync_auth_silent() -> Result<(i32, Option<String>)> {
         TimestampPolicy::Strict,
     ) {
         Ok(result) => result,
-        Err(SyncSecretsError::HashAuthFile { path, .. })
-        | Err(SyncSecretsError::HashSecretFile { path, .. }) => {
+        Err(SyncSecretsError::HashSecretFile { path, .. }) => {
             return Ok((1, Some(format!("codex: failed to hash {}", path.display()))));
         }
         Err(err) => return Err(err.into()),

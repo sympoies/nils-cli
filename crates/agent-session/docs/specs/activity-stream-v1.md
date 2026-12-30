@@ -25,21 +25,36 @@ daemon without a configured token returns 503. Tokens never appear in URLs or
 event data. Responses use `Cache-Control: no-cache, no-transform` and
 `X-Accel-Buffering: no`.
 
-The broker lifecycle is explicit: `starting` advances to `ready` only after the
-filesystem watcher and initial session snapshot both succeed; a watcher callback
-error or later snapshot-collection failure moves it permanently to `degraded`.
-On degradation, an existing stream receives one full `reset` and then closes,
-heartbeats stop, and new requests return 503 `activity-stream-unavailable`.
-The daemon preserves all existing endpoints, so clients fall back to session
-polling rather than treating a degraded stream as healthy. `GET /sessions` and
-the broker use the same injected session snapshot source, keeping polling and
-stream projection aligned.
+The broker moves from `starting` to `ready` only after the filesystem watcher
+and initial snapshot both succeed. Startup failure, a watcher error, failed
+root rearming or a closed notification channel leaves the broker permanently
+`degraded`. A late collection result cannot restore service in these cases.
 
-Each degraded terminal `reset` receives a new sequence greater than every
+A failed runtime snapshot refresh moves the broker to `retrying`. In either
+`retrying` or `degraded`, new authenticated requests return 503
+`activity-stream-unavailable` and heartbeats stop. Each existing stream gets
+one terminal `reset` followed by EOF, even if the client reads it after
+recovery. Clients can continue polling `GET /sessions`, which shares the
+broker's session snapshot source.
+
+While the watcher remains healthy, the broker retries without another
+notification. It waits 250 ms after the first failure and doubles the delay
+after each subsequent failure up to 15 seconds, with no attempt limit.
+Only one collection runs at a time. Notifications and periodic refreshes
+cannot shorten or extend the retry delay. The first success installs the
+snapshot, even when unchanged, before returning to `ready`. Heartbeats and
+new subscriptions resume with the same stream identity and the next failure
+starts a new backoff sequence.
+
+Each failure episode produces one retry warning with an RFC 3339 timestamp
+and a bounded error code (`serve-task-failed` for a task join failure).
+The warning excludes paths, error messages, details and session content.
+
+Each terminal `reset` receives a new sequence greater than every
 previous frame from that stream, so consumer deduplication cannot discard the
 reconciliation signal. Its `observed_at` is deliberately the anchor of the last
 successful snapshot collection represented by `sessions`, not the later time
-when degradation was detected. A subsequent successful `GET /sessions` carries
+when the interruption was detected. A subsequent successful `GET /sessions` carries
 its own post-assembly anchor and therefore outranks that cached reset. Consumers
 must not treat a reset's delivery time as evidence that its cached sessions are
 fresh.
@@ -144,7 +159,7 @@ receives a reset. An oversized latest snapshot receives the content-free reset
 described above.
 
 Consumers deduplicate by `(machine, stream_id, sequence)`. A sequence gap or a
-`reset` triggers immediate `GET /sessions` reconciliation. Degraded resets have
+`reset` triggers immediate `GET /sessions` reconciliation. Terminal resets have
 unique increasing sequences even when several subscribers stop concurrently.
 The regular session poll remains active for convergence, daemon health, and
 old-peer fallback.
@@ -160,10 +175,9 @@ subscriber releases its permit and polling remains available throughout
 saturation.
 
 Filesystem notifications for `activity.json` and session lifecycle changes use
-a capacity-one dirty bit. The first isolated refresh waits for a trailing 25 ms
-quiet window. Under
-a continuous burst, a refresh starts by the 250 ms cadence; after any refresh
-starts, the next refresh cannot start for at least 250 ms. Notifications
+a capacity-one dirty bit. While ready, the first isolated refresh waits for a
+trailing 25 ms quiet window. Under a continuous burst, a refresh starts within
+250 ms. At least 250 ms separate consecutive refresh starts. Notifications
 arriving during a scan stay dirty and converge in a later rate-bounded refresh. A pending
 Claude Stop completion additionally schedules one refresh at its deterministic
 quiet-window deadline, including candidates in the initial snapshot. The refresh

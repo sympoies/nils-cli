@@ -29,6 +29,24 @@ historical snapshot.
 | `observed_at` | RFC3339 string or null | Provider event time, or for `agy-usage-update` the bridge frame receipt time; never replaced with the time of a poll. |
 | `model` | string or null | Model reported by the matching provider observation. |
 
+## Read one session
+
+Use `agent-session context-usage ID` in synchronous hooks. It prints the
+current token count (including zero) or `unavailable` if the observation or
+count is missing. With `--format json`, the `cli.agent-session.context-usage.v1`
+envelope contains only the resolved managed `id` and optional `context_usage`
+in `data`. An exact ID takes precedence over a unique prefix.
+
+The command reads the managed record directly. It does not query tmux,
+refresh the session, or write state. With no recorded provider identity it
+succeeds and omits `context_usage`, even for a stopped Codex session with
+matching history. If `command` later recovers and saves that identity,
+subsequent reads use it. A change to the session, runtime, conversation or
+provider configuration during projection fails with `session-runtime-changed`.
+A conflicting live conversation observation also fails the read.
+
+## Provider observations
+
 Claude usage sums the latest matching non-sidechain assistant message's
 `input_tokens`, `cache_read_input_tokens`, and `cache_creation_input_tokens`.
 Output tokens are excluded. Codex uses `last_token_usage.total_tokens`, including

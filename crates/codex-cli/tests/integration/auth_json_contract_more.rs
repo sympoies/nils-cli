@@ -193,6 +193,58 @@ fn auth_json_contract_current_not_configured_and_secret_dir_read_failed_are_stru
 }
 
 #[test]
+fn auth_sync_skips_unreadable_active_login() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let auth = dir.path().join("auth.json");
+    let secrets = dir.path().join("secrets");
+    let cache = dir.path().join("cache");
+    fs::create_dir(&secrets).unwrap();
+    fs::create_dir(&cache).unwrap();
+    let secret = secrets.join("alpha.json");
+    let timestamp = cache.join("alpha.json.timestamp");
+    let stored = auth_json(PAYLOAD_ALPHA, "acct", "stored", "2025-01-01T00:00:00Z");
+    fs::write(&secret, &stored).unwrap();
+    fs::write(&timestamp, "original").unwrap();
+    fs::write(
+        &auth,
+        auth_json(PAYLOAD_ALPHA, "acct", "active", "2025-01-02T00:00:00Z"),
+    )
+    .unwrap();
+    fs::set_permissions(&auth, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(auth.is_file());
+    assert!(matches!(fs::read(&auth), Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied));
+
+    let env = [
+        ("CODEX_AUTH_FILE", auth.as_path()),
+        ("CODEX_SECRET_DIR", secrets.as_path()),
+        ("CODEX_SECRET_CACHE_DIR", cache.as_path()),
+    ];
+    let check_unchanged = || {
+        assert!(fs::read(&secret).unwrap() == stored.as_bytes());
+        assert_eq!(fs::read_to_string(&timestamp).unwrap(), "original");
+    };
+    let output = run(&["auth", "sync", "--format", "json"], &env);
+    check_unchanged();
+    let human = run(&["auth", "sync"], &env);
+    check_unchanged();
+    assert_eq!((output.code, human.code), (0, 0));
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        json(&output),
+        serde_json::json!({
+            "schema_version": "codex-cli.auth.v1",
+            "command": "auth sync",
+            "ok": true,
+            "result": {"auth_file": auth, "synced": 0, "skipped": 1, "failed": 0}
+        })
+    );
+    assert!(human.stdout.is_empty());
+    assert!(human.stderr.is_empty());
+}
+
+#[test]
 fn auth_json_contract_sync_handles_unconfigured_and_missing_identity() {
     let unconfigured = run_with(
         &["auth", "sync", "--json"],

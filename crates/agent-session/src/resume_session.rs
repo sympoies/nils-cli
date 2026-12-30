@@ -21,11 +21,19 @@ pub(super) fn resume_expecting(
             session_record::lock_for_relaunch(context, &observed, expected.as_deref())?;
         let outcome = resume_session_locked(context, record, tmux_bin)?;
         restart::release_bootstrap(outcome.bootstrap, lock);
+        // Provider hooks need the record lock. Only explicit resume owns this
+        // wait, and the agy bridge has already confirmed its own launch.
+        if let Some(record) = outcome.relaunched
+            && !crate::agy::is_ours(&record)
+        {
+            restart::await_resume_ready(context, &record, tmux_bin)?;
+        }
         Ok(outcome.session)
     })
 }
 
 pub(super) struct ResumeSessionOutcome {
+    relaunched: Option<SessionRecord>,
     pub(super) session: SessionView,
     pub(super) session_incarnation: Option<String>,
     pub(super) session_generation: Option<u64>,
@@ -73,6 +81,7 @@ pub(super) fn resume_session_with_kind(
                     .map(|runtime| runtime.launch_id.clone())
                     .filter(|launch_id| !launch_id.is_empty()),
                 session_generation: record.runtime.as_ref().map(|runtime| runtime.generation),
+                relaunched: launched.then_some(record),
                 bootstrap,
             }
         },

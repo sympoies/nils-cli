@@ -301,8 +301,13 @@ recovery after an interrupted state write. Runtime state lives under
 Successful responses use the usual envelope with `data.shell`:
 
 ```json
-{"schema_version":"agent-session.shell.v1","owner":"alice","status":"running","incarnation":"<uuid>","tmux_name":"ac-shell-alice"}
+{"schema_version":"agent-session.shell.v1","owner":"alice","status":"running","incarnation":"<uuid>","tmux_name":"ac-shell-alice","foreground_command":"zsh"}
 ```
+
+The optional `foreground_command` reports the pane's current foreground command
+(tmux `pane_current_command`), for example `zsh` while the shell is at its
+prompt. It is `null` when the shell is stopped or the daemon cannot read it.
+The field is additive; clients that ignore it keep working with older daemons.
 
 Stopped status has `incarnation: null`. DELETE requires a JSON body containing
 `incarnation` and terminates only that current incarnation. A stale fence yields

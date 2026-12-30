@@ -276,6 +276,56 @@ fn auth_remove_force_allows_sole_refresh_token() {
 }
 
 #[test]
+fn auth_remove_mixed_case_cannot_bypass_held_backup_lock() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = dir.path().join("secrets");
+    let locks = dir.path().join("locks");
+    fs::create_dir(&secrets).unwrap();
+    fs::create_dir(&locks).unwrap();
+    let alpha = secrets.join("alpha.json");
+    let beta = secrets.join("beta.json");
+    let original = login(CURRENT).to_string();
+    fs::write(&alpha, &original).unwrap();
+    fs::write(&beta, &original).unwrap();
+    let alias_exists = secrets.join("ALPHA.json").is_file();
+
+    // Another removal is relying on the directory entry alpha.json as its backup.
+    let path = secrets.canonicalize().unwrap().join("alpha.json");
+    let digest: String = Sha256::digest(path.as_os_str().as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let held = fs::File::create(locks.join(format!("{digest}.lock"))).unwrap();
+    held.try_lock().unwrap();
+    let output = run_with(
+        &["auth", "remove", "--yes", "--json", "ALPHA"],
+        &[
+            ("HOME", dir.path()),
+            ("CODEX_AUTH_FILE", &dir.path().join("missing.json")),
+            ("CODEX_SECRET_DIR", &secrets),
+            ("CODEX_SECRET_CACHE_DIR", &dir.path().join("cache")),
+            ("CODEX_AUTH_LOCK_DIR", &locks),
+        ],
+        &[],
+    );
+    assert!(alpha.is_file());
+    assert!(fs::read(&alpha).unwrap() == original.as_bytes());
+    assert!(fs::read(&beta).unwrap() == original.as_bytes());
+    assert_eq!(output.code, 1);
+    let payload: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    let expected = if alias_exists {
+        "remove-failed"
+    } else {
+        "target-not-found"
+    };
+    assert_eq!(payload["error"]["code"], expected);
+    assert_eq!(fs::read_dir(&locks).unwrap().count(), 1);
+}
+
+#[test]
 fn auth_remove_allows_current_copy() {
     check_remove(login(CURRENT), Some(login(CURRENT)), &["--yes"], false);
 }

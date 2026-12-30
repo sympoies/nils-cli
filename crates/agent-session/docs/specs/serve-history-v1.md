@@ -39,13 +39,25 @@ The daemon inspects managed Claude transcripts before ordinary transcripts
 and directory stamps. A private identity stays pinned to its validated root.
 For one managed identity the daemon checks its filename in each project.
 For multiple identities it matches filenames against the set of IDs in
-batches across projects. The general scan reuses files found in that pass.
+batches across projects. It finishes these batches across all roots before
+scanning subdirectories inside Claude projects. The general scan reuses
+files found in that pass.
 Only validated transcripts produce rows, attributed to their configured source.
 
-The remaining walk follows configured roots and inspects paths in lexical
-order within each root. An incomplete scan reports `truncated: true` even
-when the deadline expires below the entry limit. Catalog snapshots remain
-cached for 30 seconds.
+Discovery takes bounded turns across roots. It visits Codex date directories
+newest first and Claude projects by descending directory modification time.
+Claude projects take turns within a root, as do their subdirectories.
+It inspects the ordinary transcripts it found by descending **file**
+modification time across all roots. Ties use configured source order and
+then lexical path. Overlapping sources retain their original attribution.
+These priorities govern discovery and inspection. The list still puts
+starred conversations first and uses the same cursor order.
+
+If discovery or inspection runs out of entries or time, the response reports
+`truncated: true`. Priority applies only to files reached within those limits.
+Appending to an old transcript can leave its directory's modification time
+unchanged, so a recent conversation in an older directory may be missed.
+Catalog snapshots remain cached for 30 seconds.
 
 The query never searches arbitrary conversation text or the latest-user-prompt preview. Optional
 `provider`, `cursor`, and `limit` further bound the

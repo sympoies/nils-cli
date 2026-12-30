@@ -622,6 +622,28 @@ the contract below describes implemented behavior.
   terminal send through this route because transport and busy failures can leave provider-delivery
   outcome unknown. Incarnation conflict and outcome-unknown handling retain the rules above.
 
+## Explicit resume
+
+`POST /sessions/{id}/resume` and `agent-session resume <id>` wait up to five
+seconds after relaunch for the new Claude or Codex runtime to pass the
+same readiness check as restart. Launch and transport time are additional.
+A successful response keeps the existing session shape. An already running
+session returns immediately without a new readiness check. The agy bridge
+keeps its own launch check.
+
+If readiness fails, the CLI exits 1 and the HTTP endpoint returns 500.
+Both return `error.code` of `resume-not-ready`. The error message explains
+the failure and `error.details` contains `id`, `outcome` and `cause`.
+
+| Outcome | Cause | What to do |
+| --- | --- | --- |
+| `relaunch-exited` | `provider-exited` | The provider exited before readiness. Inspect the stopped session and its logs. |
+| `not-ready` | Last readiness refusal, `ready-timeout` or a session verification error | Resume leaves the runtime alone. Inspect it before retrying. |
+
+The request waits for this result. A client timeout does not cancel the
+operation or its lifecycle journal entry. Refresh the session after a
+disconnect to check its current state.
+
 ## Managed agy shell execution
 
 Check each running session's `capabilities` array for `agy_shell_v1`.
