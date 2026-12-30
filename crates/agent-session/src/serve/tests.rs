@@ -4776,47 +4776,7 @@ async fn activity_broker_root_loss_rearm_failure_degrades_and_stops_stream() {
     ));
 }
 
-#[tokio::test]
-async fn activity_broker_collector_failure_degrades_and_stops_existing_stream() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let broker = ActivityBroker::for_test(MACHINE);
-    let mut subscription = broker.subscribe(None).expect("ready subscription");
-    let initial = subscription.next_event().await.expect("initial snapshot");
-    let failing_collector: SessionCollector = Arc::new(|_, _| {
-        Err(CliError::runtime(
-            "activity-snapshot-failed",
-            "injected activity snapshot failure",
-            None,
-        ))
-    });
-    let context = CliContext {
-        state_dir: tmp.path().to_path_buf(),
-        host: None,
-    };
-
-    assert!(
-        !claude_completion::activity_refresh_snapshot(
-            broker.log.clone(),
-            broker.lifecycle.clone(),
-            failing_collector,
-            context,
-            PathBuf::from("tmux"),
-        )
-        .await
-    );
-
-    let reset = subscription
-        .next_event()
-        .await
-        .expect("collector failure reset");
-    assert_degraded_reset_survives_consumer_dedupe(&initial, &reset);
-    assert_eq!(reset.observed_at, initial.observed_at);
-    assert!(subscription.next_event().await.is_none());
-    assert!(matches!(
-        broker.subscribe(None),
-        Err(ActivitySubscribeError::Unavailable)
-    ));
-}
+mod activity_recovery;
 
 #[tokio::test]
 async fn sessions_poll_and_activity_broker_share_one_injected_snapshot_source() {
