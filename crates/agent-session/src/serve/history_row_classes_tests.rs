@@ -1767,3 +1767,89 @@ esac
     f.app = super::super::router(state);
     assert_eq!(f.page("parts=v1").await["messages"][0]["author"], "unknown");
 }
+
+async fn claude_author_row(blocks: &[&str]) -> Value {
+    let mut row = user("claude", "typed");
+    row["version"] = json!("2.1.20");
+    row["message"]["content"] = Value::Array(
+        blocks
+            .iter()
+            .map(|text| json!({"type":"text","text":text}))
+            .collect(),
+    );
+    let fixture = Fixture::new("claude", &[row]);
+    let page = fixture.page("direction=latest&limit=1&parts=v1").await;
+    let message = &page["messages"][0];
+    assert_eq!(message["text"], blocks.join("\n"));
+    assert_eq!(
+        message["author"],
+        fixture.page("direction=latest&limit=1").await["messages"][0]["author"]
+    );
+    message.clone()
+}
+
+#[tokio::test]
+async fn history_user_author_tracks_split_reminders() {
+    for blocks in [
+        vec![
+            "typed",
+            "<system-reminder>",
+            "context</system-reminder>",
+            "after",
+        ],
+        vec![
+            "typed",
+            "<system-reminder>",
+            "context",
+            "</system-reminder>",
+            "after",
+        ],
+    ] {
+        let row = claude_author_row(&blocks).await;
+        assert_eq!(row["author"], "mixed");
+        let parts = row["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), blocks.len());
+        assert_eq!(parts[0]["author"], "person");
+        for part in &parts[1..parts.len() - 1] {
+            assert_eq!(part["author"], "added");
+        }
+        assert_eq!(parts.last().unwrap()["author"], "person");
+    }
+}
+
+#[tokio::test]
+async fn history_user_author_uses_queued_source_with_unrelated_message() {
+    let prompt = "typed\n<system-reminder>context</system-reminder>";
+    let queued = json!({"type":"attachment","sessionId":"synthetic","version":"2.1.20",
+        "message":{"content":"plain"},
+        "attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":prompt}});
+    let rows = Fixture::new("claude", &[queued]).all(false, true).await;
+    assert_eq!(rows[1]["text"], prompt);
+    assert_eq!(rows[1]["parts"][0]["text"], prompt);
+    assert_eq!(rows[1]["author"], "unknown");
+    assert_eq!(rows[1]["parts"][0]["author"], "unknown");
+}
+
+#[tokio::test]
+async fn history_user_author_distinguishes_complete_task_notification() {
+    let row = claude_author_row(&["typed", "<task-notification>done</task-notification>"]).await;
+    assert_eq!(row["author"], "mixed");
+    assert_eq!(row["parts"][0]["author"], "person");
+    assert_eq!(row["parts"][1]["author"], "added");
+}
+
+#[tokio::test]
+async fn history_user_author_keeps_ambiguous_frame_boundaries_unknown() {
+    let row = claude_author_row(&[
+        "typed<system-reminder>",
+        "context",
+        "</system-reminder>after",
+    ])
+    .await;
+    assert_eq!(row["parts"][0]["author"], "unknown");
+    assert_eq!(row["parts"][1]["author"], "added");
+    assert_eq!(row["parts"][2]["author"], "unknown");
+    let incomplete = claude_author_row(&["typed", "<task-notification>", "context"]).await;
+    assert_eq!(incomplete["parts"][1]["author"], "unknown");
+    assert_eq!(incomplete["parts"][2]["author"], "unknown");
+}

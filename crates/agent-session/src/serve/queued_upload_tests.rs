@@ -233,3 +233,28 @@ async fn queued_structured_images_keep_parts_order_and_image_only_turns() {
     }
     assert_eq!(fs::read(&fixture.transcript).unwrap(), original);
 }
+
+#[tokio::test]
+async fn history_user_author_preserves_queued_frame_across_upload_splits() {
+    let fixture = Fixture::for_provider("claude");
+    let upload = fixture.upload("own", "inline.png", &fixture.png).await;
+    let body = format!("before '{}' after", upload.display());
+    row(
+        &fixture,
+        json!({"type":"attachment","sessionId":"own-provider","version":"2.1.316",
+        "cwd":fixture._temp.path(),"message":{"content":"unrelated"},
+        "attachment":{"type":"queued_command","origin":{"kind":"human"},"commandMode":"prompt",
+            "prompt":[{"type":"text","text":"typed"},{"type":"text","text":"<system-reminder>"},
+                {"type":"text","text":body},{"type":"text","text":"</system-reminder>"}]}}),
+    );
+    let page = fixture.refresh().await;
+    let message = &page["data"]["messages"][0];
+    assert_eq!(message["author"], "mixed");
+    let parts = &message["parts"];
+    assert_eq!(parts[0]["author"], "person");
+    assert_eq!(parts[2]["text"], "before");
+    assert_eq!(parts[2]["author"], "added");
+    assert_eq!(parts[3]["kind"], "image");
+    assert_eq!(parts[4]["text"], "after");
+    assert_eq!(parts[4]["author"], "added");
+}
