@@ -308,7 +308,8 @@ pub(super) async fn submit_structured_prompt_locked(
             ))
         }
         Err(error) => {
-            let exited = matches!(error, PromptSubmissionFailure::AcknowledgementUnknown)
+            let exited = !guards.require_unblocked
+                && matches!(error, PromptSubmissionFailure::AcknowledgementUnknown)
                 && recorded_runtime_stopped(state, &record).await;
             if exited {
                 Ok(StructuredPromptAcceptance {

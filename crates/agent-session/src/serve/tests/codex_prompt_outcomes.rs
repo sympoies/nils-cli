@@ -1,4 +1,4 @@
-//! The service accepts only a lost acknowledgement when the exact runtime stopped.
+//! Codex prompt outcomes with and without the provider attention check.
 use super::*;
 use crate::codex_app_server::tests::control_fixture;
 use pretty_assertions::assert_eq;
@@ -588,6 +588,29 @@ fn queued_codex_attention_lost_ack_after_write_remains_unknown() {
         peer.await.unwrap();
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{result}");
         assert_eq!(result["error"]["details"]["receipt"]["outcome"], "unknown");
+        control.abort();
+        let _ = control.await;
+    });
+}
+
+#[test]
+fn queued_codex_attention_lost_ack_with_stopped_runtime_remains_unknown() {
+    control_fixture::run_short(async |root| {
+        let id = "written-exit";
+        let (_dir, st, launch, control, peer) =
+            fixture(root, id, PeerOutcome::DropAcknowledgement).await;
+        let mut request = keyed_body(&launch);
+        request["require_unblocked"] = true.into();
+        let (status, result) = call(
+            router(st),
+            post_json(&format!("/sessions/{id}/prompt/v2"), Some(TOKEN), request),
+        )
+        .await;
+        peer.await.unwrap();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{result}");
+        let receipt = &result["error"]["details"]["receipt"];
+        assert_eq!(receipt["outcome"], "unknown");
+        assert!(receipt.get("delivery_proof").is_none());
         control.abort();
         let _ = control.await;
     });

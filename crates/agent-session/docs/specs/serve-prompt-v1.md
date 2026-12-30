@@ -36,10 +36,10 @@ the contract below describes implemented behavior.
   remains private. These mutations never send multiline text through terminal keys; unsupported or
   not-yet-ready sessions fail closed.
 
-  If Codex acknowledgement is lost while the recorded exact tmux runtime is confirmed stopped, the
-  route treats the prompt as submitted. It probes the runtime identity recorded for the locked session,
-  not the reusable tmux session name. Missing identity, probe errors, and a runtime that remains live do
-  not confirm submission and retain the unknown outcome.
+  By default, if Codex acknowledgement is lost, the route treats the prompt as submitted
+  when it confirms that the exact recorded tmux runtime has stopped. It probes the runtime
+  identity recorded for the locked session, not the reusable tmux session name. Missing
+  identity, probe errors and a runtime that remains live leave the outcome unknown.
 
   Managed Codex prompts submit supported session-owned image uploads as native
   app-server input. See [image input and limits](history-images-v1.md#native-codex-prompt-attachments).
@@ -242,8 +242,10 @@ the contract below describes implemented behavior.
   the queued write is canceled with `409 structured-prompt-unavailable`.
   Both definite refusals produce a `refused` receipt for keyed requests.
   Once the blocking condition clears, retry with a fresh request ID.
-  The original ID replays the refusal. An `unknown` outcome after a
-  possible write does not authorize a retry with a fresh ID.
+  The original ID replays the refusal. With `require_unblocked: true`, a lost
+  Codex acknowledgement leaves the receipt `unknown` even if the runtime
+  has stopped. An `unknown` outcome after a possible write does not
+  authorize a retry with a fresh ID.
 
   The flag defaults to false. It leaves `require_idle`, Claude pane
   admission and coordination checkpoints unchanged.
