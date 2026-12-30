@@ -106,10 +106,10 @@ fn queue_refuses_missing_supersession_tier() {
     hidden_file(true, true);
 }
 
-fn interrupted(history: History, policy: Option<&str>, queue: bool, refusal: Option<&str>) {
+fn interrupted_writer(policy: Option<&str>, config: Option<&str>, rollback: bool) -> StubEnv {
     let writer = written(MEDIUM, Some(ENABLED), &[HEAD]);
-    provider(&writer, REPAIR, policy, None);
-    if history != History::Ordinary {
+    provider(&writer, REPAIR, policy, config);
+    if rollback {
         let script = fs::read_to_string(writer.tempdir.path().join("gh"))
             .unwrap()
             .replace(TIP, OLD);
@@ -120,6 +120,11 @@ fn interrupted(history: History, policy: Option<&str>, queue: bool, refusal: Opt
     provider(&writer, REPAIR, Some(MEDIUM), Some(ENABLED));
     let out = submit(&writer, REPAIR, "[]", &["--auto-state"]);
     assert_eq!(out.code, 0, "{}", out.stdout);
+    writer
+}
+
+fn interrupted(history: History, policy: Option<&str>, queue: bool, refusal: Option<&str>) {
+    let writer = interrupted_writer(policy, None, history != History::Ordinary);
     Admission {
         history,
         queue,
@@ -261,4 +266,80 @@ fn tierless_rebase_requires_observation_covering_the_higher_floor() {
     );
     assert_eq!(out.code, 0, "{}", out.stdout);
     admission.check(&writer, None);
+}
+
+fn false_rollback(queue: bool) {
+    let writer = interrupted_writer(Some(MEDIUM), None, false);
+    let records = read_records(&writer);
+    let budgets: Vec<_> = records
+        .iter()
+        .map(|record| {
+            let forge_cli::ops::review_state::ReviewStatePayload::ReviewLoop { state } =
+                &record.payload
+            else {
+                panic!("expected an ordinary observation");
+            };
+            assert!(state.extensions.is_empty());
+            state.budget.max_repair_rounds
+        })
+        .collect();
+    assert_eq!(budgets, [1, 5, 5]);
+    let tier = records[1].tier.as_ref().unwrap();
+    assert_eq!(tier.policy_commit, TIP);
+    assert!(!tier.review_loop);
+    Admission {
+        queue,
+        history: History::RemovedSection,
+        ..Default::default()
+    }
+    .check(&writer, Some("review_enrollment_mismatch"));
+}
+
+#[test]
+fn direct_refuses_rollback_at_another_commit() {
+    false_rollback(false);
+}
+
+#[test]
+fn queue_refuses_rollback_at_another_commit() {
+    false_rollback(true);
+}
+
+#[test]
+fn active_flag_must_match_the_historical_commit() {
+    let writer = interrupted_writer(Some(MEDIUM), Some(ENABLED), true);
+    Admission {
+        history: History::RemovedSection,
+        ..Default::default()
+    }
+    .check(&writer, Some("review_enrollment_mismatch"));
+}
+
+fn tied_rebase(queue: bool, rollback: (&str, &str)) {
+    let writer = rebased();
+    provider(&writer, REPAIR, Some(MEDIUM), Some(ENABLED));
+    let out = submit(&writer, REPAIR, "[]", &["--auto-state"]);
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    Admission {
+        queue,
+        history: History::Rebased,
+        rollback,
+        ..Default::default()
+    }
+    .check(&writer, Some("review_tier_observation_required"));
+}
+
+#[test]
+fn direct_refuses_high_policy_tied_with_rebase() {
+    tied_rebase(false, ("2026-07-20T12:00:00Z", "2026-07-20T12:00:02Z"));
+}
+
+#[test]
+fn queue_refuses_high_policy_tied_with_rebase() {
+    tied_rebase(true, ("2026-07-20T12:00:00Z", "2026-07-20T12:00:02Z"));
+}
+
+#[test]
+fn high_policy_replaced_at_rebase_window_start_counts() {
+    tied_rebase(false, ("2026-07-20T11:59:35Z", REVIEW));
 }

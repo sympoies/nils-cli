@@ -46,6 +46,10 @@ enum History {
     RemovedFile,
     RemovedSection,
     Rebased,
+    Retarget,
+    UnknownTarget,
+    GrantBaseTie,
+    TiedObservation,
 }
 
 struct Admission<'a> {
@@ -54,6 +58,7 @@ struct Admission<'a> {
     policy: &'a str,
     enabled: bool,
     activation: &'a str,
+    rollback: (&'a str, &'a str),
     historical_path: &'a str,
 }
 
@@ -65,6 +70,7 @@ impl Default for Admission<'_> {
             policy: MEDIUM,
             enabled: true,
             activation: BEFORE,
+            rollback: ("2026-07-20T11:59:50Z", "2026-07-20T12:00:02Z"),
             historical_path: "docs/guide.md",
         }
     }
@@ -164,10 +170,14 @@ impl Admission<'_> {
             "after":to,"before":from,"timestamp":time})
         };
         let activity = match self.history {
-            History::Hidden => json!([created(TIP)]),
+            History::TiedObservation => json!([update(OLD, TIP, REVIEW), created(OLD)]),
+            History::Hidden
+            | History::Retarget
+            | History::UnknownTarget
+            | History::GrantBaseTie => json!([created(TIP)]),
             History::Rebased | History::RemovedFile | History::RemovedSection => json!([
-                update(OLD, TIP, "2026-07-20T12:00:02Z"),
-                update(TIP, OLD, "2026-07-20T11:59:50Z"),
+                update(OLD, TIP, self.rollback.1),
+                update(TIP, OLD, self.rollback.0),
                 created(TIP)
             ]),
             History::Gap => json!([update(OLD, TIP, AFTER), created(BASE)]),
@@ -248,12 +258,34 @@ impl Admission<'_> {
         if self.history == History::MissingFile {
             comparison["files"] = json!([]);
         }
+        let target = match self.history {
+            History::UnknownTarget => "echo release",
+            History::Retarget => {
+                "if test -f scope-read; then echo release; else touch scope-read; echo main; fi"
+            }
+            _ => "echo main",
+        };
+        let initial_base = json!({"ref":"refs/heads/main","activity_type":"branch_creation",
+            "after":BASE,"before":"0".repeat(40),"timestamp":"2026-07-20T09:00:00Z"});
+        let bases = if self.history == History::GrantBaseTie {
+            // This base has no verifiable comparison. It expires exactly at approval.
+            json!([
+                {"ref":"refs/heads/main","activity_type":"push",
+                 "before":OLD,"after":BASE,"timestamp":"2026-07-20T12:00:01Z"},
+                {"ref":"refs/heads/main","activity_type":"push",
+                 "before":BASE,"after":OLD,"timestamp":"2026-07-20T12:00:00Z"},
+                initial_base
+            ])
+        } else {
+            json!([initial_base])
+        };
         let script = script.replacen(
             "case \"$*\" in",
             &format!(
                 r#"case "$*" in
-  *"/activity?"*"main"*) printf 'HTTP/2.0 200 OK\r\n\r\n'; echo '[{{"ref":"refs/heads/main","activity_type":"branch_creation","after":"{BASE}","before":"0000000000000000000000000000000000000000","timestamp":"2026-07-20T09:00:00Z"}}]'; exit 0 ;;
-  "api repos/acme/widgets/pulls/7 --jq "*".base.ref"*) echo {BASE} main; exit 0 ;;
+  *"/activity?"*"main"*) printf 'HTTP/2.0 200 OK\r\n\r\n'; echo '{bases}'; exit 0 ;;
+  *"/activity?"*"release"*) exit 1 ;;
+  "api repos/acme/widgets/pulls/7 --jq "*".base.ref"*) printf '%s ' {BASE}; {target}; exit 0 ;;
   *"ForgeReviewHistory"*) cat <<'JSON'
 {configs}
 JSON
@@ -461,8 +493,7 @@ fn approved_extension_during_real_rollback_merges() {
     grant_case(false, History::Rollback, None);
 }
 
-#[test]
-fn accepted_finding_merges_with_independent_approval() {
+fn accepted_finding() -> StubEnv {
     let (writer, state) = stopped(MEDIUM);
     let (input, marker) = acceptance_proposal(&state);
     approve(&writer, &marker, "maintainer");
@@ -476,7 +507,23 @@ fn accepted_finding_merges_with_independent_approval() {
         ],
     );
     assert_eq!(out.code, 0, "{}", out.stdout);
+    writer
+}
+
+#[test]
+fn accepted_finding_merges_with_independent_approval() {
+    let writer = accepted_finding();
     Admission::default().check(&writer, None);
+}
+
+#[test]
+fn grant_covers_target_replaced_at_approval() {
+    let writer = accepted_finding();
+    Admission {
+        history: History::GrantBaseTie,
+        ..Default::default()
+    }
+    .check(&writer, Some("review_enrollment_unverifiable"));
 }
 
 #[test]
@@ -586,3 +633,37 @@ fn missing_historical_file_is_not_a_clean_comparison() {
 
 #[path = "omissions.rs"]
 mod omissions;
+
+fn retarget(queue: bool) {
+    let writer = written(MEDIUM, Some(ENABLED), &[REPAIR]);
+    for history in [History::UnknownTarget, History::Retarget] {
+        Admission {
+            queue,
+            history,
+            ..Default::default()
+        }
+        .check(&writer, Some("review_enrollment_unverifiable"));
+    }
+}
+
+#[test]
+fn direct_refuses_same_sha_retarget() {
+    retarget(false);
+}
+
+#[test]
+fn queue_refuses_same_sha_retarget() {
+    retarget(true);
+}
+
+#[test]
+fn bound_policy_must_predate_the_observation() {
+    Admission {
+        history: History::TiedObservation,
+        ..Default::default()
+    }
+    .check(
+        &written(MEDIUM, Some(ENABLED), &[REPAIR]),
+        Some("review_policy_window_mismatch"),
+    );
+}

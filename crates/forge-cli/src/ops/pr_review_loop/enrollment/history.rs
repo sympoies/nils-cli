@@ -136,11 +136,31 @@ impl History {
     /// Intersect each publication interval with the writer's possible read
     /// window. A later advance before the comment does not erase an earlier tip.
     pub(super) fn tips(&self, start: Timestamp, end: Timestamp) -> impl Iterator<Item = &str> {
+        self.overlapping(start, end, false)
+    }
+
+    /// Unbound risk must cover both orders of a publication and a record
+    /// with equal timestamps. A tie cannot prove a bound commit was published.
+    pub(super) fn possible_tips(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> impl Iterator<Item = &str> {
+        self.overlapping(start, end, true)
+    }
+
+    fn overlapping(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+        include_ties: bool,
+    ) -> impl Iterator<Item = &str> {
         self.0.iter().enumerate().filter_map(move |(i, event)| {
+            let before = |a, b| a < b || (include_ties && a == b);
             (event.after != ZERO
-                && event.timestamp < end
-                && (i == 0 || self.0[i - 1].timestamp > start))
-                .then_some(event.after.as_str())
+                && before(event.timestamp, end)
+                && (i == 0 || before(start, self.0[i - 1].timestamp)))
+            .then_some(event.after.as_str())
         })
     }
 
@@ -211,15 +231,6 @@ fn configs<R: BackendRunner>(
     data.pointer_mut("/data/repository")
         .map(Value::take)
         .ok_or_else(unavailable)
-}
-
-pub(super) fn section_at<R: BackendRunner>(
-    runner: &R,
-    ctx: &ProviderContext,
-    repo: &str,
-    commit: &str,
-) -> Result<bool, ForgeError> {
-    has_section(&configs(runner, ctx, repo, &[commit])?, 0, commit).ok_or_else(unavailable)
 }
 
 fn has_section(data: &Value, index: usize, sha: &str) -> Option<bool> {

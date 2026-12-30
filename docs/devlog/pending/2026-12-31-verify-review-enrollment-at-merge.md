@@ -4,12 +4,15 @@
 ### Result
 
 - Direct merge and queue admission verify publication times, historical tiers
-  and grant authority through the merge provider.
+  and grant authority through the merge provider. The final check binds
+  target history to the branch name as well as its tip.
 
 ### Why / context
 
 - A writer can hide enrollment or understate an earlier head through its
-  provider configuration.
+  provider configuration. A rollback only explains an inactive flag at the
+  recorded commit. Tied timestamps can hide a higher risk when a rebase
+  leaves the policy unbound or a grant leaves the base unbound.
 
 ### Evidence
 

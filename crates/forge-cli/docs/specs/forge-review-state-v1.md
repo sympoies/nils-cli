@@ -933,11 +933,21 @@ The first interval starts at PR creation. This allows the branch to advance
 between the writer's check and its append. The CLI checks the historical
 comparison against both trees and classifies the head under that policy.
 A missing tier on an observation or signed replacement requires evidence of
-a missing risk policy in that interval. An inactive flag requires evidence
-that the section was absent. A grant's policy window starts at approval,
-and its tier must cover both the prior floor and its own comparison.
+a missing risk policy in that interval. When an observation records a policy
+commit, its enrollment flag must match the section at that commit. The final
+check reads the target branch and SHA together. A different branch requires
+fresh history even when its SHA is unchanged.
+
+A grant's policy window starts at approval, and its tier must cover both the
+prior floor and its own comparison.
 An out-of-window policy or base fails with `review_policy_window_mismatch`.
 An inconsistent tier fails with `review_tier_understated`.
+
+Publication at the record timestamp cannot prove a recorded commit was
+already available. When the target differs from the default branch, a
+tierless rebase leaves the policy unbound and a grant leaves the base
+unbound. Risk must cover every possible tip of the unbound branch, including
+tips replaced at the start of the window or published at its end.
 
 A rebase without a recorded tier still contributes its independently
 calculated risk to subsequent approvals. If a later ordinary observation

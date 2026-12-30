@@ -74,6 +74,7 @@ pub(crate) struct Cache(Option<Box<Verified>>);
 #[derive(Clone, PartialEq)]
 struct Verified {
     branch: String,
+    target_ref: Option<String>,
     policy: String,
     base: String,
     ledger: String,
@@ -93,7 +94,20 @@ impl Cache {
         let Some(first) = review_state::tier::first_review(&view.chain.records) else {
             return Ok(());
         };
+        let _scope = crate::identity::api_read_scope(&ctx.host, repo)?;
+        // Different target branches can share a tip but have different histories.
+        let target_ref = if view.chain.enrolled() {
+            let (base, branch) = pr_review_handoff::provider_base_scope(runner, ctx, first.pr)
+                .map_err(|_| unavailable())?;
+            if base != current.base {
+                return Err(unavailable());
+            }
+            Some(branch)
+        } else {
+            None
+        };
         let key = Verified {
+            target_ref,
             branch: current.default_branch.clone(),
             policy: current.policy_commit.clone(),
             base: current.base.clone(),
@@ -103,9 +117,8 @@ impl Cache {
         if self.0.as_deref() == Some(&key) {
             return Ok(());
         }
-        let _scope = crate::identity::api_read_scope(&ctx.host, repo)?;
-        if view.chain.enrolled() {
-            verify_chain(runner, ctx, repo, view, current, first.pr)?;
+        if let Some(branch) = key.target_ref.as_deref() {
+            verify_chain(runner, ctx, repo, view, current, first.pr, branch)?;
         } else {
             let reviewed = created(view, first)?;
             let events = History::read(
@@ -158,31 +171,15 @@ impl<R: BackendRunner> Evidence<'_, R> {
     fn verify_omission<'a>(
         &mut self,
         tips: impl Iterator<Item = &'a str>,
-        missing_file: bool,
     ) -> Result<(), ForgeError> {
         let mut found = false;
         for commit in tips {
             found = true;
-            if commit == self.current.policy_commit {
-                continue;
-            }
-            match self.load(commit)?.map(|p| p.approvers.is_some()) {
-                None if missing_file => return Ok(()),
-                Some(false) if !missing_file => return Ok(()),
-                None if !history::section_at(self.runner, self.ctx, self.repo, commit)? => {
-                    return Ok(());
-                }
-                _ => {}
+            if commit != self.current.policy_commit && self.load(commit)?.is_none() {
+                return Ok(());
             }
         }
-        if !found {
-            return Err(unavailable());
-        }
-        Err(if missing_file {
-            understated()
-        } else {
-            mismatch()
-        })
+        Err(if found { understated() } else { unavailable() })
     }
 
     fn classify(
@@ -237,6 +234,7 @@ fn verify_chain<R: BackendRunner>(
     view: &pr_review::ReviewLoopStateView,
     current: &RiskSnapshot,
     number: u64,
+    branch: &str,
 ) -> Result<(), ForgeError> {
     let mut start: Timestamp =
         pr_review_handoff::provider_pull_field(runner, ctx, number, ".created_at")
@@ -251,13 +249,8 @@ fn verify_chain<R: BackendRunner>(
         &current.policy_commit,
         Some(start),
     )?;
-    let (base, branch) =
-        pr_review_handoff::provider_base_scope(runner, ctx, number).map_err(|_| unavailable())?;
-    if base != current.base {
-        return Err(unavailable());
-    }
     let target = if branch == current.default_branch {
-        if base != current.policy_commit {
+        if current.base != current.policy_commit {
             return Err(unavailable());
         }
         None
@@ -266,8 +259,8 @@ fn verify_chain<R: BackendRunner>(
             runner,
             ctx,
             repo,
-            &branch,
-            &base,
+            branch,
+            &current.base,
             Some(start),
         )?)
     };
@@ -320,24 +313,36 @@ fn verify_chain<R: BackendRunner>(
                 return Err(understated());
             }
             if observation {
-                if !tier.review_loop {
-                    evidence.verify_omission(published.tips(start, end), false)?;
+                let enabled = if tier.policy_commit == current.policy_commit {
+                    current.review_loop
+                } else {
+                    evidence
+                        .load(&tier.policy_commit)?
+                        .ok_or_else(understated)?
+                        .approvers
+                        .is_some()
+                };
+                if tier.review_loop != enabled {
+                    return Err(mismatch());
                 }
                 observed = tier.effective;
             }
         } else if observation {
-            evidence.verify_omission(published.tips(start, end), true)?;
+            evidence.verify_omission(published.tips(start, end))?;
         } else if let ReviewStatePayload::ReviewLoopRebase { rebase, .. } = &row.payload {
             // A rebase can change the comparison without recording a tier.
             // No policy SHA is bound in that case. Cover every possible policy.
-            if target
-                .as_ref()
-                .is_some_and(|h| !h.tips(start, end).any(|tip| tip == rebase.new_base))
-            {
-                return Err(wrong_window());
+            let bases = target.as_ref().unwrap_or(&published);
+            if !bases.tips(start, end).any(|tip| tip == rebase.new_base) {
+                return Err(if target.is_some() {
+                    wrong_window()
+                } else {
+                    unavailable()
+                });
             }
             let mut found = false;
-            for tip in published.tips(start, end) {
+            for tip in published.possible_tips(start, end) {
+                // On the default branch the proven base also pins the policy.
                 if target.is_none() && tip != rebase.new_base {
                     continue;
                 }
@@ -386,7 +391,7 @@ fn verify_chain<R: BackendRunner>(
             // base must support the grant, even if the target moved mid-write.
             let bases = match &target {
                 None => vec![g.policy_commit.as_str()],
-                Some(history) => history.tips(approved, end).collect(),
+                Some(history) => history.possible_tips(approved, end).collect(),
             };
             if bases.is_empty() {
                 return Err(unavailable());
