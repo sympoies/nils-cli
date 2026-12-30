@@ -430,6 +430,18 @@ fn relaunch_settings_resume_preserves_an_alias_until_a_model_switch() {
         hook["session_id"] = json!(CONVERSATION);
         hook["effort"] = json!({"level":"medium"});
         claude_hook(&context, OLD, hook);
+        // An explicit resume waits for provider readiness, so the fixture
+        // reports a SessionStart for the new launch. It carries no model or
+        // effort: those are the values under test.
+        on_relaunch(&context, OLD, |context, launch| {
+            let record = load_session_record(context, ID).unwrap();
+            claude_hook(
+                context,
+                launch,
+                json!({"hook_event_name":"SessionStart","source":"startup",
+                    "session_id":record.provider_resume.unwrap().session_id}),
+            );
+        });
         crate::resume_session_by_id(&context, ID, &tmux).unwrap();
         let after = load_session_record(&context, ID).unwrap();
         assert!(log(tmp.path()).contains(&format!("--model {expected} --effort medium")));
