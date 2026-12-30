@@ -355,7 +355,14 @@ impl Harness {
     }
 
     pub(super) fn wait_file(&self, name: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        self.wait_file_with_timeout(name, Duration::from_secs(10));
+    }
+
+    /// Like [`Self::wait_file`] with an explicit bound. Reserved for setups
+    /// whose cost is not the contract under test, so a slow host does not
+    /// fail them at the shared 10 s limit.
+    pub(super) fn wait_file_with_timeout(&self, name: &str, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
         while !self.root.join(name).exists() {
             assert!(Instant::now() < deadline, "{name} never appeared");
             std::thread::sleep(Duration::from_millis(25));
@@ -547,16 +554,23 @@ if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
 if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
 [ "$*" = "acp --stdio" ] || exit 10
 # Create the teardown backlog before the first sleep. Otherwise 99 sleep
-# launches must finish before the harness can see leak-writer-5000.
+# launches must finish before the harness can see leak-writer-5000. The
+# writer is hard-capped at 20,000 files and exits on the first failed write,
+# so a leaked writer cannot exhaust the host filesystem. The done marker
+# records a self-exit (cap reached or write failure) so the test can tell a
+# stopped writer from one that finished before teardown.
 (
     trap '' HUP
+    trap ': > leak-writer-done' EXIT
     i=0
     batch=5000
-    while :; do
+    limit=20000
+    while [ "$i" -lt "$limit" ]; do
         end=$((i + batch))
+        [ "$end" -gt "$limit" ] && end=$limit
         while [ "$i" -lt "$end" ]; do
             i=$((i + 1))
-            : > "leak-writer-$i"
+            : > "leak-writer-$i" || exit 1
         done
         # Keep writing during teardown without flooding the shared filesystem.
         batch=50
@@ -579,8 +593,17 @@ while IFS= read -r line; do :; done
     // running unless the harness stops it before the tempdir drops. Wait for
     // enough entries that the teardown unlink pass outlasts several writer
     // burst cycles, so a writer that survives the teardown always loses the
-    // race with remove_dir_all.
-    h.wait_file("leak-writer-5000");
+    // race with remove_dir_all. The 5,000 shell file creations are setup, not
+    // the contract under test, and can outlast the shared 10 s wait on a
+    // loaded host; give this one setup a longer bounded wait instead.
+    h.wait_file_with_timeout("leak-writer-5000", Duration::from_secs(60));
+    // The writer has a hard cap: if it already finished (cap reached or a
+    // write failed) before teardown starts, dropping the harness proves
+    // nothing about the harness stop, so fail instead of passing by accident.
+    assert!(
+        !h.root.join("leak-writer-20000").exists() && !h.root.join("leak-writer-done").exists(),
+        "leak writer finished before teardown: the test cannot prove the harness stops a live writer"
+    );
     let root = h.root.clone();
     // A writer that outlives the harness makes the scoped tempdir drop panic;
     // surface that as a plain assertion so the failure names the contract.
