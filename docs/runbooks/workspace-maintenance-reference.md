@@ -951,7 +951,7 @@ selects the full blocking check. An unreadable audit or tool failure fails CI.
 A new duplicate crate version always blocks. The `[bans]` skip list records
 specific versions needed during upstream transitions. Each exception needs a
 reason. An advisory exception in `[advisories].ignore` needs an `id` and a
-`reason` ending in ` until YYYY-MM-DD`. It expires at midnight UTC at the
+`reason` ending with a space and `until YYYY-MM-DD`. It expires at midnight UTC at the
 start of that date. Full validation and the release gate enforce both checks.
 The release gate runs a fresh audit even when it reuses validation.
 
