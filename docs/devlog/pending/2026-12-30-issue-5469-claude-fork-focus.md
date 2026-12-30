@@ -5,6 +5,9 @@
 
 - Interactive launches disable agent view. A focused /fork composer appears as
   an identity-hidden switch and blocks guarded input and mailbox delivery.
+- Panes already running at upgrade can still switch conversations unnoticed.
+  Guarded sends and mailbox wakes continue unless a switch is observed.
+  Restart the session to disable agent view. No automatic restart occurs.
 
 ### Why / context
 

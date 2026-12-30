@@ -64,6 +64,21 @@ transport, not a provider setting change. Inspect the provider before and after
 with `glance` to verify model and effort. No provider menu is inferred and no
 configuration file is written by this operation.
 
+## Managed Claude conversation checks
+
+Guarded sends and both mailbox transports check the current runtime's hook
+observation against the bound conversation, including runtime-scoped digests.
+A mismatch refuses with `send-identity-mismatch` even if the bound conversation
+is idle. An unreadable or invalid observation refuses with
+`send-identity-unobservable`. Missing observations and observations from a
+previous runtime leave the other checks in force.
+
+A focused fork also blocks delivery. Key-only and paste-only sends require a
+successful pane capture to rule it out. Admission refusal leaves the delivery
+claim available. A switch after paste stops Enter and cleanup keys. The error
+reports the paste and leaves the remaining input unverified. These checks
+are observational (`atomic: false`).
+
 ## Claude submitted-paste ownership
 
 A Claude text send with exactly one `enter` requires an observable empty composer

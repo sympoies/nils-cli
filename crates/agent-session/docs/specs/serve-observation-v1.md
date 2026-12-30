@@ -33,6 +33,11 @@ The separate `claude agents --json` observer retains access to structured state.
 A focused `/fork` composer blocks guarded sends and mailbox notices. Select
 the main conversation to clear this warning. The fork label stays private.
 
+A Claude pane running before the upgrade can still enter agent view without
+producing a switch observation. Guarded sends and mailbox wakes stay enabled
+unless a switch is observed. Restart the session to apply the launch setting.
+The upgrade does not restart any session automatically.
+
 While the field is present, `restart` (also with `--force`) and an account
 switch refuse with `conversation-switch-unfollowed` before anything is typed,
 stopped, or written, because the relaunch would open the bound conversation.
