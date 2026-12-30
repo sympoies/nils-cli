@@ -442,3 +442,68 @@ async fn absolute_path_prompt_is_a_plain_busy_reply_but_slash_commands_stay_guar
         );
     }
 }
+
+#[tokio::test]
+async fn queued_codex_attention_refuses_before_dispatch_then_admits_working_turn() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let launch = seed_codex_app_server_session(tmp.path(), ID);
+    let st = state(tmp.path(), Some(TOKEN), empty_composer_tmux(tmp.path()));
+    let record = load_session_record(&st.context, ID).unwrap();
+    activity::activate_runtime(&st.context, &record).unwrap();
+    activity::ingest_event(&st.context, ID, busy_event(&launch, "codex")).unwrap();
+    let (handle, mut commands) = codex_app_server::control_channel();
+    st.codex_controls.lock().unwrap().insert(
+        ID.into(),
+        CodexControlEntry {
+            launch_id: launch.clone(),
+            handle,
+        },
+    );
+    let uri = format!("/sessions/{ID}/prompt/v2");
+    let submit = |key: &str| {
+        let mut request = body(&launch, key);
+        request["require_unblocked"] = true.into();
+        call(router(st.clone()), post_json(&uri, Some(TOKEN), request))
+    };
+    let attention = |kind: &str, reason: &str| {
+        let event = serde_json::from_value(json!({
+            "schema_version": activity::TURN_EVENT_VERSION,
+            "event_id": format!("{kind}-{reason}"), "runtime_id": launch, "provider": "codex",
+            "provider_turn_id": TURN, "kind": kind, "confidence": "authoritative",
+            "attention_id": reason, "attention_kind": reason
+        }))
+        .unwrap();
+        activity::ingest_event(&st.context, ID, event).unwrap();
+    };
+    attention("attention_requested", "approval");
+    let (status, refused) = submit("queued").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["error"]["code"], "agent-blocked");
+    assert_eq!(refused["error"]["details"]["receipt"]["outcome"], "refused");
+    assert!(commands.try_recv().is_err());
+    attention("attention_requested", "clarification");
+    attention("attention_cleared", "approval");
+    let (_, question) = submit("question").await;
+    assert_eq!(question["error"]["code"], "agent-blocked");
+    assert!(commands.try_recv().is_err());
+    attention("attention_cleared", "clarification");
+    assert_working(&st);
+    assert_eq!(submit("queued").await.1, refused);
+    let (_, conflict) = call(
+        router(st.clone()),
+        post_json(&uri, Some(TOKEN), body(&launch, "queued")),
+    )
+    .await;
+    assert_eq!(conflict["error"]["code"], "request-id-conflict");
+    let responder = tokio::spawn(async move {
+        let Some(codex_app_server::ControlCommand::Prompt { response, .. }) = commands.recv().await
+        else {
+            panic!("missing native reply");
+        };
+        response.send(Ok(TURN.into())).unwrap();
+    });
+    let (status, accepted) = submit("retry").await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["data"]["receipt"]["delivery_proof"], "native_ack");
+    responder.await.unwrap();
+}

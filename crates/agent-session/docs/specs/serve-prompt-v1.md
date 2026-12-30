@@ -220,16 +220,23 @@ the contract below describes implemented behavior.
   when the composer is observably empty. Initial creation prompts and internal
   coordination notifications retain their separately owned admission policy.
 
-  The v2 route accepts optional `request_id`, `require_idle` and
+  The v2 route accepts optional `request_id`, `require_idle`, `require_unblocked` and
   [`expected_idle_ready_boundary`](#idle-ready-boundary) fields.
   `request_id` contains 1–128 ASCII letters, digits, dots, underscores or
   hyphens; invalid IDs return `400 invalid-request-id`. `require_idle` is a
   boolean, default false. Malformed JSON/types or other unknown fields return
   `400 invalid-json-body` before dispatch.
 
+  For immediate native Codex replies, set `require_unblocked: true` to
+  check provider attention under the session lock before dispatch. A pending
+  approval or question returns `409 agent-blocked` with a `refused` receipt
+  for keyed requests. Retry with a fresh request ID after attention clears.
+  A running turn alone does not block delivery. The flag defaults to false.
+  It does not relax idle or terminal admission checks.
+
   A keyed attempt is scoped to the canonical session ID, exact expected
   incarnation and request ID. The daemon durably claims that key before
-  dispatch. Repeating the same text, idle flag and boundary field returns or
+  dispatch. Repeating the same text, admission flags and boundary field returns or
   safely confirms the recorded outcome without sending again. Changing any of
   those values returns `409 request-id-conflict`, preserving the original receipt. An in-flight,
   interrupted or incomplete claim returns `unknown`, never authorizing another

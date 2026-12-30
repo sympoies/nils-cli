@@ -9,7 +9,8 @@ keyed prompt route with `require_idle` omitted or false:
   "text": "Inspect the next failing test.",
   "expected_session_incarnation": "launch-id",
   "request_id": "reply-1",
-  "require_idle": false
+  "require_idle": false,
+  "require_unblocked": true
 }
 ```
 
@@ -34,6 +35,12 @@ Fixture protocol responses and modeled terminal queues demonstrate daemon
 routing; they do not establish live acceptance by an installed provider.
 
 ## Fences and receipt recovery
+
+For queued replies, `require_unblocked: true` asks the daemon to check for
+pending Codex approvals or questions at admission. After a definite
+`agent-blocked` refusal, wait for attention to clear and retry with a fresh
+request ID. Omitting the flag allows deliberate native delivery during a
+prompt for input.
 
 Immediate replies retain incarnation, account, authorization, input validation,
 and empty-composer checks. A genuine draft is preserved. Unsupported or

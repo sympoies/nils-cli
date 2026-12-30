@@ -68,10 +68,12 @@ async fn structured_prompt_handler(
         state,
         id,
         body.text,
-        body.expected_session_incarnation,
+        StructuredPromptGuards {
+            expected_session_incarnation: body.expected_session_incarnation.as_deref(),
+            ..Default::default()
+        },
         origin,
         false,
-        None,
     )
     .await
 }
@@ -97,6 +99,7 @@ pub(super) fn routes() -> Router<Arc<ServeState>> {
 #[derive(Default)]
 pub(super) struct StructuredPromptGuards<'a> {
     pub(super) expected_session_incarnation: Option<&'a str>,
+    pub(super) require_unblocked: bool,
     pub(super) expected_binding: Option<(&'a str, u64)>,
     pub(super) notification: Option<CoordinationNotificationFence>,
     pub(super) request_id: Option<&'a str>,
@@ -177,6 +180,13 @@ pub(super) async fn submit_structured_prompt_locked(
             }
             if notification_fence.is_none() {
                 crate::conversation::ensure_input_available(&lock_context, &current)?;
+            }
+            if guards.require_unblocked {
+                crate::activity::refuse_if_blocked(
+                    &lock_context,
+                    &current,
+                    "resolve the approval or question, then retry with a fresh request ID",
+                )?;
             }
             let input = if notification_fence.is_none() {
                 image_input::prepare(&lock_context, &current.id, &prompt)?
@@ -575,10 +585,9 @@ pub(super) async fn submit_structured_prompt_handler(
     state: Arc<ServeState>,
     id: String,
     text: String,
-    expected_session_incarnation: Option<String>,
+    guards: StructuredPromptGuards<'_>,
     origin: Origin,
     include_history_turn_id: bool,
-    request_id: Option<String>,
 ) -> Response {
     if text.trim().is_empty() {
         return status_json(
@@ -601,7 +610,7 @@ pub(super) async fn submit_structured_prompt_handler(
             "structured prompt contains an unsupported control character",
         );
     }
-    let expected_session_incarnation = match expected_session_incarnation.as_deref() {
+    let expected_session_incarnation = match guards.expected_session_incarnation {
         Some(value) if value.trim().is_empty() || value.len() > 128 => {
             return status_json(
                 StatusCode::BAD_REQUEST,
@@ -633,14 +642,9 @@ pub(super) async fn submit_structured_prompt_handler(
         );
     };
     if crate::claude_structured_prompt_supported(&record) {
-        // Only this branch pastes the prompt into the pane, so only this branch
-        // carries the blocked-input hazard. The Codex branch below submits over
-        // the app-server control channel and never touches the terminal, which
-        // is why it is not refused here — the daemon's own in-turn coordination
-        // checkpoint deliberately delivers to a `NeedsInput` Codex session over
-        // that same channel. This is an early reject only; the authoritative
-        // check lives inside `deliver_claude_structured_prompt_locked`, under
-        // the record lock that also fences the write.
+        // Pane delivery always checks attention here and again under lock.
+        // Native Codex replies opt in at locked admission so coordination
+        // checkpoints can still reach a session waiting for input.
         if let Err(err) = crate::activity::refuse_if_blocked(
             &state.context,
             &record,
@@ -655,10 +659,7 @@ pub(super) async fn submit_structured_prompt_handler(
             expected_session_incarnation,
             &text,
             CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
-            (
-                expected_session_incarnation.zip(request_id.as_deref()),
-                origin,
-            ),
+            (expected_session_incarnation.zip(guards.request_id), origin),
         )
         .await;
     }
@@ -688,10 +689,8 @@ pub(super) async fn submit_structured_prompt_handler(
         &record.id,
         &launch_id,
         StructuredPromptGuards {
-            expected_session_incarnation,
             origin: Some(origin),
-            request_id: request_id.as_deref(),
-            ..Default::default()
+            ..guards
         },
         &handle,
         &text,
