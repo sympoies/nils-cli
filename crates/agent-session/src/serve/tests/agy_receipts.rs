@@ -685,7 +685,8 @@ fn settle_agy_idle_refusal_requires_continuous_transcript() {
                 "{first}"
             );
             keyed.harness.touch("finish");
-            keyed.harness.wait_phase(ID, "waiting");
+            let finished = keyed.harness.wait_next_result(ID, &Value::Null);
+            assert_eq!(finished["phase"], "waiting");
             // The snapshot can show waiting while its event still owns the
             // ingress lock. Age the snapshot after the event has committed.
             tokio::time::timeout(Duration::from_secs(2), async {

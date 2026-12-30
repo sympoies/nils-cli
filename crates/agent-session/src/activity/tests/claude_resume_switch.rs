@@ -10,7 +10,7 @@ struct Fixture {
     runtime_id: String,
     tmux: PathBuf,
     tmux_status: Option<crate::tmux_probe_fixture::StatusGuard>,
-    _env: [EnvGuard; 2],
+    _env: [EnvGuard; 6],
     _lock: GlobalStateLock,
     tmp: tempfile::TempDir,
 }
@@ -42,6 +42,14 @@ fn fixture_reported_by(provider: Option<u32>) -> Fixture {
             None => EnvGuard::remove(&lock, "CLAUDE_PID"),
         },
         EnvGuard::set(&lock, "AGENT_SESSION_TMUX_BIN", tmux.to_str().unwrap()),
+        // The launch facts read the ambient Claude endpoint keys, and a
+        // custom endpoint refuses an account switch. A developer host
+        // carries those keys; this fixture's record has no endpoint, so
+        // the inherited values are host state, not the test's subject.
+        EnvGuard::remove(&lock, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"),
+        EnvGuard::remove(&lock, "ANTHROPIC_BASE_URL"),
+        EnvGuard::remove(&lock, "ANTHROPIC_API_KEY"),
+        EnvGuard::remove(&lock, "ANTHROPIC_AUTH_TOKEN"),
     ];
     let status = crate::tmux_probe_fixture::install_status(
         &tmux,
