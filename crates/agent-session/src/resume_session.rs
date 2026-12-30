@@ -212,6 +212,8 @@ pub(super) fn resume_runtime<T>(
         .as_ref()
         .map(|runtime| runtime.generation.saturating_add(1))
         .unwrap_or(1);
+    // Read settings while they are still fenced to the outgoing launch.
+    session_model::relaunch::apply(&mut record);
     record.runtime = Some(RuntimeInfo {
         kind: "tmux".to_string(),
         tmux_session: record.tmux_session.clone(),
@@ -224,6 +226,9 @@ pub(super) fn resume_runtime<T>(
             .map(|runtime| runtime.extra.clone())
             .unwrap_or_default(),
     });
+    if matches!(agent, AgentKind::Claude | AgentKind::Codex) {
+        session_model::ModelSettings::store_launch(&mut record);
+    }
     record.extra.remove(TMUX_RUNTIME_NEVER_LAUNCHED_KEY);
     store_startup_projection(
         &mut record,

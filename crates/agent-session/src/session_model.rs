@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use crate::{CliContext, CliError, SessionRecord};
 
 pub(crate) mod refresh;
+pub(crate) mod relaunch;
 
 const KEY: &str = "model_settings";
 
@@ -103,7 +104,7 @@ impl ModelSettings {
         }
     }
 
-    pub(crate) fn for_record(record: &SessionRecord) -> Self {
+    fn stored(record: &SessionRecord) -> Option<&Value> {
         let stored = record.extra.get(KEY);
         let launch_id = record
             .runtime
@@ -120,18 +121,53 @@ impl ModelSettings {
                         .as_ref()
                         .is_none_or(|_| provider_session_matches(record, id))
                 })
-            && let Ok(settings) = serde_json::from_value::<Self>(value.clone())
         {
-            return settings.sanitized();
+            return Some(value);
         }
-        Self::from_launch(&record.agent, &record.agent_args)
+        None
+    }
+
+    pub(crate) fn for_record(record: &SessionRecord) -> Self {
+        Self::stored(record)
+            .and_then(|value| serde_json::from_value::<Self>(value.clone()).ok())
+            .map(Self::sanitized)
+            .unwrap_or_else(|| Self::from_launch(&record.agent, &record.agent_args))
     }
 
     pub(crate) fn store(&self, record: &mut SessionRecord, provider_id: Option<&str>) {
+        let selected = self.model_selection(record, true, false);
+        self.store_observation(record, provider_id, selected);
+    }
+
+    // None means no provider model yet. The first resolved model establishes
+    // a baseline for an alias, even when effort arrived in an earlier hook.
+    fn model_selection(
+        &self,
+        record: &SessionRecord,
+        observed: bool,
+        explicit: bool,
+    ) -> Option<bool> {
+        let previous = Self::stored(record);
+        let selected = previous.and_then(|value| value["model_selected"].as_bool());
+        if !observed {
+            return selected;
+        }
+        let model = self.model.as_deref()?;
+        let changed = previous.is_some_and(|value| value["model"].as_str() != Some(model));
+        Some(selected.map_or(explicit, |chosen| chosen || changed))
+    }
+
+    fn store_observation(
+        &self,
+        record: &mut SessionRecord,
+        provider_id: Option<&str>,
+        selected: Option<bool>,
+    ) {
         record.extra.insert(
             KEY.to_string(),
             json!({
                 "model": self.model,
+                "model_selected": selected,
                 "reasoning_effort": self.reasoning_effort,
                 "runtime_id": record.runtime.as_ref().map(|runtime| &runtime.launch_id),
                 "provider_session_id": provider_id,
@@ -331,7 +367,10 @@ fn observe_inner(
         return Ok(());
     }
     let current = ModelSettings::for_record(&observed);
+    let explicit = raw.get("to_model").is_some() || raw["hook_event_name"] == "PostModelSwitch";
+    let selection = ModelSettings::stored(&observed).and_then(|v| v["model_selected"].as_bool());
     if (!model_observed || current.model == model)
+        && (model.is_none() || selection.is_some())
         && (!effort_observed || current.reasoning_effort == effort)
     {
         return Ok(());
@@ -361,7 +400,8 @@ fn observe_inner(
         if effort_observed {
             settings.reasoning_effort = effort;
         }
-        settings.store(&mut record, Some(provider_session_id));
+        let selected = settings.model_selection(&record, model_observed, explicit);
+        settings.store_observation(&mut record, Some(provider_session_id), selected);
         crate::write_session_document(context, &record)
     })()
 }

@@ -352,3 +352,61 @@ pub(crate) async fn answer_clear_idle_probe(listener: tokio::net::UnixListener, 
     )
     .await;
 }
+
+#[tokio::test]
+async fn relaunch_settings_codex_uses_confirmed_turn_overrides_only_for_the_bound_thread() {
+    let tmp = tempfile::tempdir().unwrap();
+    let context = CliContext {
+        state_dir: tmp.path().join("state"),
+        host: None,
+    };
+    let mut record = record_with_runtime("resume-settings", &tmp.path().join("server.sock"));
+    record.provider_resume = Some(crate::codex_provider_resume(&record, "primary-thread"));
+    record.agent_args = [
+        "-cmodel='old'",
+        "--config",
+        "model_reasoning_effort='high'",
+        "-c",
+        "other=true",
+    ]
+    .map(String::from)
+    .to_vec();
+    crate::write_session_record(&context, &record).unwrap();
+    let mut observer = ProxyObserver::new();
+    observer
+        .observe_client(
+            &record,
+            &json!({
+                "id":1, "method":"turn/start", "params":{
+                    "threadId":"primary-thread", "model":"chosen", "effort":"medium"
+                }
+            }),
+        )
+        .unwrap();
+    observer
+        .observe_server(
+            &context,
+            &record,
+            &json!({"id":1,"result":{"turn":{"id":"accepted"}}}),
+            None,
+        )
+        .await
+        .unwrap();
+    observer.finish_model_settings().await;
+    let mut current = crate::load_session_record(&context, &record.id).unwrap();
+    let mut other = current.clone();
+    other.provider_resume.as_mut().unwrap().session_id = "another-thread".into();
+    crate::session_model::relaunch::apply(&mut other);
+    assert_eq!(other.agent_args, record.agent_args);
+    crate::session_model::relaunch::apply(&mut current);
+    assert_eq!(
+        current.agent_args,
+        [
+            "-cmodel=\"chosen\"",
+            "--config",
+            "model_reasoning_effort=\"medium\"",
+            "-c",
+            "other=true"
+        ]
+    );
+}
