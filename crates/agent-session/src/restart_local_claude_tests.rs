@@ -16,6 +16,13 @@ fn local_claude_restart_preserves_the_private_save_and_conversation() {
     let launch = launch_id(&before).unwrap();
     let conversation = before.provider_resume.as_ref().unwrap().session_id.clone();
     let dir = fixture::check(root, &before);
+    let project = dir.join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join(format!("{conversation}.jsonl")),
+        json!({"sessionId": conversation, "cwd": root, "type": "user"}).to_string(),
+    )
+    .unwrap();
     let saved = fs::read(dir.join("settings.json")).unwrap();
     let ready = |context: &CliContext, launch: &str| {
         let record = load_session_record(context, ID).unwrap();
@@ -154,7 +161,8 @@ fn restart_ready(context: &CliContext, tmux: &Path) {
     let launch = launch_id(&load_session_record(context, ID).unwrap()).unwrap();
     ready(context, &launch);
     let watcher = on_relaunch(context, &launch, ready);
-    restart(context, &restart_args(tmux, false, 30)).unwrap();
+    let receipt = restart(context, &restart_args(tmux, false, 30)).unwrap();
+    assert_eq!(receipt.outcome, "ready");
     watcher.join().unwrap();
 }
 
@@ -201,4 +209,141 @@ fn local_claude_restart_keeps_existing_private_instructions() {
         "private\n"
     );
     assert_eq!(fs::read_link(dir.join("rules")).unwrap(), elsewhere);
+}
+
+#[test]
+fn restart_before_first_turn_preserves_the_creation_argv_and_identity() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let context = context(root);
+    let tmux = fake_tmux(root);
+    let _env = fixture::install(&lock, root, &tmux);
+    fixture::start(&context, root, &tmux, ID).unwrap();
+    let before = load_session_record(&context, ID).unwrap();
+    let argv = fs::read_to_string(root.join("argv")).unwrap();
+    assert!(argv.starts_with("--session-id\n"));
+    restart_ready(&context, &tmux);
+    let after = load_session_record(&context, ID).unwrap();
+    assert_eq!(crate::session_status(&context, &tmux, &after), "running");
+    assert_eq!(after.runtime.as_ref().unwrap().generation, 2);
+    assert_eq!(json!(after.provider_resume), json!(before.provider_resume));
+    fixture::check(root, &after);
+    assert_eq!(fs::read_to_string(root.join("argv")).unwrap(), argv);
+    let metrics = json!(crate::startup::resume_metrics::projection(&context, &after));
+    assert_eq!(metrics["kind"], "initial");
+    assert_eq!(metrics["outcome"], "not_applicable");
+}
+
+#[test]
+fn restart_after_a_turn_surfaces_missing_or_unreadable_history() {
+    let lock = GlobalStateLock::new();
+    for broken_link in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let context = context(root);
+        let tmux = fake_tmux(root);
+        let _env = fixture::install(&lock, root, &tmux);
+        fixture::start(&context, root, &tmux, ID).unwrap();
+        let before = load_session_record(&context, ID).unwrap();
+        let dir = fixture::check(root, &before);
+        let conversation = &before.provider_resume.as_ref().unwrap().session_id;
+        let project = dir.join("projects/project");
+        fs::create_dir_all(&project).unwrap();
+        if broken_link {
+            std::os::unix::fs::symlink(
+                root.join("missing"),
+                project.join(format!("{conversation}.jsonl")),
+            )
+            .unwrap();
+        }
+        for kind in ["turn_started", "turn_completed"] {
+            crate::activity::ingest_event(&context, ID, serde_json::from_value(json!({
+                "schema_version": crate::activity::TURN_EVENT_VERSION, "event_id": kind,
+                "runtime_id": before.launch_id(), "provider": "claude", "provider_session_id": conversation,
+                "provider_turn_id": "prior-turn", "kind": kind,
+                "confidence": "authoritative", "source_kind": "provider_hook"
+            })).unwrap()).unwrap();
+        }
+        // A provider that cannot read its history refuses the resume.
+        executable(
+            &root.join("claude"),
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then echo '9.9.9 (Fixture)'; exit 0; fi
+printf '%s\n' "$@" > "$HOME/argv"
+[ "$1" != --resume ]
+"#,
+        );
+        let error = restart(&context, &restart_args(&tmux, false, 1)).unwrap_err();
+        assert_eq!(error.code(), "restart-relaunch-failed");
+        assert!(
+            fs::read_to_string(root.join("argv"))
+                .unwrap()
+                .starts_with(&format!("--resume\n{conversation}\n"))
+        );
+    }
+}
+
+#[test]
+fn explicit_resume_after_exit_keeps_the_unused_creation_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let context = context(root);
+    let mut record = seed_exited_session(&context, root);
+    let initial = crate::session_record::initial_provider_resume_plan(AgentKind::Claude).unwrap();
+    record.provider_resume = initial.provider_resume;
+    record.runtime.as_mut().unwrap().extra.insert(
+        crate::AGENT_PROFILE_PROVIDER_CONFIG_DIR_RUNTIME_KEY.into(),
+        json!(root),
+    );
+    crate::write_session_record(&context, &record).unwrap();
+    crate::activity::activate_runtime(&context, &record).unwrap();
+    let tmux = fake_tmux(root);
+    let resumed = crate::resume_session_by_id(&context, ID, &tmux).unwrap();
+    assert_eq!(resumed.status, "running");
+    let log = fs::read_to_string(root.join("tmux.log")).unwrap();
+    assert!(log.contains(&initial.launch_args.join(" ")));
+}
+
+#[test]
+fn uncertain_history_and_native_identities_keep_resume() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let context = context(root);
+    let mut record = seed_exited_session(&context, root);
+    record.provider_resume = crate::session_record::initial_provider_resume_plan(AgentKind::Claude)
+        .unwrap()
+        .provider_resume;
+    crate::activity::activate_runtime(&context, &record).unwrap();
+    let resume = |record: &SessionRecord| {
+        let plan = launch_plan(&context, record).unwrap();
+        let identity = record.provider_resume.as_ref().unwrap();
+        assert_eq!(plan.args, identity.resume_args);
+        assert_eq!(plan.conversation.as_ref(), Some(&identity.session_id));
+    };
+    resume(&record);
+    let config = root.join("config");
+    record.runtime.as_mut().unwrap().extra.insert(
+        crate::AGENT_PROFILE_PROVIDER_CONFIG_DIR_RUNTIME_KEY.into(),
+        json!(config),
+    );
+    resume(&record);
+    fs::create_dir(&config).unwrap();
+    let projects = config.join("projects");
+    let shared = root.join("shared");
+    std::os::unix::fs::symlink(&shared, &projects).unwrap();
+    resume(&record);
+    fs::create_dir(&shared).unwrap();
+    let mut native = record.clone();
+    native.provider_resume.as_mut().unwrap().capture_method = "provider-native-conversation".into();
+    resume(&native);
+    // A resolved shared root is usable, but a partial scan cannot prove absence.
+    assert_eq!(
+        launch_plan(&context, &record).unwrap().args[0],
+        "--session-id"
+    );
+    for index in 0..=10_000 {
+        fs::File::create(shared.join(index.to_string())).unwrap();
+    }
+    resume(&record);
 }

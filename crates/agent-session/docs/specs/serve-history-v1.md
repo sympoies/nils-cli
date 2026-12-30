@@ -223,6 +223,19 @@ ledger. Archived pages therefore contain no rows from that ledger. If the
 transcript is missing, a fresh scan omits the row and a messages request
 without a cursor returns `404 history-session-not-found`.
 
+An archived agy row offers resume only with a readable transcript, a
+recorded default or named account and no launch profile. An archive
+without a known selection remains readable but cannot authorize resume.
+The authenticated History resume route rechecks the
+private archive, account home, workspace, transcript and writer exclusion
+using the [exact-ID contract](serve-session-create-v1.md). It restores
+the managed identity under the same collision rules as other providers.
+After a fresh load, the current writer supplies the title and shell
+ledger. A stopped source retained under another managed ID cannot override
+that writer or its subsequent archive. History resume rechecks every
+matching source for verified termination before launching. The opaque
+History ID and stars stay unchanged.
+
 Both history reads require the server bearer because conversation content is more sensitive than the live
 list projection.
 
@@ -326,9 +339,10 @@ If the account is unavailable, the daemon returns HTTP 503
 
 A successful resume returns `data.original_account_known` alongside
 `data.session`. It is `true` for a named binding or a recorded host login.
-When the archive has no account field or the conversation has no archive,
-resume normally uses the host login and returns `false` so the client can
-warn that the original account is unknown. If the destination
+For Claude and Codex, when the archive has no account field or the
+conversation has no archive, resume normally uses the host login and
+returns `false` so the client can warn that the original account is
+unknown. If the destination
 [requires a Claude account](../runbooks/session-lifecycle.md#requiring-a-claude-account),
 Claude resume rejects both an unknown account and a recorded host login
 before checking the launch profile.

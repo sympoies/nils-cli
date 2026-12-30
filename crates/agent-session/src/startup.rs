@@ -280,10 +280,11 @@ fn literal_tmux_argument(arg: &OsStr) -> Cow<'_, OsStr> {
 /// keeps the existing uncertain/starting result; elapsed time never proves exit.
 pub(super) fn observe(
     context: &CliContext,
-    record: &mut SessionRecord,
+    created: &mut CreatedRecord,
     tmux: &Path,
     identity: &TmuxRuntimeIdentity,
 ) -> Result<(), CliError> {
+    let record = &mut created.record;
     if agy::is_ours(record) {
         return match agy::wait_ready(context, record) {
             Ok(()) => mark_ready_or_cleanup(context, record, tmux, identity),
@@ -295,7 +296,11 @@ pub(super) fn observe(
                     Some(identity),
                     SessionTerminationOperation::FailedLaunch,
                 );
-                fail_projection(context, record, "runtime-exited-during-startup", cleanup)?;
+                if cleanup == FailedLaunchCleanup::Completed && agy::resume::pending(record) {
+                    cleanup_created_record(context, created);
+                } else {
+                    fail_projection(context, record, "runtime-exited-during-startup", cleanup)?;
+                }
                 Err(with_failed_launch_cleanup(error, cleanup))
             }
         };

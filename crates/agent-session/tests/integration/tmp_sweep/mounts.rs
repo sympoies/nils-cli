@@ -19,22 +19,31 @@ fn namespace() -> Command {
     command
 }
 
-#[test]
-fn sweep_preserves_a_same_device_bind_mount_and_its_external_contents() {
+fn private_namespaces_available() -> bool {
     let probe = namespace().arg("true").output();
     match probe {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("skipped: unshare is unavailable");
-            return;
+            false
         }
         Ok(output)
             if !output.status.success()
                 && String::from_utf8_lossy(&output.stderr).contains("Operation not permitted") =>
         {
             eprintln!("skipped: private user/mount namespaces are unavailable");
-            return;
+            false
         }
-        other => assert!(other.unwrap().status.success(), "namespace probe failed"),
+        other => {
+            assert!(other.unwrap().status.success(), "namespace probe failed");
+            true
+        }
+    }
+}
+
+#[test]
+fn sweep_preserves_a_same_device_bind_mount_and_its_external_contents() {
+    if !private_namespaces_available() {
+        return;
     }
 
     let fixture = tempfile::TempDir::new().unwrap();
@@ -53,11 +62,54 @@ fn sweep_preserves_a_same_device_bind_mount_and_its_external_contents() {
         fs::metadata(&external).unwrap().dev(),
         fs::metadata(&mountpoint).unwrap().dev()
     );
+    let report = sweep_with_bind_mount(fixture.path(), &external, &mountpoint);
+    assert_eq!(
+        fs::read_to_string(external.join("keep")).ok().as_deref(),
+        Some("external canary"),
+        "sweep crossed the mount boundary"
+    );
+    assert!(candidate.join(OWNER_FILE).is_file());
+    assert_eq!(report["data"]["removed"], 0);
+    assert_eq!(report["data"]["retained"]["untrusted"], 1);
+}
+
+#[test]
+fn sweep_keeps_the_whole_tree_for_a_bind_mounted_socket() {
+    use std::os::unix::fs::FileTypeExt;
+    use std::os::unix::net::UnixListener;
+
+    if !private_namespaces_available() {
+        return;
+    }
+
+    let (fixture, socket) = nils_test_support::short_socket_path("s");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    let home = fixture.path().join("home");
+    owned_dir(&home, &fixture.path().join("state"), "expired");
+    let dir = home.join("tmp/expired");
+    let mountpoint = dir.join("nested/mounted");
+    fs::write(&mountpoint, "covered").unwrap();
+
+    let report = sweep_with_bind_mount(fixture.path(), &socket, &mountpoint);
+    // A late unlink failure on a busy mount must not count as a preflight refusal.
+    assert_eq!(report["data"]["retained"]["untrusted"], 1);
+    assert_eq!(report["data"]["removed"], 0);
+    assert!(dir.join(OWNER_FILE).is_file());
+    assert_eq!(fs::read(dir.join("scratch.txt")).unwrap(), b"data");
+    assert_eq!(
+        fs::read(dir.join("nested/scratch.txt")).unwrap(),
+        b"nested data"
+    );
+    assert_eq!(fs::read(mountpoint).unwrap(), b"covered");
+    assert!(socket.metadata().unwrap().file_type().is_socket());
+}
+
+fn sweep_with_bind_mount(fixture: &Path, source: &Path, mountpoint: &Path) -> Value {
     // The mapped namespace identity need not traverse the build user's home.
-    let binary = fixture.path().join("agent-session");
+    let binary = fixture.join("agent-session");
     fs::copy(nils_test_support::bin::resolve("agent-session"), &binary).unwrap();
     let output = namespace()
-        .env("AGENT_HOME", &home)
+        .env("AGENT_HOME", fixture.join("home"))
         .args([
             "sh",
             "-eu",
@@ -65,10 +117,10 @@ fn sweep_preserves_a_same_device_bind_mount_and_its_external_contents() {
             "mount --bind \"$1\" \"$2\"; exec \"$3\" --state-dir \"$4\" tmp sweep --grace-secs 0 --format json",
             "fixture",
         ])
-        .arg(&external)
-        .arg(&mountpoint)
+        .arg(source)
+        .arg(mountpoint)
         .arg(binary)
-        .arg(&state)
+        .arg(fixture.join("state"))
         .output()
         .unwrap();
     assert!(
@@ -76,13 +128,5 @@ fn sweep_preserves_a_same_device_bind_mount_and_its_external_contents() {
         "fixture sweep failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        fs::read_to_string(external.join("keep")).ok().as_deref(),
-        Some("external canary"),
-        "sweep crossed the mount boundary"
-    );
-    assert!(candidate.join(OWNER_FILE).is_file());
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["data"]["removed"], 0);
-    assert_eq!(report["data"]["retained"]["untrusted"], 1);
+    serde_json::from_slice(&output.stdout).unwrap()
 }

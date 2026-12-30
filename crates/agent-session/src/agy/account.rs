@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use nils_common::provider_runtime::agy::LoginKind;
+use nils_common::provider_runtime::agy::{LoginKind, LoginMode};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -47,6 +47,27 @@ pub(crate) fn select(args: &mut crate::cli::StartArgs) -> Result<(), CliError> {
 
 fn refuse(code: &'static str, message: &'static str) -> CliError {
     CliError::data(code, message, None)
+}
+
+/// Match a pinned launch home without probing any other login. A nickname
+/// only identifies a home directly under this host's configured account root.
+pub(super) fn nickname_for_home(home: &Path) -> Result<Option<&str>, CliError> {
+    let mismatch = || crate::start_resume::refusal("resume-account-mismatch");
+    if super::provider_home()?.canonicalize().ok().as_deref() == Some(home) {
+        return Ok(None);
+    }
+    let root = crate::non_empty_env(ROOT_ENV)
+        .map(PathBuf::from)
+        .ok_or_else(mismatch)?;
+    if !root.is_absolute()
+        || Some(root.canonicalize().map_err(|_| mismatch())?.as_path()) != home.parent()
+    {
+        return Err(mismatch());
+    }
+    home.file_name()
+        .and_then(|name| name.to_str())
+        .map(Some)
+        .ok_or_else(mismatch)
 }
 
 /// The isolated HOME for `nickname` under the configured root.
@@ -114,7 +135,9 @@ pub(super) fn access_expiry(home: &Path) -> Option<Timestamp> {
         refresh_token: Option<serde::de::IgnoredAny>,
         expiry: &'a str,
     }
-    let selected = LoginKind::selected(home).ok()?.file(home);
+    let selected = LoginKind::selected(home, LoginMode::FileStorage)
+        .ok()?
+        .file(home);
     let bytes = crate::coordination::read_private_file(&selected, 64 * 1024).ok()?;
     let Login { token } = serde_json::from_slice(&bytes).ok()?;
     if token.refresh_token.is_some() || token.access_token.is_empty() {

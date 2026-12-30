@@ -328,6 +328,75 @@ fn queue_switch(context: &CliContext, record: &mut SessionRecord) {
     crate::write_session_record(context, record).unwrap();
 }
 
+#[test]
+fn operator_recheck_defers_on_background_exit_dialog() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = broker(tmp.path(), &lock);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let mut record = quarantined(&context, tmp.path(), &tmux);
+    queue_switch(&context, &mut record);
+    publish(tmp.path(), 2);
+    fs::write(
+        tmp.path().join("exit-dialog"),
+        claude_exit_tests::BACKGROUND_DIALOG,
+    )
+    .unwrap();
+    fs::copy(tmp.path().join("screen"), tmp.path().join("after-escape")).unwrap();
+    let before = stores(&context);
+
+    let error = operator_recheck(&context, &tmux).unwrap_err();
+
+    assert!(log(tmp.path()).contains(" Escape\n"));
+    assert_eq!(error.code(), "claude-account-recheck-refused");
+    let details = error.details().unwrap();
+    assert_eq!(details["state"], "restart_deferred");
+    assert_eq!(details["blocking_reason"], "turn_busy");
+    assert_eq!(details["restart_performed"], false);
+    assert_eq!(stores(&context), before);
+}
+
+#[test]
+fn operator_recheck_preserves_restart_failure_when_queue_restore_fails() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = broker(tmp.path(), &lock);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let mut record = quarantined(&context, tmp.path(), &tmux);
+    queue_switch(&context, &mut record);
+    publish(tmp.path(), 2);
+    // Lose access to the record after cancellation, before restart revalidation
+    // and the subsequent attempt to restore the queued switch.
+    let moved = test_control::on(
+        &context,
+        test_control::Phase::ExitRequested,
+        "",
+        |ctx, _| {
+            let current = load_session_record(ctx, ID).unwrap();
+            assert!(!crate::claude_account::has_queued_next(&current));
+            let dir = crate::session_dir(ctx, ID);
+            fs::rename(dir.join("session.json"), dir.join("cancelled.json")).unwrap();
+        },
+    );
+
+    let error = operator_recheck(&context, &tmux).unwrap_err();
+    moved.join().unwrap();
+
+    assert_eq!(error.code(), "claude-account-recheck-refused");
+    let details = error.details().unwrap();
+    assert_eq!(details["state"], "restart_failed");
+    assert_eq!(details["cause"], "restart-superseded");
+    assert_eq!(details["restart_performed"], true);
+    assert!(error.message().contains("session-not-found"));
+    assert!(
+        error
+            .message()
+            .contains("queued switch may still be cancelled")
+    );
+}
+
 /// A refused recheck keeps an operator's queued switch: only a restart that
 /// replaces the runtime consumes the cancellation.
 #[test]

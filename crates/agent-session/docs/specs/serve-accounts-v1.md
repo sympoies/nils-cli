@@ -147,14 +147,16 @@ serve records the effective broker argv for each provider, from its
 environment or `--config`, in the owner-private
 `<state-dir>/serve/account-brokers.json` (`agent-session.serve-account-brokers.v1`,
 mode `0600`) at startup, and removes it when no broker is configured. Owner-run
-`agent-session account`, `agent-session resume` and `agent-session list` commands
-do not inherit serve's environment; they adopt that record for any provider whose
-broker variable is unset in their own environment, and ignore a record that is
-not a private, owner-owned regular file. `list` adopts it only to decide whether
-the durable per-session bindings it already reads are supported, so it reports
-the same account state from a systemd user service as from a login shell, and it
-never runs the recorded broker command. With no record and no variable it still
-reports `unsupported`.
+`account`, `resume`, `restart`, `auto-resume`, `list`, `command`, `refresh` and
+`board` adopt the recorded broker for each provider whose broker variable is
+unset in the caller's environment. They ignore a record unless it is a private,
+owner-owned regular file.
+
+`list`, `command` and the session returned by `refresh` use the record to
+determine whether stored account bindings are supported. The local `board`
+does the same for its Codex account projection. These commands never run the
+recorded broker. With neither a record nor a broker variable, a bound session
+still reports `unsupported`.
 
 For Codex `account switch`, the valid serve-recorded broker command takes precedence even when the
 caller's broker variable is set, so repair membership is checked against the configured serve roster.
@@ -299,10 +301,20 @@ mismatched nickname is `claude-account-broker-invalid-response`.
 
   A refusal returns `claude-account-switch-refused` (HTTP 422, with the broker's `cause` code) before
   anything is stopped or written, so the running session, its binding, and any previously queued intent
-  stay unchanged. Otherwise it stops the runtime through the verified stop path and resumes the same
-  conversation (`--resume <session-id>`) in the new account directory, then returns the new
-  `session_incarnation`. The daemon rechecks queued Claude intents every two seconds and applies the
-  same admission rules, including the Stop completion quiet window for `waiting` turns.
+  stay unchanged. Otherwise it verifies the stop, launches Claude in the new account directory
+  and returns the new `session_incarnation`. The daemon rechecks queued Claude intents every
+  two seconds and applies the same admission rules, including the Stop completion quiet window
+  for `waiting` turns.
+
+  A switch, plain restart or explicit resume normally restores the same conversation with
+  `--resume <session-id>`. Before the first turn, a session created with an explicit ID can
+  launch again with `--session-id <same-id>` and its original arguments. This requires both
+  a turn-free activity record and a complete check of the outgoing runtime's config directory
+  that finds no transcript for that ID. The stored resume identity and conversation lock
+  stay the same. This launch has no history to restore, so its timing kind is `initial`.
+
+  An existing transcript, a recorded turn, an unresolved directory, a broken link or an
+  incomplete scan keeps `--resume`. A failure to restore history remains visible.
 
   This explicit switch is independent of auto-resume enablement and recovered auth incidents. An external
   switch reissued while idle applies synchronously. A stopped session retains the intent for its next
@@ -323,12 +335,16 @@ mismatched nickname is `claude-account-broker-invalid-response`.
     A later Stop reporting no tasks clears the hold. A failed turn, such as one that hit a usage limit,
     does not hold the switch.
 
-  When the 15 seconds end without a turn, the switch applies and reports the dropped input in
-  `unanswered_input`, both in the switch result and in later account views. The daemon does not send it again.
-  An entry has the input-origin `kind` and the delivery time, never the text. Only input delivered while no turn
-  was open is listed. The list can include input that never starts a turn, such as a local command, a draft
-  left in the composer or a failed delivery. The next launch clears the report; choosing another account
-  after a failed switch keeps it.
+  When the 15 seconds end without a turn, a verified stop drops the unanswered input.
+  The switch result and account views report it in `unanswered_input`. If the new runtime
+  fails to launch, the account view shows the report immediately. Choosing another account
+  or cancelling the switch by choosing the original account keeps the report through the
+  first successful launch. The following launch clears it. A refused stop adds no report.
+  A switch with no unanswered input omits the field.
+
+  The daemon does not resend dropped input. Each entry contains the input-origin `kind`
+  and delivery time, never the text. Only input delivered while no turn was open is listed.
+  This can include a local command, a draft left in the composer or a failed delivery.
 
   Repeated broker or stop refusals retry at most once every 30 seconds for an unchanged intent and
   runtime, with a warning only when the refusal reason changes. A new intent revision, changed turn-state

@@ -270,8 +270,11 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            Self::with_dir(tempfile::TempDir::new().unwrap())
+        }
+
+        fn with_dir(dir: tempfile::TempDir) -> Self {
             let lock = GlobalStateLock::new();
-            let dir = tempfile::TempDir::new().unwrap();
             let home = EnvGuard::set(
                 &lock,
                 "AGENT_HOME",
