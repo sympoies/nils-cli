@@ -125,7 +125,9 @@ pub(super) fn observe(record: &SessionRecord, tmux: &Path) -> Option<Dialog> {
         return Some(Dialog::Plan);
     }
     let start = rows.iter().rposition(|r| question_row(r))?;
-    permission_dialog(&rows[start + 1..]).then_some(Dialog::Permission)
+    let dialog = &rows[start + 1..];
+    (permission_dialog(dialog) || unnumbered_permission_dialog(dialog))
+        .then_some(Dialog::Permission)
 }
 
 // Claude Code 2.1.354. A long plan can scroll its heading out of view.
@@ -178,6 +180,15 @@ fn plan_dialog(rows: &[&str]) -> bool {
                         || path.starts_with("~/.claud…/")
                         || path.starts_with('…'))
             })
+}
+
+// Claude Code 2.1.354 tool dialogs put No first and omit the numbers.
+fn unnumbered_permission_dialog(dialog: &[&str]) -> bool {
+    matches!(
+        dialog,
+        ["❯ No", "Yes", AMEND_FIRST_FOOTER | BARE_FOOTER]
+            | ["No", "❯ Yes", AMEND_FIRST_FOOTER | BARE_FOOTER]
+    )
 }
 
 fn permission_dialog(dialog: &[&str]) -> bool {

@@ -255,3 +255,42 @@ async fn claude_plan_permission_http_guides_operator_and_only_dismisses() {
     let calls = fs::read_to_string(journal).unwrap();
     assert_eq!(calls.lines().filter(|v| *v == "send-keys").count(), 1);
 }
+
+#[tokio::test]
+async fn unnumbered_permission_http_rechecks_before_the_next_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (tmux, journal) = recording_tmux(tmp.path());
+    let pane = tmp.path().join("pane");
+    fs::write(
+        &pane,
+        include_str!("../../../../tests/fixtures/claude-permission-2.1.354.txt"),
+    )
+    .unwrap();
+    let script = fs::read_to_string(&tmux).unwrap().replace(
+        "capture-pane) printf 'pane\\n'; exit 0 ;;",
+        r#"capture-pane) cat "$NILS_TEST_PANE_PARENT/pane"; exit 0 ;;
+  send-keys) printf '%s\n' "$4" >> "$NILS_TEST_PANE_PARENT/keys"; exit 0 ;;"#,
+    );
+    fs::write(&tmux, script).unwrap();
+    seed_session_with_runtime(tmp.path(), "blocked", "claude", "hs-claude-blocked");
+    let st = state(tmp.path(), Some(TOKEN), tmux);
+    provider_version(tmp.path(), &st.context, "blocked", "2.1.354");
+    block_on_provider_attention(&st, "blocked", "claude");
+    let app = router(st);
+    let send = |key: &str| post_json("/sessions/blocked/send", Some(TOKEN), json!({"keys":[key]}));
+    let (status, body) = call(app.clone(), send("down")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    fs::write(pane, "❯ draft\n").unwrap();
+    let (status, body) = call(app, send("enter")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "permission-dialog-unobservable");
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("keys")).unwrap(),
+        "Down\n"
+    );
+    assert!(
+        !fs::read_to_string(journal)
+            .unwrap()
+            .contains("paste-buffer")
+    );
+}
