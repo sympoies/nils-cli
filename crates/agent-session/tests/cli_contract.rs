@@ -592,3 +592,44 @@ fn cutover_delete_key_is_bounded_and_does_not_change_native_lookup() {
         assert!(!output.stderr_text().contains("private-marker"));
     }
 }
+
+#[test]
+fn delete_hyphen_keys_are_private_and_never_consume_conditions() {
+    let temp = tempfile::tempdir().unwrap();
+    for format in ["json", "text"] {
+        for (args, code) in [
+            (vec!["--request-id", "--private-marker"], "parse-error"),
+            (vec!["--request-id", "--private-marker/b"], "parse-error"),
+            (vec!["--request-id=--private-marker"], "session-not-found"),
+            (
+                vec!["--request-id=--private-marker/b"],
+                "invalid-request-id",
+            ),
+            (vec!["--request-id", "--if-stopped"], "parse-error"),
+            (vec!["--request-id", "--if-idle"], "parse-error"),
+        ] {
+            let mut command = vec![
+                "--state-dir",
+                temp.path().to_str().unwrap(),
+                "delete",
+                "ghost",
+            ];
+            command.extend(args);
+            command.extend(["--format", format]);
+            let output = nils_test_support::cmd::run_resolved(
+                "agent-session",
+                &command,
+                &nils_test_support::cmd::CmdOptions::new().without_ambient_managed_session_env(),
+            );
+            assert!(!output.stdout_text().contains("private-marker"));
+            assert!(!output.stderr_text().contains("private-marker"));
+            assert_eq!(
+                output.code,
+                if code == "session-not-found" { 1 } else { 64 }
+            );
+            if format == "json" {
+                assert_eq!(output.stdout_json()["error"]["code"], code);
+            }
+        }
+    }
+}
