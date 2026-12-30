@@ -459,6 +459,50 @@ fn local_claude_history_pinned_transcript_gets_the_managed_scan_budget() {
     assert!(page.sessions[0].transcript_path.starts_with(local.root));
 }
 
+fn set_modified(path: &Path, seconds: u64) {
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+    fs::File::open(path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(time))
+        .unwrap();
+}
+
+#[test]
+fn recent_projects_survive_a_crowded_earlier_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    let codex = state.join("sessions");
+    let old = codex.join("2025/12/31");
+    fs::create_dir_all(&old).unwrap();
+    for i in 0..=SCAN_MAX_ENTRIES {
+        fs::File::create(old.join(i.to_string())).unwrap();
+    }
+    let projects = state.join("projects");
+    let id = claude_project(&projects, 1);
+    set_modified(&projects.join("project-1"), 200);
+    let sources = vec![
+        HistorySource {
+            provider: "codex".into(),
+            agent_profile: None,
+            root: codex,
+        },
+        HistorySource {
+            provider: "claude".into(),
+            agent_profile: None,
+            root: projects,
+        },
+    ];
+    let _clock = FrozenScanClock::new();
+    let catalog = HistoryCatalog::new(sources, archive_root(state), star_root(state));
+    let page = catalog.list("fixture", None, None, None, 10).unwrap();
+    assert!(page.truncated);
+    assert!(
+        page.sessions
+            .iter()
+            .any(|session| session.provider_session_id == id)
+    );
+}
+
 fn claude_project(root: &Path, index: u128) -> String {
     let project = root.join(format!("project-{index}"));
     fs::create_dir_all(&project).unwrap();
@@ -685,4 +729,114 @@ fn managed_match_survives_exhaustion_while_enumerating_later_projects() {
             .iter()
             .any(|row| row.provider_session_id == PROVIDER_ID)
     );
+}
+
+thread_local! {
+    static INSPECTIONS_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn inspection_deadline_reached() -> bool {
+    INSPECTIONS_LEFT.with(|left| match left.get() {
+        None => false,
+        Some(0) => true,
+        Some(n) => {
+            left.set(Some(n - 1));
+            false
+        }
+    })
+}
+
+#[test]
+fn inspection_cutoff_keeps_managed_and_newest_files_with_stable_ties() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    registry_record(state);
+    let first = source(state.join("first"), None);
+    set_modified(
+        &first.root.join("repo").join(format!("{PROVIDER_ID}.jsonl")),
+        1,
+    );
+    let second = HistorySource {
+        provider: "claude".into(),
+        agent_profile: None,
+        root: state.join("second"),
+    };
+    let write = |source: &HistorySource, index, time| {
+        let id = claude_project(&source.root, index);
+        set_modified(
+            &source.root.join(format!("project-{index}/{id}.jsonl")),
+            time,
+        );
+        id
+    };
+    let oldest = write(&first, 1, 100);
+    let tie = write(&first, 2, 200);
+    let other_tie = write(&second, 3, 200);
+    let newest = write(&second, 4, 300);
+    let sources = [first, second];
+    for _ in 0..2 {
+        INSPECTIONS_LEFT.with(|left| left.set(Some(2)));
+        let snapshot = scan_catalog(
+            &sources,
+            &[],
+            &archive_root(state),
+            &star_root(state),
+            Some(state),
+        );
+        INSPECTIONS_LEFT.with(|left| left.set(None));
+        assert!(snapshot.truncated);
+        let ids: Vec<_> = snapshot
+            .sessions
+            .iter()
+            .map(|row| row.provider_session_id.as_str())
+            .collect();
+        assert_eq!(ids[0], PROVIDER_ID);
+        assert_eq!(ids.len(), 3);
+        assert!(ids.contains(&newest.as_str()));
+        assert!(ids.contains(&tie.as_str()));
+        assert!(!ids.contains(&oldest.as_str()));
+        assert!(!ids.contains(&other_tie.as_str()));
+    }
+}
+
+#[test]
+fn last_discovery_step_prefers_newest_codex_date_or_claude_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _clock = FrozenScanClock::new();
+    for (provider, recent, old) in [("codex", "31", "01"), ("claude", "a", "z")] {
+        let root = tmp.path().join(provider);
+        for name in [old, recent] {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::File::create(dir.join("row.jsonl")).unwrap();
+            // Date order wins even when the older day has the newer mtime.
+            set_modified(
+                &dir,
+                if (name == recent) == (provider == "claude") {
+                    200
+                } else {
+                    100
+                },
+            );
+        }
+        let sources = [HistorySource {
+            provider: provider.into(),
+            agent_profile: None,
+            root: root.clone(),
+        }];
+        let mut visited = SCAN_MAX_ENTRIES - 3;
+        let mut truncated = false;
+        let result = managed_sessions(
+            &sources,
+            None,
+            &BTreeMap::new(),
+            Instant::now() + SCAN_MAX_DURATION,
+            &mut visited,
+            &mut truncated,
+        );
+        assert!(truncated);
+        assert_eq!(visited, SCAN_MAX_ENTRIES);
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].path, root.join(recent).join("row.jsonl"));
+    }
 }
