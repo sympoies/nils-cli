@@ -772,6 +772,10 @@ async fn unmarked_notices_match_history_paging_and_card() {
                     "{provider}: {text:?}"
                 );
             }
+            if notice {
+                assert_eq!(row["author"], "added");
+                assert_eq!(with_parts["parts"][0]["author"], "added");
+            }
             assert_eq!(row["row_class"] == "notice", notice, "{provider}: {text}");
             let source = crate::provider_prompt::ProviderPromptSource::for_history(
                 provider,
@@ -828,6 +832,7 @@ async fn notice_preserves_admission_and_stays_out_of_human_previews() {
         let rows = f.all(false, false).await;
         let notice = rows.iter().find(|row| row["text"] == marked).unwrap();
         assert_eq!(notice["row_class"], "notice");
+        assert_eq!(notice["author"], "added");
         assert_eq!(notice["text"], marked);
         let response = f
             .app
@@ -1614,4 +1619,237 @@ async fn codex_shell_command_uses_aggregate_only_when_both_streams_are_empty() {
     assert_eq!(rows[1]["shell_command"]["stdout"], "combined");
     assert_eq!(rows[3]["shell_command"]["stdout"], "");
     assert_eq!(rows[3]["shell_command"]["stderr"], "warning");
+}
+
+#[tokio::test]
+async fn history_user_author_distinguishes_source_blocks() {
+    for provider in ["claude", "codex"] {
+        let mut mixed = user(provider, "typed");
+        let extra = "<system-reminder>added</system-reminder>";
+        if provider == "claude" {
+            mixed["message"]["content"] =
+                json!([{"type":"text","text":"typed"},{"type":"text","text":extra}]);
+        } else {
+            mixed["payload"]["content"] =
+                json!([{"type":"input_text","text":"typed"},{"type":"input_text","text":extra}]);
+            mixed["payload"]["internal_chat_message_metadata_passthrough"]["content_item_kinds"] =
+                json!(["user.text", "agents_md.instructions"]);
+        }
+        let mut records = [
+            user(provider, "plain"),
+            mixed,
+            user(provider, &format!("typed\n{extra}")),
+        ];
+        if provider == "claude" {
+            for row in &mut records {
+                row["version"] = json!("2.1.20");
+            }
+        }
+        let fixture = Fixture::new(provider, &records);
+        for parts in [false, true] {
+            let rows = fixture.all(false, parts).await;
+            assert_eq!(rows, fixture.all(true, parts).await);
+            let rows = &rows[rows.len() - 3..];
+            assert_eq!(rows[0]["author"], "person");
+            assert_eq!(rows[1]["text"], format!("typed\n{extra}"));
+            assert_eq!(rows[1]["author"], "mixed");
+            assert_eq!(rows[2]["author"], "unknown");
+            if parts {
+                assert_eq!(rows[0]["parts"][0]["author"], "person");
+                assert_eq!(rows[1]["parts"][0]["author"], "person");
+                assert_eq!(rows[1]["parts"][1]["author"], "added");
+                assert_eq!(rows[2]["parts"][0]["author"], "unknown");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn history_user_author_keeps_unclassified_codex_unknown() {
+    let mut row = user("codex", "unclassified");
+    row["payload"]
+        .as_object_mut()
+        .unwrap()
+        .remove("internal_chat_message_metadata_passthrough");
+    let rows = Fixture::new("codex", &[row]).all(false, true).await;
+    assert_eq!(rows[0]["author"], "unknown");
+    assert_eq!(rows[0]["parts"][0]["author"], "unknown");
+}
+
+#[tokio::test]
+async fn history_user_author_uses_original_positions_and_all_blocks() {
+    let mut row = user("codex", "typed");
+    row["payload"]["content"] = json!([
+        {"type":"input_text","text":"typed"},
+        {"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="},
+        {"type":"input_text","text":"unrecognized"}
+    ]);
+    row["payload"]["internal_chat_message_metadata_passthrough"]["content_item_kinds"] =
+        json!(["user.text", "user.image", "future.kind"]);
+    let mut ambiguous = row.clone();
+    ambiguous["payload"]["internal_chat_message_metadata_passthrough"]["content_item_kinds"] =
+        json!(["user.text", "user.image"]);
+    let fixture = Fixture::new("codex", &[row, ambiguous]);
+    let rows = fixture.all(false, true).await;
+    assert_eq!(rows[0]["author"], "mixed");
+    assert_eq!(rows[0]["parts"][0]["author"], "person");
+    assert_eq!(
+        rows[0]["parts"].as_array().unwrap().last().unwrap()["author"],
+        "unknown"
+    );
+    assert_eq!(rows[1]["author"], "unknown");
+    for part in rows[1]["parts"].as_array().unwrap() {
+        if part["kind"] == "text" {
+            assert_eq!(part["author"], "unknown");
+        } else {
+            assert!(part.get("author").is_none());
+        }
+    }
+
+    let mut long = user("claude", "typed");
+    long["version"] = json!("2.1.20");
+    let mut blocks = vec![json!({"type":"text","text":"typed"}); 256];
+    blocks.push(json!({"type":"text","text":"<system-reminder>extra</system-reminder>"}));
+    long["message"]["content"] = json!(blocks);
+    let fixture = Fixture::new("claude", &[long]);
+    let rows = fixture.all(true, true).await;
+    assert_eq!(rows[1]["parts"].as_array().unwrap().len(), 256);
+    assert_eq!(rows[1]["author"], "mixed");
+    assert_eq!(fixture.all(true, false).await[1]["author"], "mixed");
+}
+
+#[tokio::test]
+async fn history_user_author_preserves_queued_and_version_gated_prompts() {
+    let queued = json!({"type":"attachment","sessionId":"synthetic","version":"2.1.20",
+        "attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},
+        "prompt":[{"type":"text","text":"queued"}]}});
+    let fixture = Fixture::new("claude", &[queued]);
+    let rows = fixture.all(false, true).await;
+    assert_eq!(rows[0]["author"], "person");
+    assert_eq!(rows[0]["parts"], json!([]));
+    assert_eq!(rows[1]["author"], "person");
+    assert_eq!(rows[1]["parts"][0]["author"], "person");
+}
+
+#[tokio::test]
+async fn history_user_author_ignores_adapter_claims() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut f = Fixture::new("codex", &[]);
+    let root = f._temp.path();
+    let command = root.join("adapter");
+    fs::write(&command, r#"#!/bin/sh
+case "$1" in
+list) echo '{"schema_version":"dsh-runtime-kit.history.v1","data":[{"provider_session_id":"dsh-one","cwd":"/work","created_at":"2026-09-12T01:00:00Z","updated_at":"2026-09-12T02:00:00Z","revision":"rev-1"}]}' ;;
+summaries) echo '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}' ;;
+messages) echo '{"schema_version":"dsh-runtime-kit.history.v1","data":{"messages":[{"id":"dsh:3","role":"user","text":"hello","author":"person"}]}}' ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+    let catalog = HistoryCatalog::new(
+        vec![],
+        provider_history::archive_root(root),
+        provider_history::star_root(root),
+    )
+    .with_dsh_sources(vec![provider_history::DshHistorySource {
+        agent_profile: "adapter".into(),
+        command,
+        root: root.into(),
+        compression: "none".into(),
+    }]);
+    f.history = catalog
+        .list("test", None, Some("dsh"), None, 10)
+        .unwrap()
+        .sessions[0]
+        .id
+        .clone();
+    let mut state = super::super::tests::state(root, Some(TOKEN), PathBuf::from("/unused-tmux"));
+    Arc::get_mut(&mut state).unwrap().history_catalog = Arc::new(catalog);
+    f.app = super::super::router(state);
+    assert_eq!(f.page("parts=v1").await["messages"][0]["author"], "unknown");
+}
+
+async fn claude_author_row(blocks: &[&str]) -> Value {
+    let mut row = user("claude", "typed");
+    row["version"] = json!("2.1.20");
+    row["message"]["content"] = Value::Array(
+        blocks
+            .iter()
+            .map(|text| json!({"type":"text","text":text}))
+            .collect(),
+    );
+    let fixture = Fixture::new("claude", &[row]);
+    let page = fixture.page("direction=latest&limit=1&parts=v1").await;
+    let message = &page["messages"][0];
+    assert_eq!(message["text"], blocks.join("\n"));
+    assert_eq!(
+        message["author"],
+        fixture.page("direction=latest&limit=1").await["messages"][0]["author"]
+    );
+    message.clone()
+}
+
+#[tokio::test]
+async fn history_user_author_tracks_split_reminders() {
+    for blocks in [
+        vec![
+            "typed",
+            "<system-reminder>",
+            "context</system-reminder>",
+            "after",
+        ],
+        vec![
+            "typed",
+            "<system-reminder>",
+            "context",
+            "</system-reminder>",
+            "after",
+        ],
+    ] {
+        let row = claude_author_row(&blocks).await;
+        assert_eq!(row["author"], "mixed");
+        let parts = row["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), blocks.len());
+        assert_eq!(parts[0]["author"], "person");
+        for part in &parts[1..parts.len() - 1] {
+            assert_eq!(part["author"], "added");
+        }
+        assert_eq!(parts.last().unwrap()["author"], "person");
+    }
+}
+
+#[tokio::test]
+async fn history_user_author_uses_queued_source_with_unrelated_message() {
+    let prompt = "typed\n<system-reminder>context</system-reminder>";
+    let queued = json!({"type":"attachment","sessionId":"synthetic","version":"2.1.20",
+        "message":{"content":"plain"},
+        "attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":prompt}});
+    let rows = Fixture::new("claude", &[queued]).all(false, true).await;
+    assert_eq!(rows[1]["text"], prompt);
+    assert_eq!(rows[1]["parts"][0]["text"], prompt);
+    assert_eq!(rows[1]["author"], "unknown");
+    assert_eq!(rows[1]["parts"][0]["author"], "unknown");
+}
+
+#[tokio::test]
+async fn history_user_author_distinguishes_complete_task_notification() {
+    let row = claude_author_row(&["typed", "<task-notification>done</task-notification>"]).await;
+    assert_eq!(row["author"], "mixed");
+    assert_eq!(row["parts"][0]["author"], "person");
+    assert_eq!(row["parts"][1]["author"], "added");
+}
+
+#[tokio::test]
+async fn history_user_author_keeps_ambiguous_frame_boundaries_unknown() {
+    let row = claude_author_row(&[
+        "typed<system-reminder>",
+        "context",
+        "</system-reminder>after",
+    ])
+    .await;
+    assert_eq!(row["parts"][0]["author"], "unknown");
+    assert_eq!(row["parts"][1]["author"], "added");
+    assert_eq!(row["parts"][2]["author"], "unknown");
+    let incomplete = claude_author_row(&["typed", "<task-notification>", "context"]).await;
+    assert_eq!(incomplete["parts"][1]["author"], "unknown");
+    assert_eq!(incomplete["parts"][2]["author"], "unknown");
 }

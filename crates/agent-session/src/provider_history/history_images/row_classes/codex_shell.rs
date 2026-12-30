@@ -79,6 +79,7 @@ pub(super) fn project(
     let row = |index, shell| HistoryMessage {
         id: format!("{}-{offset}.{index}", session.id),
         paging_offset: offset,
+        author: Some(Author::shell(&shell)),
         role: "user".into(),
         text: classes::shell_command::display_text(&shell),
         row_class: Some(RowClass::ShellCommand),

@@ -135,7 +135,12 @@ fn session_ready_for(context: &CliContext, id: &str, launch: &str) {
 
 /// Resume the exited fixture into a running runtime and return its launch id.
 fn running_session(context: &CliContext, tmux: &Path) -> String {
-    crate::resume_session_by_id(context, ID, tmux).expect("resume fixture");
+    // These tests drive startup activity themselves, including busy and
+    // pre-prompt states. Set up the runtime at the launch boundary.
+    let record = load_session_record(context, ID).unwrap();
+    let (lock, record) = crate::session_record::lock_for_relaunch(context, &record, None).unwrap();
+    let outcome = crate::resume_session_locked(context, record, tmux).expect("resume fixture");
+    release_bootstrap(outcome.bootstrap, lock);
     launch_id(&load_session_record(context, ID).unwrap()).unwrap()
 }
 
@@ -172,6 +177,7 @@ fn resume_right_after_a_provider_exit_relaunches_the_stopped_incarnation() {
     assert!(coordination::broker::heartbeat_fresh(&context, ID, OLD, 0));
     let tmux = fake_tmux(tmp.path());
 
+    on_relaunch(&context, OLD, session_ready);
     let resumed = match crate::resume_session_by_id(&context, ID, &tmux) {
         Ok(view) => serde_json::to_value(view).unwrap(),
         Err(error) => panic!(
@@ -428,6 +434,7 @@ fn failed_relaunch_leaves_a_receipt_and_a_resumable_session() {
 
     // The printed recovery command relaunches the same conversation.
     fs::remove_file(tmp.path().join("fail-launch")).unwrap();
+    on_relaunch(&context, OLD, session_ready);
     crate::resume_session_by_id(&context, ID, &tmux).expect("recovery resume");
     let record = load_session_record(&context, ID).unwrap();
     assert_eq!(crate::session_status(&context, &tmux, &record), "running");

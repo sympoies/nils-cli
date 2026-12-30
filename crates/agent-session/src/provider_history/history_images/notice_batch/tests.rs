@@ -45,6 +45,9 @@ fn one_batch_submission_is_one_history_row_per_item_in_every_direction() {
         HistoryMessageDirection::Latest,
     ] {
         let page = catalog.messages(&id, None, 50, direction).unwrap();
+        for row in &page.messages[..3] {
+            assert_eq!(serde_json::to_value(row).unwrap()["author"], "added");
+        }
         let rows: Vec<_> = page
             .messages
             .iter()

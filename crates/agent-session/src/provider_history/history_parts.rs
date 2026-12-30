@@ -16,6 +16,8 @@ const MAX_PART_BYTES_PER_MESSAGE: usize = 64 * 1024;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum HistoryPart {
     Text {
+        #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+        author: Option<super::TextAuthor>,
         id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
@@ -156,14 +158,49 @@ pub(crate) fn record_parts(
     images: &[super::HistoryImage],
     fallback_id: &str,
 ) -> (Vec<HistoryPart>, Option<&'static str>) {
+    project_parts(
+        provider,
+        provider_version,
+        value,
+        visible_message,
+        images,
+        fallback_id,
+        None,
+    )
+}
+
+pub(super) fn project_parts(
+    provider: &str,
+    provider_version: Option<&str>,
+    value: &Value,
+    visible_message: bool,
+    images: &[super::HistoryImage],
+    fallback_id: &str,
+    projected_authors: Option<&[Option<super::TextAuthor>]>,
+) -> (Vec<HistoryPart>, Option<&'static str>) {
     let Some((id, timestamp)) = provider_item_identity(provider, value, fallback_id) else {
         return (Vec::new(), None);
     };
     let mut parts = Vec::new();
     let mut role = None;
+    let user = match provider {
+        "codex" => value["payload"]["role"] == "user",
+        "claude" => value["type"] == "user" || value["type"] == "attachment",
+        _ => false,
+    };
+    let original;
+    let authors = if !user || !visible_message {
+        None
+    } else if projected_authors.is_some() {
+        projected_authors
+    } else {
+        original = super::author::blocks(provider, value);
+        Some(original.as_slice())
+    };
+    let source = PartSource { value, authors };
     match provider {
         "codex" if supported_codex_version(provider_version) => codex_parts(
-            value,
+            source,
             visible_message,
             &id,
             timestamp.as_deref(),
@@ -172,7 +209,7 @@ pub(crate) fn record_parts(
             &mut role,
         ),
         "claude" => claude_parts(
-            value,
+            source,
             visible_message,
             &id,
             timestamp.as_deref(),
@@ -292,8 +329,25 @@ fn tool_id(value: Option<&str>) -> Option<String> {
         .map(bounded_id)
 }
 
+struct PartSource<'a> {
+    value: &'a Value,
+    authors: Option<&'a [Option<super::TextAuthor>]>,
+}
+
+impl PartSource<'_> {
+    fn author(&self, index: usize) -> Option<super::TextAuthor> {
+        self.authors.map(|authors| {
+            authors
+                .get(index)
+                .copied()
+                .flatten()
+                .unwrap_or(super::TextAuthor::Unknown)
+        })
+    }
+}
+
 fn codex_parts(
-    value: &Value,
+    source: PartSource<'_>,
     visible_message: bool,
     id: &str,
     timestamp: Option<&str>,
@@ -301,6 +355,7 @@ fn codex_parts(
     parts: &mut Vec<HistoryPart>,
     role: &mut Option<&'static str>,
 ) {
+    let value = source.value;
     if value.get("type").and_then(Value::as_str) != Some("response_item") {
         if value.get("type").and_then(Value::as_str) == Some("event_msg") {
             let event = value.pointer("/payload/type").and_then(Value::as_str);
@@ -312,7 +367,7 @@ fn codex_parts(
                     .filter(|text| !text.is_empty())
                 {
                     *role = Some("goal");
-                    push_text(objective, id, timestamp, parts);
+                    push_text(objective, None, id, timestamp, parts);
                 }
             } else if let Some(notice) = codex_notice(event) {
                 parts.push(HistoryPart::Notice {
@@ -336,7 +391,7 @@ fn codex_parts(
                 _ => return,
             };
             if visible_message {
-                push_visible_content(payload.get("content"), images, value, id, timestamp, parts);
+                push_visible_content(payload.get("content"), images, source, id, timestamp, parts);
             }
         }
         Some("function_call" | "custom_tool_call" | "mcp_tool_call" | "web_search_call") => {
@@ -373,7 +428,7 @@ fn codex_parts(
 }
 
 fn claude_parts(
-    value: &Value,
+    source: PartSource<'_>,
     visible_message: bool,
     id: &str,
     timestamp: Option<&str>,
@@ -381,6 +436,7 @@ fn claude_parts(
     parts: &mut Vec<HistoryPart>,
     role: &mut Option<&'static str>,
 ) {
+    let value = source.value;
     if !supported_claude_transcript_version(value.get("version").and_then(Value::as_str)) {
         return;
     }
@@ -409,7 +465,7 @@ fn claude_parts(
                 push_visible_content(
                     crate::provider_prompt::claude_queued_prompt_value(value),
                     images,
-                    value,
+                    source,
                     id,
                     timestamp,
                     parts,
@@ -427,7 +483,7 @@ fn claude_parts(
             return;
         };
         if visible_message {
-            push_visible_content(Some(content), images, value, id, timestamp, parts);
+            push_visible_content(Some(content), images, source, id, timestamp, parts);
         } else if let Some(blocks) = content.as_array() {
             for block in blocks {
                 if parts.len() >= MAX_PARTS_PER_MESSAGE {
@@ -480,13 +536,20 @@ fn supported_claude_transcript_version(version: Option<&str>) -> bool {
     )
 }
 
-fn push_text(text: &str, id: &str, timestamp: Option<&str>, parts: &mut Vec<HistoryPart>) {
+fn push_text(
+    text: &str,
+    author: Option<super::TextAuthor>,
+    id: &str,
+    timestamp: Option<&str>,
+    parts: &mut Vec<HistoryPart>,
+) {
     if parts.len() >= MAX_PARTS_PER_MESSAGE {
         return;
     }
     let text = truncate(text.trim(), MAX_MESSAGE_CHARS);
     if !text.is_empty() {
         parts.push(HistoryPart::Text {
+            author,
             id: id.to_string(),
             timestamp: timestamp.map(str::to_string),
             text,
@@ -602,11 +665,12 @@ fn push_images(
 fn push_visible_content(
     content: Option<&Value>,
     images: &[super::HistoryImage],
-    value: &Value,
+    source: PartSource<'_>,
     id: &str,
     timestamp: Option<&str>,
     parts: &mut Vec<HistoryPart>,
 ) {
+    let value = source.value;
     let Some(content) = content else {
         push_images(images, value, id, timestamp, parts);
         return;
@@ -614,7 +678,7 @@ fn push_visible_content(
     let sources = super::image_sources(value);
     let mut image_index = 0;
     if let Some(blocks) = content.as_array() {
-        for block in blocks {
+        for (index, block) in blocks.iter().enumerate() {
             if parts.len() >= MAX_PARTS_PER_MESSAGE {
                 break;
             }
@@ -625,7 +689,7 @@ fn push_visible_content(
                         .or_else(|| block.get("content"))
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    push_text(text, id, timestamp, parts);
+                    push_text(text, source.author(index), id, timestamp, parts);
                     let count = markdown_image_count(text);
                     push_image_range(images, &sources, image_index, count, id, timestamp, parts);
                     image_index += count;
@@ -639,7 +703,7 @@ fn push_visible_content(
                         .filter(|text| !text.is_empty())
                     {
                         let before = parts.len();
-                        push_text(text, id, timestamp, parts);
+                        push_text(text, None, id, timestamp, parts);
                         if parts.len() > before
                             && let Some(HistoryPart::Text { presentation, .. }) = parts.last_mut()
                         {
@@ -693,7 +757,7 @@ fn push_visible_content(
             }
         }
     } else if let Some(text) = content.as_str() {
-        push_text(text, id, timestamp, parts);
+        push_text(text, source.author(0), id, timestamp, parts);
         let count = markdown_image_count(text);
         push_image_range(images, &sources, image_index, count, id, timestamp, parts);
         image_index += count;

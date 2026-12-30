@@ -1205,11 +1205,22 @@ impl Model {
             }
             "show-environment" => {
                 let values = self.json("launch-env.json");
-                let key = self.arg(1).to_string();
-                let Some(value) = values[&key].as_str() else {
-                    return 1;
-                };
-                self.print(&format!("{key}={value}"));
+                for command in self.args.clone().split(|arg| arg == ";") {
+                    let key = command.last().unwrap();
+                    let Some(value) = values[key].as_str() else {
+                        return 1;
+                    };
+                    self.print(&format!("{key}={value}"));
+                }
+                let path = "state/sessions/synthetic/activity.json";
+                let mut activity = self.json(path);
+                if activity["state"]["phase"] == "starting" {
+                    activity["state"]["phase"] = json!("waiting");
+                    activity["state"]["source"] = json!({
+                        "kind":"provider_hook", "provider":"claude", "confidence":"authoritative"
+                    });
+                    self.set(path, &activity.to_string());
+                }
             }
             "kill-session" if self.on("launch-live") => self.remove("launch-live"),
             _ => {}

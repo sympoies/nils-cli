@@ -15,6 +15,7 @@ pub(crate) fn command_name(command: &Command) -> Option<&'static str> {
         }),
         Command::Archive(args) => Some(args.name()),
         Command::AuthAlert(args) => Some(cli::auth_alert::name(args)),
+        Command::ContextUsage(_) => Some("context-usage"),
         Command::Rules(_) => Some("rules"),
         Command::LifecyclePolicy(_) => Some("lifecycle-policy"),
         Command::LifecycleDecide(_) => Some(cli::lifecycle_decide::COMMAND),
@@ -112,6 +113,7 @@ pub(crate) fn parse_error(args: &[OsString], err: &clap::Error) -> (Option<&'sta
         .skip(1)
         .any(|arg| matches!(arg.as_encoded_bytes(), b"start" | b"run" | b"set-parent"));
     let message = match leaf {
+        Some("context-usage") => "Expected context-usage <ID> [--format text|json]".into(),
         _ if creation_or_parent
             && args.iter().any(|arg| {
                 matches!(
@@ -140,6 +142,7 @@ pub(crate) fn leaf_from_raw_args(args: &[OsString]) -> Option<&'static str> {
                 root_args.next()?;
             }
             arg if arg.starts_with(b"--state-dir=") || arg.starts_with(b"--host=") => {}
+            b"context-usage" => return Some("context-usage"),
             b"delete" => return Some("delete"),
             b"rules" => return Some("rules"),
             b"lifecycle-decide" => return Some(cli::lifecycle_decide::COMMAND),
@@ -238,7 +241,7 @@ pub(crate) fn command_format(command: &Command) -> OutputFormat {
         Command::List(args) => args.format,
         Command::Board(args) => args.format,
         Command::Previews(args) => args.format,
-        Command::Show(args) | Command::Refresh(args) => args.format,
+        Command::Show(args) | Command::ContextUsage(args) | Command::Refresh(args) => args.format,
         Command::Logs(args) => args.format,
         Command::Diagnose(args) => args.format,
         Command::Input(args) => crate::send::input_origin::format(args),

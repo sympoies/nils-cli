@@ -30,6 +30,7 @@ pub(in super::super) fn expand_rows(messages: &mut Vec<HistoryMessage>) {
                                 id: id.clone(),
                                 timestamp: Some(item.timestamp.clone()),
                                 text: item.text.clone(),
+                                author: (message.role == "user").then_some(TextAuthor::Added),
                                 presentation: None,
                             }
                         }
@@ -40,6 +41,7 @@ pub(in super::super) fn expand_rows(messages: &mut Vec<HistoryMessage>) {
             rows.push(HistoryMessage {
                 id,
                 text: item.text,
+                author: (message.role == "user").then_some(Author::Uniform(TextAuthor::Added)),
                 timestamp: Some(item.timestamp),
                 parts,
                 ..message.clone()

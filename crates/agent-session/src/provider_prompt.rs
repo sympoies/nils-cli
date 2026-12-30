@@ -46,7 +46,7 @@ const CLAUDE_FALLBACK_DELAY: Duration = Duration::from_millis(750);
 pub(crate) const MAX_LAST_PROMPT_RECOVERY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_LAST_PROMPT_INCREMENTAL_POLLS: usize = 16;
 /// Claude Code writes this `user` record when a turn is interrupted.
-const CLAUDE_INTERRUPT_MARKER_PREFIX: &str = "[Request interrupted by user";
+pub(crate) const CLAUDE_INTERRUPT_MARKER_PREFIX: &str = "[Request interrupted by user";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProviderKind {
@@ -1168,7 +1168,7 @@ fn claude_session_matches(value: &Value, session_id: &str) -> bool {
 /// `promptSource`; only these values denote human input. Records without the tag
 /// (older transcripts, tool traffic) return `false` so callers fall back to the
 /// historical heuristics rather than trusting an ambiguous line.
-fn claude_prompt_is_human_submitted(value: &Value) -> bool {
+pub(crate) fn claude_prompt_is_human_submitted(value: &Value) -> bool {
     matches!(
         value.get("promptSource").and_then(Value::as_str),
         Some("typed" | "queued" | "suggestion_accepted")

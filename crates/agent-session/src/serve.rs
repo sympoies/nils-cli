@@ -93,6 +93,10 @@ use crate::{
 use activity_stream::activity_notify_event_relevant;
 
 mod account_drain;
+mod activity_recovery;
+#[cfg(test)]
+use activity_recovery::activity_publish_heartbeat_if_ready;
+use activity_recovery::{activity_change_loop_inner, activity_heartbeat_loop};
 mod activity_stream;
 mod retitle_poll;
 use retitle_poll::auto_retitle_loop;
@@ -1884,7 +1888,9 @@ impl ActivitySubscription {
 
     async fn next_event(&mut self) -> Option<Arc<ActivityStreamFrame>> {
         loop {
-            if *self.lifecycle.borrow() != ActivityBrokerLifecycle::Ready {
+            // Any lifecycle change interrupts this subscription, even if a slow
+            // reader sees Ready again after a retry.
+            if self.reconciliation_sent || self.lifecycle.has_changed().unwrap_or(true) {
                 return self.reconcile_or_stop();
             }
             if let Some(event) = self.pending.pop_front() {
@@ -1896,13 +1902,7 @@ impl ActivitySubscription {
             }
             tokio::select! {
                 biased;
-                lifecycle = self.lifecycle.changed() => {
-                    if lifecycle.is_err()
-                        || *self.lifecycle.borrow() != ActivityBrokerLifecycle::Ready
-                    {
-                        return self.reconcile_or_stop();
-                    }
-                }
+                _ = self.lifecycle.changed() => return self.reconcile_or_stop(),
                 received = self.receiver.recv() => match received {
                     Ok(event) if event.sequence > self.last_sequence => {
                         self.last_sequence = event.sequence;
@@ -1927,6 +1927,7 @@ impl ActivitySubscription {
 enum ActivityBrokerLifecycle {
     Starting,
     Ready,
+    Retrying(tokio::time::Instant),
     Degraded,
 }
 
@@ -2013,14 +2014,19 @@ impl ActivityBroker {
             }
         };
         let log = ActivityEventLog::new_with_lifecycle(machine, initial, lifecycle.clone());
-        let ready = watcher.is_some()
-            && snapshot_available
-            && *lifecycle.borrow() != ActivityBrokerLifecycle::Degraded;
-        lifecycle.send_replace(if ready {
-            ActivityBrokerLifecycle::Ready
-        } else {
-            ActivityBrokerLifecycle::Degraded
+        let ready = watcher.is_some() && snapshot_available;
+        lifecycle.send_if_modified(|state| {
+            if *state != ActivityBrokerLifecycle::Starting {
+                return false;
+            }
+            *state = if ready {
+                ActivityBrokerLifecycle::Ready
+            } else {
+                ActivityBrokerLifecycle::Degraded
+            };
+            true
         });
+        let ready = *lifecycle.borrow() == ActivityBrokerLifecycle::Ready;
         let watcher = Arc::new(StdMutex::new(watcher));
         let broker = Arc::new(Self {
             log,
@@ -2155,7 +2161,7 @@ impl ActivityBroker {
             .clone()
             .try_acquire_owned()
             .map_err(|_| ActivitySubscribeError::Capacity)?;
-        if *lifecycle.borrow() != ActivityBrokerLifecycle::Ready {
+        if lifecycle.has_changed().unwrap_or(true) {
             return Err(ActivitySubscribeError::Unavailable);
         }
         let mut subscription = self.log.subscribe(last_event_id);
@@ -2269,165 +2275,6 @@ async fn activity_change_loop(
         ActivityChangeLoopControls::default(),
     )
     .await;
-}
-
-async fn activity_change_loop_inner(
-    log: Arc<ActivityEventLog>,
-    lifecycle: watch::Sender<ActivityBrokerLifecycle>,
-    session_collector: SessionCollector,
-    context: CliContext,
-    tmux_bin: PathBuf,
-    mut changes: mpsc::Receiver<ActivityChange>,
-    controls: ActivityChangeLoopControls,
-) {
-    let mut lifecycle_rx = lifecycle.subscribe();
-    let mut last_refresh_started_at = None;
-    let mut shadow_poll = activity_stream::shadow_refresh_interval();
-    shadow_poll.tick().await;
-    loop {
-        let change = tokio::select! {
-            biased;
-            changed = lifecycle_rx.changed() => {
-                if changed.is_err()
-                    || *lifecycle_rx.borrow() != ActivityBrokerLifecycle::Ready
-                {
-                    return;
-                }
-                continue;
-            }
-            change = changes.recv() => change,
-            _ = shadow_poll.tick() => Some(ActivityChange::Refresh),
-        };
-        let Some(change) = change else {
-            degrade_activity_broker(
-                &lifecycle,
-                "activity filesystem notification channel closed; activity stream disabled",
-            );
-            return;
-        };
-        if change == ActivityChange::RootLost
-            && !controls.watch_rearm.as_ref().is_some_and(|rearm| rearm())
-        {
-            degrade_activity_broker(
-                &lifecycle,
-                "activity sessions root watch could not be re-armed; activity stream disabled",
-            );
-            return;
-        }
-        let batch_started_at = tokio::time::Instant::now();
-        let minimum_start_at = last_refresh_started_at
-            .map(|started_at| started_at + ACTIVITY_STREAM_MAX_REFRESH_CADENCE)
-            .unwrap_or(batch_started_at);
-        let quiet = tokio::time::sleep_until(
-            (batch_started_at + ACTIVITY_STREAM_DEBOUNCE).max(minimum_start_at),
-        );
-        let cadence = tokio::time::sleep_until(if minimum_start_at > batch_started_at {
-            minimum_start_at
-        } else {
-            batch_started_at + ACTIVITY_STREAM_MAX_REFRESH_CADENCE
-        });
-        tokio::pin!(quiet);
-        tokio::pin!(cadence);
-        loop {
-            tokio::select! {
-                biased;
-                changed = lifecycle_rx.changed() => {
-                    if changed.is_err()
-                        || *lifecycle_rx.borrow() != ActivityBrokerLifecycle::Ready
-                    {
-                        return;
-                    }
-                }
-                _ = &mut cadence => break,
-                _ = &mut quiet => break,
-                change = changes.recv() => match change {
-                    None => {
-                        degrade_activity_broker(
-                            &lifecycle,
-                            "activity filesystem notification channel closed; activity stream disabled",
-                        );
-                        return;
-                    }
-                    Some(change) => {
-                    if change == ActivityChange::RootLost
-                        && !controls
-                            .watch_rearm
-                            .as_ref()
-                            .is_some_and(|rearm| rearm())
-                    {
-                        degrade_activity_broker(
-                            &lifecycle,
-                            "activity sessions root watch could not be re-armed; activity stream disabled",
-                        );
-                        return;
-                    }
-                    quiet
-                        .as_mut()
-                        .reset(
-                            (tokio::time::Instant::now() + ACTIVITY_STREAM_DEBOUNCE)
-                                .max(minimum_start_at),
-                        );
-                    }
-                }
-            }
-        }
-        let started_at = tokio::time::Instant::now();
-        last_refresh_started_at = Some(started_at);
-        if let Some(observer) = &controls.refresh_started {
-            let _ = observer.send(started_at);
-        }
-        if !claude_completion::activity_refresh_snapshot(
-            log.clone(),
-            lifecycle.clone(),
-            session_collector.clone(),
-            context.clone(),
-            tmux_bin.clone(),
-        )
-        .await
-        {
-            return;
-        }
-    }
-}
-
-fn activity_publish_heartbeat_if_ready(
-    log: &ActivityEventLog,
-    lifecycle: &watch::Sender<ActivityBrokerLifecycle>,
-) -> bool {
-    if *lifecycle.borrow() != ActivityBrokerLifecycle::Ready {
-        return false;
-    }
-    log.publish_heartbeat();
-    true
-}
-
-async fn activity_heartbeat_loop(
-    log: Arc<ActivityEventLog>,
-    lifecycle: watch::Sender<ActivityBrokerLifecycle>,
-) {
-    let mut interval = tokio::time::interval(ACTIVITY_STREAM_HEARTBEAT_INTERVAL);
-    let mut lifecycle_rx = lifecycle.subscribe();
-    if *lifecycle_rx.borrow() != ActivityBrokerLifecycle::Ready {
-        return;
-    }
-    interval.tick().await;
-    loop {
-        tokio::select! {
-            biased;
-            changed = lifecycle_rx.changed() => {
-                if changed.is_err()
-                    || *lifecycle_rx.borrow() != ActivityBrokerLifecycle::Ready
-                {
-                    return;
-                }
-            }
-            _ = interval.tick() => {
-                if !activity_publish_heartbeat_if_ready(&log, &lifecycle) {
-                    return;
-                }
-            }
-        }
-    }
 }
 
 // --- response helpers ---------------------------------------------------------

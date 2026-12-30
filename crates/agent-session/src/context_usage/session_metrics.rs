@@ -117,7 +117,7 @@ fn collect_at(
     observed: Timestamp,
     after_scan: impl FnOnce(),
 ) -> SessionMetrics {
-    let binding = binding(record);
+    let binding = super::binding(record);
     let (managed_created_at, managed_age_seconds) = age(
         record.created_at.parse().ok(),
         observed,
@@ -171,7 +171,7 @@ fn collect_at(
     }
     match crate::load_session_record(context, &record.id) {
         Ok(current)
-            if binding == self::binding(&current)
+            if binding == super::binding(&current)
                 && crate::conversation::binding_is_current(context, &current) => {}
         _ => {
             result.unavailable_file(Reason::IdentityChanged);
@@ -181,28 +181,6 @@ fn collect_at(
         }
     }
     result
-}
-
-// Used only for equality, never included in responses, errors or evidence.
-fn binding(record: &SessionRecord) -> serde_json::Value {
-    serde_json::json!((
-        &record.id,
-        &record.created_at,
-        &record.agent,
-        record
-            .runtime
-            .as_ref()
-            .map(|r| (&r.launch_id, r.generation)),
-        record
-            .provider_resume
-            .as_ref()
-            .map(|r| (&r.provider, &r.session_id)),
-        crate::session_provider_config_dir(record),
-        crate::session_effective_provider_config_dir(record),
-        crate::session_agent_profile(record),
-        crate::codex_sessions_root(),
-        crate::claude_projects_root(),
-    ))
 }
 
 #[derive(PartialEq, Eq)]
@@ -339,4 +317,4 @@ pub(crate) fn scans_for(path: &Path) -> usize {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

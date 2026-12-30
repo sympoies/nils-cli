@@ -32,6 +32,9 @@ toml = { workspace = true }
 toml_edit = "0.25"
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.31.3", features = ["poll", "process", "socket", "uio"] }
+
 [dev-dependencies]
 nils-test-support = { version = "1.47.19", path = "../nils-test-support" }
 pretty_assertions = { workspace = true }

@@ -39,9 +39,12 @@ impl Resident {
         let mut seed = seed_exited_session_for(&context, &root, id);
         crate::claude_account::bind_initial(&mut seed, account, "explicit").unwrap();
         crate::write_session_record(&context, &seed).unwrap();
+        let session = id.to_owned();
+        on_relaunch(&context, OLD, move |context, launch| {
+            session_ready_for(context, &session, launch);
+        });
         crate::resume_session_by_id(&context, id, &tmux).unwrap();
         let initial = load_session_record(&context, id).unwrap();
-        session_ready_for(&context, id, &launch_id(&initial).unwrap());
         Self {
             root,
             context,

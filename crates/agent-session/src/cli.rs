@@ -119,6 +119,8 @@ pub enum Command {
     /// Print the attach command for a session.
     #[command(name = "command")]
     Show(SessionRefArgs),
+    /// Print current context tokens or unavailable without refreshing session state.
+    ContextUsage(SessionRefArgs),
     /// Attach to a tmux session from the current terminal.
     Attach(AttachArgs),
     /// Print captured tmux pane output or a one-shot run log.

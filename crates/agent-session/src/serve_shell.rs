@@ -201,10 +201,34 @@ fn current(
     Ok(Some(record))
 }
 
-fn projection(owner: &str, record: Option<&ShellRecord>) -> Value {
+// Best-effort read of the pane foreground command (tmux `pane_current_command`).
+// `None` means unknown: the read failed, the pane is gone, or tmux returned an
+// empty name. The projection reports that as `foreground_command: null`.
+fn foreground_command(tmux: &Path, record: &ShellRecord) -> Option<String> {
+    let output = command(
+        tmux,
+        &[
+            "display-message",
+            "-p",
+            "-t",
+            &record.pane_id,
+            "#{pane_current_command}",
+        ],
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let name = text.trim_end_matches('\n');
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn projection(owner: &str, record: Option<&ShellRecord>, foreground: Option<String>) -> Value {
     json!({"schema_version":"agent-session.shell.v1", "owner":owner,
         "status":if record.is_some() { "running" } else { "stopped" },
-        "incarnation":record.map(|r| &r.incarnation), "tmux_name":owner_name(owner).ok()})
+        "incarnation":record.map(|r| &r.incarnation), "tmux_name":owner_name(owner).ok(),
+        "foreground_command":foreground})
 }
 
 fn ensure(
@@ -311,10 +335,11 @@ pub(super) async fn status(
     let tmux = state.tmux_bin.clone();
     match tokio::task::spawn_blocking(move || {
         let _lock = lock(&context, &owner)?;
-        Ok::<_, CliError>(projection(
-            &owner,
-            current(&context, &tmux, &owner)?.as_ref(),
-        ))
+        let record = current(&context, &tmux, &owner)?;
+        let foreground = record
+            .as_ref()
+            .and_then(|record| foreground_command(&tmux, record));
+        Ok::<_, CliError>(projection(&owner, record.as_ref(), foreground))
     })
     .await
     {
@@ -339,7 +364,8 @@ pub(super) async fn open(
             .map(PathBuf::from)
             .ok_or_else(|| error("shell-home-unavailable", "host home is unavailable"))?;
         let record = ensure(&context, &tmux, &owner, &home)?;
-        Ok::<_, CliError>(projection(&owner, Some(&record)))
+        let foreground = foreground_command(&tmux, &record);
+        Ok::<_, CliError>(projection(&owner, Some(&record), foreground))
     })
     .await
     {
@@ -380,7 +406,7 @@ pub(super) async fn close(
             guarded(&tmux, &record, &["kill-session", "-t", &record.session_id])?;
             let _ = fs::remove_dir_all(session_dir(&context, &record.incarnation));
         }
-        Ok::<_, CliError>(projection(&owner, None))
+        Ok::<_, CliError>(projection(&owner, None, None))
     })
     .await
     {
@@ -703,6 +729,81 @@ mod tests {
         );
     }
 
+    // tmux resolves the pane process asynchronously; poll until the steady
+    // state appears or the deadline passes, then report the last observation.
+    fn wait_foreground(tmux: &Path, record: &ShellRecord, expected: &str) -> Option<String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let observed = foreground_command(tmux, record);
+            if observed.as_deref() == Some(expected) || std::time::Instant::now() >= deadline {
+                return observed;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn emergency_shell_projection_reports_foreground_command() {
+        let f = Fixture::new();
+        let record = ensure(&f.context, &f.tmux, "alice", f.tmp.path()).unwrap();
+        // A shell at its prompt reports the shell command itself.
+        assert_eq!(
+            wait_foreground(&f.tmux, &record, "zsh").as_deref(),
+            Some("zsh")
+        );
+        guarded(
+            &f.tmux,
+            &record,
+            &["send-keys", "-t", &record.pane_id, "-l", "--", "sleep 30"],
+        )
+        .unwrap();
+        guarded(
+            &f.tmux,
+            &record,
+            &["send-keys", "-t", &record.pane_id, "Enter"],
+        )
+        .unwrap();
+        // A program in the foreground replaces the shell command.
+        assert_eq!(
+            wait_foreground(&f.tmux, &record, "sleep").as_deref(),
+            Some("sleep")
+        );
+        let running = projection("alice", Some(&record), Some("sleep".into()));
+        assert_eq!(running["status"], "running");
+        assert_eq!(running["foreground_command"], json!("sleep"));
+        let stopped = projection("alice", None, None);
+        assert_eq!(stopped["status"], "stopped");
+        assert_eq!(stopped["foreground_command"], Value::Null);
+    }
+
+    #[test]
+    fn emergency_shell_foreground_command_is_null_when_unreadable() {
+        let f = Fixture::new();
+        let record = ensure(&f.context, &f.tmux, "alice", f.tmp.path()).unwrap();
+        assert_eq!(
+            wait_foreground(&f.tmux, &record, "zsh").as_deref(),
+            Some("zsh")
+        );
+        let fake = |name: &str, script: &str| {
+            let path = f.tmp.path().join(name);
+            fs::write(&path, script).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        // A failing tmux read and an empty name both report unknown.
+        let failing = fake("tmux-failing", "#!/bin/sh\nexit 1\n");
+        assert_eq!(foreground_command(&failing, &record), None);
+        let empty = fake("tmux-empty", "#!/bin/sh\nprintf '\\n'\n");
+        assert_eq!(foreground_command(&empty, &record), None);
+        let unreadable = projection(
+            "alice",
+            Some(&record),
+            foreground_command(&failing, &record),
+        );
+        assert_eq!(unreadable["status"], "running");
+        assert_eq!(unreadable["foreground_command"], Value::Null);
+    }
+
     #[test]
     fn emergency_shell_reuses_runtime_and_keeps_owners_separate() {
         let f = Fixture::new();
@@ -828,6 +929,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stopped["data"]["shell"]["status"], "stopped");
+        assert_eq!(stopped["data"]["shell"]["foreground_command"], Value::Null);
         let created: Value = client
             .post(&url)
             .bearer_auth("shell-test-token")
@@ -837,6 +939,11 @@ mod tests {
             .json()
             .await
             .unwrap();
+        // The fresh shell reports its foreground command as a string.
+        assert!(
+            created["data"]["shell"]["foreground_command"].is_string(),
+            "open must report foreground_command: {created}"
+        );
         let incarnation = created["data"]["shell"]["incarnation"].as_str().unwrap();
         assert!(!state.context.state_dir.join("sessions").exists());
         let ws_url = format!("ws://{addr}/shells/alice/attach?incarnation={incarnation}");
