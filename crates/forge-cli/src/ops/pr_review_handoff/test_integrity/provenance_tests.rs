@@ -603,3 +603,111 @@ fn additions_must_be_exact_unique_new_mapped_paths_not_adaptations() {
         "provenance_import_mismatch"
     );
 }
+
+#[test]
+fn systemd_escaped_mount_deletion_alongside_deleted_test_requires_declaration() {
+    let mut fixture = ImportFixture::new(0);
+    fixture.body.clear();
+    fixture.files = vec![
+        json!({
+            "filename": r"units/opt-example\x2ddata.mount", "status": "removed",
+            "sha": BLOB, "additions": 0, "deletions": 1,
+            "patch": "@@ -1 +0,0 @@\n-[Unit]\n"
+        }),
+        json!({
+            "filename": "units/opt-example-data.mount", "status": "removed",
+            "sha": BLOB, "additions": 0, "deletions": 1,
+            "patch": "@@ -1 +0,0 @@\n-[Unit]\n"
+        }),
+        json!({
+            "filename": "tests/contract.test.ts", "status": "removed",
+            "sha": BLOB, "additions": 0, "deletions": 1,
+            "patch": "@@ -1 +0,0 @@\n-assert(value === 42);\n"
+        }),
+    ];
+    let (_, _, findings) = fixture.inspect().unwrap();
+    assert_eq!(
+        findings,
+        vec![
+            diff::Finding {
+                path: "tests/contract.test.ts".into(),
+                kind: "assertion-change".into()
+            },
+            diff::Finding {
+                path: "tests/contract.test.ts".into(),
+                kind: "deleted-test".into()
+            },
+        ]
+    );
+    assert!(
+        preview(
+            &fixture,
+            &fixture.ctx(),
+            7,
+            HEAD,
+            nils_common::cli_contract::OutputFormat::Json,
+            true
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        ensure(&fixture, &fixture.ctx(), 7, HEAD, "reviewer", "", None)
+            .unwrap_err()
+            .kind(),
+        "test_changes_undeclared"
+    );
+}
+
+#[test]
+fn systemd_escape_decoding_to_separator_is_rejected_from_comparison() {
+    let mut fixture = ImportFixture::new(0);
+    fixture.body.clear();
+    fixture.files = vec![json!({
+        "filename": r"units/opt-example\x2fdata.mount", "status": "removed",
+        "sha": BLOB, "additions": 0, "deletions": 1,
+        "patch": "@@ -1 +0,0 @@\n-[Unit]\n"
+    })];
+    assert_eq!(
+        fixture.inspect().unwrap_err().kind(),
+        "test_changes_limit_exceeded"
+    );
+}
+
+fn declaration_with_adaptation(path: &str) -> String {
+    let declaration = json!({
+        "repository": "owner/repo",
+        "commit": "0123456789012345678901234567890123456789",
+        "mappings": [{"destination": "vendor/", "source": ""}],
+        "adaptations": [path],
+    });
+    format!("## Provenance import\n{declaration}\n")
+}
+
+#[test]
+fn ambiguous_backslash_declarations_are_rejected_but_hex_escapes_are_exact() {
+    assert!(
+        validate_body_sections(&declaration_with_adaptation(
+            r"vendor/opt-example\x2ddata.mount"
+        ))
+        .is_ok()
+    );
+    for path in [
+        r"vendor\opt-example.mount",
+        r"vendor/opt-example\x2fdata.mount",
+        r"vendor/opt-example\x5cdata.mount",
+        r"vendor/opt-example\x2edata.mount",
+        r"vendor/opt-example\xZZdata.mount",
+        r"vendor/opt-example\x2.mount",
+        r"vendor/opt-example\xg1data.mount",
+        r"vendor/opt-example\x20data.mount",
+        r"vendor/opt-example\data.mount",
+    ] {
+        assert_eq!(
+            validate_body_sections(&declaration_with_adaptation(path))
+                .unwrap_err()
+                .kind(),
+            "provenance_import_invalid",
+            "path {path:?} must be rejected"
+        );
+    }
+}
