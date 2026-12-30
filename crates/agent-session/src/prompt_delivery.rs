@@ -30,7 +30,7 @@ pub(crate) fn paste_prompt_file(
 type ComposerRendering<'a> = dyn FnMut(&str) -> Option<String> + 'a;
 
 /// What a request-bound caller learns from the delivery: the flag is set from
-/// the load and paste step on, where a failure may leave the prompt in the pane.
+/// the paste step on, where a failure may leave the prompt in the pane.
 type DeliveryOut<'a> = (
     &'a std::cell::Cell<bool>,
     &'a mut Option<send::stranded::Record>,
@@ -78,10 +78,24 @@ fn paste_prompt_file_observing(
             )?;
         }
     }
-    if let Some((pasting, _)) = &delivery_out {
-        pasting.set(true);
-    }
-    paste::load_and_paste_buffer(tmux_bin, &buffer_name, &target, prompt_file, record)?;
+    paste::load_and_paste_buffer(tmux_bin, &buffer_name, &target, prompt_file, record, || {
+        if let Some((context, _, _)) = response_context
+            && record.agent == "claude"
+        {
+            send_guard::check_claude_focus(
+                context,
+                record,
+                tmux_bin,
+                "admission",
+                PANE_OBSERVATION_COMMAND_TIMEOUT,
+            )?;
+            send_guard::check_claude_conversation(context, record, "admission")?;
+        }
+        if let Some((pasting, _)) = &delivery_out {
+            pasting.set(true);
+        }
+        Ok(())
+    })?;
     if let (Some(evidence), Some((context, text, _))) = (evidence.as_mut(), response_context)
         && let Err(mut error) = evidence.pasted(context, record)
     {
@@ -149,6 +163,7 @@ fn paste_prompt_file_observing(
                                 Some(text),
                                 &[SpecialKey::Enter],
                             )?;
+                            send_guard::check_claude_conversation(context, record, "submit")?;
                             send_tmux_key(tmux_bin, &target, SpecialKey::Enter)
                         },
                     )

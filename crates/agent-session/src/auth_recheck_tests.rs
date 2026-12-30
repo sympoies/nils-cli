@@ -99,7 +99,7 @@ fn auth_recheck_unchanged_valid_publication_requires_independent_provider_proof(
     assert_eq!(details["runtime_adoption"], "unconfirmed");
     assert_eq!(details["provider_request"], "unverified");
     assert_eq!(fs::read(path).unwrap(), before);
-    assert_eq!(log(tmp.path()), effects);
+    assert_only_focus_checks(tmp.path(), &record, &effects, 1);
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
 }
 

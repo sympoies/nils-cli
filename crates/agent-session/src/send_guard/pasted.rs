@@ -34,6 +34,7 @@ impl Admission<'_> {
         pasted: Option<&str>,
         stage: &str,
     ) -> Option<String> {
+        self.check_fork(pane, stage).ok()?;
         if stage != "recovery"
             && self.record.agent == "claude"
             && self.args.require_empty_composer
@@ -137,6 +138,8 @@ impl Admission<'_> {
         let (logical, physical, cursor) = self.bounded_call(stage, timed_out, |timeout| {
             multiline::capture(self.tmux_bin, &target, timeout)
         })?;
+        self.check_fork(&logical, stage).ok()?;
+        self.check_fork(&physical, stage).ok()?;
         self.note_read(&logical, text);
         let input = send_submit::claude_joined_input(&logical)?;
         // A readable change is a veto, even if its geometry is no longer usable.
@@ -229,6 +232,7 @@ impl Admission<'_> {
                     let (pane, cursor) = self.bounded_call(stage, timed_out, |timeout| {
                         observation::pane_and_cursor(self.tmux_bin, &target, timeout)
                     })?;
+                    self.check_fork(&pane, stage).ok()?;
                     if self.note_read(&pane, text) {
                         return None;
                     }

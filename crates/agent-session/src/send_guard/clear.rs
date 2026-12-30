@@ -228,6 +228,7 @@ impl Admission<'_> {
                 return Some((self.codex_notice_input(text, stage)?, false));
             }
             let pane = capture(stage)?;
+            self.check_fork(&pane, stage).ok()?;
             if self.args.codex_idle_prompt {
                 // Joining unproven rows must not authorize Backspace.
                 return Some((send_submit::exact_composer_input("codex", &pane)?, false));
@@ -303,8 +304,13 @@ impl Admission<'_> {
         let recheck = if terminal_proven || moved {
             None
         } else {
-            capture("cleanup")
-                .and_then(|pane| send_submit::exact_composer_input(&self.record.agent, &pane))
+            match capture("cleanup") {
+                Some(pane) => {
+                    self.check_fork(&pane, "cleanup").ok()?;
+                    send_submit::exact_composer_input(&self.record.agent, &pane)
+                }
+                None => None,
+            }
         };
         let ready_to_delete = terminal_proven
             || recheck.as_ref().is_some_and(|current| {
@@ -328,6 +334,21 @@ impl Admission<'_> {
             return Some((recheck.unwrap_or(input), false));
         }
         if forward {
+            // A missing exact recheck requires a cursor proof. Establish
+            // focus independently before its first navigation key.
+            if self.record.agent == "claude" && recheck.is_none() {
+                self.bounded_call("cleanup", timed_out, |timeout| {
+                    super::check_claude_focus(
+                        self.context,
+                        self.record,
+                        self.tmux_bin,
+                        "cleanup",
+                        timeout,
+                    )
+                    .ok()
+                })?;
+            }
+            self.check_conversation("cleanup").ok()?;
             let mut home = std::process::Command::new(self.tmux_bin);
             home.args(["send-keys", "-t", &target, "C-a"]);
             progress.moved.set(true);
@@ -339,6 +360,7 @@ impl Admission<'_> {
                 let (pane, coordinates) = self.bounded_call("cleanup", timed_out, |timeout| {
                     super::observation::pane_and_cursor(self.tmux_bin, &target, timeout)
                 })?;
+                self.check_fork(&pane, "cleanup").ok()?;
                 let Some(current) =
                     send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
                 else {
@@ -391,6 +413,7 @@ impl Admission<'_> {
                                         &target,
                                         self.timeout("cleanup").ok()?,
                                     )?;
+                                    self.check_fork(&pane, "cleanup").ok()?;
                                     let current = send_submit::exact_composer_input(
                                         &self.record.agent,
                                         &pane,
@@ -420,6 +443,7 @@ impl Admission<'_> {
                     } else {
                         send_submit::cleanup_prefix_end(&pane, text)?
                     });
+                    self.check_conversation("cleanup").ok()?;
                     let mut right = std::process::Command::new(self.tmux_bin);
                     right.args([
                         "send-keys",
@@ -467,7 +491,10 @@ impl Admission<'_> {
             self.record,
             self.tmux_bin,
             super::response::Operation::Clear,
-            || run_status_with_timeout(command, "tmux send-keys", timeout),
+            || {
+                self.check_conversation("cleanup")?;
+                run_status_with_timeout(command, "tmux send-keys", timeout)
+            },
         )
         .is_ok();
         // Rendering can be transiently unobservable while repeated keys are

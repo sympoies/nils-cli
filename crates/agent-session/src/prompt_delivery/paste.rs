@@ -9,6 +9,7 @@ pub(super) fn load_and_paste_buffer(
     target: &str,
     file: &Path,
     record: &SessionRecord,
+    admit: impl FnOnce() -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let preserve_lf = record.agent == "claude"
         && fs::read_to_string(file).is_ok_and(|text| {
@@ -30,7 +31,7 @@ pub(super) fn load_and_paste_buffer(
         paste.arg("-r");
     }
     paste.args(["-b", buffer_name, "-d", "-t", target]);
-    if let Err(err) = run_status(paste, "tmux paste-buffer") {
+    if let Err(err) = admit().and_then(|()| run_status(paste, "tmux paste-buffer")) {
         delete_tmux_buffer(tmux_bin, buffer_name);
         return Err(err);
     }

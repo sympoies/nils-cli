@@ -450,6 +450,9 @@ impl Model {
             "capture-pane" => {
                 let code = self.capture();
                 self.append_draft_after_capture();
+                if self.on("paste-completed") {
+                    self.switch_conversation("switch-after-paste");
+                }
                 if self.on("capture-once-after-paste") && self.on("paste-completed") {
                     self.touch("capture-fails");
                 }
@@ -459,7 +462,13 @@ impl Model {
                 return code;
             }
             "list-panes" => self.print("modeled-guarded|1|99|$42|100|%42|42|0|0"),
-            "list-windows" if self.on("listed-window") => self.print("modeled-guarded\t0"),
+            "list-windows" if self.on("listed-window") => {
+                if self.on("fork-candidate") {
+                    self.print("modeled-guarded|1:fork");
+                } else {
+                    self.print("modeled-guarded\t0");
+                }
+            }
             "has-session" => return self.has_session(),
             "show-environment" => return self.show_environment(),
             "load-buffer" => self.load_buffer(),
@@ -529,7 +538,19 @@ impl Model {
         0
     }
 
+    fn switch_conversation(&self, marker: &str) {
+        if self.on(marker) {
+            fs::rename(
+                self.root.join(marker),
+                self.root
+                    .join("state/sessions/guarded/provider-conversation.json"),
+            )
+            .unwrap();
+        }
+    }
+
     fn load_buffer(&self) {
+        self.switch_conversation("switch-on-load");
         fs::copy(self.arg(1), self.root.join("buffer")).unwrap();
         if self.on("draft-on-load") {
             self.set("composer", "new user draft");

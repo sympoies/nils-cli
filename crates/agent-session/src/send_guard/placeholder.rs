@@ -23,6 +23,7 @@ impl Admission<'_> {
         }
         let target = format!("{}:0.0", self.record.tmux_session);
         let pane = capture_styled(self.tmux_bin, &target, self.timeout("submit").ok()?)?;
+        self.check_fork(&pane, "submit").ok()?;
         send_submit::claude_paste_placeholder(&pane)
     }
 
@@ -61,6 +62,22 @@ impl Admission<'_> {
         observed: bool,
         label: Option<&str>,
     ) -> CliError {
+        // Once the target changes, a matching line on the new screen cannot
+        // prove ownership. Do not start cleanup, even if focus changes back.
+        if self.record.agent == "claude"
+            && matches!(
+                error.code(),
+                "send-identity-mismatch"
+                    | "send-identity-unobservable"
+                    | "conversation-switch-unfollowed"
+            )
+        {
+            let mut error = self.report_cleared_input(error, text, observed, (None, false));
+            if let Some(details) = error.details_mut() {
+                details["paste_removed"] = json!(false);
+            }
+            return error;
+        }
         let mut removed = false;
         let mut result = self.clear_pasted(text, observed, &mut removed);
         if self.record.agent == "claude"
@@ -239,6 +256,7 @@ pub(crate) fn submit_after_empty(
                     None,
                 )
             })?;
+            super::check_fork(record, &pane, "submit")?;
             if let Some(current) = send_submit::claude_paste_placeholder(&pane) {
                 if !navigation.identity() {
                     return Err(CliError::runtime(
@@ -286,13 +304,20 @@ pub(crate) fn submit_after_empty(
                 Err(send_submit::Unobserved::RegionNotSingleRow) if kind == SubmitKind::Direct => {
                     // A visible edit vetoes Enter. Only tmux can distinguish a
                     // soft wrap from an extra newline at the same position.
-                    super::readable_conflict(&pane, text)
-                        || super::capture_joined(tmux, &target, navigation.remaining())
+                    if super::readable_conflict(&pane, text) {
+                        true
+                    } else {
+                        let joined = super::capture_joined(tmux, &target, navigation.remaining());
+                        if let Some(pane) = &joined {
+                            super::check_fork(record, pane, "submit")?;
+                        }
+                        joined
                             .as_deref()
                             .and_then(send_submit::claude_rendered_input)
                             .is_none_or(|(input, _)| {
                                 !send_submit::composer_holds("claude", &input, text)
                             })
+                    }
                 }
                 Err(_) => false,
             } {
@@ -432,7 +457,10 @@ impl Navigation<'_> {
         let target = format!("{}:0.0", self.record.tmux_session);
         let mut cmd = Command::new(self.tmux);
         cmd.args(["send-keys", "-t", &target, "-N", "1"]).args(keys);
-        let sent = || crate::run_status_with_timeout(cmd, "tmux send-keys", self.remaining());
+        let sent = || {
+            super::check_claude_conversation(self.context, self.record, "cleanup")?;
+            crate::run_status_with_timeout(cmd, "tmux send-keys", self.remaining())
+        };
         if clear {
             return super::response::watch(
                 self.context,
@@ -461,7 +489,9 @@ impl Navigation<'_> {
                 observation::pane_and_cursor(self.tmux, &target, self.remaining())?;
             reads += 1;
             (self.note)(&pane);
-            if send_submit::claude_paste_placeholder(&pane).as_deref() != Some(label) {
+            if crate::conversation::unfollowed::fork_composer(&pane)
+                || send_submit::claude_paste_placeholder(&pane).as_deref() != Some(label)
+            {
                 return None;
             }
             if expected.map_or_else(
@@ -486,6 +516,9 @@ impl Navigation<'_> {
         if capture_styled(self.tmux, &target, self.remaining())
             .and_then(|pane| {
                 (self.note)(&pane);
+                if crate::conversation::unfollowed::fork_composer(&pane) {
+                    return None;
+                }
                 send_submit::claude_paste_placeholder(&pane)
             })
             .as_deref()

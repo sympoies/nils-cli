@@ -69,6 +69,7 @@ pub(crate) fn begin_mailbox_notice(
             Some(json!({"condition":condition})),
         ));
     }
+    crate::send_guard::check_claude_conversation(context, record, "claimed")?;
     if !guard.begin_idle_notification_attempt(candidate)? {
         return Err(refused(None));
     }

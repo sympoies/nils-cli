@@ -325,6 +325,7 @@ fn claude(
     let tail = crate::provider_prompt::ProviderPromptTail::resolve_source(&record)
         .and_then(crate::provider_prompt::ProviderPromptTail::open_source_at_eof);
     let turn = activity::prompt_turn_baseline(context, &record);
+    admission.check_conversation("settle")?;
     if !store::consume_recovery(context, receipt)? {
         return Ok(Decision::Return(Box::new(original)));
     }

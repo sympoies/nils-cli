@@ -1,7 +1,7 @@
 //! Passive tmux inventory. Never use it as a pane identity or mutation guard.
 pub(crate) mod serve;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -21,16 +21,24 @@ struct TmuxSessionSnapshot {
 pub(super) struct TmuxSessionSnapshots {
     pub(super) started_at: Timestamp,
     sessions: BTreeMap<String, TmuxSessionSnapshot>,
+    fork_candidates: BTreeSet<String>,
 }
 
 // tmux sanitizes control characters in format output under a C locale. Keep
 // the bulk snapshot delimiter printable, parse it from the right so even an
 // unusual pre-existing session name containing the delimiter remains intact,
 // and continue accepting prior tab-delimited fixture or wrapper output.
-const TMUX_SESSION_SNAPSHOT_FORMAT: &str = "#{session_name}|#{window_activity}";
+// Search the visible pane in the existing inventory. Only candidates need
+// a capture to distinguish the active fork border from earlier output.
+const TMUX_SESSION_SNAPSHOT_FORMAT: &str =
+    "#{session_name}|#{window_activity}#{?#{C/r:^──+ @.+ ─$},:fork,}";
 const TMUX_SESSION_SNAPSHOT_SEPARATOR: char = '|';
 
 impl TmuxSessionSnapshots {
+    pub(crate) fn fork_candidate(&self, session: &str) -> bool {
+        self.fork_candidates.contains(session)
+    }
+
     pub(super) fn contains_key(&self, tmux_session: &str) -> bool {
         self.sessions.contains_key(tmux_session)
     }
@@ -86,17 +94,33 @@ fn snapshot_command(tmux_bin: &Path) -> Command {
     command
 }
 
+fn snapshot_activity(
+    session: &str,
+    activity: &str,
+    candidates: &mut BTreeSet<String>,
+) -> Option<i64> {
+    let raw = if let Some(value) = activity.strip_suffix(":fork") {
+        candidates.insert(session.to_owned());
+        value
+    } else {
+        activity
+    };
+    parse_tmux_window_activity_seconds(raw)
+}
+
 fn parse_snapshot(started_at: Timestamp, output: Output) -> Option<TmuxSessionSnapshots> {
     if !output.status.success() {
         if tmux_output_reports_absent(&output) {
             return Some(TmuxSessionSnapshots {
                 started_at,
                 sessions: BTreeMap::new(),
+                fork_candidates: Default::default(),
             });
         }
         return None;
     }
     let raw = String::from_utf8_lossy(&output.stdout);
+    let mut fork_candidates = BTreeSet::new();
     let mut activity_by_session: BTreeMap<String, Option<i64>> = BTreeMap::new();
     for line in raw.lines() {
         let Some((session, activity)) = line
@@ -108,7 +132,8 @@ fn parse_snapshot(started_at: Timestamp, output: Output) -> Option<TmuxSessionSn
         if session.is_empty() {
             continue;
         }
-        let Some(epoch_seconds) = parse_tmux_window_activity_seconds(activity) else {
+
+        let Some(epoch_seconds) = snapshot_activity(session, activity, &mut fork_candidates) else {
             activity_by_session
                 .entry(session.to_string())
                 .or_insert(None);
@@ -123,6 +148,7 @@ fn parse_snapshot(started_at: Timestamp, output: Output) -> Option<TmuxSessionSn
     }
     Some(TmuxSessionSnapshots {
         started_at,
+        fork_candidates,
         sessions: activity_by_session
             .into_iter()
             .map(|(session, maybe_epoch_seconds)| {
