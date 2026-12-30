@@ -61,6 +61,22 @@ impl Admission<'_> {
         observed: bool,
         label: Option<&str>,
     ) -> CliError {
+        // Once the target changes, a matching line on the new screen cannot
+        // prove ownership. Do not start cleanup, even if focus changes back.
+        if self.record.agent == "claude"
+            && matches!(
+                error.code(),
+                "send-identity-mismatch"
+                    | "send-identity-unobservable"
+                    | "conversation-switch-unfollowed"
+            )
+        {
+            let mut error = self.report_cleared_input(error, text, observed, (None, false));
+            if let Some(details) = error.details_mut() {
+                details["paste_removed"] = json!(false);
+            }
+            return error;
+        }
         let mut removed = false;
         let mut result = self.clear_pasted(text, observed, &mut removed);
         if self.record.agent == "claude"
@@ -432,7 +448,10 @@ impl Navigation<'_> {
         let target = format!("{}:0.0", self.record.tmux_session);
         let mut cmd = Command::new(self.tmux);
         cmd.args(["send-keys", "-t", &target, "-N", "1"]).args(keys);
-        let sent = || crate::run_status_with_timeout(cmd, "tmux send-keys", self.remaining());
+        let sent = || {
+            super::check_claude_conversation(self.context, self.record, "cleanup")?;
+            crate::run_status_with_timeout(cmd, "tmux send-keys", self.remaining())
+        };
         if clear {
             return super::response::watch(
                 self.context,

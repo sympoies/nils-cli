@@ -328,6 +328,7 @@ impl Admission<'_> {
             return Some((recheck.unwrap_or(input), false));
         }
         if forward {
+            self.check_conversation("cleanup").ok()?;
             let mut home = std::process::Command::new(self.tmux_bin);
             home.args(["send-keys", "-t", &target, "C-a"]);
             progress.moved.set(true);
@@ -420,6 +421,7 @@ impl Admission<'_> {
                     } else {
                         send_submit::cleanup_prefix_end(&pane, text)?
                     });
+                    self.check_conversation("cleanup").ok()?;
                     let mut right = std::process::Command::new(self.tmux_bin);
                     right.args([
                         "send-keys",
@@ -467,7 +469,10 @@ impl Admission<'_> {
             self.record,
             self.tmux_bin,
             super::response::Operation::Clear,
-            || run_status_with_timeout(command, "tmux send-keys", timeout),
+            || {
+                self.check_conversation("cleanup")?;
+                run_status_with_timeout(command, "tmux send-keys", timeout)
+            },
         )
         .is_ok();
         // Rendering can be transiently unobservable while repeated keys are

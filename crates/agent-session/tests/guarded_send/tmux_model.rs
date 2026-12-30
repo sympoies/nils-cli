@@ -450,6 +450,9 @@ impl Model {
             "capture-pane" => {
                 let code = self.capture();
                 self.append_draft_after_capture();
+                if self.on("paste-completed") {
+                    self.switch_conversation("switch-after-paste");
+                }
                 if self.on("capture-once-after-paste") && self.on("paste-completed") {
                     self.touch("capture-fails");
                 }
@@ -535,7 +538,19 @@ impl Model {
         0
     }
 
+    fn switch_conversation(&self, marker: &str) {
+        if self.on(marker) {
+            fs::rename(
+                self.root.join(marker),
+                self.root
+                    .join("state/sessions/guarded/provider-conversation.json"),
+            )
+            .unwrap();
+        }
+    }
+
     fn load_buffer(&self) {
+        self.switch_conversation("switch-on-load");
         fs::copy(self.arg(1), self.root.join("buffer")).unwrap();
         if self.on("draft-on-load") {
             self.set("composer", "new user draft");

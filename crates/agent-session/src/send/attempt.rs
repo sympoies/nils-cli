@@ -549,6 +549,7 @@ fn recover_retained(
     }
     .check(Some(&text), "recovery")?;
     // The old proof must be durably unavailable before Enter can reach tmux.
+    admission.check_conversation("recovery")?;
     claim.consume_recovery(context, &record)?;
     if !fenced_enter(tmux, &fence, deadline) {
         return Err(refused());

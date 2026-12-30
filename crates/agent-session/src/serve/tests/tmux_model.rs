@@ -560,6 +560,12 @@ impl Terminal {
         match self.arg(0) {
             "has-session" | "delete-buffer" => 0,
             "display-message" => {
+                if self.on("switch-on-attachment-check") && self.args.last().is_some_and(|arg| arg == "#{session_attached}") {
+                    fs::rename(
+                        self.root.join("switch-on-attachment-check"),
+                        self.root.join("sessions/beta/provider-conversation.json"),
+                    ).unwrap();
+                }
                 self.line(if self.on("attached-client") { "1" } else { "0" });
                 0
             }

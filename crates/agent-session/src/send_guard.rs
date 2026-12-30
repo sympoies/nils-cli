@@ -127,6 +127,7 @@ impl Admission<'_> {
     }
 
     pub(crate) fn claim_key(&self) -> Result<key::Attempt, CliError> {
+        self.check_conversation("admission")?;
         key::claim(
             self.context,
             self.record,
@@ -155,6 +156,10 @@ impl Admission<'_> {
     /// Scheduler notices observe an empty composer without stashing or clearing a draft.
     pub(crate) fn check_preserving_draft(&self, stage: &str) -> Result<(), CliError> {
         self.check_with_draft_repair(None, stage, false, false, false)
+    }
+
+    pub(crate) fn check_conversation(&self, stage: &str) -> Result<(), CliError> {
+        check_claude_conversation(self.context, self.record, stage)
     }
 
     fn check_fork(&self, pane: &str, stage: &str) -> Result<(), CliError> {
@@ -293,6 +298,8 @@ impl Admission<'_> {
                 ));
             }
         }
+        // Hooks can publish a switch during the pane read under the record lock.
+        self.check_conversation(stage)?;
         // An ingest can queue during the pane read; probe again after it.
         self.idle(stage)?;
         self.timeout(stage)?;
@@ -603,6 +610,10 @@ impl Admission<'_> {
                 ));
             }
         }
+        // Cleanup and retained-input settlement can have no CLI guard flags.
+        if self.args.enabled() || matches!(stage, "cleanup" | "settle") {
+            self.check_conversation(stage)?;
+        }
         Ok(())
     }
 
@@ -805,14 +816,51 @@ impl Admission<'_> {
     }
 
     fn refusal(&self, code: &str, message: &str, guard: &str, stage: &str) -> CliError {
-        CliError::runtime(
+        refusal(
+            self.record,
             code,
             message,
-            Some(json!({"id": self.record.id,
-            "guard": guard, "stage": stage, "atomic": false, "pasted": stage == "submit" && self.verify_composer, "submitted": false,
-            "safe_to_retry": stage == "admission"})),
+            guard,
+            stage,
+            stage == "submit" && self.verify_composer,
         )
     }
+}
+
+fn refusal(
+    record: &SessionRecord,
+    code: &str,
+    message: &str,
+    guard: &str,
+    stage: &str,
+    pasted: bool,
+) -> CliError {
+    CliError::runtime(
+        code,
+        message,
+        Some(json!({"id": record.id,
+            "guard": guard, "stage": stage, "atomic": false, "pasted": pasted, "submitted": false,
+            "safe_to_retry": stage == "admission"})),
+    )
+}
+
+pub(crate) fn check_claude_conversation(
+    context: &CliContext,
+    record: &SessionRecord,
+    stage: &str,
+) -> Result<(), CliError> {
+    if record.agent != "claude" {
+        return Ok(());
+    }
+    let (code, message) = match crate::conversation::observed_binding_matches(context, record) {
+        Ok(true) => return Ok(()),
+        Ok(false) => ("send-identity-mismatch", "Claude conversation changed"),
+        Err(_) => (
+            "send-identity-unobservable",
+            "Claude conversation cannot be observed",
+        ),
+    };
+    Err(refusal(record, code, message, "identity", stage, false))
 }
 
 pub(crate) const COMPLETION_EVIDENCE_STALLED: &str = "completion-evidence-stalled";

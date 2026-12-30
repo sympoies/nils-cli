@@ -206,8 +206,8 @@ pub(super) fn deliver(
         claim.recovery = attempt.recovery.clone();
         token = Some(
             store::consume(context, claim, deadline, || {
-                consumed.set(true);
                 delivery = admission.claim_key()?;
+                consumed.set(true);
                 Ok(())
             })
             .map_err(|error| {
@@ -252,6 +252,7 @@ pub(super) fn deliver(
                 super::input_origin::Kind::Notice
             },
         )?;
+        admission.check_conversation("submit")?;
         delivery.dispatch();
         connection
             .respond(

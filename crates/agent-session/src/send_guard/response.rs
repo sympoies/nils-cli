@@ -30,6 +30,7 @@ impl super::Admission<'_> {
                 None,
                 &[key],
             )?;
+            self.check_conversation("submit")?;
             dispatching();
             crate::send_tmux_key(self.tmux_bin, &target, key)
         };

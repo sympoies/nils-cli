@@ -196,7 +196,16 @@ fn live(
 
 /// Read-only consistency check; a metrics GET cannot repair a pending native transition.
 pub(crate) fn binding_is_current(context: &CliContext, record: &SessionRecord) -> bool {
-    live(context, record).is_ok_and(|live| {
+    observed_binding_matches(context, record).unwrap_or(false)
+}
+
+/// A missing or retired observation leaves the other admission checks in force.
+/// Writers must distinguish a contrary observation from an unreadable one.
+pub(crate) fn observed_binding_matches(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<bool, CliError> {
+    live(context, record).map(|live| {
         live.is_none_or(|observed| {
             crate::session_model::provider_session_matches(record, &observed.session_id)
         })

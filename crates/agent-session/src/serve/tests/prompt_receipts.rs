@@ -985,6 +985,39 @@ exec {program} "$@"
     );
 }
 
+#[test]
+fn direct_claude_switch_after_composer_admission_prevents_paste() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path();
+    let id = "direct-switch";
+    let launch = seed_claude_prompt_session(root, id);
+    let tmux = guard_tmux(root, id);
+    let st = state(root, Some(TOKEN), tmux.clone());
+    let mut record = load_session_record(&st.context, id).unwrap();
+    record.provider_resume = Some(
+        serde_json::from_value(json!({
+            "provider":"claude", "session_id":"provider-one", "capture_method":"test",
+            "captured_at":"2000-01-01T00:00:00Z", "resume_args":[]
+        }))
+        .unwrap(),
+    );
+    crate::write_session_record(&st.context, &record).unwrap();
+    let result = crate::prompt_delivery::deliver_claude_structured_prompt_locked(
+        &st.context,
+        id,
+        &launch,
+        "synthetic",
+        &tmux,
+        &|| crate::conversation::retain_observation(&st.context, &record, "other-conversation"),
+        None,
+    );
+    let error = result.err().expect("a switched prompt must refuse");
+    assert_eq!(error.code(), "send-identity-mismatch");
+    assert_eq!(error.details().unwrap()["not_sent"], true);
+    let calls = fs::read_to_string(root.join("transport-calls")).unwrap();
+    assert!(!calls.contains("paste-buffer") && !calls.contains("send-keys"));
+}
+
 #[tokio::test]
 async fn keyed_claude_prompt_refused_before_paste_is_not_unknown() {
     let tmp = tempfile::TempDir::new().unwrap();
