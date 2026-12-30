@@ -170,9 +170,6 @@ pub(super) fn restart_locked(
         }
     };
     let unanswered = crate::send::input_origin::unanswered(context, record);
-    if crate::claude_account::set_next_unanswered_input(record, unanswered)? {
-        write_session_record(context, record)?;
-    }
     let stopping_at = jiff::Timestamp::now().to_string();
     let result = crate::validate_resume_metadata(record)
         .map(|_| ())
@@ -187,6 +184,9 @@ pub(super) fn restart_locked(
         let mut current = load_session_record(context, &record.id)?;
         store_reason(context, &mut current, Some(error.code()))?;
         return Err(error);
+    }
+    if crate::claude_account::set_next_unanswered_input(record, unanswered)? {
+        write_session_record(context, record)?;
     }
     let (session_incarnation, view) = super::resume_after_switch_stop(context, &record.id, tmux)?;
     Ok(ClaudeSwitch {

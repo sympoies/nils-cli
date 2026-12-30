@@ -1078,6 +1078,9 @@ _codex__cli() {
             ;;
         codex__cli__auth__remote)
             opts="-h --help pull help"
+            if [[ ${COMP_CWORD} -gt 3 && ${COMP_WORDS[3]} == export ]]; then
+                opts="-h --name --access-only --refresh --allow-tty --help"
+            fi
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
