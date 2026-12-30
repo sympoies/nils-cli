@@ -138,6 +138,7 @@ fn managed_probes_share_entry_and_deadline_limits() {
         let sessions = managed_sessions(
             &sources,
             Some(tmp.path()),
+            &BTreeMap::new(),
             deadline,
             &mut visited,
             &mut truncated,
@@ -199,6 +200,7 @@ fn managed_priority_rejects_linked_or_unbounded_registry_inputs_and_transcripts(
         let sessions = managed_sessions(
             &[src],
             Some(tmp.path()),
+            &BTreeMap::new(),
             Instant::now() + SCAN_MAX_DURATION,
             &mut 0,
             &mut truncated,

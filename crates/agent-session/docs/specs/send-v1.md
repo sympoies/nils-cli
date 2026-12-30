@@ -5,6 +5,33 @@ managed terminal. The JSON envelope remains `cli.agent-session.send.v1`.
 [Session lifecycle operations](../runbooks/session-lifecycle.md) describes the
 existing unguarded input and submission behavior.
 
+## Codex conversation switches
+
+A visible Codex conflict banner means another app has the conversation open.
+In both tmux and app-server sessions, text, printable keys and Enter fail
+before input with `session-terminal-input-read-only` (exit 1). The error reports
+`pasted: false` and `submitted: false`. Use the session that owns the conversation.
+
+For a terminal send of `/resume <id>` with one Enter to Codex app-server,
+`submitted` requires a change to the requested conversation on the same runtime.
+The command gets one Enter. While the sender waits for the proxy to bind the
+conversation, competing sends fail before pasting or pressing keys with
+`conversation-resume-in-progress` (exit 1). Input becomes available again when
+confirmation finishes, times out or the sender exits. Check which conversation
+is active before sending again.
+
+Automatic app-server mailbox wakes also wait during confirmation. A queued
+wake keeps its attempted and notified generations. If the controller already
+claimed the wake, a refusal before the native write lets the same generation
+retry against the current binding. A missing acknowledgement after a possible
+write leaves the attempt unconfirmed and prevents automatic replay.
+
+If the switch cannot be confirmed, the result is
+`send-submit-unconfirmed` (exit 1), with `outcome: "unverified"`,
+`enter_presses: 1` and `retryable: false`. Check the active conversation before
+retrying. The previous binding or a cleared composer alone cannot prove a switch.
+This does not enable slash commands on the guarded native transport.
+
 ## Archive sender
 
 `send --sender LABEL` supplies the optional `who` label on a matching archived
@@ -44,6 +71,12 @@ before paste, including a plain send or a send carrying only a runtime guard.
 A pre-existing paste placeholder refuses with `observation: "paste-placeholder"`;
 owner input is preserved. Text-only composer editing keeps its existing behavior.
 
+Before a plain send presses Enter on a multi-row literal, it checks the visible
+rows for conflicting input and reads the logical lines with `capture-pane -J`.
+A soft wrap can submit when those lines match the paste. If the joined read
+fails or an extra line remains, the send refuses with `send-composer-mismatch`
+and withholds Enter. The send never infers a soft wrap from row width alone.
+
 For [structured Claude text](serve-prompt-v1.md), the physical and joined
 captures can each reveal a conflicting edit, including after a blank line.
 A drawn wrap or blank line alone permits the first Enter after empty admission.
@@ -56,6 +89,13 @@ one Right crosses the atomic marker, Right/Left returns to the start, and Right
 returns to the endpoint. Repeated matching cursor reads allow redraws to settle.
 This proof rejects an owner suffix even when it is hidden by renderer padding.
 A changed marker or adjacent owner input refuses without Enter.
+
+If a plain send refuses before its first Enter, it checks the runtime and
+composer again, even without an idempotency key. Cleanup can remove an exact
+literal paste and must verify the result with a fresh read. A shared prefix
+alone cannot establish ownership of mixed input. If the recheck no longer
+matches and cursor navigation cannot prove ownership, cleanup sends no
+Backspace.
 
 The send uses bounded submission confirmation and never repeats the paste.
 If its placeholder remains unconfirmed, cleanup repeats the same ownership and
@@ -676,6 +716,23 @@ Observation refusals include the failed `guard` and `stage` (`admission`,
 session/runtime and I/O failure reasons still apply. A nonzero exit after
 claiming must never be treated as permission to resend the same delivery,
 except under a new key when the details report `not_sent: true` (see below).
+
+For a CLI refusal with `pasted: true`, read `error.details.draft_status`
+even when the command used no idempotency key. The error code and exit status
+describe the failure and do not tell you what remains in the composer.
+
+| `draft_status` | What cleanup verified | Caller action |
+| --- | --- | --- |
+| `empty` | The composer was empty on readback. Someone may already have submitted the prompt. | Check for `not_sent: true` before starting another delivery. |
+| `preserved` | Cleanup removed the owned prefix and verified the remaining suffix. | Leave the remaining draft for its author. |
+| `indeterminate` | Cleanup could not verify restoration. A draft may remain. | Do not resend or press Enter automatically. Inspect the composer and check whether the prompt was submitted. |
+
+Text output warns when cleanup is indeterminate. Only `not_sent: true` proves
+that this send withheld Enter and removed the paste from an empty baseline.
+
+A plain send that returns `send-submit-stuck` after attempting Enter leaves
+the input in place. It reports `pasted: true` and `draft_status: "indeterminate"`
+and warns against automatic resend.
 
 A failure while the guarded send checks or presses its Enter adds
 `pasted: true`, `cleared` and `remaining_input` to its details. This includes

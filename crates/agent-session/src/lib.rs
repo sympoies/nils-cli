@@ -416,8 +416,8 @@ fn run_logs(context: &CliContext, args: cli::LogsArgs) -> i32 {
 
 fn run_resume(context: &CliContext, args: cli::ResumeArgs) -> i32 {
     let format = args.format;
-    let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
-    match resume_session_by_id(context, &args.id, &tmux_bin) {
+    let tmux = resolve_tmux_bin(args.tmux_bin.as_deref());
+    match resume_session::resume_expecting(context, &args.id, &tmux, args.expected_incarnation) {
         Ok(result) => render_single_success(
             RESUME_COMMAND,
             format,
@@ -1605,7 +1605,9 @@ fn start_session_inner_unjournaled(
         return Err(err);
     }
 
-    if let Err(err) = agy::configure(context, &mut created.record, args.agy_account.as_deref()) {
+    let nickname = args.agy_account.as_deref();
+    let load = provider_plan.agy_load.as_ref();
+    if let Err(err) = agy::configure(context, &mut created.record, nickname, load) {
         cleanup_created_record(context, &created);
         return Err(err);
     }
@@ -1744,7 +1746,7 @@ fn start_session_inner_unjournaled(
     }
 
     let _ = advance_owned_startup_stage(context, &mut created.record, "runtime");
-    startup::observe(context, &mut created.record, &tmux_bin, &launch_identity)?;
+    startup::observe(context, &mut created, &tmux_bin, &launch_identity)?;
     let mut prompt_delivery_observation = None;
     if created.prompt_file.is_some() && !agy::is_ours(&created.record) {
         if let Err(err) = created.validate_session_storage() {
@@ -2051,11 +2053,7 @@ pub(crate) fn start_provider_resume_session_unjournaled(
             *ordinary,
             StartFailureDisposition::ReturnError,
             claude,
-            Some(InitialProviderPlan {
-                launch_args: provider_resume.resume_args.clone(),
-                provider_resume: Some(provider_resume),
-                move_lineage: None,
-            }),
+            Some(InitialProviderPlan::from(provider_resume)),
         );
     }
     start_resolved_provider_resume_session(context, args, cwd, provider_resume)
@@ -9513,7 +9511,7 @@ fn verify_stopped_tmux_runtime(
                     ));
                 }
                 SessionTerminationFailure::ObservedProcessRunning(prior)
-            } else if tmux_status == "unknown" {
+            } else if !observed_tmux_stopped || process_status != ProcessGroupStatus::Unknown {
                 SessionTerminationFailure::TmuxStatusUnavailable
             } else if let Some(observation) = observation {
                 SessionTerminationFailure::ObservedProcessStatusUnavailable(observation)

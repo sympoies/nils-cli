@@ -193,6 +193,13 @@ no credential isolation. See the [launch-context contract](../specs/session-line
 
 ## New managed record from a provider conversation
 
+For an agy conversation with a stopped managed source or a private archive,
+use `agent-session start --agent agy --resume PROVIDER_SESSION_ID`. Add
+`--check-resume` for a read-only admission check. Omit the initial prompt.
+The [agy provider](../specs/agy-provider-design.md#transcript-and-resume)
+loads the original conversation in its recorded workspace and home before
+accepting a follow-up.
+
 For a Codex or Claude conversation with a retained, account-bound managed
 source, or a deleted Claude source with an explicitly selected broker account:
 
@@ -460,7 +467,11 @@ and press Enter at most once; the retry behavior below applies to unguarded
 sends.
 
 `--text`/`--text-stdin` followed by exactly `--key enter` is a prompt
-submission. `send` reads the pane back and reports
+submission. For a Codex read-only conflict or an app-server `/resume <id>`,
+see [Codex conversation switches](../specs/send-v1.md#codex-conversation-switches).
+Automatic mailbox wakes wait while the sender confirms the switch. They
+resume against the active binding on success, timeout or sender exit.
+Otherwise, `send` reads the pane back and reports
 `data.submission = { outcome, enter_presses }`:
 
 - `submitted` means the text left the Claude Code or Codex composer, or an
@@ -605,6 +616,28 @@ metadata. A running or replaced generation omits the prior exit.
 
 Resume still uses all existing locking, exact identity, profile, and stopped
 runtime checks below. A recovery offer is not proof that those checks will pass.
+
+## Bind a resume or restart to an inspected runtime
+
+Read `session_incarnation` for the target session from
+`agent-session list --format json`. Pass that value to either command when
+the recovery decision applies only to the inspected runtime.
+
+```bash
+agent-session resume <id> --expected-incarnation <incarnation> --format json
+agent-session restart <id> --expected-incarnation <incarnation> --format json
+```
+
+Both commands recheck the recorded launch ID under the session lock, even
+for a running resume or a forced restart. A missing or different ID returns
+`session-incarnation-conflict` (exit 65) before any provider input, stop or
+launch. JSON `error.details` includes `id`, `expected_session_incarnation`
+and `actual_session_incarnation` (null if unavailable). Inspect the session
+again before deciding whether to retry.
+
+A match preserves the usual lifecycle checks. A stopped session can resume
+using its last recorded ID. A successful relaunch assigns a new ID. Omit
+the option for manual operation without a prior observation.
 
 ## Resume a stopped runtime
 
@@ -1216,11 +1249,17 @@ launchd services are unchanged.
   provably stopped sessions past the grace period and aged orphans with an absent
   record in the same state root. Foreign state roots are always preserved, even
   when the foreign root no longer exists. Unreadable records, uncertain liveness,
-  locked sessions, symlinks and untrusted filesystem ownership are preserved.
-  Mounted subtrees, including same-device bind mounts, are retained. Both the
-  preflight and deletion walk verify mount identity; unavailable mount evidence
-  prevents reclamation. Linux requires `STATX_MNT_ID` (Linux 5.8 or newer).
+  locked sessions and untrusted filesystem ownership prevent reclamation.
   The session lock remains held through reclamation.
+- Sweep and relaunch unlink owned symlinks (including dangling links) and Unix
+  sockets inside an expired directory without opening them or following links.
+  The temporary root and session directory must be real directories. A foreign
+  owner anywhere in the tree, a FIFO, a device or another unsupported file type
+  keeps the whole tree. Group or other write access also prevents reclamation
+  except on symlinks, which always report mode 0777 on Linux.
+- Mounted subtrees, including same-device bind mounts, are retained. Both the
+  preflight and deletion walk verify mount identity. Missing mount evidence
+  prevents reclamation. Linux requires `STATX_MNT_ID` (Linux 5.8 or newer).
 - On macOS in the current boot, the sweep requires a stopped, revoked broker
   that matches the persisted runtime's boot UUID, launch ID, generation and tmux
   identity. The managed name and captured tmux target must be absent. The pane

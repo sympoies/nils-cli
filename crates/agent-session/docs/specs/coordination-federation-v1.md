@@ -586,8 +586,13 @@ fields and proxied requests are rejected. The JSON request is:
 ```
 
 The daemon derives the source machine from its own configuration, authenticates
-service ID/generation and credential possession, and revalidates admission at
-commit. Neither a body-file CLI selector nor a session capability grants service
+service ID/generation and credential possession, and requires `mailbox` scope
+before local or remote submission, receipt replay and persistence. A downgrade
+during discovery blocks outbox insertion. Committed outbox entries keep
+their existing lifecycle. The relay's independent service-board grant
+requires no messaging grant.
+
+Neither a body-file CLI selector nor a session capability grants service
 authority. Operator/federation tokens cannot authenticate this route. Existing
 managed-session send authentication and wire serialization are unchanged.
 An optional expected recipient incarnation rejects stale selectors; all
@@ -674,7 +679,9 @@ paths and arbitrary peer error details are excluded. Typical codes are
 `mailbox-service-request-invalid`, `mailbox-service-unavailable`, the existing
 mailbox body/expiry/quota/rate/idempotency codes, and
 `session-incarnation-conflict`. HTTP uses 401 for service authentication denial,
-403 for nonlocal/proxied submission, 409 for recipient/idempotency revision
+403 for nonlocal/proxied submission or an authenticated `board-read-only`
+generation (`mailbox-service-scope-denied`, CLI exit 65, `retryable: false`,
+`next_action: request_service_admission`, operator recovery), 409 for recipient/idempotency revision
 conflicts, 400/422 for invalid requests, and 503 for unavailable coordination or
 transport. The CLI uses usage/data/unavailable exit categories (64/65/69).
 

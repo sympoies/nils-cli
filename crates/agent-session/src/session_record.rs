@@ -80,6 +80,32 @@ impl ResumeMoveLineage {
     }
 }
 
+/// Reload under the canonical record lock. Check the caller's observation
+/// first so replacement during lock acquisition also reports the actual ID.
+pub(crate) fn lock_for_relaunch(
+    context: &crate::CliContext,
+    observed: &SessionRecord,
+    expected: Option<&str>,
+) -> Result<(crate::SessionRecordLock, SessionRecord), CliError> {
+    let lock = crate::acquire_session_record_lock(context, &observed.id)?;
+    let record = crate::load_session_record(context, &observed.id)?;
+    if let Some(expected) = expected
+        && record.launch_id() != Some(expected)
+    {
+        return Err(CliError::data(
+            "session-incarnation-conflict",
+            "session runtime does not match the expected incarnation",
+            Some(serde_json::json!({
+                "id": record.id,
+                "expected_session_incarnation": expected,
+                "actual_session_incarnation": record.launch_id(),
+            })),
+        ));
+    }
+    crate::ensure_same_session_identity(observed, &record)?;
+    Ok((lock, record))
+}
+
 impl SessionRecord {
     pub(crate) fn launch_id(&self) -> Option<&str> {
         self.runtime
@@ -102,9 +128,20 @@ impl SessionRecord {
 
 #[derive(Debug, Default)]
 pub(crate) struct InitialProviderPlan {
+    pub(crate) agy_load: Option<crate::agy::resume::Load>,
     pub(crate) provider_resume: Option<ProviderResume>,
     pub(crate) launch_args: Vec<String>,
     pub(crate) move_lineage: Option<ResumeMoveLineage>,
+}
+
+impl From<ProviderResume> for InitialProviderPlan {
+    fn from(resume: ProviderResume) -> Self {
+        Self {
+            launch_args: resume.resume_args.clone(),
+            provider_resume: Some(resume),
+            ..Default::default()
+        }
+    }
 }
 
 pub(crate) fn initial_provider_resume_plan(
@@ -123,7 +160,7 @@ pub(crate) fn initial_provider_resume_plan(
                     extra: BTreeMap::new(),
                 }),
                 launch_args: vec!["--session-id".to_string(), session_id],
-                move_lineage: None,
+                ..Default::default()
             }
         }
         AgentKind::Codex | AgentKind::Agy | AgentKind::Dsh => InitialProviderPlan::default(),

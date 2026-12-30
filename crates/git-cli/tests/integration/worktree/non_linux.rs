@@ -98,3 +98,41 @@ fn removal_completes_when_the_launch_symlink_disappears() {
     assert_eq!(result.code, 0, "{}", result.stdout_text());
     assert!(!Path::new(&fixture.target).exists());
 }
+
+#[test]
+fn removal_reports_group_writable_worker_parent() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = RemovalFixture::new();
+    let bin = tempfile::TempDir::new().unwrap();
+    let worker = bin.path().join("git-cli");
+    fs::copy(fixture.harness.git_cli_bin(), &worker).unwrap();
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(bin.path(), fs::Permissions::from_mode(0o770)).unwrap();
+    let remove = |format| {
+        let result = nils_test_support::cmd::run_with(
+            &worker,
+            &["worktree", "remove", "safe", "--format", format],
+            &fixture.options(fixture.repo.path()),
+        );
+        assert_eq!(result.code, 65);
+        assert!(Path::new(&fixture.target).exists());
+        for stream in [result.stdout_text(), result.stderr_text()] {
+            assert!(!stream.contains(bin.path().to_str().unwrap()));
+        }
+        result
+    };
+    let text = remove("text").stderr_text();
+    let json = parse_json(&remove("json"));
+    let error = &json["error"];
+    assert_eq!(error["code"], "removal-proof-unavailable");
+    assert_eq!(
+        error["details"]["reason"],
+        "dirty-checkout-resource-unavailable"
+    );
+    let cause = "worker-path-group-writable";
+    let remedy = "Remove group write permission from the worker parent directory";
+    assert_eq!(error["details"]["cause"], cause);
+    assert!(error["hint"].as_str().unwrap().contains(remedy));
+    assert!(text.contains(cause));
+    assert!(text.contains(remedy));
+}

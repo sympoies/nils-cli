@@ -147,7 +147,7 @@ async fn controller(working: bool, writers: bool, outcome: Outcome) {
                 match outcome {
                     Outcome::Accepted | Outcome::MissingProof | Outcome::AmbiguousProof => response.send(Ok("continued-turn".into())).unwrap(),
                     Outcome::Rejected => response
-                        .send(Err("provider rejected notice".into()))
+                        .send(Err(codex_app_server::prompt_submit::not_confirmed("provider rejected notice")))
                         .unwrap(),
                     Outcome::Dropped => drop(response),
                 }

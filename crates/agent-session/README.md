@@ -151,6 +151,10 @@ agent-session account switch <id> --account <nickname> --format json
 agent-session delete <id>
 ```
 
+When acting on a prior inspection, pass the session's `session_incarnation`
+from `agent-session list --format json` to `resume` or `restart` with
+`--expected-incarnation <id>`. A stale ID leaves the replacement untouched.
+
 [Session lifecycle operations](docs/runbooks/session-lifecycle.md) covers
 prompt submission outcomes, blocked input, clear and rebind, resume, restart,
 verified deletion, startup logs, retained session records, account switching, model

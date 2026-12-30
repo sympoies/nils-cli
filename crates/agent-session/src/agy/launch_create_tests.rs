@@ -156,7 +156,7 @@ fn post(url: &reqwest::Url, request: Value) -> (u16, Value) {
     (response.status().as_u16(), response.json().unwrap())
 }
 
-fn install(root: &std::path::Path, name: &str) -> std::path::PathBuf {
+pub(super) fn install(root: &std::path::Path, name: &str) -> std::path::PathBuf {
     let home = root.join(name);
     let token = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
     std::fs::create_dir_all(token.parent().unwrap()).unwrap();

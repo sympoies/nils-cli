@@ -223,6 +223,19 @@ ledger. Archived pages therefore contain no rows from that ledger. If the
 transcript is missing, a fresh scan omits the row and a messages request
 without a cursor returns `404 history-session-not-found`.
 
+An archived agy row offers resume only with a readable transcript, a
+recorded default or named account and no launch profile. An archive
+without a known selection remains readable but cannot authorize resume.
+The authenticated History resume route rechecks the
+private archive, account home, workspace, transcript and writer exclusion
+using the [exact-ID contract](serve-session-create-v1.md). It restores
+the managed identity under the same collision rules as other providers.
+After a fresh load, the current writer supplies the title and shell
+ledger. A stopped source retained under another managed ID cannot override
+that writer or its subsequent archive. History resume rechecks every
+matching source for verified termination before launching. The opaque
+History ID and stars stay unchanged.
+
 Both history reads require the server bearer because conversation content is more sensitive than the live
 list projection.
 
@@ -326,9 +339,10 @@ If the account is unavailable, the daemon returns HTTP 503
 
 A successful resume returns `data.original_account_known` alongside
 `data.session`. It is `true` for a named binding or a recorded host login.
-When the archive has no account field or the conversation has no archive,
-resume normally uses the host login and returns `false` so the client can
-warn that the original account is unknown. If the destination
+For Claude and Codex, when the archive has no account field or the
+conversation has no archive, resume normally uses the host login and
+returns `false` so the client can warn that the original account is
+unknown. If the destination
 [requires a Claude account](../runbooks/session-lifecycle.md#requiring-a-claude-account),
 Claude resume rejects both an unknown account and a recorded host login
 before checking the launch profile.
@@ -426,3 +440,54 @@ non-regular files and oversized files have no file part. Raster image handling
 is unchanged. Descriptors are recomputed on each history read and remain stable
 while the transcript and upload are retained. The usual parts count and byte
 limits apply.
+
+## User history audio
+
+User prompts can carry an optional `audio` array alongside `images`, with or
+without `parts=v1`. It is absent on assistant, tool, notice and injected
+context rows and when there are no candidates. The original text, message ID,
+paging and existing `file` parts stay unchanged. A quoted upload can produce
+both a file part and an audio descriptor.
+
+The daemon recognizes bare and shell-single-quoted absolute POSIX paths
+ending in `.ogg`, `.oga`, `.opus`, `.m4a`, `.mp3` or `.wav`, ignoring case.
+It keeps the first occurrence of each canonical path, up to 16 per row.
+Each descriptor carries an opaque `id` and a sanitized basename
+(`original_name`). Only playable files include `bytes` and `mime`. The ID
+uses the image selector grammar and fits in 96 ASCII bytes. It binds the
+history segment, physical row, source position and file identity, including
+the canonical path, size and high-resolution modification time.
+
+Upload the file with `POST /sessions/{id}/attachments` and include the returned
+path in the prompt. For example, a voice message can end with the path alone
+on a new line after the transcript and optional caption. The daemon requires
+the existing live or archived session binding for the history and opens only
+regular files in `<state>/sessions/<id>/attachments/` without following
+symlinks. A shared bridge directory, the working directory and prompt labels
+grant no access. Shared files remain listed without playback metadata.
+There is no additional root setting.
+
+`GET /history/sessions/{history_id}/audio/{audio_id}` takes the server bearer
+and the two opaque IDs. It rechecks the row, ownership and file on every
+request. The size limit is 16 MiB inclusive, checked before reading. Content
+determines the type. Ogg Opus and Vorbis use `audio/ogg`, MP3 uses
+`audio/mpeg`, audio-only ISO-BMFF uses `audio/mp4` and RIFF/WAVE uses
+`audio/wav`. Video tracks are refused.
+
+HTTP 200 returns the complete original bytes even for a `Range` request,
+with the detected `Content-Type`, exact `Content-Length`,
+`Content-Disposition: inline`, `X-Content-Type-Options: nosniff` and
+`Cache-Control: private, no-store`. The response carries
+`x-history-audio-role: user` once the user row resolves, including on
+refusals. Descriptors contain no paths. Refusal bodies contain neither
+paths nor filenames.
+
+| Status | `error.code` | Condition or `error.reason` |
+| --- | --- | --- |
+| 401 | Existing bearer error | Missing or invalid bearer |
+| 404 | `history-audio-not-found` | Malformed or unknown selector, including a changed row |
+| 404 | `history-audio-deleted` | The owned reference resolves but the file is gone |
+| 422 | `history-audio-unavailable` | `outside-allowed-roots` for unproven ownership, traversal, symlinks or non-regular files |
+| 422 | `history-audio-unavailable` | `unsupported-type` for unsupported or malformed content or a video track |
+| 422 | `history-audio-unavailable` | `too-large` for a file over the limit |
+| 422 | `history-audio-unavailable` | `source-changed` for a changed or replaced file |

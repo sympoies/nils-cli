@@ -195,6 +195,28 @@ fn pair() -> String {
 }
 
 #[tokio::test]
+async fn history_audio_uses_the_bound_agy_user_request_only() {
+    let f = Fixture::new();
+    let dir = f.registry.join("sessions/managed-agy/attachments");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("voice.ogg");
+    fs::write(&path, b"invalid").unwrap();
+    let text = format!("recording '{}'", path.display());
+    f.write(ID, &format!("{}\n{}\n", user(&text), assistant(&text)));
+    let page = f.page(ID, "parts=v1").await;
+    assert!(page["messages"][1].get("audio").is_none());
+    let audio = &page["messages"][0]["audio"][0];
+    assert_eq!(audio["original_name"], "voice.ogg");
+    let history = provider_history::stable_history_id("agy", None, ID);
+    let id = audio["id"].as_str().unwrap();
+    let (status, response) = f
+        .request(&format!("/history/sessions/{history}/audio/{id}"), true)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response["error"]["reason"], "unsupported-type");
+}
+
+#[tokio::test]
 async fn archived_agy_keeps_history_metadata() {
     let fixture = Fixture::archivable();
     let file = fixture.write(ID, &pair());

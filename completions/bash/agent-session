@@ -4540,12 +4540,16 @@ _agent__session() {
             return 0
             ;;
         agent__session__restart)
-            opts="-h --force --stop-timeout --ready-timeout --tmux-bin --format --state-dir --host --help"
+            opts="-h --expected-incarnation --force --stop-timeout --ready-timeout --tmux-bin --format --state-dir --host --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --expected-incarnation)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --stop-timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
@@ -4592,12 +4596,16 @@ _agent__session() {
             return 0
             ;;
         agent__session__resume)
-            opts="-h --tmux-bin --format --state-dir --host --help"
+            opts="-h --expected-incarnation --tmux-bin --format --state-dir --host --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --expected-incarnation)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --tmux-bin)
                     local oldifs
                     if [ -n "${IFS+x}" ]; then
