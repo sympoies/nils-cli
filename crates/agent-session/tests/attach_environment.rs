@@ -343,7 +343,11 @@ fn send_refuses_a_same_named_runtime_on_another_server() {
             .unwrap()
             .remove("launch_id");
         write_private(&path, &record.to_string());
-        refused(other_state, ["--key", "enter"], "send-identity-unobservable");
+        refused(
+            other_state,
+            ["--key", "enter"],
+            "send-identity-unobservable",
+        );
         assert!(!root.join("probed-caller").exists());
     });
 }
