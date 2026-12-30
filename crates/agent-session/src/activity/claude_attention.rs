@@ -52,13 +52,33 @@ pub(super) fn tool_call_tracking_incomplete(turn: &CurrentTurn) -> bool {
     turn.extra.get(TOOL_CALL_TRACKING_INCOMPLETE) == Some(&Value::Bool(true))
 }
 
-/// `PreToolUse` calls of the current turn that have no result yet.
+/// Unmatched Claude hook calls and managed Codex command items. Only Claude
+/// supplies an input digest or binds a permission to a call.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) struct OpenToolCalls(Vec<OpenToolCall>);
 
 impl OpenToolCalls {
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub(super) fn oldest_start(&self, turn: &CurrentTurn) -> Option<jiff::Timestamp> {
+        let id = turn.provider_turn_id.as_ref()?;
+        let began = turn.started_at.parse::<jiff::Timestamp>().ok()?;
+        let progress = turn
+            .last_progress_at
+            .as_ref()?
+            .parse::<jiff::Timestamp>()
+            .ok()?;
+        let mut oldest = None;
+        for call in &self.0 {
+            let start = call.started_at.as_ref()?.parse::<jiff::Timestamp>().ok()?;
+            if &call.turn_id != id || start < began || start > progress {
+                return None;
+            }
+            oldest = Some(oldest.map_or(start, |at: jiff::Timestamp| at.min(start)));
+        }
+        oldest
     }
 
     pub(super) fn close_at_turn_end(&mut self) -> bool {
@@ -72,7 +92,10 @@ impl OpenToolCalls {
 struct OpenToolCall {
     turn_id: String,
     call_id: String,
-    input_digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     subagent: bool,
     /// The pending approval bound to this call, if any.
@@ -103,22 +126,32 @@ pub(super) fn semantic_discriminator(event: &TurnEvent) -> String {
 }
 
 /// Record a started call, or settle a finished one and the approval bound to it.
-pub(super) fn observe_tool_progress(document: &mut ActivityDocument, event: &TurnEvent) {
-    let Some((call, turn)) = evidence(event) else {
+pub(super) fn observe_tool_progress(document: &mut ActivityDocument, event: &TurnEvent, at: &str) {
+    let (Some(call), Some(turn)) = (&event.tool_call, &event.provider_turn_id) else {
         return;
     };
-    match (
-        call.phase,
-        call.call_id.as_ref(),
-        call.input_digest.as_ref(),
-    ) {
-        (ToolCallPhase::Started, Some(call_id), Some(input_digest)) => {
+    match (call.phase, call.call_id.as_ref()) {
+        (ToolCallPhase::Started, Some(call_id)) => {
             let calls = &mut document.open_tool_calls.0;
+            // Retries can arrive after semantic deduplication expires. Preserve
+            // both the first receipt and any exact permission binding.
+            if let Some(previous) = calls.iter_mut().find(|open| {
+                &open.turn_id == turn && &open.call_id == call_id && open.subagent == call.subagent
+            }) {
+                if previous.input_digest != call.input_digest {
+                    // Conflicting evidence cannot identify the original input.
+                    previous.started_at = None;
+                    previous.input_digest = None;
+                    let approval = previous.approval_id.take();
+                    unbind_approval(document, approval);
+                }
+                return;
+            }
             let mut tracking_incomplete = false;
             calls.retain(|open| {
                 let same_turn = &open.turn_id == turn;
                 tracking_incomplete |= !same_turn;
-                same_turn && (&open.call_id != call_id || open.subagent != call.subagent)
+                same_turn
             });
             let evicted = if calls.len() >= MAX_OPEN_TOOL_CALLS {
                 tracking_incomplete = true;
@@ -137,23 +170,14 @@ pub(super) fn observe_tool_progress(document: &mut ActivityDocument, event: &Tur
             calls.push(OpenToolCall {
                 turn_id: turn.clone(),
                 call_id: call_id.clone(),
-                input_digest: input_digest.clone(),
+                input_digest: call.input_digest.clone(),
+                started_at: event.provider_session_id.as_ref().map(|_| at.to_string()),
                 subagent: call.subagent,
                 approval_id: None,
             });
-            // An evicted call can no longer deliver the result that clears its
-            // approval, so that approval is no longer exactly correlated.
-            if let Some(approval_id) = evicted
-                && let Some(pending) = document
-                    .pending_attention
-                    .iter_mut()
-                    .find(|pending| pending.id == approval_id)
-            {
-                pending.certainty = AttentionCertainty::Conservative;
-                refresh_attention(document);
-            }
+            unbind_approval(document, evicted);
         }
-        (ToolCallPhase::Finished, Some(call_id), _) => {
+        (ToolCallPhase::Finished, Some(call_id)) => {
             let calls = &mut document.open_tool_calls.0;
             let Some(position) = calls.iter().position(|open| {
                 &open.turn_id == turn && &open.call_id == call_id && open.subagent == call.subagent
@@ -168,6 +192,19 @@ pub(super) fn observe_tool_progress(document: &mut ActivityDocument, event: &Tur
             }
         }
         _ => {}
+    }
+}
+
+/// Without the originating call, no result can clear this approval exactly.
+fn unbind_approval(document: &mut ActivityDocument, approval_id: Option<String>) {
+    if let Some(id) = approval_id
+        && let Some(pending) = document
+            .pending_attention
+            .iter_mut()
+            .find(|pending| pending.id == id)
+    {
+        pending.certainty = AttentionCertainty::Conservative;
+        refresh_attention(document);
     }
 }
 
@@ -239,7 +276,9 @@ pub(super) fn observe_permission(document: &mut ActivityDocument, event: &TurnEv
         return;
     };
     let mut candidates = document.open_tool_calls.0.iter_mut().filter(|open| {
-        &open.turn_id == turn && &open.input_digest == digest && open.approval_id.is_none()
+        &open.turn_id == turn
+            && open.input_digest.as_ref() == Some(digest)
+            && open.approval_id.is_none()
     });
     if let (Some(open), None) = (candidates.next(), candidates.next())
         && open.subagent == call.subagent

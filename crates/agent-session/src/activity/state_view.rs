@@ -4,7 +4,7 @@ pub(crate) mod claude_quiet;
 #[path = "completion_uncertainty.rs"]
 pub(crate) mod completion_uncertainty;
 #[path = "runtime_stopped.rs"]
-mod runtime_stopped;
+pub(super) mod runtime_stopped;
 #[path = "session_ready.rs"]
 mod session_ready;
 pub(crate) use session_ready::{settle_resumed_starting, settle_starting};
@@ -143,6 +143,9 @@ fn read_state(context: &CliContext, record: &SessionRecord, quiet: bool) -> Opti
                 }
             }
             runtime_stopped::project(context, record, &mut document.state);
+            if quiet {
+                super::in_flight_tool::project(context, record, &mut document);
+            }
             Some(document.state)
         }
         Ok(_) | Err(_) => Some(unknown_state_with_reason(

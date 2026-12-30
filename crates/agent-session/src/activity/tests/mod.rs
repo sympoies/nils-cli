@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Barrier};
 mod codex_dispatch_attention;
 mod doctor;
+mod in_flight_tool;
 mod readiness_marker_guard;
 fn event(kind: TurnEventKind, event_id: &str) -> TurnEvent {
     TurnEvent {

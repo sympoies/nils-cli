@@ -21,8 +21,8 @@ use crate::cli::AgentKind;
 use crate::mutate_session_record;
 use crate::{CliContext, CliError, SessionRecord, load_session_record, session_dir};
 
-#[path = "activity/claude_attention.rs"]
 pub(crate) mod claude_attention;
+pub(crate) mod in_flight_tool;
 use claude_attention::{
     claude_attention_supersedes_open_turn, late_claude_attention_for_closed_turn,
 };
@@ -4499,7 +4499,7 @@ fn reduce(document: &mut ActivityDocument, event: &TurnEvent, at: &str) -> bool 
             {
                 advance_last_progress_at(current, at);
             }
-            claude_attention::observe_tool_progress(document, event);
+            claude_attention::observe_tool_progress(document, event, at);
             if document.pending_attention.is_empty() && document.overflow_attention.is_none() {
                 document.state.phase = TurnPhase::Working;
             }
