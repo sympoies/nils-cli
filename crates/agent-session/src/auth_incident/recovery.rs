@@ -564,6 +564,16 @@ pub(crate) fn tick(
                 {
                     Ok(guard) => Some(guard),
                     Err(cause) => {
+                        // The idle guard reports an unverified composer identity as
+                        // unknown. A confirmed conversation switch explains the hold.
+                        if cause.code() == "session-status-unknown"
+                            && let Err(switch) = crate::conversation::unfollowed::ensure_followed(
+                                context, &record, tmux,
+                            )
+                        {
+                            defer_until_idle(&mut receipt, &switch);
+                            return Ok(());
+                        }
                         defer_until_idle(&mut receipt, &cause);
                         match continuation::admit(context, &record, tmux, &mut receipt) {
                             Admission::Restart(guard) => Some(guard),

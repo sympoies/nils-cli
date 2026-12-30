@@ -377,12 +377,7 @@ fn auth_failover_claude_no_candidate_keeps_the_failed_runtime_quarantined() {
     )
     .unwrap();
     assert_eq!(failover_receipt(&context)["reason"], "no_candidate");
-    // The shown conversation must be checked before broker selection. Only
-    // this read is allowed, even when selection returns no candidate.
-    assert_eq!(
-        log(tmp.path()),
-        format!("{before}capture-pane -p -t ={}:0.0\n", record.tmux_session)
-    );
+    assert_only_focus_checks(tmp.path(), &record, &before, 1);
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
 }
 
@@ -461,7 +456,7 @@ fn replica_credential_wait_resumes_once_after_publication() {
     let waiting = failover_receipt(&context);
     assert_eq!(waiting["state"], "waiting_credential");
     assert_eq!(waiting["reason"], "target_publication_pending");
-    assert_eq!(log(tmp.path()), before);
+    assert_only_focus_checks(tmp.path(), &record, &before, 1);
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
     let broker_log = fs::read_to_string(tmp.path().join("broker.log")).unwrap();
     crate::auth_incident::failover::tick(&context, &record, &tmux, 221).unwrap();
@@ -470,13 +465,14 @@ fn replica_credential_wait_resumes_once_after_publication() {
         broker_log
     );
 
+    assert_only_focus_checks(tmp.path(), &record, &before, 1);
     fs::write(&target_credentials, r#"{"synthetic":true,"generation":2}"#).unwrap();
     crate::auth_incident::failover::tick(&context, &record, &tmux, 235).unwrap();
     assert_eq!(
         failover_receipt(&context)["reason"],
         "target_publication_pending"
     );
-    assert_eq!(log(tmp.path()), before);
+    assert_only_focus_checks(tmp.path(), &record, &before, 2);
     fs::write(&target_state, published.to_string()).unwrap();
     fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
     let readiness = on_relaunched_prompt(&context, tmp.path(), &old_launch);
@@ -509,9 +505,11 @@ fn replica_credential_wait_gives_up_with_no_resume() {
     let before = log(tmp.path());
     crate::auth_incident::failover::tick(&context, &record, &tmux, 220).unwrap();
     assert_eq!(failover_receipt(&context)["state"], "waiting_credential");
-    for now in [235, 265, 325, 339] {
+    assert_only_focus_checks(tmp.path(), &record, &before, 1);
+    for (now, checks) in [(235, 2), (265, 3), (325, 4), (339, 4)] {
         crate::auth_incident::failover::tick(&context, &record, &tmux, now).unwrap();
         assert_eq!(failover_receipt(&context)["state"], "waiting_credential");
+        assert_only_focus_checks(tmp.path(), &record, &before, checks);
     }
     crate::auth_incident::failover::tick(&context, &record, &tmux, 340).unwrap();
     assert_eq!(failover_receipt(&context)["state"], "blocked_no_credential");
@@ -525,7 +523,7 @@ fn replica_credential_wait_gives_up_with_no_resume() {
         fs::read_to_string(tmp.path().join("broker.log")).unwrap(),
         broker_log
     );
-    assert_eq!(log(tmp.path()), before);
+    assert_only_focus_checks(tmp.path(), &record, &before, 4);
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
 }
 
