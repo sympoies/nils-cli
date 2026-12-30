@@ -346,3 +346,26 @@ fn switch_before_first_turn_reuses_the_creation_id_on_the_new_account() {
 fn switch_resumes_a_transcript_in_the_previous_account_directory() {
     switch_creation_id(true);
 }
+
+#[test]
+fn relaunch_settings_account_switch_keeps_the_observed_effort() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, mut record, _probe) = idle_account_fixture(&lock, tmp.path());
+    record.agent_args = vec!["--effort=high".into()];
+    crate::write_session_record(&st.context, &record).unwrap();
+    crate::session_model::observe(
+        &st.context,
+        &record.id,
+        &record.runtime.as_ref().unwrap().launch_id,
+        "claude",
+        &record.provider_resume.as_ref().unwrap().session_id,
+        &json!({"effort":"medium"}),
+    )
+    .unwrap();
+    queue_then_idle(&st, &record);
+    apply_queued(&st.context, &record.id, &st.tmux_bin).unwrap();
+    let log = fs::read_to_string(tmp.path().join("tmux.log")).unwrap();
+    assert!(log.contains("--effort=medium"));
+    assert!(!log.contains("--effort=high"));
+}

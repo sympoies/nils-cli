@@ -1476,6 +1476,17 @@ sessions cannot replace primary settings. A changed model without an effort
 observation clears the previous effort. Labels resembling credentials or paths
 are omitted.
 
+To change effort on an existing Claude session, use `/effort` in that session.
+After a matching provider hook reports the change, confirm `reasoning_effort`
+with `agent-session command SESSION_ID --format json`. Claude transcripts omit
+effort, so `refresh` alone cannot recover an unreported change.
+
+Restart, resume and account switches that relaunch the provider reuse the
+observed effort and model choices for the bound conversation. The first
+resolved model leaves a launch alias such as `opus` free to resolve again.
+An explicit switch or a later change from that observed model updates the
+next launch. Settings without a usable observation keep their launch arguments.
+
 ## Public launch switches
 
 `agent-session start --env AGENT_RUNTIME_SUPPRESS_MEMORY=1` passes a switch to
