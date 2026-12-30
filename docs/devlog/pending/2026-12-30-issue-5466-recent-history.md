@@ -5,6 +5,7 @@
 
 - History visits recent date and project directories first and inspects
   discovered transcripts by newest modification time across roots.
+- Nested Claude directories wait for managed project batches across roots.
 
 ### Why / context
 
@@ -14,8 +15,11 @@
 
 ### Evidence
 
-- The later-root regression failed before the change. All 153 selected history
-  and preview I/O tests passed after the change.
+- The later-root regression failed before the change.
+- With 100 steps left, a newer project's 128 nested entries hid the second
+  managed row. The frozen-clock regression reproduced this before the fix.
+- All 155 selected history and preview I/O tests passed, including both
+  same-root and cross-root cutoffs.
 
 ### Links
 

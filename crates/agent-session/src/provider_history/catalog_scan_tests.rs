@@ -654,6 +654,74 @@ fn managed_batch_reaches_later_projects_before_a_crowded_project_exhausts_the_bu
     assert_eq!(managed.sessions[0].provider_session_id, PROVIDER_ID);
 }
 
+#[test]
+fn managed_projects_precede_nested_entries_at_the_scan_limit() {
+    check_nested_cutoff(false);
+}
+
+#[test]
+fn managed_projects_in_another_root_precede_nested_entries_at_the_scan_limit() {
+    check_nested_cutoff(true);
+}
+
+fn check_nested_cutoff(separate_roots: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    let root = state.join("projects");
+    let mut sources = vec![HistorySource {
+        provider: "claude".into(),
+        agent_profile: None,
+        root: root.clone(),
+    }];
+    if separate_roots {
+        let later = state.join("later");
+        // Keep the second root busy for one turn. A nested batch from the
+        // first root would now exhaust the budget before project-2 runs.
+        let busy = later.join("busy");
+        fs::create_dir_all(&busy).unwrap();
+        for i in 0..40 {
+            fs::File::create(busy.join(i.to_string())).unwrap();
+        }
+        set_modified(&busy, 200);
+        sources.push(HistorySource {
+            provider: "claude".into(),
+            agent_profile: None,
+            root: later,
+        });
+    }
+    let last_root = &sources.last().unwrap().root;
+    let newer = claude_project(&root, 1);
+    let older = claude_project(last_root, 2);
+    register_claude(state, "newer", &newer);
+    register_claude(state, "older", &older);
+    let nested = root.join("project-1/nested");
+    fs::create_dir(&nested).unwrap();
+    for i in 0..128 {
+        fs::File::create(nested.join(i.to_string())).unwrap();
+    }
+    set_modified(&root.join("project-1"), 200);
+    set_modified(&last_root.join("project-2"), 100);
+    let _clock = FrozenScanClock::new();
+    let mut visited = SCAN_MAX_ENTRIES - 100;
+    let mut truncated = false;
+    let managed = managed_sessions(
+        &sources,
+        Some(state),
+        &BTreeMap::new(),
+        Instant::now() + SCAN_MAX_DURATION,
+        &mut visited,
+        &mut truncated,
+    );
+    assert!(truncated);
+    assert_eq!(visited, SCAN_MAX_ENTRIES);
+    let ids: Vec<_> = managed
+        .sessions
+        .into_iter()
+        .map(|row| row.provider_session_id)
+        .collect();
+    assert_eq!(ids, [newer, older]);
+}
+
 pub(super) fn project_deadline_reached() -> bool {
     EXPIRE_IN_SECOND_PROJECT.with(std::cell::Cell::get)
         && PROJECT_READS.with(std::cell::Cell::get) >= 2

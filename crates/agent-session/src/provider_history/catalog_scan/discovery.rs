@@ -19,6 +19,7 @@ struct Root<'a> {
     source: usize,
     ids: &'a BTreeSet<String>,
     pending: VecDeque<Directory>,
+    nested: VecDeque<Directory>,
 }
 
 struct Directory {
@@ -57,10 +58,13 @@ impl Managed {
                 source: self.sources.len(),
                 ids,
                 pending: VecDeque::from([Directory::new(source.root.clone(), 0)]),
+                nested: VecDeque::new(),
             });
             self.sources.push(source);
         }
         let mut seen = HashSet::new();
+        let mut managed_roots = active.iter().filter(|root| root.ids.len() > 1).count();
+        let mut deferred = VecDeque::new();
         while let Some(mut root) = active.pop_front() {
             if deadline_expired(deadline) {
                 *truncated = true;
@@ -71,6 +75,20 @@ impl Managed {
             }
             if !root.pending.is_empty() {
                 active.push_back(root);
+                continue;
+            }
+            // A finished root must not spend another root's project turns
+            // on nested entries. Resume those roots together once all direct
+            // multi-ID batches finish, even if Codex is still scanning.
+            if managed_roots > 0 && root.ids.len() > 1 {
+                managed_roots -= 1;
+            }
+            if !root.nested.is_empty() {
+                root.pending = std::mem::take(&mut root.nested);
+                deferred.push_back(root);
+            }
+            if managed_roots == 0 {
+                active.append(&mut deferred);
             }
         }
         // Keep the first configured source for overlapping physical paths.
@@ -121,8 +139,17 @@ impl Managed {
                         at.cmp(bt).then_with(|| b.cmp(a))
                     }
                 });
-                for (_, path) in dir.children {
-                    root.pending.push_front(Directory::new(path, dir.depth + 1));
+                if !codex && dir.depth == 1 {
+                    root.nested.extend(
+                        dir.children
+                            .into_iter()
+                            .rev()
+                            .map(|(_, path)| Directory::new(path, 2)),
+                    );
+                } else {
+                    for (_, path) in dir.children {
+                        root.pending.push_front(Directory::new(path, dir.depth + 1));
+                    }
                 }
                 return true;
             };
@@ -173,8 +200,8 @@ impl Managed {
             }
         }
         dir.entries = Some(entries);
-        if dir.depth == 1 && root.ids.len() > 1 {
-            // Give the other managed projects a first turn before resuming.
+        if !codex && dir.depth > 0 {
+            // Rotate both projects and their deferred subdirectories.
             root.pending.push_back(dir);
         } else {
             root.pending.push_front(dir);
