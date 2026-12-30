@@ -172,10 +172,9 @@ pub(crate) fn freeze(context: &CliContext, record: &SessionRecord) -> Result<()>
         let parent = close
             .plan
             .op
-            .parent
-            .as_ref()
-            .map(|(id, _)| {
-                crate::try_acquire_session_record_lock(context, id)
+            .local_parent()
+            .map(|parent| {
+                crate::try_acquire_session_record_lock(context, &parent.session_id)
                     .ok()
                     .flatten()
                     .ok_or_else(|| missing("parent-busy"))
@@ -236,12 +235,9 @@ pub(crate) fn recovery(context: &CliContext, record: &SessionRecord) -> Result<(
     if !policy::read(context)?.is_some_and(|s| s.enabled) || !management(record)? {
         return Ok(());
     }
-    with_close(context, record, |close| {
-        if close.guards.is_none() {
-            return Err(uncertain());
-        }
-        Ok(())
-    })
+    // The termination marker identifies a launch, but carries no proof of
+    // the operation that began teardown. A new freeze cannot supply it.
+    Err(uncertain())
 }
 
 pub(crate) fn startup(context: &CliContext, record: &SessionRecord, _root: &Path) -> Result<()> {

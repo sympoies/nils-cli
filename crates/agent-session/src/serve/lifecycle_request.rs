@@ -283,15 +283,35 @@ impl ArchiveBody {
 pub(super) fn history_creation(
     body: &[u8],
 ) -> Result<crate::lifecycle::writer::start::Creation, CliError> {
-    let mut options: crate::lifecycle::writer::start::Creation = if body.is_empty() {
-        Default::default()
+    #[derive(Default, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct HistoryStart {
+        request_id: Option<String>,
+        work_id: Option<String>,
+        lifecycle_managed: Option<bool>,
+    }
+
+    let invalid = || CliError::usage("invalid-json-body", "invalid history start options", None);
+    let options = if body.is_empty() {
+        HistoryStart::default()
     } else {
-        serde_json::from_slice(body).map_err(|_| {
-            CliError::usage("invalid-json-body", "invalid history start options", None)
-        })?
+        if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(invalid());
+        }
+        Json::<HistoryStart>::from_bytes(body)
+            .map_err(|_| invalid())?
+            .0
     };
-    options.serve = true;
-    Ok(options)
+    if let Some(key) = &options.request_id {
+        crate::coordination::console_start::check_operation_id(key)?;
+    }
+    Ok(crate::lifecycle::writer::start::Creation {
+        serve: true,
+        request_id: options.request_id,
+        work_id: options.work_id,
+        lifecycle_managed: options.lifecycle_managed,
+        ..Default::default()
+    })
 }
 
 pub(super) async fn history_resume_handler(

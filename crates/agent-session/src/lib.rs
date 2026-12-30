@@ -1808,21 +1808,21 @@ fn start_session_inner_unjournaled(
     reconcile_owned_startup_projection(context, &mut created.record, &status);
     let mut result = session_view(context, &created.record, Some(status), Some(&tmux_bin));
     notice::start::project(&args.notice, &created.record, &mut result);
-    created.reservation.launched(context)?;
+    let mut view = StartView::new(args.format, result, prompt_delivery_observation);
+    let await_binding =
+        args.lifecycle.serve && args.move_id.is_none() && args.initial_codex_account.is_some();
+    created
+        .reservation
+        .finish_interactive(context, &mut view, await_binding)?;
     record_workdir_usage(context, &cwd);
-    // Keep the app-server bootstrap marker valid for the entire create-lock
-    // lifetime. Explicit ordering avoids Rust's reverse local-drop order from
-    // removing the marker while the lifecycle lock is still held.
+    // Release the lifecycle lock before removing the app-server bootstrap
+    // marker. Reverse local drop order would remove the marker too early.
     if let Some(create_bootstrap) = create_bootstrap {
         create_bootstrap.finish(|| created.release_lifecycle_lock());
     } else {
         created.release_lifecycle_lock();
     }
-    Ok(StartView::new(
-        args.format,
-        result,
-        prompt_delivery_observation,
-    ))
+    Ok(view)
 }
 
 fn start_run_session(context: &CliContext, args: cli::RunArgs) -> Result<StartView, CliError> {

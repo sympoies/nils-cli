@@ -258,8 +258,8 @@ without trusted runtime evidence cannot authorize a transfer.
 
 The success envelope contains `data.session_id` and `data.lineage`. Malformed
 requests return 400, failed authentication or permission returns 401 or 403,
-a conflict or uncertain effect returns 409 and unavailable evidence returns
-503. The native mutation lock serializes changes with child creation and
+a conflict or uncertain effect returns 409 and unavailable evidence
+returns 503. The native mutation lock serializes changes with child creation and
 parent removal. Placement, role, depth, cycle, permission and revision checks
 run again before persistence.
 

@@ -15,7 +15,7 @@ struct Record {
     binding: String,
     target: Target,
     managed: bool,
-    parent: Option<(String, String)>,
+    parent: Option<crate::lineage::SessionRef>,
     parent_revision: u64,
     generations: Vec<u64>,
     attempted: bool,

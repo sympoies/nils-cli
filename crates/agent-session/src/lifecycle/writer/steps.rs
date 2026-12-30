@@ -33,7 +33,9 @@ impl Steps {
                 return Err(changed());
             }
             let fresh = evidence::Snapshot::collect(context, &op, 0)?;
-            if fresh.managed != candidate.managed {
+            if fresh.managed != candidate.managed
+                || fresh.parent_present != candidate.parent_present
+            {
                 return Err(changed());
             }
             fresh.evaluate(&op, 0, &answers, Some(&candidate.decisions))?;
@@ -64,7 +66,9 @@ impl Steps {
             return Err(changed());
         }
         let snapshot = evidence::Snapshot::collect(context, op, position)?;
-        if snapshot.managed != self.candidate.managed {
+        if snapshot.managed != self.candidate.managed
+            || snapshot.parent_present != self.candidate.parent_present
+        {
             return Err(changed());
         }
         if position == 0 || step == Step::Delete {

@@ -1072,3 +1072,303 @@ async fn cutover_refused_history_import_does_not_materialize_an_account() {
     assert!(!log.exists());
     assert!(!dir.join("sessions/worker").exists());
 }
+
+#[tokio::test]
+async fn cutover_new_key_cannot_continue_pending_managed_close() {
+    use nils_test_support::git::{git, init_repo_main_with_initial_commit};
+    let repo = init_repo_main_with_initial_commit();
+    git(repo.path(), &["branch", "base"]);
+    git(repo.path(), &["branch", "--set-upstream-to=base"]);
+    for phase in ["pending", "kill-confirmed", "freeze-pending"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let st = stopped_worker(dir, repo.path());
+        authority(dir, "assert close");
+        let mut record = session_record_json(dir, "worker");
+        record[crate::DELETE_TMUX_TERMINATION_STATE_KEY] =
+            json!({"state":phase,"launch_id":"launch-worker","thaw_on_recovery":false});
+        fs::write(dir.join("sessions/worker/session.json"), record.to_string()).unwrap();
+        if phase == "freeze-pending" {
+            let worker = load_session_record(&st.context, "worker").unwrap();
+            crate::lifecycle::writer::close::startup(&st.context, &worker, dir).unwrap();
+        }
+        let (status, body) = call(router(st), delete("worker", "new-close")).await;
+        assert_eq!(body["error"]["code"], "lifecycle-reconcile", "{body}");
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(session_record_json(dir, "worker"), record);
+    }
+}
+
+#[tokio::test]
+async fn cutover_console_child_keeps_remote_parent() {
+    for enabled in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        policy(dir, enabled, false);
+        authority(dir, "assert False");
+        let mut st = state(dir, Some(TOKEN), logging_tmux(dir, &dir.join("tmux.log")));
+        let launcher = fake_agent(dir, "claude-test");
+        Arc::get_mut(&mut st).unwrap().launch_profiles=AgentLaunchProfiles::from_json(&json!([{
+            "id":"test","label":"Claude","agent":"claude","agent_bin":launcher,"readiness_args":["--check"]
+        }]).to_string()).unwrap();
+        let parent = json!({"machine":"remote","session_id":"parent","session_created_at":CREATED});
+        let body = json!({"agent":"claude","agent_profile":"test","cwd":dir,"id":"child",
+            "request_id":"01976f8a-5581-7a46-937d-000000000007",
+            "lineage":{"parent":parent,"starter":{"kind":"console","via":"console"}}});
+        let (status, response) = call(router(st), post_json("/sessions", Some(TOKEN), body)).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(
+            session_record_json(dir, "child")["lineage"]["parent"],
+            parent
+        );
+        assert!(!dir.join("requests").exists());
+    }
+}
+
+#[tokio::test]
+async fn cutover_clear_orphan_requires_exact_revision_and_preserves_local_fence() {
+    for initially_local in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        policy(dir, true, false);
+        participant(dir, "worker", Some(initially_local));
+        if initially_local {
+            participant(dir, "parent", Some(false));
+            authority(
+                dir,
+                "if n==2: (root/'sessions/parent').rename(root/'removed')",
+            );
+        } else {
+            authority(dir, "assert False");
+        }
+        let mut record = session_record_json(dir, "worker");
+        record["lineage"]["parent"] =
+            json!({"machine":MACHINE,"session_id":"parent","session_created_at":CREATED});
+        record["lineage"]["parent_revision"] = json!(2);
+        fs::write(dir.join("sessions/worker/session.json"), record.to_string()).unwrap();
+        let st = state(dir, Some(TOKEN), dir.join("no-tmux"));
+        let clear = |revision, key| {
+            post_json(
+                "/sessions/worker/lineage/parent/v1",
+                Some(TOKEN),
+                change("worker", revision, None, key),
+            )
+        };
+        assert_eq!(
+            call(router(st.clone()), clear(1, "stale")).await.0,
+            StatusCode::CONFLICT
+        );
+        let (status, body) = call(router(st), clear(2, "clear")).await;
+        if initially_local {
+            assert!(dir.join("removed").exists());
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert_eq!(session_record_json(dir, "worker"), record);
+        } else {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["data"]["lineage"]["parent_revision"], 3);
+            assert!(body["data"]["lineage"]["parent"].is_null());
+            assert!(!dir.join("requests").exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn cutover_account_prompt_replay_requires_control_confirmation() {
+    account_prompt_replay(false).await;
+}
+
+#[tokio::test]
+async fn cutover_confirmed_account_prompt_replays_without_resubmission() {
+    account_prompt_replay(true).await;
+}
+
+async fn account_prompt_replay(confirmed: bool) {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (runtime, _) = nils_test_support::short_socket_path("socket");
+    let _runtime = EnvGuard::set(&lock, "XDG_RUNTIME_DIR", runtime.path().to_str().unwrap());
+    let _home = EnvGuard::set(&lock, "CODEX_HOME", dir.to_str().unwrap());
+    let _mode = EnvGuard::set(&lock, "AGENT_SESSION_CODEX_RUNTIME", "app-server");
+    let _capture = EnvGuard::set(&lock, "AGENT_SESSION_CODEX_CAPTURE_TIMEOUT_MS", "10");
+    let _broker = codex_listing_broker(&lock, dir, &["fixture"]);
+    let bin = executable(
+        &dir.join("codex"),
+        r#"#!/bin/sh
+case "$*" in
+  --version) echo 'codex-cli 0.145.0' ;;
+  'app-server --help') echo '--listen <URL> unix://PATH' ;;
+  *) exit 64 ;;
+esac
+"#,
+    );
+    let _bin = EnvGuard::set(&lock, "AGENT_SESSION_CODEX_BIN", bin.to_str().unwrap());
+    policy(dir, true, false);
+    let log = dir.join("tmux.log");
+    let tmux = logging_tmux(dir, &log);
+    let service = || state(dir, Some(TOKEN), tmux.clone());
+    let st = service();
+    let request = || {
+        post_json(
+            "/sessions",
+            Some(TOKEN),
+            json!({
+                "agent":"codex","cwd":dir,"id":"worker","account":"fixture","prompt":"private-marker",
+                "request_id":"01976f8a-5581-7a46-937d-000000000008"
+            }),
+        )
+    };
+    let control = async {
+        while !dir.join("sessions/worker/session.json").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let context = st.context.clone();
+        let launch_id = tokio::task::spawn_blocking(move || {
+            let _guard = crate::acquire_session_record_lock(&context, "worker").unwrap();
+            let mut record = load_session_record(&context, "worker").unwrap();
+            let launch = record.runtime.as_ref().unwrap().launch_id.clone();
+            crate::codex_account::seed_bound_binding_for_test(&mut record, "fixture", &launch);
+            crate::write_session_record(&context, &record).unwrap();
+            launch
+        })
+        .await
+        .unwrap();
+        let (handle, mut commands) = codex_app_server::control_channel();
+        st.codex_controls
+            .lock()
+            .unwrap()
+            .insert("worker".into(), CodexControlEntry { launch_id, handle });
+        let Some(codex_app_server::ControlCommand::Prompt { response, .. }) = commands.recv().await
+        else {
+            panic!("missing deferred prompt");
+        };
+        let outcome = if confirmed {
+            Ok("turn".to_owned())
+        } else {
+            Err(codex_app_server::prompt_submit::not_dispatched(
+                "control failed",
+            ))
+        };
+        response.send(outcome).unwrap();
+        commands
+    };
+    let first = call(router(st.clone()), request());
+    tokio::pin!(first);
+    let commands = tokio::select! {
+        result = &mut first => panic!("create returned before control dispatch: {result:?}"),
+        commands = control => commands,
+    };
+    let (first_status, first_body) = first.await;
+    if confirmed {
+        assert_eq!(first_status, StatusCode::OK);
+    } else {
+        assert_eq!(
+            first_body["error"]["code"],
+            "structured-prompt-outcome-unknown"
+        );
+    }
+    let (status, body) = call(router(service()), request()).await;
+    if confirmed {
+        assert_eq!(status, StatusCode::OK);
+    } else {
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "lifecycle-reconcile");
+    }
+    assert!(!body.to_string().contains("private-marker"));
+    assert!(commands.is_empty());
+    for entry in fs::read_dir(dir.join("lifecycle-operations")).unwrap() {
+        let data = fs::read_to_string(entry.unwrap().path()).unwrap();
+        assert!(!data.contains("private-marker"));
+    }
+    assert_eq!(
+        fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("new-session "))
+            .count(),
+        1
+    );
+}
+
+// Minimal pre-cutover wire shapes. Create ignored unknown fields, while
+// archive and maintenance rejected them. No legacy decoder runs in production.
+#[test]
+fn cutover_mixed_version_receivers_require_ordered_rollout() {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct EarlierCreate {
+        agent: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct EarlierArchive {
+        expected_session_incarnation: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct EarlierMaintenance {
+        operation: String,
+        action: String,
+        expected_preview_digest: String,
+    }
+
+    let key = "01976f8a-5581-7a46-937d-000000000009";
+    let mut start = json!({"agent":"claude"});
+    let mut archive = json!({"expected_session_incarnation":"launch"});
+    let mut maintenance =
+        json!({"operation":"delete","action":"retry_delete","expected_preview_digest":"digest"});
+    let decode = |start: &Value, archive: &Value, maintenance: &Value| {
+        let create: CreateBody = serde_json::from_value(start.clone()).unwrap();
+        let archive: ArchiveBody = serde_json::from_value(archive.clone()).unwrap();
+        let action: MaintenanceActionRequest = serde_json::from_value(maintenance.clone()).unwrap();
+        [
+            create.lifecycle.request_id,
+            archive.request_id,
+            action.request_id,
+        ]
+    };
+    assert_eq!(decode(&start, &archive, &maintenance), [None, None, None]);
+    let older: EarlierArchive = serde_json::from_value(archive.clone()).unwrap();
+    assert_eq!(older.expected_session_incarnation, "launch");
+    let action: EarlierMaintenance = serde_json::from_value(maintenance.clone()).unwrap();
+    assert_eq!(
+        [
+            action.operation,
+            action.action,
+            action.expected_preview_digest
+        ],
+        ["delete", "retry_delete", "digest"]
+    );
+    for body in [&mut start, &mut archive, &mut maintenance] {
+        body["request_id"] = json!(key);
+    }
+    assert_eq!(
+        decode(&start, &archive, &maintenance),
+        std::array::from_fn(|_| Some(key.to_owned()))
+    );
+    let earlier: EarlierCreate = serde_json::from_value(start).unwrap();
+    let forwarded: CreateBody = serde_json::from_value(json!(earlier)).unwrap();
+    assert!(forwarded.lifecycle.request_id.is_none());
+    assert!(serde_json::from_value::<EarlierArchive>(archive).is_err());
+    assert!(serde_json::from_value::<EarlierMaintenance>(maintenance).is_err());
+}
+
+#[test]
+fn cutover_history_resume_accepts_only_start_options() {
+    let decode = lifecycle_request::history_creation;
+    assert!(decode(b"").unwrap().serve);
+    let input = br#"{"request_id":"01976f8a-5581-7a46-937d-000000000009","lifecycle_managed":true,"work_id":"work"}"#;
+    let options = decode(input).unwrap();
+    assert_eq!(options.work_id.as_deref(), Some("work"));
+    assert_eq!(options.lifecycle_managed, Some(true));
+    assert_eq!(
+        options.request_id.as_deref(),
+        Some("01976f8a-5581-7a46-937d-000000000009")
+    );
+    for invalid in [
+        br#"{"cwd":"override"}"#.as_slice(),
+        br#"{"request_id":"invalid"}"#,
+        br#"[null,null,null]"#,
+    ] {
+        assert!(decode(invalid).is_err());
+    }
+}

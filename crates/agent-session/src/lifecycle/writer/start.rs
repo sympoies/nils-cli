@@ -163,10 +163,7 @@ impl Creation {
             request_id: key.to_owned(),
             target: target.clone(),
             managed,
-            parent: seed
-                .parent
-                .as_ref()
-                .map(|p| (p.session_id.clone(), p.session_created_at.clone())),
+            parent: seed.parent.clone(),
             parent_revision: 0,
             change: Change::Start { work_id },
             capacity: Some((
@@ -331,7 +328,45 @@ pub(crate) fn import(
     )
 }
 
+// Only the creator holds this continuation. Dropping it on error or
+// cancellation leaves the durable Launch attempt unconfirmed.
+pub(crate) struct PendingLaunch(Box<steps::Steps>);
+
+impl std::fmt::Debug for PendingLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingLaunch").finish_non_exhaustive()
+    }
+}
+
+impl PendingLaunch {
+    pub(crate) fn confirm(self, context: &CliContext, acknowledged: bool) -> Result<()> {
+        if !acknowledged {
+            return Err(uncertain());
+        }
+        let _guard = crate::acquire_session_record_lock(context, &self.0.op.target.session_id)
+            .map_err(|_| uncertain())?;
+        self.0.confirm(context, Step::Launch)
+    }
+}
+
 impl Reservation {
+    pub(crate) fn finish_interactive(
+        &mut self,
+        context: &CliContext,
+        view: &mut StartView,
+        await_binding: bool,
+    ) -> Result<()> {
+        if await_binding {
+            view.pending_launch = self
+                .steps
+                .take()
+                .map(|steps| PendingLaunch(Box::new(steps)));
+            Ok(())
+        } else {
+            self.launched(context)
+        }
+    }
+
     pub(crate) fn identity(&self) -> Option<(&str, &str, &str)> {
         self.steps.as_ref().map(|steps| {
             let target = &steps.op.target;
@@ -348,10 +383,8 @@ impl Reservation {
         lineage: Option<&InitialLineage>,
     ) -> Result<()> {
         if let Some(steps) = &self.steps {
-            let parent = lineage
-                .and_then(|l| l.seed.parent())
-                .map(|p| (p.session_id.clone(), p.session_created_at.clone()));
-            if parent != steps.op.parent {
+            let parent = lineage.and_then(|l| l.seed.parent());
+            if parent != steps.op.parent.as_ref() {
                 return Err(changed());
             }
             steps.begin(context, Step::Reserve)?;

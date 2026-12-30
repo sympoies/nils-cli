@@ -39,6 +39,7 @@ pub(crate) struct ProviderResumeImportArgs {
 #[derive(Debug)]
 pub struct StartView {
     pub(crate) replayed: bool,
+    pub(crate) pending_launch: Option<crate::lifecycle::writer::start::PendingLaunch>,
     pub(crate) stop_gaps: StopGaps,
     pub(crate) format: OutputFormat,
     pub result: SessionView,
@@ -56,6 +57,7 @@ impl StartView {
             result,
             prompt_delivery_observation,
             replayed: false,
+            pending_launch: None,
             stop_gaps: StopGaps::new(),
         }
     }

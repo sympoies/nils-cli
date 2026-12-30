@@ -1529,6 +1529,24 @@ Start identifiers, including work without an issue. Verify the authority
 against the shared vectors and measure its per-host p95 response time
 before choosing the deadline. Rehearse rollback in isolated state first.
 
+### Upgrade receivers and forwarders before senders
+
+Keep enforcement disabled throughout the upgrade. Upgrade every destination
+daemon first, then the Console relays and any other forwarding services.
+Upgrade CLI, Console and service senders last. An older create receiver
+ignores `request_id`, while older archive and maintenance receivers reject
+the field. An older relay can drop the Start key and cause even an upgraded
+destination to generate a different UUID.
+
+Before activation, use isolated test state and a recording authority fixture
+to check each route. Send a known UUIDv7 through direct Start and both
+Console start paths. Compare the caller's key with the destination's
+`request_id` and the authority's `items[].request_id` on every query.
+Check parent change, delete, archive and destructive maintenance with
+distinct keys. Replay each request after a restart and verify that no effect
+runs twice. A successful response alone cannot establish key preservation.
+Keep enforcement off if any hop drops, replaces or rejects a key.
+
 ### Prepare each host
 
 Only the host operator should install these files. Use either
@@ -1598,11 +1616,18 @@ Only then may the operator atomically replace the policy with
 
 ### Roll back or close a broken session offline
 
-Stop new requests and inspect any outstanding receipts. An uncertain
+Stop accepting new requests. Keep the policy file and operator identity in
+place. Atomically change only `enabled` to false and confirm `disabled` on
+each host with the first read-only command. Drain all in-flight writers,
+including forwarded requests, then inspect outstanding receipts. An uncertain
 attempt requires exact readback before another destructive operation.
-Keep the policy file and operator identity in place. Atomically change
-only `enabled` to false and confirm `disabled` with the first read-only
-command. No marker rewrite, migration or authority call is needed.
+No marker rewrite, migration or authority call is needed.
+
+For a binary downgrade, roll back senders first, then forwarding services,
+then receivers. Keep writers stopped until every route is consistent.
+Never resend an uncertain operation through an older peer.
+
+For offline recovery with the current binary, leave enforcement disabled.
 Check the target's exact incarnation and local children. Use the existing
 termination recovery procedure or [delete a session](#delete-a-session)
 with its normal conditions and explicit orphan acknowledgement as needed.

@@ -146,7 +146,7 @@ pub(crate) struct Operation {
     request_id: String,
     target: Target,
     managed: bool,
-    parent: Option<(String, String)>,
+    parent: Option<crate::lineage::SessionRef>,
     parent_revision: u64,
     change: Change,
     parameters: String,
@@ -162,11 +162,17 @@ fn management(record: &SessionRecord) -> Result<bool> {
         .ok_or_else(|| missing("management-unclassified"))
 }
 
-fn parent(record: &SessionRecord) -> Option<(String, String)> {
-    crate::lineage::parent_of(record).map(|p| (p.session_id.clone(), p.session_created_at.clone()))
+fn parent(record: &SessionRecord) -> Option<crate::lineage::SessionRef> {
+    crate::lineage::parent_of(record).cloned()
 }
 
 impl Operation {
+    fn local_parent(&self) -> Option<&crate::lineage::SessionRef> {
+        self.parent
+            .as_ref()
+            .filter(|p| p.machine == self.target.machine)
+    }
+
     /// Bind a fresh record. Existing sessions enter through for_target
     /// so retries can recover even after the record is gone.
     pub(crate) fn new(
@@ -325,7 +331,8 @@ impl Proof {
         } = self
         {
             let link = crate::lineage::parent_of(&record).ok_or_else(uncertain)?;
-            if link.session_id != successor.session_id
+            if link.machine != successor.machine
+                || link.session_id != successor.session_id
                 || link.session_created_at != successor.created_at
                 || record.lineage.as_ref().map(|l| l.parent_revision) != Some(*revision)
             {
@@ -345,6 +352,7 @@ pub(crate) struct Candidate {
     binding: String,
     position: usize,
     decisions: Vec<Decision>,
+    parent_present: bool,
     generations: Vec<u64>,
     managed: Vec<Target>,
     versions: Vec<(String, Revision)>,
@@ -408,6 +416,7 @@ impl<'a> Writer<'a> {
             decisions,
             generations,
             managed: native.managed,
+            parent_present: native.parent_present,
             versions: versions(&answers),
         }))
     }
@@ -442,6 +451,7 @@ impl<'a> Writer<'a> {
         let _gates = evidence::Gates::acquire(self.context, op, position)?;
         let native = evidence::Snapshot::collect(self.context, op, position)?;
         if native.managed != managed
+            || native.parent_present != checked.parent_present
             || versions(&answers) != checked.versions
             || authority::generations(&answers, now())? != checked.generations
         {

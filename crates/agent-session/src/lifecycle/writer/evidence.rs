@@ -26,8 +26,8 @@ impl Gates {
         };
         let lineage = super::policy::mutation_lock(context)?;
         let mut ids = vec![&op.target.session_id];
-        if let Some((id, _)) = &op.parent {
-            ids.push(id)
+        if let Some(parent) = op.local_parent() {
+            ids.push(&parent.session_id)
         }
         if let Change::Reparent { successor, .. } = &op.change {
             ids.push(&successor.session_id)
@@ -227,6 +227,7 @@ impl Native {
 pub(super) struct Snapshot {
     pub managed: Vec<Target>,
     records: Vec<Native>,
+    pub parent_present: bool,
 }
 
 impl Snapshot {
@@ -236,12 +237,31 @@ impl Snapshot {
             target: op.target.clone(),
             rows: BTreeMap::new(),
         };
-        if let Some((id, created)) = &op.parent {
-            let parent = crate::load_session_record(context, id).map_err(|_| changed())?;
-            if parent.id != *id || parent.created_at != *created {
-                return Err(changed());
+        // An existing link may already be orphaned. Observe that separately
+        // from a parent lost during admission. Never resolve a remote link
+        // against a local record that happens to have the same name.
+        let parent_present = if let Some(link) = op.local_parent() {
+            let id = &link.session_id;
+            crate::validate_id(id).map_err(|_| changed())?;
+            match fs::symlink_metadata(crate::session_dir(context, id)) {
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        && !matches!(op.change, Change::Start { .. }) =>
+                {
+                    false
+                }
+                Ok(_) => {
+                    let local = crate::load_session_record(context, id).map_err(|_| changed())?;
+                    if local.id != *id || local.created_at != link.session_created_at {
+                        return Err(changed());
+                    }
+                    true
+                }
+                Err(_) => return Err(changed()),
             }
-        }
+        } else {
+            false
+        };
         let mut records = Vec::new();
         if op.steps()[position] == Step::Reserve {
             let path = crate::session_dir(context, &op.target.session_id);
@@ -270,7 +290,20 @@ impl Snapshot {
                 return Err(changed());
             }
             match &op.change {
-                Change::Close { .. } => primary.close(context, &record, op.managed),
+                Change::Close { .. } => {
+                    // A fresh close cannot inherit a previous transaction.
+                    // Startup can still thaw it. At Delete a marker may have
+                    // been written by our own locked Freeze.
+                    if position == 0
+                        && op.managed
+                        && record
+                            .extra
+                            .contains_key(crate::DELETE_TMUX_TERMINATION_STATE_KEY)
+                    {
+                        return Err(uncertain());
+                    }
+                    primary.close(context, &record, op.managed)
+                }
                 Change::Start { .. } => {
                     primary.add(Field::Slots, "reservation", Some((1, revision(&op.target))))
                 }
@@ -312,7 +345,11 @@ impl Snapshot {
             }
         }
         records.insert(0, primary);
-        Ok(Self { managed, records })
+        Ok(Self {
+            managed,
+            records,
+            parent_present,
+        })
     }
 
     pub(super) fn evaluate(

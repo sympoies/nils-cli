@@ -174,10 +174,11 @@ fn change(
     let child = crate::load_session_record(context, id)?;
     // A confirmed replay by the former parent can only return the durable
     // result. Any fresh operation must pass permission before authority I/O.
-    if child
-        .lineage
-        .as_ref()
-        .is_some_and(|lineage| lineage.parent_revision == revision)
+    if actor.is_none()
+        || child
+            .lineage
+            .as_ref()
+            .is_some_and(|lineage| lineage.parent_revision == revision)
     {
         permit(&caller, &child)?;
         if parent.is_some() {
@@ -225,7 +226,6 @@ fn change(
     if key.is_some() {
         native::key(key)?;
     }
-    permit(&caller, &child)?;
     crate::mutate_session_record(context, id, |record| {
         if policy::read(context)?.is_some_and(|s| s.enabled) {
             return Err(CliError::runtime("lifecycle-changed", "Changed", None));

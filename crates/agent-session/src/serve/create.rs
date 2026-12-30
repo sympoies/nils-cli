@@ -522,6 +522,7 @@ pub(super) async fn create_handler_inner(
                     Err(response) => return response,
                 };
                 view.result.codex_account = binding;
+                let mut acknowledged = true;
                 if let Some(prompt) = deferred_prompt {
                     let Some(handle) = wait_for_codex_control_within(
                         &state,
@@ -537,7 +538,7 @@ pub(super) async fn create_handler_inner(
                             "structured prompt control is not ready for this session",
                         );
                     };
-                    if let Err(response) = submit_structured_prompt_locked(
+                    match submit_structured_prompt_locked(
                         &state,
                         &view.result.id,
                         &launch_id,
@@ -550,7 +551,20 @@ pub(super) async fn create_handler_inner(
                     )
                     .await
                     {
-                        return response;
+                        Ok(acceptance) => acknowledged = acceptance.history_turn_id.is_some(),
+                        Err(response) => return response,
+                    }
+                }
+                if let Some(pending) = view.pending_launch.take() {
+                    let context = state.context.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        pending.confirm(&context, acknowledged)
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => return envelope_err(error.into()),
+                        Err(_) => return join_err(),
                     }
                 }
             }
