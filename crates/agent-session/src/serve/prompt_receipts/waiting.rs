@@ -238,7 +238,12 @@ pub(in crate::serve) fn abandon_unfinished(context: &CliContext) -> usize {
             if marker.extension().and_then(|ext| ext.to_str()) != Some("waiting") {
                 continue;
             }
-            if fs::read_to_string(&marker).is_ok_and(|token| token == boot_token()) {
+            // A failed read proves no ownership. Even a missing marker can
+            // be replaced by a live one before removal.
+            let Ok(token) = fs::read_to_string(&marker) else {
+                continue;
+            };
+            if token == boot_token() {
                 continue;
             }
             let claim = marker.with_extension("json");
