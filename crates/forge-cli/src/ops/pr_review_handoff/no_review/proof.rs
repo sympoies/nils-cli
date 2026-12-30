@@ -300,6 +300,9 @@ mod tests {
         };
         let _path = prepend_path(&lock, devlog.parent().unwrap());
         let fixture = Fixture::new();
+        // With the environment cleared, instrumented devlog writes a new LLVM
+        // profile in the repo root on each invocation. Keep it out of git add.
+        fixture.write(".git/info/exclude", "/*.profraw\n");
         fixture.detector("devlog-check.py", "");
         fixture.write(
             "docs/devlog/README.md",
