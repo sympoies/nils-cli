@@ -51,16 +51,16 @@ impl Fixture {
     fn command(&self) -> Command {
         let mut command = Command::new(nils_test_support::bin::resolve("agent-session"));
         nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("AGENT_SESSION_") {
-                command.env_remove(key);
-            }
-        }
         command
             .arg("--state-dir")
             .arg(self.dir.path().join("state"))
             .env("AGENT_HOME", self.dir.path().join("agent-home"))
             .env_remove("CLAUDE_CONFIG_DIR")
+            // Fake tmux never runs the wrapper that consumes Claude's private environment.
+            .env_remove("CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+            .env_remove("ANTHROPIC_BASE_URL")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("ANTHROPIC_AUTH_TOKEN")
             .env("AGENT_SESSION_TMUX_BIN", &self.tmux);
         self.configure_runtime(&mut command);
         command

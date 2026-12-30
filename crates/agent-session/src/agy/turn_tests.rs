@@ -843,7 +843,15 @@ fn a_drain_limit_that_elapses_still_exits_without_the_record() {
         stderr.contains("queued turn records were not written"),
         "bridge stderr: {stderr}"
     );
-    let state = h.turn_state("agy-turn");
+    assert_stored_turn_is_open(&h);
+}
+
+// After exit, the status view can project a failed turn even when the
+// bridge never wrote the result. Check what the bridge actually stored.
+fn assert_stored_turn_is_open(h: &Harness) {
+    let path = crate::session_dir(&h.context, "agy-turn").join("activity.json");
+    let document: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let state = &document["state"];
     assert_eq!(state["phase"], "working");
     assert!(state["current_turn"].is_object());
     assert!(state["last_turn"].is_null());
@@ -899,7 +907,5 @@ fn a_worker_retry_exhaustion_reports_the_unwritten_records_on_stderr() {
         stderr.contains("queued turn records were not written"),
         "bridge stderr: {stderr}"
     );
-    let state = h.turn_state("agy-turn");
-    assert_eq!(state["phase"], "working");
-    assert!(state["last_turn"].is_null());
+    assert_stored_turn_is_open(&h);
 }
