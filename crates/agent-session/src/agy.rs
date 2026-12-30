@@ -612,6 +612,13 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
     // The usage capture outlives the handshake: the protocol binds it to the
     // conversation and persists bounded `usage_update` facts (#4928).
     let capture = usage::Capture::new(context, &record.id);
+    // The projector is created inside the loop block, but the bridge must
+    // wait for its queue to drain after the block ends. The block hands
+    // the drain handle back through this cell; it stays empty when the
+    // loop ends before any projector exists.
+    let projection_drain: std::sync::Arc<std::sync::Mutex<Option<turn::ProjectionDrain>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let projection_drain_cell = projection_drain.clone();
     let result = async {
         let child_pid = child.id().ok_or_else(protocol::provider_unavailable)? as libc::pid_t;
         let child_identity = control::capture_process(&record, child_pid)?;
@@ -673,18 +680,18 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         };
         let tracker = turn::Tracker::new(conversation.clone(), view);
         let runtime_id = status.binding.launch_id.clone();
-        let mut turns = turn::Turns::new(
-            tracker,
-            command_receiver,
-            turn::projector(
-                context.clone(),
-                record.id.clone(),
-                runtime_id,
-                conversation.clone(),
-                control.view.clone(),
-            ),
-        )
-        .guard_settings(home.to_path_buf());
+        let (sink, drain) = turn::projector(
+            context.clone(),
+            record.id.clone(),
+            runtime_id,
+            conversation.clone(),
+            control.view.clone(),
+        );
+        if let Ok(mut cell) = projection_drain_cell.lock() {
+            *cell = Some(drain);
+        }
+        let mut turns =
+            turn::Turns::new(tracker, command_receiver, sink).guard_settings(home.to_path_buf());
         let mut frames = protocol::FrameReader::new(output);
         let login = login.map(|login| login.served_by(child_pid));
         let listener = control::Listener::bind(&socket)?;
@@ -702,6 +709,18 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
     .await;
     let _ = child.start_kill();
     let _ = tokio::time::timeout(CONTROL_TIMEOUT, child.wait()).await;
+    // The loop has ended, so no new observation can be queued. Wait for
+    // the queued records to land before returning: `run_bridge`'s caller
+    // ends the process, which would kill the projector thread mid-retry
+    // and leave the last turn unrecorded.
+    if let Some(drain) = projection_drain
+        .lock()
+        .ok()
+        .and_then(|mut cell| cell.take())
+        && !drain.drain(turn::projection_drain_limit())
+    {
+        eprintln!("agy-acp-bridge: queued turn records were not written before the bridge exited");
+    }
     result
 }
 

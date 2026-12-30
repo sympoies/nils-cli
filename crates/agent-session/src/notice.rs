@@ -13,6 +13,7 @@ pub use envelope::{NoticeEnvelope, NoticeError, ParsedNotice, parse_notice};
 pub(crate) use summary::render_summary;
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use clap::{Args, ValueHint};
 use nils_common::cli_contract::OutputFormat;
@@ -172,6 +173,7 @@ pub(crate) fn run(context: &CliContext, mut args: NoticeArgs) -> i32 {
         args.guards.require_idle = true;
         args.guards.require_empty_composer = true;
         args.guards.notice_envelope = true;
+        let mut pending_deadline = None;
         loop {
             match crate::send::send_to_session(
                 context,
@@ -190,7 +192,22 @@ pub(crate) fn run(context: &CliContext, mut args: NoticeArgs) -> i32 {
                 },
             ) {
                 Err(error) if args.queue && queue_retryable(&error) => {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    const POLL: Duration = Duration::from_millis(250);
+                    if error.code() == "send-provider-event-pending" {
+                        // The event writer needs the record lock released by send_to_session.
+                        // Bound this wait from the first pending refusal, not the busy turn.
+                        let deadline = *pending_deadline.get_or_insert_with(|| {
+                            Instant::now() + crate::prompt_delivery::provider_event::QUEUE_WAIT
+                        });
+                        std::thread::sleep(
+                            POLL.min(deadline.saturating_duration_since(Instant::now())),
+                        );
+                        if Instant::now() >= deadline {
+                            return Err(error);
+                        }
+                    } else {
+                        std::thread::sleep(POLL);
+                    }
                 }
                 result => return result,
             }
@@ -209,7 +226,9 @@ fn queue_retryable(error: &CliError) -> bool {
         return false;
     };
     match error.code() {
-        "send-session-not-idle" | "send-completion-evidence-missing" => {
+        "send-session-not-idle"
+        | "send-completion-evidence-missing"
+        | "send-provider-event-pending" => {
             details["stage"] == "admission"
                 && details["safe_to_retry"] == true
                 && !crate::send_guard::completion_evidence_stalled(error)

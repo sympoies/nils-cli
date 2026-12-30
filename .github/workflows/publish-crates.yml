@@ -42,6 +42,16 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Install cargo-deny
+        if: inputs.mode == 'publish'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Require a fresh dependency audit before publication
+        if: inputs.mode == 'publish'
+        run: bash scripts/ci/cargo-deny-audit.sh
+
       - name: Publish selected crates
         env:
           PUBLISH_MODE: ${{ inputs.mode }}

@@ -416,3 +416,119 @@ fn macos_system_config_uses_physical_directory_and_rejects_other_links() {
     symlink(physical.join("other"), physical.join("agent-session")).unwrap();
     assert!(load(&system).is_err());
 }
+
+#[tokio::test]
+async fn cutover_absent_generation_has_a_typed_refusal() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = CliContext {
+        state_dir: root.path().into(),
+        host: None,
+    };
+    let op = Operation::new(
+        actor(),
+        "reserve",
+        &record("worker", true),
+        Change::Start {
+            work_id: "task".into(),
+        },
+    )
+    .unwrap();
+    for (script, reason) in [
+        (
+            "answer.update(generation=None,expires_at=None,missing='Absent')",
+            "authority-generation-missing",
+        ),
+        (
+            "answer.update(generation=None,missing='Offline')",
+            "authority-generation-missing",
+        ),
+        ("answer.update(generation=None)", "authority-schema"),
+        ("answer.update(missing='Unknown')", "authority-schema"),
+        (
+            "answer.pop('generation'); answer.update(missing='Invalid')",
+            "authority-schema",
+        ),
+    ] {
+        let writer = Writer::fixture(&ctx, program(root.path(), script));
+        let refusal = writer.inspect(&op).await.err().expect("must refuse");
+        assert_eq!(refusal.outcome, Outcome::EvidenceNeeded);
+        assert_eq!(refusal.code, reason, "{script}");
+    }
+}
+
+#[tokio::test]
+async fn cutover_work_reference_is_distinct_from_the_request_key() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = CliContext {
+        state_dir: root.path().into(),
+        host: None,
+    };
+    let make = |key: &str| {
+        Operation::new(
+            actor(),
+            key,
+            &record("worker", true),
+            Change::Start {
+                work_id: "github:owner/repo#17".into(),
+            },
+        )
+    };
+    let operation = make("reserve:17");
+    assert!(operation.is_ok());
+    let writer = Writer::fixture(
+        &ctx,
+        program(
+            root.path(),
+            "assert item['action']=={'Start':{'work_id':'github:owner/repo#17'}} and item['request_id']=='reserve:17'",
+        ),
+    );
+    writer.inspect(&operation.unwrap()).await.unwrap();
+    for invalid in [
+        "github:owner/repo#17",
+        "bad#key",
+        "bad/key",
+        "",
+        &"x".repeat(129),
+    ] {
+        assert!(make(invalid).is_err());
+    }
+}
+
+#[tokio::test]
+async fn cutover_delete_transports_send_the_same_operation_key_to_the_authority() {
+    use crate::cli::{Cli, Command, DeleteRequest};
+    use clap::Parser;
+    let root = tempfile::tempdir().unwrap();
+    let host = program(
+        root.path(),
+        "assert item['request_id']=='close:1.A_b-C' and item['action']=='Close'",
+    );
+    let parsed = Cli::try_parse_from([
+        "agent-session",
+        "delete",
+        "worker",
+        "--request-id",
+        "close:1.A_b-C",
+    ])
+    .unwrap();
+    let Command::Delete(args) = parsed.command else {
+        panic!("expected delete")
+    };
+    let http = DeleteRequest::from_body(br#"{"request_id":"close:1.A_b-C"}"#).unwrap();
+    // Only this fixture connects the two transport inputs to the trusted command.
+    for request in [args.request, http] {
+        let op = Operation::new(
+            actor(),
+            request.key().unwrap().unwrap(),
+            &record("worker", true),
+            Change::Close {
+                orphan_children: false,
+            },
+        )
+        .unwrap();
+        host.query(&op, std::slice::from_ref(&op.target))
+            .await
+            .unwrap();
+    }
+    assert_eq!(fs::read_to_string(root.path().join("calls")).unwrap(), "2");
+}

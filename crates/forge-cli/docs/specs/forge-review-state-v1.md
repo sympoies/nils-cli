@@ -788,7 +788,123 @@ reassignment and recovery. The author or active designated reviewer can use
 `--raise-tier low|medium|high` above that floor. The record binds the actor digest
 and role. An identical retry consumes no round. `inspect` reports the latest
 evidence. Policy-free observations omit the field from both the marker and its
-digest input. Existing repair and no-progress budgets apply.
+digest input.
+
+#### Tier budgets and approval authority
+
+The repository may enable tier budgets by adding `[review_loop]` to
+`.forge-cli.toml` after upgrading every ledger reader and writer. The reader
+verifies both this file and the risk policy at the same provider default-branch
+commit. A missing risk policy disables the section. Neither a local checkout
+nor a global config supplies approvals. An invalid section, unknown key, missing
+list, empty list or invalid selector fails with `review_loop_policy_invalid`.
+
+The first actual review decides enrollment. It records `tier.review_loop: true`
+when enabled. Assignments and verified no-review exemptions leave this
+decision open. After an exemption the first ordinary review starts at round
+zero with its own budget. The exemption stays in the ledger at its original
+head. A PR first reviewed before activation keeps its original rules.
+
+Removing the section restores the ordinary rules and preserves stops, receipts
+and enrollment history. Restoring the section reactivates enrolled reviews
+without reducing an existing budget.
+
+| Highest tier | Initial repair limit | Required approver |
+| --- | ---: | --- |
+| Low | 1 | Lead or maintainer |
+| Medium | 1 | Lead or maintainer |
+| High | 2 | Maintainer |
+
+Genesis is round zero. An ordinary review of generated output starts at one
+repair even if the calculated tier is `none`. A verified no-review exception
+is separate. A raise to high allows two repairs in total plus approved extra
+rounds. On an enrolled PR a signed fast-forward replacement keeps the stop
+and records the new head's tier even while the approval section is absent.
+The no-progress limit starts at two for every tier. An open blocker on the last
+permitted repair records the reviewed round and a durable stop together.
+A clean last repair can converge. Inspect the recorded tier, state budget and
+`required_approver` before requesting another round.
+
+For both `extend` and terminal risk acceptance, classify the current PR head
+under the current default-branch policy. The higher of this classification
+and the recorded maximum determines who can approve. Provider association,
+exact marker, freshness and single-use checks still apply. `high_approvers` covers every tier. `medium_approvers`
+also covers low. Each list accepts the following selectors.
+
+- `login:` matches the provider approval comment author only if the login
+  differs from the PR author and every assigned review author, ignoring case.
+  Before activation, verify each listed login is independent and never used
+  for agent posts. Other account sharing cannot be detected.
+- `role:` matches the acting session's broker-attested role.
+- `sha256:` matches the digest of the broker-authenticated session ID.
+
+On an enrolled PR, an assigned reviewer cannot approve an extension or
+acceptance. Check every earlier assignment, including returned,
+surrendered and replaced assignments, even if the reviewer recorded nothing.
+For `role:` and `sha256:` compare the session digest with each reviewer
+digest. For `login:` compare the login with each review author, ignoring
+case. Ask another approver or the maintainer to approve. Replay and both
+merge routes check only assignments preceding each grant. Assigning the
+approver as reviewer later leaves that grant valid.
+
+For a login approval the designated reviewer still runs the command when
+assigned. A matching role or session digest lets a distinct approver record
+only the exact extension or terminal acceptance. Use the active assignment
+generation. The approver cannot attach an outcome, change the assignment,
+review the repair or publish the review through this permission.
+
+After reassignment a session approver can act before the successor reviews
+only if the PR still points at the stopped head. The approver must supply
+the current assignment generation. Obtain a fresh proposal bound to the
+current chain tip. Run `inspect` for the extension or `observe --dry-run`
+for acceptance, keeping `stopped_record` set to the latest stopped
+review-loop record. An earlier approval cannot follow the handoff.
+
+On an enrolled chain, a record granting an extension or acceptance never
+counts as an observation, even when the assigned reviewer records a login
+approval. The successor must record an observation before publishing a
+review. A later observation can retain the existing extension receipts.
+
+A session ID from the environment alone grants no authority.
+`review_tier_approval_required` names the tier and required role and leaves
+the ledger unchanged.
+
+Every open blocking row must supply nonblank string fields `input_or_state`
+and `wrong_result`. For a merged finding these belong on `primary`. Retain
+them on open rows in proof inventories too. Missing or malformed evidence
+fails with `review_finding_evidence_invalid` before any write. Offline
+`validate` cannot decide repository activation. Use `observe --dry-run`
+to check the findings against the PR and its policy.
+
+#### Approval trust boundary
+
+The session identity check protects against selecting a different identity
+broker through flags or environment settings. For approval only, the CLI resolves its
+own executable and invokes the adjacent installed `agent-session` directly.
+A missing broker refuses session authority. Neither `PATH` nor
+`FORGE_IDENTITY_AGENT_SESSION_BIN` selects this program. Other identity
+lookups retain their existing behavior.
+
+On enrolled PRs each extension and acceptance binds a `grant` to the
+receipt's proposal digest and approval URL. It records the highest tier,
+matched selector, approver digest and policy commit. During rollback a
+null selector records ordinary association-based approval at a commit
+without an active section. The ledger reader checks budget changes, tier,
+grant structure and single use. A signed replacement keeps the counters
+and the higher tier governs the next approval.
+
+Before a new observation or extension and on both merge routes the CLI
+reads prior approval comments again. It checks their target, association,
+freshness and exact marker, then checks the recorded selector against
+the policy at the grant commit. This also applies after section removal.
+An identical acceptance retry remains a read-only operation. Unavailable
+evidence blocks admission.
+
+The broker authenticates a session at write time. Replay can check the
+recorded grant but cannot authenticate a past session again. The ledger
+continues to trust repository members' markers and respects configured
+publisher enforcement. A member fabricating a marker by hand or a process
+replacing installed executables is outside this boundary.
 
 #### Merged PR statistics
 

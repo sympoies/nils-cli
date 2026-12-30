@@ -108,6 +108,7 @@ pub(super) fn reconciles_claude_idle(
 pub(super) fn close_turn(document: &mut ActivityDocument, event: &TurnEvent, at: &str) {
     let pending = document.pending_completion.take();
     let current = document.state.current_turn.take();
+    document.finished_tool_calls.clear();
     // idle_prompt may confirm the interrupt before the sampler, or arrive
     // after the sampler has already settled the same turn.
     let confirms_interrupt = event.kind == TurnEventKind::TurnCompleted
@@ -135,6 +136,9 @@ pub(super) fn close_turn(document: &mut ActivityDocument, event: &TurnEvent, at:
     } else {
         Map::new()
     };
+    if event.provider == "codex" {
+        document.open_tool_calls.close_at_turn_end();
+    }
     if confirms_interrupt && document.open_tool_calls.close_at_turn_end() {
         extra.insert("tool_calls_closed".into(), json!("closed-at-turn-end"));
     }
@@ -220,6 +224,18 @@ pub(super) fn apply(
     event: &TurnEvent,
     at: &str,
 ) -> bool {
+    // A delayed command item must never open or switch the provider turn.
+    if event.provider == "codex"
+        && event.tool_call.is_some()
+        && document
+            .state
+            .current_turn
+            .as_ref()
+            .and_then(|turn| turn.provider_turn_id.as_ref())
+            != event.provider_turn_id.as_ref()
+    {
+        return false;
+    }
     let provider_event = event.provider == "claude"
         && event.source_kind == SourceKind::ProviderHook
         && event.provider_session_id.is_some()

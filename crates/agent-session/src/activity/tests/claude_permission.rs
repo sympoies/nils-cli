@@ -238,6 +238,11 @@ fn claude_answered_denial_releases_the_guard_on_continuation() {
     assert_eq!(state.phase, TurnPhase::Working);
     assert!(state.current_turn.unwrap().attention.is_none());
     assert!(!claude_attention::has_permission(&fixture.context, &fixture.record).unwrap());
+    fixture
+        .ingest(json!({"hook_event_name":"PostToolUse","tool_name":"Read","tool_use_id":"next"}));
+    fixture.ingest(json!({"hook_event_name":"PreToolUse","tool_name":"Bash",
+        "tool_use_id":"long","tool_input":{"command":"sleep 65"}}));
+    super::in_flight_tool::check(&fixture.context, &fixture.record, None);
 }
 
 #[test]

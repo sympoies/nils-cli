@@ -84,7 +84,7 @@ fn provider_owned_codex_daemon_pair_survives_successful_session_delete() {
         daemons.push(child);
     }
     let cgroup_root = tmp.path().join("cgroup");
-    let group_path = "/tmux-spawn-fixture.scope";
+    let group_path = "/tmux-spawn-00000000-0000-0000-0000-000000000001.scope";
     let group_dir = cgroup_root.join(&group_path[1..]);
     fs::create_dir_all(&group_dir).unwrap();
     fs::write(group_dir.join("cgroup.events"), "populated 1\n").unwrap();
@@ -139,6 +139,22 @@ fn provider_owned_codex_daemon_pair_survives_successful_session_delete() {
         ProcessGroupStatus::Stopped,
         "a provider-only cgroup is outside the session boundary"
     );
+    let mut captured = record.clone();
+    let mut current = identity.clone();
+    current.launch_id = captured
+        .runtime
+        .as_ref()
+        .map(|runtime| runtime.launch_id.clone());
+    persist_tmux_runtime_identity(&mut captured, &current).unwrap();
+    let snapshot = super::super::boundary::observe(
+        ProcessScan::default(),
+        &captured,
+        &cgroup_root,
+        Path::new("/proc"),
+        |_| None,
+    );
+    assert_eq!(snapshot.boundary.populated, Some(true));
+    assert_eq!(snapshot.boundary.member_pids.len(), daemons.len());
     let group = identity.control_group.as_ref().unwrap();
     fs::write(group_dir.join("cgroup.kill"), "0\n").unwrap();
     assert!(
