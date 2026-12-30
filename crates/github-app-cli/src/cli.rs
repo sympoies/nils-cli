@@ -90,6 +90,14 @@ pub struct TokenArgs {
     /// Installation ID to mint a token for (discover via `installations`).
     #[arg(long, env = "GITHUB_APP_INSTALLATION_ID", value_name = "ID")]
     pub installation_id: String,
+
+    /// Limit the token to this repository name (no owner). Repeat for more repositories.
+    #[arg(long = "repository", value_name = "NAME")]
+    pub repositories: Vec<String>,
+
+    /// Limit token permissions, e.g. actions=read or issues=write. Repeat for more permissions.
+    #[arg(long = "permission", value_name = "NAME=LEVEL")]
+    pub permissions: Vec<String>,
 }
 
 #[derive(Debug, Args)]
