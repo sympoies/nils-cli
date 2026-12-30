@@ -172,7 +172,9 @@ exec "$REAL_TMUX" -S "$socket" -f /dev/null "$@"
                 "#{pid}",
                 "-s",
                 "caller",
-                "sleep 60",
+                // Separate arguments bypass the account shell, which may reject commands in CI.
+                "/bin/sleep",
+                "60",
             ])
             .output()
             .unwrap();
