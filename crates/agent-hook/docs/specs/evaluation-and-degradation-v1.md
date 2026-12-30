@@ -52,12 +52,20 @@ on stdin. This best-effort call accepts just the applicable prompt or final
 answer and turn metadata. It has a 250 ms deadline. Its output and status
 never contribute to an activity event or a policy decision.
 
-When a Claude event also reports display settings, the event helper can
-request the projected `ModelSettings` over a private socket after it admits
-the event and renders success. The display write has its own 250 ms limit.
-A failure or timeout cannot reverse admission. If the helper exits successfully
-without requesting the projection, the hook sends it through `activity hook`.
-Once sent, the projection is never replayed. Session readiness, conversation
+On Linux the selected Claude event helper can request the projected
+`ModelSettings` after successful admission and rendering. A fresh
+per-invocation socket carries the helper's status, a digest of the managed
+target and exact event bytes, and a new reply descriptor. The hook checks
+the kernel sender and reply peer against the spawned PID. It never sends
+settings on inherited stderr. The kernel queue timestamp decides whether
+the request met the event deadline, even when first read afterwards.
+
+The helper's exit and output decide the event. If the hook must stop a
+stalled display write at its independent 250 ms limit, it requires both the
+authenticated rendered status and matching success output. A display failure
+cannot reverse an admitted event. On macOS and whenever an event succeeds
+without a submitted projection, the hook uses one separate `activity hook`
+call. A sent projection is never replayed. Session readiness, conversation
 clear and Codex identity receipts remain separate operations.
 
 Every `Stop` warning renders

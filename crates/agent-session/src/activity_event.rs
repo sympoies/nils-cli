@@ -1,22 +1,25 @@
 //! Activity admission and an optional post-admission Claude display update.
 use crate::{
-    ACTIVITY_EVENT_COMMAND, AgentKind, CliContext, activity, cli, exit, render_activity_text,
+    ACTIVITY_EVENT_COMMAND, AgentKind, CliContext, activity, cli, render_activity_text,
     render_error, render_single_success,
 };
-use agent_hook::session_metadata::{DISPLAY_CHANNEL, DISPLAY_TIMEOUT, EVENT_ADMITTED};
-use std::os::fd::AsFd;
-use std::os::unix::net::UnixDatagram;
+#[cfg(target_os = "linux")]
+use agent_hook::session_metadata::{DISPLAY_CHANNEL, display_result, request_display};
 
 pub(super) fn run(context: &CliContext, args: cli::ActivityEventArgs) -> i32 {
     let retry_agent = std::env::var(activity::ACTIVITY_RETRY_PROVIDER_ENV)
         .ok()
         .and_then(|provider| AgentKind::from_name(&provider));
+    let mut bytes = Vec::new();
+    #[cfg(target_os = "linux")]
     let mut display = None;
-    let result = activity::read_event_from_stdin().and_then(|event| {
+    let result = activity::read_event_from_stdin(&mut bytes).and_then(|event| {
         if retry_agent.is_some() {
             return activity::ingest_event_retry(context, &args.id, event);
         }
-        if event.provider == "claude"
+        #[cfg(target_os = "linux")]
+        if args.format == nils_common::cli_contract::OutputFormat::Json
+            && event.provider == "claude"
             && std::env::var(DISPLAY_CHANNEL).as_deref() == Ok("1")
             && let Some((id, runtime)) = activity::provider_hook_runtime_from_env()
             && id == args.id
@@ -43,23 +46,25 @@ pub(super) fn run(context: &CliContext, args: cli::ActivityEventArgs) -> i32 {
         &result,
         render_activity_text,
     );
-    if status == exit::SUCCESS
+    #[cfg(target_os = "linux")]
+    if status == crate::exit::SUCCESS
         && let Some((runtime, session)) = display
     {
-        let _ = receive_display(context, &args.id, &runtime, &session);
+        let result = display_result(&args.id, &bytes, status);
+        let _ = receive_display(context, &args.id, &runtime, &session, &result);
     }
     status
 }
 
-fn receive_display(context: &CliContext, id: &str, runtime: &str, session: &str) -> Option<()> {
-    let fd = std::io::stderr().as_fd().try_clone_to_owned().ok()?;
-    let socket = UnixDatagram::from(fd);
-    if !socket.local_addr().ok()?.is_unnamed() || !socket.peer_addr().ok()?.is_unnamed() {
-        return None;
-    }
-    socket.set_read_timeout(Some(DISPLAY_TIMEOUT)).ok()?;
-    socket.send(EVENT_ADMITTED).ok()?;
-    socket.set_nonblocking(false).ok()?;
+#[cfg(target_os = "linux")]
+fn receive_display(
+    context: &CliContext,
+    id: &str,
+    runtime: &str,
+    session: &str,
+    result: &[u8; 36],
+) -> Option<()> {
+    let socket = request_display(result)?;
     // One projected label (128 bytes), effort, session digest and JSON keys.
     // Reject truncation and never let the sender select another hook operation.
     let mut bytes = [0; 513];

@@ -1664,6 +1664,9 @@ fn run_child(
     mut display: Option<private_activity::display::Offer<'_>>,
 ) -> Result<std::process::Output, HookError> {
     command.process_group(0);
+    // SCM_TIMESTAMPNS uses the realtime clock. Keep the actual wait bounded
+    // by the monotonic budget, including the final nonblocking queue check.
+    let cutoff = std::time::SystemTime::now() + timeout;
     let mut deadline = Instant::now() + timeout;
     let mut child = command
         .spawn()
@@ -1696,20 +1699,37 @@ fn run_child(
         .stderr
         .take()
         .map(|stderr| thread::spawn(move || read_capped(stderr, output_limit + 1)));
+    use private_activity::display::Completion;
+    let mut stalled = false;
     let status = loop {
+        let expired = Instant::now() >= deadline;
         if let Some(offer) = display.as_mut()
-            && Instant::now() < deadline
-            && let Some(elapsed) = offer.finish_if_admitted(&mut child)
+            && let Some(result) = offer.finish_if_admitted(&mut child, cutoff)
         {
-            // The event is complete. Charge only the independent display
-            // phase to its own limit, then drain the usual event pipes.
-            deadline += elapsed;
-            break std::process::ExitStatus::default();
+            stalled = matches!(result, Completion::Stalled(..));
+            match result {
+                Completion::Late => {
+                    terminate_process_group(&mut child);
+                    return Err(HookError::runtime(
+                        "capability-timeout",
+                        "capability exceeded its fixed timeout",
+                    ));
+                }
+                Completion::Exited(status, elapsed) | Completion::Stalled(status, elapsed) => {
+                    deadline += elapsed;
+                    break status;
+                }
+            }
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(10));
+            Ok(None) if !expired => {
+                let delay = Duration::from_millis(10);
+                if let Some(offer) = &display {
+                    offer.wait(delay.min(deadline.saturating_duration_since(Instant::now())));
+                } else {
+                    thread::sleep(delay);
+                }
             }
             Ok(None) => {
                 terminate_process_group(&mut child);
@@ -1740,6 +1760,16 @@ fn run_child(
     }
     let stdout = join_capped(stdout_handle, deadline)?;
     let stderr = join_capped(stderr_handle, deadline)?;
+    if stalled
+        && !display
+            .as_ref()
+            .is_some_and(|offer| offer.confirms_success(&stdout))
+    {
+        return Err(HookError::runtime(
+            "capability-output-failed",
+            "missing activity result",
+        ));
+    }
     Ok(std::process::Output {
         status,
         stdout,

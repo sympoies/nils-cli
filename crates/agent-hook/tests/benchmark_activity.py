@@ -116,7 +116,7 @@ def main(base, candidate):
             expected = ["activity event --format json --stdin fixture"]
             if event == "UserPromptSubmit":
                 expected.insert(0, "activity hook --agent claude --event ConversationArchive")
-            if not paired:
+            if not paired or sys.platform != "linux":
                 expected.append("activity hook --agent claude")
             assert calls == expected, f"{event}: expected {len(expected)} starts, got {calls}"
             print(event, calls)

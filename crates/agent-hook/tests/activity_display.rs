@@ -20,29 +20,96 @@ capability = { id = "agent-session.activity.v1", reason_code = "activity-recorde
 "#;
 
 const HELPER: &str = r#"#!/usr/bin/env python3
-import json, os, socket, sys, time
+import array, hashlib, json, os, select, signal, socket, sys, time
 def capture(item):
     with open("calls", "a") as log:
         print(json.dumps(item), file=log)
-payload = json.load(sys.stdin)
-capture([sys.argv[2], payload, sys.argv])
-if sys.argv[2] == "hook":
-    sys.exit(0)
-mode = os.environ["FIXTURE_MODE"]
-if mode == "reject":
+
+def request(event):
+    digest = hashlib.sha256(sys.argv[-1].encode() + b"\0" + event).digest()
+    reader, writer = socket.socketpair(type=socket.SOCK_DGRAM)
+    channel.sendmsg([bytes(4) + digest], [
+        (socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [writer.fileno()]))
+    ])
+    return reader
+
+def reject():
+    print('{"ok":false,"error":{"code":"activity-rejected"}}')
     sys.exit(1)
-if os.getenv("AGENT_HOOK_CLAUDE_DISPLAY") == "1":
-    channel = socket.socket(fileno=2)
-    channel.settimeout(0.25)
-    if mode == "malformed":
-        channel.send(b"unexpected")
-        sys.exit(0)
-    channel.send(b"claude-event-admitted\n")
-    capture(["display", json.loads(channel.recv(512))])
-    if mode == "stall":
+
+def display(data):
+    capture(["display", data])
+    if mode in ("stall", "queued", "missing-result"):
         time.sleep(30)
     if mode == "lost":
         sys.exit(1)
+
+mode = os.environ["FIXTURE_MODE"]
+event = sys.stdin.buffer.read()
+payload = json.loads(event)
+if sys.argv[2] == "hook" and mode in ("stall", "lost"):
+    # Platforms without per-message credentials use the separate helper.
+    assert sys.platform != "linux"
+    display(payload)
+capture([sys.argv[2], payload, sys.argv])
+if sys.argv[2] == "hook":
+    sys.exit(0)
+if mode == "reject":
+    reject()
+if os.getenv("AGENT_HOOK_CLAUDE_DISPLAY") != "1":
+    assert sys.platform != "linux"
+    if mode in ("descendant", "other-event"):
+        reject()
+    sys.exit(0)
+channel = socket.socket(fileno=2)
+if mode == "malformed":
+    channel.send(b"unexpected")
+    sys.exit(0)
+if mode in ("descendant", "other-event"):
+    if mode == "descendant" and os.fork():
+        os.wait()
+    else:
+        if mode == "other-event":
+            payload["event_id"] = "another-event"
+            event = json.dumps(payload).encode()
+        reader = request(event)
+        for endpoint in select.select([reader, channel], [], [], 0.25)[0]:
+            capture(["leak", json.loads(endpoint.recv(512))])
+        if mode == "descendant":
+            os._exit(0)
+    reject()
+
+if mode not in ("reject-after", "missing-result"):
+    print('{"schema_version":"cli.agent-session.activity-event.v1","ok":true,"data":{"id":"fixture"}}', flush=True)
+if mode in ("queued", "late"):
+    # Freeze only our fixture's dispatcher. It cannot inspect the queue
+    # until the entire shortened event budget has elapsed.
+    parent = os.getppid()
+    assert os.path.basename(os.readlink(f"/proc/{parent}/exe")) == "agent-hook"
+    os.kill(parent, signal.SIGSTOP)
+    try:
+        while "\nState:\tT" not in open(f"/proc/{parent}/status").read():
+            time.sleep(0.001)
+        if mode == "queued":
+            # Untrusted stderr traffic must not hide a valid queued result.
+            channel.send(b"diagnostic")
+            reader = request(event)
+        time.sleep(int(os.environ["AGENT_HOOK_HANDLER_TIMEOUT_MS"]) / 1000)
+        if mode == "late":
+            reader = request(event)
+    finally:
+        os.kill(parent, signal.SIGCONT)
+else:
+    reader = request(event)
+reader.settimeout(0.25)
+data = json.loads(reader.recv(512))
+if mode == "lost" and os.fork():
+    # The display operation fails. The event process returns its own status.
+    assert os.wait()[1] != 0
+    sys.exit(0)
+display(data)
+if mode == "reject-after":
+    reject()
 "#;
 
 fn dispatch(mode: &str) -> (String, Vec<Value>) {
@@ -58,6 +125,7 @@ fn dispatch(mode: &str) -> (String, Vec<Value>) {
             ("AGENT_SESSION_RUNTIME_ID", "fixture-runtime"),
             ("AGENT_SESSION_BIN", helper.to_str().unwrap()),
             ("FIXTURE_MODE", mode),
+            ("AGENT_HOOK_HANDLER_TIMEOUT_MS", if matches!(mode, "queued" | "late") { "750" } else { "5000" }),
         ],
     );
     let calls = fs::read_to_string(fixture.root.join("calls")).unwrap();
@@ -112,4 +180,58 @@ fn malformed_offer_leaves_display_unsent_and_rejection_suppresses_it() {
     assert_ne!(reason, "activity-recorded");
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0][0], "event");
+}
+
+#[test]
+fn shared_stderr_cannot_admit_a_rejected_event_or_disclose_settings() {
+    assert_rejected_without_settings("descendant");
+}
+
+#[test]
+fn other_event_cannot_request_settings() {
+    assert_rejected_without_settings("other-event");
+}
+
+fn assert_rejected_without_settings(mode: &str) {
+    let (reason, calls) = dispatch(mode);
+    assert_eq!(
+        (reason.as_str(), calls.len()),
+        ("session.activity:capability-failure-closed", 1)
+    );
+    assert_eq!(calls[0][0], "event");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn queued_admission_before_deadline_survives_a_stalled_display() {
+    let (reason, calls) = dispatch("queued");
+    assert_eq!(reason, "activity-recorded");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1][0], "display");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn admission_sent_after_deadline_still_times_out() {
+    let (reason, calls) = dispatch("late");
+    assert_eq!(reason, "session.activity:capability-timeout-closed");
+    assert_eq!(calls.len(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn real_rejection_after_request_wins_without_replay() {
+    let (reason, calls) = dispatch("reject-after");
+    assert_eq!(reason, "session.activity:capability-failure-closed");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1][0], "display");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn request_without_rendered_result_cannot_mask_a_hang() {
+    let (reason, calls) = dispatch("missing-result");
+    assert_eq!(reason, "session.activity:capability-failure-closed");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1][0], "display");
 }

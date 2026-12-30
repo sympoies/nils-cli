@@ -56,7 +56,8 @@ pub(super) fn send_event(
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let offer = display::Offer::prepare(&mut command, request.product, metadata);
+        let offer =
+            display::Offer::prepare(&mut command, request.product, session_id, event, metadata);
         let output = run_with_budget(command, event, execution_budget, offer)?;
         Ok((!output.status.success()).then(|| activity_helper_error_code(&output.stdout)))
     };

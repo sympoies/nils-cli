@@ -1,10 +1,55 @@
 //! Bounded display labels shared by hook projection and session records.
 
-/// Private, per-invocation rendezvous for Claude display settings. The event
-/// helper sends this datagram only after admission and successful rendering.
+/// Offer a per-event channel. The environment grants no authority.
 pub const DISPLAY_CHANNEL: &str = "AGENT_HOOK_CLAUDE_DISPLAY";
-pub const EVENT_ADMITTED: &[u8] = b"claude-event-admitted\n";
 pub const DISPLAY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Bind the helper's rendered event status to the exact managed target and
+/// stdin bytes. The socket and kernel credentials identify the invocation.
+pub fn display_result(id: &str, event: &[u8], status: i32) -> [u8; 36] {
+    use sha2::{Digest, Sha256};
+    let mut result = [0; 36];
+    result[..4].copy_from_slice(&status.to_be_bytes());
+    result[4..].copy_from_slice(
+        &Sha256::new()
+            .chain_update(id.as_bytes())
+            .chain_update([0])
+            .chain_update(event)
+            .finalize(),
+    );
+    result
+}
+
+#[cfg(target_os = "linux")]
+pub fn request_display(result: &[u8; 36]) -> Option<std::os::unix::net::UnixDatagram> {
+    use nix::sys::socket::{ControlMessage, MsgFlags, sendmsg};
+    use std::io::IoSlice;
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::unix::net::UnixDatagram;
+
+    let control = UnixDatagram::from(std::io::stderr().as_fd().try_clone_to_owned().ok()?);
+    if !control.local_addr().ok()?.is_unnamed() || !control.peer_addr().ok()?.is_unnamed() {
+        return None;
+    }
+    let peer =
+        nix::sys::socket::getsockopt(&control, nix::sys::socket::sockopt::PeerCredentials).ok()?;
+    if peer.pid() != nix::unistd::getppid().as_raw() {
+        return None;
+    }
+    // This pair is created *after* exec and successful rendering. Only the
+    // event process holds the read end. Never receive anything on stderr.
+    let (reader, writer) = UnixDatagram::pair().ok()?;
+    reader.set_read_timeout(Some(DISPLAY_TIMEOUT)).ok()?;
+    sendmsg::<()>(
+        control.as_raw_fd(),
+        &[IoSlice::new(result)],
+        &[ControlMessage::ScmRights(&[writer.as_raw_fd()])],
+        MsgFlags::MSG_DONTWAIT | MsgFlags::MSG_NOSIGNAL,
+        None,
+    )
+    .ok()?;
+    Some(reader)
+}
 
 pub fn model_label(value: &str) -> Option<String> {
     let lower = value.to_ascii_lowercase();
