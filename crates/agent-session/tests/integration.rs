@@ -53,6 +53,8 @@ mod codex_notify;
 mod codex_options;
 #[path = "integration/codex_resume_identity.rs"]
 mod codex_resume_identity;
+#[path = "integration/context_usage.rs"]
+mod context_usage;
 #[path = "integration/conversation_archive.rs"]
 mod conversation_archive;
 #[path = "integration/coordination.rs"]

@@ -14,6 +14,9 @@ pub(crate) fn parsed(cli: Cli, attested_create_token: Option<String>) -> i32 {
     let format = coordination_routing::command_format(&cli.command);
     let context = match CliContext::resolve(cli.state_dir, cli.host) {
         Ok(context) => context,
+        Err(err) if matches!(cli.command, Command::ContextUsage(_)) => {
+            return context_usage::cli::error(format, err);
+        }
         Err(err) => {
             return render_error(
                 coordination_routing::command_name(&cli.command).unwrap_or("error"),
@@ -50,6 +53,7 @@ fn run(context: &CliContext, command: Command, attested_create_token: Option<Str
         Command::List(args) => session_views::run_list(context, args),
         Command::Previews(args) => serve::run_previews(context, args),
         Command::Board(args) => board::run(context, args),
+        Command::ContextUsage(args) => context_usage::cli::run(context, args),
         Command::Show(args) => session_model::refresh::run_show(context, args),
         Command::Refresh(args) => session_model::refresh::run(context, args),
         Command::Title(args) => session_title::run(context, args),
