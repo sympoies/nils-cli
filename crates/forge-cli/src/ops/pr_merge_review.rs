@@ -8,14 +8,19 @@ use crate::ops::{pr_comments::github_repo_slug_from_url, pr_review, pr_review_lo
 use crate::provider::ProviderContext;
 
 pub(super) enum MergeReviewGate {
-    Observed(pr_review_loop::ReviewLoopMergeGate),
-    Unobserved { state_tip_digest: Option<String> },
+    Observed(
+        pr_review_loop::ReviewLoopMergeGate,
+        pr_review_loop::enrollment::Cache,
+    ),
+    Unobserved {
+        state_tip_digest: Option<String>,
+    },
 }
 
 impl MergeReviewGate {
     pub(super) fn into_observation(self) -> Option<pr_review_loop::ReviewLoopMergeGate> {
         match self {
-            Self::Observed(gate) => Some(gate),
+            Self::Observed(gate, _) => Some(gate),
             Self::Unobserved { .. } => None,
         }
     }
@@ -32,12 +37,14 @@ pub(super) fn ensure_merge_ready<R: BackendRunner>(
     explicit_convergence: Option<bool>,
     admitted: &mut Option<TestChangeComparison>,
 ) -> Result<Option<MergeReviewGate>, ForgeError> {
+    let mut history = pr_review_loop::enrollment::Cache::default();
     let required_tip = super::pr_review_handoff::no_review::required_tip(
         runner,
         ctx,
         pr_url,
         number,
         expected_head,
+        Some(&mut history),
     )?;
     if required_tip.is_none() && explicit_convergence == Some(false) {
         let repository = github_repo_slug_from_url(pr_url).ok_or_else(|| {
@@ -82,7 +89,7 @@ pub(super) fn ensure_merge_ready<R: BackendRunner>(
         required_tip.as_deref(),
         gate.as_ref().map(|gate| gate.state_tip_digest.as_str()),
     )?;
-    Ok(gate.map(MergeReviewGate::Observed))
+    Ok(gate.map(|gate| MergeReviewGate::Observed(gate, history)))
 }
 
 /// Retain the initial trusted-chain tip even when opt-out permits no observation.
@@ -97,20 +104,25 @@ pub(super) fn recheck_merge_ready<R: BackendRunner>(
     previous: &MergeReviewGate,
     admitted: &mut Option<TestChangeComparison>,
 ) -> Result<MergeReviewGate, ForgeError> {
+    let mut history = match previous {
+        MergeReviewGate::Observed(_, proof) => proof.clone(),
+        MergeReviewGate::Unobserved { .. } => Default::default(),
+    };
     let required_tip = super::pr_review_handoff::no_review::required_tip(
         runner,
         ctx,
         pr_url,
         number,
         expected_head,
+        Some(&mut history),
     )?;
     let previous_tip = match previous {
-        MergeReviewGate::Observed(gate) => Some(gate.state_tip_digest.as_str()),
+        MergeReviewGate::Observed(gate, _) => Some(gate.state_tip_digest.as_str()),
         MergeReviewGate::Unobserved { .. } => None,
     };
     check_tip(required_tip.as_deref(), previous_tip)?;
     match previous {
-        MergeReviewGate::Observed(gate) => pr_review_loop::recheck_merge_ready(
+        MergeReviewGate::Observed(gate, _) => pr_review_loop::recheck_merge_ready(
             runner,
             ctx,
             pr_url,
@@ -119,7 +131,7 @@ pub(super) fn recheck_merge_ready<R: BackendRunner>(
             gate,
             admitted,
         )
-        .map(MergeReviewGate::Observed),
+        .map(|gate| MergeReviewGate::Observed(gate, history)),
         MergeReviewGate::Unobserved { state_tip_digest } => {
             let repository = github_repo_slug_from_url(pr_url).ok_or_else(|| {
                 ForgeError::software(

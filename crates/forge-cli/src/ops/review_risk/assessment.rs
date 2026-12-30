@@ -175,6 +175,7 @@ mod tests {
 
     fn docs() -> RiskSnapshot {
         RiskSnapshot {
+            default_branch: "main".into(),
             policy_commit: "a".repeat(40),
             policy_digest: sha256_digest(SAMPLE.as_bytes()),
             head: "b".repeat(40),

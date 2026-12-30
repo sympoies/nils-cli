@@ -906,6 +906,49 @@ continues to trust repository members' markers and respects configured
 publisher enforcement. A member fabricating a marker by hand or a process
 replacing installed executables is outside this boundary.
 
+#### Enrollment and tier checks at merge
+
+Direct merge and queue admission use the merging process's own provider
+reads. The writer can select its own executable, host, proxy and configuration.
+Its checks give early feedback. Enforcement assumes a trusted merge process
+and provider connection. Substitution in that process and direct provider
+merges are outside this boundary.
+
+With the review loop active, a PR marked unenrolled must have a first
+review strictly before activation. Assignments, grants and no-review
+receipts do not start a review. The CLI compares the provider's comment
+creation time with the earliest publication of the section on the default
+branch. It walks GitHub repository activity back through force pushes,
+deletions and recreations, checking the configuration at published tips.
+Removing and restoring the section does not reset that date. Commit author
+and committer dates cannot establish publication. A later review fails with
+`review_enrollment_mismatch`. A tie, missing timestamp, incomplete history,
+unsupported provider history or failed read blocks admission with
+`review_enrollment_unverifiable`. Retry transient failures such as rate limits
+or timeouts once complete evidence is available.
+
+For enrolled PRs each recorded policy commit and comparison base must have
+been published during the interval from the previous record to this one.
+The first interval starts at PR creation. This allows the branch to advance
+between the writer's check and its append. The CLI checks the historical
+comparison against both trees and classifies the head under that policy.
+A missing tier on an observation or signed replacement requires evidence of
+a missing risk policy in that interval. An inactive flag requires evidence
+that the section was absent. A grant's policy window starts at approval,
+and its tier must cover both the prior floor and its own comparison.
+An out-of-window policy or base fails with `review_policy_window_mismatch`.
+An inconsistent tier fails with `review_tier_understated`.
+
+A rebase without a recorded tier still contributes its independently
+calculated risk to subsequent approvals. If a later ordinary observation
+has yet to cover this floor, `review_tier_observation_required` calls for
+a fresh observation on the current head. Raise the tier if needed.
+This cannot repair a grant already made below the floor.
+
+With the section absent the CLI makes no additional history reads. Existing
+enrollment and grant replay continue through rollback. Merge verification
+never changes ledger records or their digests.
+
 #### Merged PR statistics
 
 `pr review-loop stats --limit 100` reads recent merged PRs. For a fixed cohort,

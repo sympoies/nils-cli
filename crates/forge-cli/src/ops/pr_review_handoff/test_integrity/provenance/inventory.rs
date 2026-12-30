@@ -32,6 +32,14 @@ pub(crate) fn default_tip<R: BackendRunner>(
     ctx: &ProviderContext,
     repo: &str,
 ) -> Result<String, ForgeError> {
+    default_branch(runner, ctx, repo).map(|(_, tip)| tip)
+}
+
+pub(crate) fn default_branch<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repo: &str,
+) -> Result<(String, String), ForgeError> {
     let metadata: Repository = read(runner, ctx, format!("repos/{repo}"), unavailable)?;
     let branch = metadata.default_branch;
     if !metadata.full_name.eq_ignore_ascii_case(repo)
@@ -53,7 +61,7 @@ pub(crate) fn default_tip<R: BackendRunner>(
     if tip.reference != format!("refs/heads/{branch}") || !valid_sha(&tip.object.sha) {
         return Err(unavailable());
     }
-    Ok(tip.object.sha)
+    Ok((branch, tip.object.sha))
 }
 
 pub(crate) struct RepositoryPolicy {
@@ -113,7 +121,67 @@ pub(crate) fn comparison<R: BackendRunner>(
     }
     let rows = files(runner, ctx, number, &subject, true)?;
     let merge_base = residual::merge_base(runner, ctx, &subject)?;
-    let before = commit_tree(runner, ctx, repo, &merge_base, unavailable, unavailable)?;
+    let changes = checked_changes(runner, ctx, repo, head, &merge_base, rows)?;
+    super::super::unchanged(runner, ctx, number, &subject)?;
+    Ok((merge_base, changes))
+}
+
+/// The live PR-files endpoint cannot describe an earlier repair. Cross-check
+/// the compare response against both complete trees just like the live list.
+pub(crate) fn historical<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repo: &str,
+    base: &str,
+    head: &str,
+) -> Result<(String, Vec<ChangedPath>), ForgeError> {
+    #[derive(Deserialize)]
+    struct Comparison {
+        base_commit: super::Object,
+        merge_base_commit: super::Object,
+        files: Vec<super::ChangedFile>,
+    }
+    let select = "{base_commit: {sha: .base_commit.sha},
+                   merge_base_commit: {sha: .merge_base_commit.sha},
+                   files: (.files | map(del(.patch)))}";
+    let output = runner.run(&super::api(
+        ctx,
+        format!("repos/{repo}/compare/{base}...{head}"),
+        &["--jq", select],
+    ))?;
+    let comparison: Comparison = serde_json::from_str(&output.stdout).map_err(|_| unavailable())?;
+    let merge_base = comparison.merge_base_commit.sha;
+    if comparison.base_commit.sha != base
+        || !valid_sha(&merge_base)
+        || comparison.files.iter().any(|row| {
+            !super::valid_path(&row.filename)
+                || !valid_sha(&row.sha)
+                || row
+                    .previous_filename
+                    .as_deref()
+                    .is_some_and(|path| !super::valid_path(path))
+                || !matches!(
+                    row.status.as_str(),
+                    "modified" | "added" | "removed" | "changed" | "renamed"
+                )
+                || (row.status == "renamed") != row.previous_filename.is_some()
+        })
+    {
+        return Err(unavailable());
+    }
+    let changes = checked_changes(runner, ctx, repo, head, &merge_base, comparison.files)?;
+    Ok((merge_base, changes))
+}
+
+fn checked_changes<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    repo: &str,
+    head: &str,
+    merge_base: &str,
+    rows: Vec<super::ChangedFile>,
+) -> Result<Vec<ChangedPath>, ForgeError> {
+    let before = commit_tree(runner, ctx, repo, merge_base, unavailable, unavailable)?;
     let after = commit_tree(runner, ctx, repo, head, unavailable, unavailable)?;
     // Prove the file set independently of pagination and rename detection.
     let mut changed = before
@@ -159,8 +227,7 @@ pub(crate) fn comparison<R: BackendRunner>(
     if !changed.is_empty() {
         return Err(unavailable());
     }
-    super::super::unchanged(runner, ctx, number, &subject)?;
-    Ok((merge_base, changes))
+    Ok(changes)
 }
 
 /// The subject author may request the exception only when that provider

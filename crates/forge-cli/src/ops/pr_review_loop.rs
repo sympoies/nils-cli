@@ -24,6 +24,7 @@ use crate::validations::{RuleVerdict, no_escaped_control_markdown, no_local_path
 mod acceptance_input;
 mod authority;
 mod correction_input;
+pub(crate) mod enrollment;
 mod extension_head;
 mod rebase_input;
 mod replay;

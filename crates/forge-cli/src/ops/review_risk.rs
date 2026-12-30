@@ -15,6 +15,7 @@ pub(crate) use assessment::{Replay, ensure_current, excepted, replay};
 
 #[derive(Debug)]
 pub struct RiskSnapshot {
+    pub(crate) default_branch: String,
     pub policy_commit: String,
     pub policy_digest: String,
     pub(crate) review_loop: bool,
@@ -68,11 +69,12 @@ pub(super) fn snapshot<R: BackendRunner>(
     }
     let repo = ctx.repo.as_deref().ok_or_else(inventory::unavailable)?;
     let _scope = crate::identity::api_read_scope(&ctx.host, repo)?;
-    let tip = inventory::default_tip(runner, ctx, repo)?;
+    let (branch, tip) = inventory::default_branch(runner, ctx, repo)?;
     let snapshot = if let Some(policy) = inventory::policy(runner, ctx, repo, &tip)? {
         let base = resolve_base()?;
         let (merge_base, files) = inventory::comparison(runner, ctx, number, head, &base)?;
         let snapshot = RiskSnapshot {
+            default_branch: branch,
             policy_commit: tip.clone(),
             policy_digest: policy.digest,
             review_loop: policy.approvers.is_some(),

@@ -50,7 +50,7 @@ pub(super) fn ineligible() -> ForgeError {
     )
 }
 
-pub(super) fn canonical(reason: ExemptionReason) -> Option<CanonicalChange> {
+pub(crate) fn canonical(reason: ExemptionReason) -> Option<CanonicalChange> {
     match reason {
         ExemptionReason::ReproducedOutput => None,
         ExemptionReason::DevlogFold => Some(CanonicalChange::DevlogFold),
