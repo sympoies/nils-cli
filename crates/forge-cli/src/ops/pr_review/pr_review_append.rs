@@ -97,6 +97,37 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
             ctx,
             policy_remote.unwrap_or("origin"),
         )?;
+    } else if let Some(grant) = review_state::grant::new_grant(&before.chain.records, &payload) {
+        super::super::pr_review_handoff::ensure_grant_writer(
+            &before.chain,
+            Some(grant),
+            expected_head,
+            visible_outcome.is_some(),
+        )?;
+        let mut resolved = ctx.clone();
+        resolved.repo = Some(repository.into());
+        let _scope = crate::identity::api_read_scope(&ctx.host, repository)?;
+        if grant.session()
+            && review_state::grant::reassigned_tip(&before.chain.records).is_some()
+            && super::super::pr_review_handoff::provider_pull_field(
+                runner,
+                &resolved,
+                number,
+                ".head.sha",
+            )? != expected_head
+        {
+            return Err(super::super::review_risk::invalid(
+                "stopped head moved before approval",
+            ));
+        }
+        if super::super::pr_review_handoff::test_integrity::inventory::default_tip(
+            runner, &resolved, repository,
+        )? != grant.policy_commit
+        {
+            return Err(super::super::review_risk::invalid(
+                "approval policy moved before append",
+            ));
+        }
     } else {
         super::super::pr_review_handoff::ensure_payload_writer(&before.chain, &payload)?;
     }
@@ -129,6 +160,7 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
     .with_assignment_generation(assignment_generation)?
     .with_tier(evidence)?;
     super::super::review_state::tier::check_floor(&before.chain, &record)?;
+    review_state::grant::validate_record(&before.chain.records, &record)?;
     let marker = record.marker()?;
     let body = review_state::render_state_comment_body(&record, visible_outcome)?;
     let append_result = runner.run(&build_issue_comment_call(ctx, number, &body));
