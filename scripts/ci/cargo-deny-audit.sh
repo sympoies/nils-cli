@@ -18,4 +18,7 @@ if ! command -v cargo-deny >/dev/null 2>&1; then
   exit 127
 fi
 
+# On fresh runners rustup installs the pinned toolchain on first use. Keep
+# those messages out of cargo-deny's machine-readable stderr stream.
+cargo --version
 exec python3 scripts/ci/cargo-deny-audit.py "$@"

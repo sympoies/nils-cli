@@ -32,6 +32,15 @@ class Audit(unittest.TestCase):
         (self.root / 'deny.toml').write_text('[advisories]\nignore = []\n')
         cargo = self.root / 'cargo'
         cargo.write_text("""#!/usr/bin/env bash
+if [ -f first-run ]; then
+  echo "info: syncing channel updates" >&2
+  echo "warn: the missing active toolchain has been auto-installed" >&2
+  mv first-run installed
+fi
+if [ "$1" = --version ]; then
+  echo "cargo 1.100.0"
+  exit 0
+fi
 if [ "$1" = metadata ]; then
   echo '{"workspace_members":["app"],"packages":[{"id":"app","name":"consumer"},{"id":"dep","name":"example","version":"1.0.0"}],"resolve":{"nodes":[{"id":"app","dependencies":["dep"]},{"id":"dep","dependencies":[]}]}}'
   exit 0
@@ -88,6 +97,12 @@ exit "$STATUS"
         self.assertEqual(result.returncode, 0, 'an unrelated change must pass with a warning')
         self.assertIn('::warning::RUSTSEC-2026-0001', result.stdout)
         self.assertNotIn('\n::error::ignore', result.stdout + result.stderr)
+
+    def test_first_run_toolchain_install_does_not_corrupt_audit(self):
+        (self.root / 'first-run').touch()
+        result = self.audit('warn')
+        self.assertEqual(result.returncode, 0, 'toolchain setup must finish before the JSON audit')
+        self.assertIn('::warning::RUSTSEC-2026-0001', result.stdout)
 
     def test_pr_and_combined_group(self):
         self.pr_head = self.head
