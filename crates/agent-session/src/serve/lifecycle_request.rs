@@ -121,3 +121,76 @@ pub(super) async fn maintenance_action_handler(
         }
     }
 }
+
+pub(super) async fn delete_handler(
+    State(state): State<Arc<ServeState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    query: Result<Query<DeleteQuery>, QueryRejection>,
+    body: Result<Bytes, axum::extract::rejection::BytesRejection>,
+) -> Response {
+    run(
+        &state,
+        &headers,
+        &id,
+        "delete",
+        delete_handler_inner(State(state.clone()), AxPath(id.clone()), query, body),
+    )
+    .await
+}
+
+async fn delete_handler_inner(
+    State(state): State<Arc<ServeState>>,
+    AxPath(id): AxPath<String>,
+    query: Result<Query<DeleteQuery>, QueryRejection>,
+    body: Result<Bytes, axum::extract::rejection::BytesRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return envelope_err(CliError::usage(
+            "invalid-query",
+            "delete accepts only orphan_children=true|false",
+            None,
+        ));
+    };
+    let request = match body
+        .ok()
+        .and_then(|bytes| crate::cli::DeleteRequest::from_body(&bytes))
+    {
+        Some(request) => request,
+        None => {
+            return envelope_err(CliError::usage(
+                "invalid-json-body",
+                "expected a delete request object",
+                None,
+            ));
+        }
+    };
+    if let Err(error) = request.key() {
+        return envelope_err(error);
+    }
+    let context = state.context.clone();
+    let tmux = state.tmux_bin.clone();
+    let delete_id = id.clone();
+    let machine = state.machine.clone();
+    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
+    match tokio::task::spawn_blocking(move || {
+        let _mutation = mutation;
+        let _owner = crate::lifecycle::archived(&context, &delete_id, &tmux, "delete");
+        crate::delete_session_guarding_children(
+            &context,
+            &machine,
+            &delete_id,
+            tmux,
+            query.orphan_children,
+        )
+    })
+    .await
+    {
+        Ok(Ok(result)) => {
+            cleanup_deleted_session_registries(&state, &result.registry_fence).await;
+            envelope_ok(json!({ "machine": state.machine, "deleted": result }))
+        }
+        Ok(Err(err)) => envelope_err(err),
+        Err(_) => join_err(),
+    }
+}

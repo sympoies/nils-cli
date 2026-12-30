@@ -35,6 +35,23 @@ event names. Prompt text, assistant output, tool input/output, commands, transcr
 credentials, and terminal content are removed before the normalized event is
 created.
 
+## Command execution items
+
+The Codex CLI 0.180.0 app-server v2 schema and an isolated app-server run
+against a local Responses fixture confirmed these ordered notifications.
+Each pair shared `params.threadId`, `params.turnId` and `params.item.id`.
+The two commands had distinct item IDs.
+
+| Exit code | `item/started` | `item/completed` |
+| --- | --- | --- |
+| 0 | `commandExecution` with `inProgress` | `completed` |
+| 1 | `commandExecution` with `inProgress` | `failed` |
+
+The schema also defines `declined` as terminal. The managed proxy accepts
+only command items on the bound thread and open turn. It drops command
+content and output before queueing metadata. Other item types, hook-only
+sessions and approval requests provide no Codex tool start evidence.
+
 ## Evidence sources
 
 - [Codex hooks](https://learn.chatgpt.com/docs/hooks) documents concurrent

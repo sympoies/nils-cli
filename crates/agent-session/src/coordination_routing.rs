@@ -92,6 +92,20 @@ pub(crate) fn command_name(command: &Command) -> Option<&'static str> {
 
 pub(crate) fn parse_error(args: &[OsString], err: &clap::Error) -> (Option<&'static str>, String) {
     let leaf = leaf_from_raw_args(args);
+    // Clap includes unexpected options verbatim. A missing value may be
+    // followed by a safety flag, so keep option parsing strict.
+    if leaf == Some("delete") {
+        if args.iter().any(|arg| {
+            arg == "--request-id" || arg.as_encoded_bytes().starts_with(b"--request-id=")
+        }) {
+            return (
+                None,
+                "Invalid delete arguments. Use --request-id=KEY for keys starting with a hyphen."
+                    .into(),
+            );
+        }
+        return (None, crate::render_clap_message(err));
+    }
     let message = match leaf {
         Some(cli::lifecycle_decide::COMMAND) => {
             "Expected lifecycle-decide --batch-stdin --format json".into()
@@ -110,6 +124,7 @@ pub(crate) fn leaf_from_raw_args(args: &[OsString]) -> Option<&'static str> {
                 root_args.next()?;
             }
             arg if arg.starts_with(b"--state-dir=") || arg.starts_with(b"--host=") => {}
+            b"delete" => return Some("delete"),
             b"rules" => return Some("rules"),
             b"lifecycle-decide" => return Some(cli::lifecycle_decide::COMMAND),
             b"auto-resume" => return Some("auto-resume"),

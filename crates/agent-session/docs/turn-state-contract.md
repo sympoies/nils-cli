@@ -728,6 +728,25 @@ activity storage. At most 64 attention correlations are retained in the
 snapshot; additional requests contribute only to a bounded overflow summary
 and keep `needs_input` conservatively latched until a new turn or completion.
 
+Activity status and live board rows may include
+`current_turn.in_flight_tool`. Its only field, `started_at`, is the RFC 3339
+time the reducer first accepted the oldest outstanding call. Claude Code
+pairs `PreToolUse` with the same turn, tool-use ID and main or subagent scope
+on `PostToolUse`, `PostToolUseFailure` or denial. Managed Codex uses
+[command execution items](provider-turn-signal-evidence.md#command-execution-items).
+Approval requests alone and Claude clarification hooks do not establish a start.
+
+As overlapping calls finish, the next oldest keeps its original timestamp.
+Retries, other progress and quiet reads cannot refresh it. The activity
+snapshot retains the last 64 distinct finished identities (turn, call and
+main or subagent scope), including reconciled denials and results received
+before their starts. A matching start is ignored. A turn or runtime change
+clears this history. Evicting the oldest identity leaves open calls intact,
+but a replay after eviction can appear as a new call. A lost result may
+leave it visible until the turn or runtime ends. Consumers choose an age limit.
+The field is absent without reliable evidence, including when call tracking
+is incomplete. Absence does not prove idle or grant permission to send input.
+
 `current_turn.last_progress_at` is optional additive v1 metadata. It advances
 monotonically only when accepted provider-hook evidence proves progress for the
 active runtime and open turn. It never uses terminal output, spinner text,

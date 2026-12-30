@@ -2784,7 +2784,7 @@ struct SystemEphemeralThreadRegistry {
     identity_digests: Vec<String>,
 }
 
-fn projected_identity_digest_is_valid(value: &str) -> bool {
+pub(crate) fn projected_identity_digest_is_valid(value: &str) -> bool {
     value.len() == 73
         && value.starts_with("local:v1:")
         && value[9..]
@@ -3193,18 +3193,21 @@ impl ProxyObserver {
             }
             self.queue_model_settings(context, record, &thread_id, settings);
         }
-        if matches!(
-            value.get("method").and_then(Value::as_str),
+        let method = value.get("method").and_then(Value::as_str);
+        let attention = matches!(
+            method,
             Some("agent-session/attention/requested" | "agent-session/attention/resolved")
-        ) && attention_authority(record) != ATTENTION_AUTHORITY_PROTOCOL
-        {
-            // Transport support and exact-attention completeness are separate
-            // capabilities. Hook-authoritative app-server runtimes ignore the
-            // private attention projection and keep lifecycle hooks as their
-            // sole source.
+        );
+        // Transport support does not imply protocol attention authority.
+        // Hook-authoritative runtimes ignore private attention events but
+        // still observe command items, which have no attention authority.
+        if attention && attention_authority(record) != ATTENTION_AUTHORITY_PROTOCOL {
             return Ok(());
         }
         if let Some(reducer) = self.reducer.as_mut() {
+            if method == Some("agent-session/command") {
+                return protocol_projection::observe_command(context, record, reducer, value).await;
+            }
             process_live_message(
                 context,
                 record,
@@ -3213,10 +3216,7 @@ impl ProxyObserver {
                 value,
             )
             .await?;
-        } else if matches!(
-            value.get("method").and_then(Value::as_str),
-            Some("agent-session/attention/requested" | "agent-session/attention/resolved")
-        ) {
+        } else if attention {
             return Err(
                 "Codex attention request arrived before the runtime thread was bound".to_string(),
             );

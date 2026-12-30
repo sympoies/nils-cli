@@ -29,6 +29,7 @@ pub(super) fn with_original_tier(receipt: ReviewStateRecord) -> ReviewStateRecor
             reason: "docs_or_additive_tests".into(),
             raised: None,
             exemption: None,
+            review_loop: false,
         }))
         .unwrap()
 }
@@ -36,21 +37,41 @@ pub(super) fn with_original_tier(receipt: ReviewStateRecord) -> ReviewStateRecor
 // The already-recorded receipt used the same policy and comparison as the
 // retry. Only the provider's default tip advanced.
 pub(super) fn with_current_policy(script: &str, head: &str) -> String {
-    let hash = format!(
-        "{:x}",
-        Sha1::digest(format!("blob {}\0{POLICY}", POLICY.len()))
-    );
+    with_policy(script, head, Some(POLICY), None)
+}
+
+pub(super) fn with_policy(
+    script: &str,
+    head: &str,
+    policy: Option<&str>,
+    config: Option<&str>,
+) -> String {
+    let mut entries = Vec::new();
+    let mut provider_data = Vec::new();
+    for (path, source) in [(POLICY_PATH, policy), (".forge-cli.toml", config)] {
+        let Some(source) = source else { continue };
+        let hash = format!(
+            "{:x}",
+            Sha1::digest(format!("blob {}\0{source}", source.len()))
+        );
+        entries.push(json!({"path":path,"mode":"100644","type":"blob","sha":hash}));
+        provider_data.push((
+            format!("contents/{path}?ref={CURRENT_TIP}"),
+            json!({"type":"file","size":source.len(),"sha":hash}),
+        ));
+        provider_data.push((format!("git/blobs/{hash}"),json!({"size":source.len(),"sha":hash,"encoding":"base64","content":STANDARD.encode(source)})));
+    }
     let tree = |sha, entries: Value| json!({"sha":sha,"tree":entries,"truncated":false});
     let entry =
         |path: &str, sha: &str| json!({"path":path,"mode":"100644","type":"blob","sha":sha});
-    let provider_data = [
+    provider_data.extend([
         (
             "git/ref/heads/stable".into(),
             json!({"ref":"refs/heads/stable","object":{"sha":CURRENT_TIP}}),
         ),
         (
             format!("git/trees/{CURRENT_TIP}?recursive=1"),
-            tree(CURRENT_TIP, json!([entry(POLICY_PATH, &hash)])),
+            tree(CURRENT_TIP, json!(entries)),
         ),
         (
             format!("git/trees/{BASE}?recursive=1"),
@@ -59,14 +80,6 @@ pub(super) fn with_current_policy(script: &str, head: &str) -> String {
         (
             format!("git/trees/{head}?recursive=1"),
             tree(head, json!([entry(DOC, BLOB)])),
-        ),
-        (
-            format!("contents/{POLICY_PATH}?ref={CURRENT_TIP}"),
-            json!({"type":"file","size":POLICY.len(),"sha":hash}),
-        ),
-        (
-            format!("git/blobs/{hash}"),
-            json!({"size":POLICY.len(),"sha":hash,"encoding":"base64","content":STANDARD.encode(POLICY)}),
         ),
         (format!("compare/{BASE}...{head}"), json!({"sha":BASE})),
         (
@@ -77,9 +90,12 @@ pub(super) fn with_current_policy(script: &str, head: &str) -> String {
             "pulls/7/files?per_page=100&page=1".into(),
             json!([{"filename":DOC,"status":"added","sha":BLOB,"additions":1,"deletions":0}]),
         ),
-    ];
+    ]);
     let mut cases = format!(
         "  \"api repos/acme/widgets/pulls/7 --jq .base.sha\") echo {BASE}; exit 0 ;;\n  \"api repos/acme/widgets/pulls/7 --jq .head.sha\") echo {head}; exit 0 ;;\n"
+    );
+    cases.push_str(
+        "  \"api repos/acme/widgets/pulls/7 --jq .user.login\") echo contributor; exit 0 ;;\n",
     );
     for (endpoint, value) in provider_data {
         cases.push_str(&format!(
