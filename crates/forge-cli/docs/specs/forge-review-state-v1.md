@@ -832,11 +832,20 @@ exact marker, freshness and single-use checks still apply. `high_approvers` cove
 also covers low. Each list accepts the following selectors.
 
 - `login:` matches the provider approval comment author only if the login
-  differs from both the PR author and the recorded reviewer, ignoring case.
+  differs from the PR author and every assigned review author, ignoring case.
   Before activation, verify each listed login is independent and never used
   for agent posts. Other account sharing cannot be detected.
 - `role:` matches the acting session's broker-attested role.
 - `sha256:` matches the digest of the broker-authenticated session ID.
+
+On an enrolled PR, an assigned reviewer cannot approve an extension or
+acceptance. Check every earlier assignment, including returned,
+surrendered and replaced assignments, even if the reviewer recorded nothing.
+For `role:` and `sha256:` compare the session digest with each reviewer
+digest. For `login:` compare the login with each review author, ignoring
+case. Ask another approver or the maintainer to approve. Replay and both
+merge routes check only assignments preceding each grant. Assigning the
+approver as reviewer later leaves that grant valid.
 
 For a login approval the designated reviewer still runs the command when
 assigned. A matching role or session digest lets a distinct approver record
@@ -846,13 +855,15 @@ review the repair or publish the review through this permission.
 
 After reassignment a session approver can act before the successor reviews
 only if the PR still points at the stopped head. The approver must supply
-the current assignment generation. The current reviewer, the immediately
-previous reviewer and the reviewer who recorded the stop cannot approve it.
-Handing off again without a review preserves these exclusions. Obtain a fresh
-proposal bound to the current chain tip. Run `inspect` for the extension
-or `observe --dry-run` for acceptance, keeping `stopped_record` set to the
-original stopped review. An earlier approval cannot follow the handoff.
-The successor must still record an observation before publishing a review.
+the current assignment generation. Obtain a fresh proposal bound to the
+current chain tip. Run `inspect` for the extension or `observe --dry-run`
+for acceptance, keeping `stopped_record` set to the latest stopped
+review-loop record. An earlier approval cannot follow the handoff.
+
+On an enrolled chain, a record granting an extension or acceptance never
+counts as an observation, even when the assigned reviewer records a login
+approval. The successor must record an observation before publishing a
+review. A later observation can retain the existing extension receipts.
 
 A session ID from the environment alone grants no authority.
 `review_tier_approval_required` names the tier and required role and leaves

@@ -19,11 +19,7 @@ pub(super) fn verify<R: BackendRunner>(
     let mut resolved = ctx.clone();
     resolved.repo = Some(repo.into());
     let mut extensions = 0;
-    let mut reviewer = None;
-    for row in &view.chain.records {
-        if let ReviewStatePayload::ReviewHandoff { handoff } = &row.payload {
-            reviewer = Some(handoff.review_author.as_str());
-        }
+    for (index, row) in view.chain.records.iter().enumerate() {
         let (grant, url, marker) = match &row.payload {
             ReviewStatePayload::ReviewLoopAcceptance { acceptance, .. } => (
                 acceptance.grant.as_ref(),
@@ -46,6 +42,7 @@ pub(super) fn verify<R: BackendRunner>(
             _ => continue,
         };
         let grant = grant.ok_or_else(invalid)?;
+        grant.check_reviewer(&view.chain.records[..index])?;
         let _scope = crate::identity::api_read_scope(&resolved.host, repo)?;
         let approval = read_approval_comment(runner, &resolved, repo, row.pr, comment_id(url)?)?;
         let prior = row
@@ -64,8 +61,8 @@ pub(super) fn verify<R: BackendRunner>(
             {
                 if let Some(login) = selector.strip_prefix("login:")
                     && (!login.eq_ignore_ascii_case(&approval.author)
-                        || !authority::independent(
-                            runner, &resolved, repo, row.pr, reviewer, login,
+                        || !authority::independent_of_author(
+                            runner, &resolved, repo, row.pr, login,
                         )?)
                 {
                     return Err(invalid());

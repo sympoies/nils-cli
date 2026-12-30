@@ -392,6 +392,18 @@ pub(crate) fn ensure_writer(chain: &review_state::ReviewStateChain) -> Result<()
     require_generation(handoff)
 }
 
+/// Grant writers do not establish an observation for a successor.
+pub(crate) fn ensure_publication(chain: &review_state::ReviewStateChain) -> Result<(), ForgeError> {
+    ensure_writer(chain)?;
+    if chain.enrolled() && latest(chain).is_some() && owned_state(chain).is_none() {
+        return Err(fail(
+            "awaiting_designated_review",
+            "the assigned reviewer must record an observation before publishing a review",
+        ));
+    }
+    Ok(())
+}
+
 fn require_generation(handoff: &ReviewHandoff) -> Result<(), ForgeError> {
     let generation = std::env::var("AGENT_REVIEW_ASSIGNMENT_GENERATION")
         .ok()
@@ -413,9 +425,13 @@ pub(crate) fn ensure_grant_writer(
     head: &str,
     outcome: bool,
 ) -> Result<(), ForgeError> {
-    let Some(grant) = grant.filter(|g| g.session()) else {
+    let Some(grant) = grant else {
         return ensure_writer(chain);
     };
+    grant.check_reviewer(&chain.records)?;
+    if !grant.session() {
+        return ensure_writer(chain);
+    }
     let conflict = || {
         fail(
             "review_writer_conflict",
@@ -431,9 +447,6 @@ pub(crate) fn ensure_grant_writer(
     }
     if let Some(owner) = assigned(chain)? {
         require_generation(owner)?;
-        if review_state::grant::reviewer_conflict(&chain.records, &grant.approver_digest) {
-            return Err(conflict());
-        }
         if owned_state(chain).is_none() {
             let stop = review_state::latest_review_loop_state(chain)
                 .and_then(|s| s.hard_stop.as_ref())

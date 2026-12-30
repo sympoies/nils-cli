@@ -77,7 +77,7 @@ impl Approvers {
         &self,
         tier: RiskTier,
         independent_login: Option<&str>,
-        reviewer: Option<&str>,
+        mut eligible: impl FnMut(&str, &str) -> bool,
     ) -> Option<(String, String)> {
         let binding = std::cell::OnceCell::new();
         self.selectors(tier).find_map(|selector| {
@@ -89,9 +89,6 @@ impl Approvers {
             } else {
                 let actor = binding.get_or_init(|| session::installed().ok()).as_ref()?;
                 let digest = session_digest(&actor.session_id).ok()?;
-                if reviewer == Some(&digest) {
-                    return None;
-                }
                 let matches = match selector.strip_prefix("role:") {
                     Some(role) => actor.attested_role.as_deref() == Some(role),
                     None => selector == digest,
@@ -101,7 +98,7 @@ impl Approvers {
                 }
                 digest
             };
-            Some((selector.into(), digest))
+            eligible(selector, &digest).then(|| (selector.into(), digest))
         })
     }
 }

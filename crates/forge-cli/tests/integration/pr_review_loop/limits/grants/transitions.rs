@@ -112,8 +112,22 @@ fn reassigned_through(
     successors: &[&str],
 ) -> (StubEnv, Value, Value) {
     let (stub, stopped) = assigned_stop();
-    let mut records = read_records(&stub);
-    let ReviewStatePayload::ReviewHandoff { mut handoff } = records[0].payload.clone() else {
+    append_assignments(&stub, successors);
+    let stub = as_actor(stub, actor).env("AGENT_REVIEW_ASSIGNMENT_GENERATION", generation);
+    let current = inspect(&stub);
+    (stub, stopped, current)
+}
+
+fn append_assignments(stub: &StubEnv, successors: &[&str]) {
+    let mut records = read_records(stub);
+    let ReviewStatePayload::ReviewHandoff { mut handoff } = records
+        .iter()
+        .rev()
+        .find(|r| matches!(r.payload, ReviewStatePayload::ReviewHandoff { .. }))
+        .unwrap()
+        .payload
+        .clone()
+    else {
         unreachable!()
     };
     for successor in successors {
@@ -145,9 +159,6 @@ fn reassigned_through(
         .map(|r| format!("{}\n", json!(r.marker().unwrap())))
         .collect::<String>();
     fs::write(stub.tempdir.path().join("ledger.jsonl"), rows).unwrap();
-    let stub = as_actor(stub, actor).env("AGENT_REVIEW_ASSIGNMENT_GENERATION", generation);
-    let current = inspect(&stub);
-    (stub, stopped, current)
 }
 
 #[test]
@@ -364,3 +375,6 @@ fn unobserved_handoff_preserves_independence_on_write_and_replay() {
         Some("review_state_conflict")
     );
 }
+
+#[path = "history.rs"]
+mod history;

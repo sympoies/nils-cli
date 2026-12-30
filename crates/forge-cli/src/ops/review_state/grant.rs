@@ -21,6 +21,17 @@ impl Grant {
             .as_deref()
             .is_some_and(|s| s.starts_with("role:") || s.starts_with("sha256:"))
     }
+
+    pub(crate) fn check_reviewer(&self, prefix: &[ReviewStateRecord]) -> Result<(), ForgeError> {
+        if self
+            .selector
+            .as_deref()
+            .is_some_and(|s| reviewer_conflict(prefix, s, &self.approver_digest))
+        {
+            return Err(state_conflict(REVIEWER_REFUSAL, None));
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn new_grant<'a>(
@@ -41,12 +52,14 @@ pub(crate) fn new_grant<'a>(
     }
 }
 
-/// A separate session may extend and then accept. Neither action
-/// establishes the assigned reviewer's observation in this interval.
+/// Only the row adding a grant is a disposition. Later observations
+/// retain earlier extension receipts without becoming grants themselves.
 pub(crate) fn last_reviewer_record(prefix: &[ReviewStateRecord]) -> Option<&ReviewStateRecord> {
     prefix.iter().enumerate().rev().find_map(|(i, row)| {
         record_state(row)?;
-        (!new_grant(&prefix[..i], &row.payload).is_some_and(Grant::session)).then_some(row)
+        new_grant(&prefix[..i], &row.payload)
+            .is_none()
+            .then_some(row)
     })
 }
 
@@ -88,27 +101,24 @@ pub(crate) fn extension_state<'a>(
     Ok(state)
 }
 
-/// The current reviewer cannot approve a grant. For an inherited stop
-/// exclude the reviewer who left it as well, including after surrender.
-pub(crate) fn reviewer_conflict(prefix: &[ReviewStateRecord], digest: &str) -> bool {
-    let mut handoffs = prefix.iter().rev().filter_map(|r| match &r.payload {
-        ReviewStatePayload::ReviewHandoff { handoff } => Some(handoff),
-        _ => None,
-    });
-    let Some(current) = handoffs.next() else {
-        return false;
-    };
-    if current.reviewer_digest == digest {
-        return true;
-    }
-    let Some(review) = inherited_review(prefix) else {
-        return false;
-    };
-    let previous = current.assignment_generation.checked_sub(1);
-    handoffs.any(|h| {
-        let generation = Some(h.assignment_generation);
-        h.reviewer_digest == digest
-            && (generation == previous || generation == review.assignment_generation)
+pub(crate) const REVIEWER_REFUSAL: &str = "An assigned reviewer cannot approve on this PR. Ask another approver or the maintainer to approve.";
+
+/// Compare only assignments preceding this grant. Surrender, recovery and
+/// reassignment never erase a reviewer's earlier participation.
+pub(crate) fn reviewer_conflict(
+    prefix: &[ReviewStateRecord],
+    selector: &str,
+    digest: &str,
+) -> bool {
+    let login = selector.strip_prefix("login:");
+    prefix.iter().any(|row| {
+        let ReviewStatePayload::ReviewHandoff { handoff } = &row.payload else {
+            return false;
+        };
+        match login {
+            Some(login) => handoff.review_author.eq_ignore_ascii_case(login),
+            None => handoff.reviewer_digest == digest,
+        }
     })
 }
 
@@ -177,9 +187,7 @@ fn check(prefix: &[ReviewStateRecord], grant: Option<&Grant>, url: &str) -> Resu
     {
         return Err(invalid());
     }
-    if grant.session() && reviewer_conflict(prefix, &grant.approver_digest) {
-        return Err(invalid());
-    }
+    grant.check_reviewer(prefix)?;
     for row in prefix {
         if let ReviewStatePayload::ReviewLoopAcceptance { acceptance, .. } = &row.payload
             && acceptance.request.approval_comment == Some(id)
