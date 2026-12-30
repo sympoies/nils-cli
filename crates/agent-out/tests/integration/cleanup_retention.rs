@@ -38,9 +38,12 @@ fn make_run(projects: &Path, repo: &str, run: &str) -> PathBuf {
 }
 
 fn today_run_id() -> String {
-    chrono::Local::now()
-        .format("%Y%m%d-%H%M%S-today")
-        .to_string()
+    run_id_at(chrono::Local::now())
+}
+
+/// Format a run id from an explicit local allocation time.
+fn run_id_at(now: chrono::DateTime<chrono::Local>) -> String {
+    now.format("%Y%m%d-%H%M%S-today").to_string()
 }
 
 struct Fixture {
@@ -518,13 +521,14 @@ mod write_classes {
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    use chrono::Timelike;
     use nils_test_support::cmd::CmdOutput;
-    use pretty_assertions::assert_eq;
+    use pretty_assertions::{assert_eq, assert_ne};
     use serde::Serialize;
     use serde_json::Value;
     use sha2::{Digest, Sha256};
 
-    use super::{age_tree, run, today_run_id};
+    use super::{age_tree, run, run_id_at, today_run_id};
 
     const OLD_RUN: &str = "20200101-000000-old";
 
@@ -873,26 +877,68 @@ mod write_classes {
         assert!(today.exists());
     }
 
-    #[test]
-    fn plan_and_apply_reclaim_idle_run_builds_without_an_out_root() {
+    /// The reclaim scenario from issue #4600: an idle run-build is deleted
+    /// while a run allocated today is preserved. `clock` supplies the fresh
+    /// run's allocation time. The scenario samples it once and reuses the id,
+    /// so a clock crossing a second boundary between create and lookup cannot
+    /// split them.
+    fn reclaim_idle_run_builds_with_clock(
+        mut clock: impl FnMut() -> chrono::DateTime<chrono::Local>,
+    ) {
         let fixture = Fixture::new();
         let old = fixture.make_run("build/run", None, OLD_RUN);
         fs::create_dir_all(old.join("debug")).unwrap();
         fs::write(old.join("debug/artifact"), "bytes").unwrap();
         age_tree(&old);
-        let fresh = fixture.make_run("build/run", None, &today_run_id());
+        let today = run_id_at(clock());
+        let fresh = fixture.make_run("build/run", None, &today);
 
         let plan = fixture.plan(&[]).stdout_json();
         assert_eq!(plan["result"]["out_root_exists"], false);
         let old_row = row(&plan, OLD_RUN);
         assert_eq!(old_row["category"], "run-build");
         assert_eq!(old_row["action"], "delete");
-        assert_eq!(row(&plan, &today_run_id())["action"], "preserve");
+        assert_eq!(row(&plan, &today)["action"], "preserve");
 
         let applied = fixture.apply(&plan);
         assert_eq!(applied.code, 0, "stdout={}", applied.stdout_text());
         assert!(!old.exists());
         assert!(fresh.exists());
+    }
+
+    #[test]
+    fn plan_and_apply_reclaim_idle_run_builds_without_an_out_root() {
+        reclaim_idle_run_builds_with_clock(chrono::Local::now);
+    }
+
+    #[test]
+    fn reclaim_lookup_reuses_one_run_id_across_a_second_boundary() {
+        // Issue #4600: the pre-fix test sampled the real clock once to create
+        // the fresh run and once to look its plan row up. A clock crossing a
+        // second boundary between the two samples hands the lookup a
+        // different id, and the plan has no row for it. Drive the same
+        // scenario with a clock whose two samples straddle a boundary: only a
+        // single sampled id can find the row.
+        let floored = (chrono::Local::now() - chrono::TimeDelta::seconds(1))
+            .with_nanosecond(0)
+            .expect("a zero nanosecond field is always valid");
+        let samples = [
+            floored - chrono::TimeDelta::milliseconds(500),
+            floored + chrono::TimeDelta::milliseconds(500),
+        ];
+        assert_ne!(
+            run_id_at(samples[0]),
+            run_id_at(samples[1]),
+            "the simulated samples must straddle a second boundary"
+        );
+        let mut next = 0;
+        reclaim_idle_run_builds_with_clock(|| {
+            let sample = *samples
+                .get(next)
+                .expect("the scenario sampled the clock more often than the simulation provides");
+            next += 1;
+            sample
+        });
     }
 
     #[test]
