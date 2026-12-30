@@ -8,8 +8,13 @@ pub(super) fn observation<R: BackendRunner>(
     repo: &str,
     view: &pr_review::ReviewLoopStateView,
     args: &PrReviewLoopObserveArgs,
-    is_receipt: bool,
+    input: Option<&ObservationInput>,
 ) -> Result<Option<TierEvidence>, ForgeError> {
+    // Acceptance verifies prior grants after its read-only retry check.
+    if !input.is_some_and(ObservationInput::is_acceptance) {
+        super::replay::verify(runner, ctx, repo, view)?;
+    }
+    let is_receipt = input.is_some_and(ObservationInput::is_receipt);
     if is_receipt && args.raise_tier.is_some() {
         return Err(crate::ops::review_risk::invalid(
             "raise the tier in an ordinary observation",
@@ -62,25 +67,37 @@ pub(super) fn observation<R: BackendRunner>(
             })
         })
         .transpose()?;
-    // Receipt replay requires the original review state. Only an ordinary
-    // observation establishes or raises the tier and resolves its budget.
-    crate::ops::review_risk::assess(
+    // Preserve receipt replay state. An enrolled replacement also records
+    // its own comparison so the new stop cannot use the old approval tier.
+    let Some(mut evidence) = crate::ops::review_risk::assess(
         runner,
         &resolved,
         args.id,
         &args.expected_head,
         view.chain.last_tier(),
         requested,
-    )
-    .map(|tier| {
-        tier.filter(|evidence| {
-            !is_receipt
-                || view
-                    .chain
-                    .last_tier()
-                    .is_some_and(|previous| previous.effective == evidence.effective)
-        })
-    })
+    )?
+    else {
+        return Ok(None);
+    };
+    let previous = review_state::latest_review_loop_state(&view.chain);
+    evidence.review_loop &=
+        view.chain.enrolled() || review_state::tier::first_review(&view.chain.records).is_none();
+    if evidence.review_loop
+        && let Some(input) = input
+    {
+        input.check_evidence(previous)?;
+    }
+    if is_receipt
+        && !(view.chain.enrolled() && input.is_some_and(ObservationInput::is_supersession))
+        && view
+            .chain
+            .last_tier()
+            .is_none_or(|tier| tier.effective != evidence.effective)
+    {
+        return Ok(None);
+    }
+    Ok(Some(evidence))
 }
 
 pub(super) fn changed(
@@ -111,4 +128,43 @@ pub(super) fn render(evidence: &TierEvidence) {
         evidence.production_lines,
         evidence.reason
     );
+}
+
+pub(super) fn durable_hard_stop_error(
+    error: &ForgeError,
+    stop: &review_state::ReviewLoopHardStop,
+    tier: Option<(review_state::tier::RiskTier, u32)>,
+    stopped_tip: Option<&str>,
+) -> ForgeError {
+    let message = match tier {
+        Some((tier, limit)) => format!(
+            "{} (tier={}, repair limit={limit}, required approver={})",
+            error.message(),
+            stats::tier_label(tier),
+            authority::role(tier)
+        ),
+        None => error.message().to_string(),
+    };
+    let code = match error.kind() {
+        "review_round_limit_exceeded" => "review_round_limit_exceeded",
+        "review_no_progress" => "review_no_progress",
+        "review_finding_reopened" => "review_finding_reopened",
+        _ => "review_state_conflict",
+    };
+    ForgeError::validation(
+        schema_err(),
+        code,
+        message,
+        Some(format!(
+            "{}; stopped_state={}; attempted_head={}; observation_digest={}; proposal_digest={}; budget_field={}; increment={}; approval_marker={}",
+            error.detail().unwrap_or(""),
+            stopped_tip.unwrap_or("<missing>"),
+            stop.attempted_head_sha,
+            stop.observation_digest,
+            stop.proposal_digest,
+            stop.budget_field,
+            stop.increment,
+            extension_approval_marker(&stop.proposal_digest, &stop.budget_field, stop.increment)
+        )),
+    )
 }

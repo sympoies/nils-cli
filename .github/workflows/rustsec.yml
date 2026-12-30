@@ -1,0 +1,50 @@
+name: RustSec advisory watch
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+
+concurrency:
+  group: rustsec-advisory-watch
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Install CVSS scorer
+        run: |
+          echo 'cvss==3.6 --hash=sha256:e342c6ad9c7eb69d2aebbbc2768a03cabd57eb947c806e145de5b936219833ea' |
+            python3 -m pip install --require-hashes --only-binary=:all: -r /dev/stdin
+
+      - name: Audit main
+        run: bash scripts/ci/cargo-deny-audit.sh --report "$RUNNER_TEMP/rustsec.json"
+
+      - name: Open new advisory issues
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require("node:fs");
+            const { report } = require("./.github/scripts/rustsec.cjs");
+            const advisories = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/rustsec.json", "utf8"));
+            await report({ github, context, advisories });
+
+      - name: Report audit failure
+        if: failure()
+        run: |
+          echo "::error::RustSec monitoring failed. Check the failed step and rerun the audit."
+          echo "RustSec monitoring failed. Advisory coverage on main is unknown." >> "$GITHUB_STEP_SUMMARY"

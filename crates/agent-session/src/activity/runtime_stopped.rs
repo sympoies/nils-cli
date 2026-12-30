@@ -11,17 +11,7 @@ pub(super) fn project(context: &CliContext, record: &SessionRecord, state: &mut 
         ("agy", TurnPhase::Working) => "agy_runtime_stopped",
         _ => return,
     };
-    // Most live sessions have no exit marker; avoid scanning their lifecycle journal.
-    if !context
-        .state_dir
-        .join("lifecycle")
-        .join(&record.id)
-        .join("exit-observed.json")
-        .is_file()
-    {
-        return;
-    }
-    let Some(at) = crate::lifecycle::stopped_observed_at(context, record) else {
+    let Some(at) = observed_at(context, record) else {
         return;
     };
     if record.agent == "agy"
@@ -43,4 +33,21 @@ pub(super) fn project(context: &CliContext, record: &SessionRecord, state: &mut 
         extra: Map::new(),
     });
     state.shadow_observation = None;
+}
+
+pub(in crate::activity) fn observed_at(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Option<String> {
+    // Most live sessions have no exit marker. Avoid scanning their lifecycle journal.
+    if !context
+        .state_dir
+        .join("lifecycle")
+        .join(&record.id)
+        .join("exit-observed.json")
+        .is_file()
+    {
+        return None;
+    }
+    crate::lifecycle::stopped_observed_at(context, record)
 }

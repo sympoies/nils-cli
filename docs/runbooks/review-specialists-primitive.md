@@ -36,6 +36,13 @@ or `actionable: false`; missing or null actionability fails as
 doc, test, or config change and the provider flow should create a resolvable
 line/file thread.
 
+For a blocking delivery finding, include `input_or_state` and `wrong_result`
+as separate nonblank strings. For example, an empty queue is the state and a
+worker panic on dequeue is the wrong result. Keep the reproduction details in
+`evidence`. Normalization and merge preserve both fields. On an enrolled PR,
+`forge-cli pr review-loop observe` refuses an open blocker missing either
+field. See [tier budgets and approval authority](../../crates/forge-cli/docs/specs/forge-review-state-v1.md#tier-budgets-and-approval-authority).
+
 Severity aliases normalize to `critical`, `high`, `medium`, `low`, and `info`.
 Confidence must be `0.0..=1.0`. Unknown fields are rejected so fixture drift is
 visible during validation. The closed specialist values are `api-contract`,

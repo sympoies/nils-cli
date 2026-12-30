@@ -239,9 +239,12 @@ struct Batch {
 #[serde(deny_unknown_fields)]
 pub(super) struct Answer {
     request: Request,
-    generation: u64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    generation: Option<u64>,
+    missing: Option<Missing>,
     observed_at: i64,
-    expires_at: i64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    expires_at: Option<i64>,
     source: String,
     revision: Revision,
     samples: Vec<Row>,
@@ -272,12 +275,17 @@ pub(super) fn generations(answers: &[Answer], at: i64) -> Result<Vec<u64>> {
     answers
         .iter()
         .map(|a| {
-            if a.generation == 0
+            let (generation, expires_at) = match (a.generation, a.missing, a.expires_at) {
+                (None, Some(_), _) => return Err(missing("authority-generation-missing")),
+                (Some(generation), None, Some(expiry)) => (generation, expiry),
+                _ => return Err(invalid()),
+            };
+            if generation == 0
                 || !code(&a.source)
                 || a.observed_at > at + 2
                 // The clock truncates fractional seconds.
-                || a.expires_at <= at + 2
-                || !(1..=30).contains(&a.expires_at.saturating_sub(a.observed_at))
+                || expires_at <= at + 2
+                || !(1..=30).contains(&expires_at.saturating_sub(a.observed_at))
             {
                 return Err(missing("authority-validity"));
             }
@@ -290,7 +298,7 @@ pub(super) fn generations(answers: &[Answer], at: i64) -> Result<Vec<u64>> {
                     return Err(missing("authority-sample"));
                 }
             }
-            Ok(a.generation)
+            Ok(generation)
         })
         .collect()
 }

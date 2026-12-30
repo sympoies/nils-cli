@@ -54,6 +54,10 @@ const SERVER: Field = Object(&[
         Object(&[
             ("threadId", Keep),
             ("turnId", Keep),
+            (
+                "item",
+                Object(&[("type", Keep), ("status", Keep), ("id", Keep)]),
+            ),
             ("requestId", Keep),
             ("isBlocking", Keep),
             ("mode", Keep),

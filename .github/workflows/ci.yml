@@ -38,6 +38,7 @@ jobs:
       contents: read
     outputs:
       base_sha: ${{ steps.detect.outputs.base_sha }}
+      deny_mode: ${{ steps.detect.outputs.deny_mode }}
       docs_only: ${{ steps.detect.outputs.docs_only }}
       queue_docs_only: ${{ steps.detect.outputs.queue_docs_only }}
       head_sha: ${{ steps.detect.outputs.head_sha }}
@@ -89,6 +90,17 @@ jobs:
             base="${PUSH_BEFORE_SHA}"
             head="${EVENT_SHA}"
           fi
+          # Compare the whole candidate with its base. Disabling rename detection
+          # also catches a manifest removed by renaming it out of scope.
+          deny_mode=full
+          if [[ "$base" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && "$base" != "$EVENT_SHA" ]] &&
+             { [[ "$EVENT_NAME" = pull_request ]] || [[ "$MERGE_GROUP_HEAD_SHA" = "$EVENT_SHA" && -n "$MERGE_GROUP_BASE_SHA" ]]; } &&
+             [[ "$(git --no-replace-objects rev-parse HEAD)" = "$EVENT_SHA" ]] &&
+             git --no-replace-objects merge-base --is-ancestor "$base" "$EVENT_SHA" &&
+             git --no-replace-objects diff --quiet --no-renames "$base" "$EVENT_SHA" -- \
+               ':(glob)**/Cargo.lock' ':(glob)**/Cargo.toml' ':(glob)**/deny.toml'; then
+            deny_mode=warn
+          fi
           # Any detection error falls back to "false" so the full Rust jobs run
           # rather than leaving the release-gated checks unresolved.
           docs_only="$(bash scripts/ci/detect-docs-only.sh --base "${base}" 2>/dev/null || true)"
@@ -137,6 +149,7 @@ jobs:
             fi
           fi
           {
+            echo "deny_mode=${deny_mode}"
             echo "base_sha=${base}"
             echo "docs_only=${docs_only}"
             echo "queue_docs_only=${queue_docs_only}"
@@ -176,7 +189,8 @@ jobs:
           echo "release_only=${release_only}"
 
   cargo_deny:
-    if: github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    needs: changes
+    if: always() && github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     name: cargo-deny (advisories + bans)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -192,6 +206,8 @@ jobs:
           tool: cargo-deny
 
       - name: Run cargo-deny (RUSTSEC advisories + duplicate-version bans)
+        env:
+          CARGO_DENY_MODE: ${{ needs.changes.result == 'success' && needs.changes.outputs.deny_mode || 'full' }}
         run: bash scripts/ci/cargo-deny-audit.sh
 
   test_suite:

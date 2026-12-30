@@ -1,9 +1,9 @@
 # cargo-deny configuration for the nils-cli workspace.
 #
-# CI (`.github/workflows/ci.yml` -> `cargo-deny` job, mirrored by
-# `scripts/ci/cargo-deny-audit.sh`) runs:
-#
-#     cargo deny check advisories bans
+# scripts/ci/cargo-deny-audit.sh checks advisories and bans together.
+# The required CI job warns on confirmed advisories only for a verified
+# dependency-neutral PR or merge group. Bans and audit failures always block.
+# Full validation and releases enforce both checks, including after reuse.
 #
 # Scope is deliberately limited to (1) RUSTSEC security advisories and
 # (2) duplicate-version control to curb dependency bloat. License and source
@@ -11,8 +11,8 @@
 # maintainability sweep (#928) for the rationale.
 
 [advisories]
-# RUSTSEC vulnerability / unsound advisories fail the build. Add an entry here
-# only to consciously accept a specific advisory, always with a reason.
+# A temporary exception needs a specific advisory ID and a reason ending in
+# " until YYYY-MM-DD". The audit blocks from the start of that UTC date.
 # Unmaintained advisories are not part of this CI gate; keeping this explicit
 # prevents cargo-deny's broader default from expanding the policy by accident.
 unmaintained = "none"
