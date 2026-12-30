@@ -36,6 +36,9 @@ impl Fixture {
             &tmux,
             r#"#!/bin/sh
 [ "$1" = prewarm ] && exit 0
+if [ "$1" = show-environment ]; then
+  printf 'AGENT_SESSION_ID=fixture\nAGENT_SESSION_STATE_DIR=%s/state\nAGENT_SESSION_RUNTIME_ID=runtime-fixture\n' "${0%/*}"
+fi
 printf '%s\n' "$1" >> "$(dirname "$0")/tmux.calls"
 exit 0
 "#,
