@@ -1,6 +1,9 @@
 //! Session mode contract (`docs/specs/serve-session-modes-v1.md`): the host
 //! capability, create admission, the host default and the per-session
 //! projection, through HTTP and the CLI.
+#[path = "session_mode/claude_settings.rs"]
+mod claude_settings;
+
 use super::cli::{fake_agent, fake_tmux, tmux_calls};
 use super::daemon_teardown::{Daemon, TmuxGroups};
 use pretty_assertions::assert_eq;
@@ -541,7 +544,7 @@ fn create_without_session_mode_keeps_the_claude_launch_unchanged() {
     assert_eq!(claude_launch(&fixture, "golden"), GOLDEN_CLAUDE_LAUNCH);
 }
 
-/// Captured from the release before session modes.
+/// Default Claude launch, including the managed inbound message policy.
 const GOLDEN_CLAUDE_LAUNCH: &[&str] = &[
     "AGENT_SESSION_PRIVATE_PROVIDER_ENV=",
     "CLAUDE_CODE_MAX_CONTEXT_TOKENS=",
@@ -572,4 +575,6 @@ const GOLDEN_CLAUDE_LAUNCH: &[&str] = &[
     "<root>/provider",
     "--session-id",
     "<conversation>",
+    "--settings",
+    r#"{"crossSessionInbound":"refuse"}"#,
 ];

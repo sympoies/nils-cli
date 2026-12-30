@@ -3095,7 +3095,7 @@ fn start_run_tmux(
         }
     }
     parts.extend(
-        agent_args
+        startup::claude_settings::launch_args(record, agent_args, Some(agent_bin))?
             .iter()
             .map(|arg| shell_words::quote(arg).into_owned()),
     );
