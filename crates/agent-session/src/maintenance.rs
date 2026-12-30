@@ -1108,6 +1108,10 @@ fn sanitize_maintenance_error(
     if matches!(
         code.as_str(),
         "maintenance-preview-stale"
+            | "lifecycle-changed"
+            | "lifecycle-denied"
+            | "lifecycle-evidence-needed"
+            | "lifecycle-reconcile"
             | "maintenance-session-busy"
             | "invalid-maintenance-action"
             | "invalid-maintenance-preview-digest"
@@ -1203,6 +1207,25 @@ fn terminate_orphaned_runtime_locked(
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn locked_lifecycle_refusals_keep_their_outcome_through_maintenance() {
+        use nils_common::lifecycle::Outcome;
+        for (outcome, expected) in [
+            (Outcome::Changed, "lifecycle-changed"),
+            (Outcome::Denied, "lifecycle-denied"),
+            (Outcome::Reconcile, "lifecycle-reconcile"),
+            (Outcome::EvidenceNeeded, "lifecycle-evidence-needed"),
+        ] {
+            let error = crate::lifecycle::writer::Refusal {
+                outcome,
+                code: "fixture",
+            };
+            let reported =
+                sanitize_maintenance_error("worker", MaintenanceOperation::Delete, error.into());
+            assert_eq!(reported.code(), expected);
+        }
+    }
 
     #[test]
     fn unavailable_runtime_errors_keep_the_safe_maintenance_contract() {

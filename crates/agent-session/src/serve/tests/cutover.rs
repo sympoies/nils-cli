@@ -991,6 +991,14 @@ async fn cutover_orphan_acknowledgement_does_not_cover_a_replacement_child() {
         "if n==2: (root/'incoming').replace(root/'sessions/child/session.json')",
     );
     let before = session_record_json(dir, "worker");
+    let (status, body) = call(router(st.clone()), delete("worker", "without-ack")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "session-has-live-children");
+    assert_eq!(
+        body["error"]["details"]["children"][0]["session_id"],
+        "child"
+    );
+    assert!(!dir.join("requests").exists());
     let mut request = delete("worker", "ack");
     *request.uri_mut() = "/sessions/worker?orphan_children=true".parse().unwrap();
     let (status, body) = call(router(st), request).await;

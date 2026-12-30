@@ -89,7 +89,15 @@ pub(crate) fn enter(
             }
             original
         }
-        None => Target::from_record(&current?)?,
+        None => {
+            let target = Target::from_record(&current?)?;
+            // Preserve the native list of children for a fresh refusal. The
+            // writer still checks exact membership at both effect boundaries.
+            if !options.orphan_children && options.maintenance.is_none() {
+                crate::lineage::guard_children(context, &target.machine, id, false)?;
+            }
+            target
+        }
     };
     let change = Change::Close {
         orphan_children: options.orphan_children,

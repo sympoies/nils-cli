@@ -312,7 +312,10 @@ must not be symlinks. Resume re-reads metadata from the transcript. A row that
 fails those checks, or was never listed by exact id, resolves only through the
 bounded catalog.
 
-`POST /history/sessions/{history_id}/resume` accepts no body. The daemon scans
+`POST /history/sessions/{history_id}/resume` accepts an empty body or a JSON
+object with the [Start inputs](lifecycle-decisions-v1.md#native-writes)
+`request_id`, `work_id` and `lifecycle_managed`. Supply a UUIDv7 before
+the first attempt to identify a retry after a lost reply. The daemon scans
 the owning provider source again, recomputes the opaque history identity, and
 derives provider id, cwd, profile, executable, and canonical resume arguments
 only from trusted server-side metadata. Codex and Claude use their existing
@@ -371,16 +374,15 @@ the managed session record.
 
 With [lifecycle enforcement](lifecycle-decisions-v1.md#native-writes)
 enabled, include the original `request_id` in the JSON body of DELETE,
-archive, destructive maintenance and history resume. History resume also
-accepts the creation fields `work_id` and `lifecycle_managed`. A confirmed
+archive and destructive maintenance. A confirmed
 delete retry reports `deleted: true` and `outcome: "Complete"`. A reused
 session ID cannot redirect an old close operation to a new runtime.
 
 Archive never deletes or rewrites the provider transcript. Existing `DELETE /sessions/{id}` remains the
 distinct permanent Console-record removal operation and likewise does not delete provider history.
 
-An authenticated DELETE may omit the body or send a JSON object with an
-optional `request_id`, for example `{"request_id":"close:17"}`. Use 1 to 128
+With enforcement off, an authenticated DELETE may omit the body or
+send a JSON object with an optional `request_id`, for example `{"request_id":"close:17"}`. Use 1 to 128
 ASCII letters, digits, dots, underscores, colons or hyphens. A malformed
 body, explicit null, duplicate key, unknown field or invalid key returns
 HTTP 400 before deletion. Keep `orphan_children` in the query. With lifecycle
