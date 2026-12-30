@@ -882,7 +882,7 @@ fn apply_title_overrides(
     managed_titles: &BTreeMap<String, String>,
 ) {
     for session in sessions {
-        if session.title.is_none()
+        if let (None, None) = (&session.title, &session.agy_session_id)
             && let Some(title) = managed_titles.get(&session.id)
         {
             session.title = Some(title.clone());

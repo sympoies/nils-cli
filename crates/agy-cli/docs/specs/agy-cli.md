@@ -13,7 +13,9 @@ exit-zero usage object with a non-null `error` field fails closed.
 When logged in, `agy login --status` supplies the account: only its
 `Signed in as <email> (<provider>).` line is read. Other output, such as a
 glog-style `W<MMDD> ...` keyring warning, is ignored, and a missing line leaves
-`email` and `provider` null. The token file is never opened.
+`email` and `provider` null. When forced storage would probe the wrong login,
+Linux status runs the provider on a private temporary copy of the selected
+login. A missing login gets an empty temporary home.
 
 `login_state` is `logged-in` or `logged-out`. The Linux signed-out text has not
 been captured; any sign-in diagnostic is `logged-out`.
@@ -49,9 +51,9 @@ The `upstream-timeout` and `output-too-large` codes identify those bounds.
 
 Exit codes: 0 success, 1 provider failure or logged out, 64 invalid arguments,
 65 malformed provider output, 69 unavailable provider. JSON errors include
-stable `error.code` values. Diagnostics do not copy provider error output. Only the
-account commands below touch the live login; the upstream executable manages
-its own credentials otherwise. Logged-in output examples are synthetic pending a real-shape capture.
+stable `error.code` values. Diagnostics do not copy provider error output. The upstream
+executable manages its own credentials outside status and account operations. Logged-in output
+examples are synthetic pending a real-shape capture.
 
 Logged-in provider formats have not been captured from a real account. The
 fixtures are synthetic; successful but unfamiliar formats may produce unknown
@@ -59,21 +61,41 @@ fields until that capture is available.
 
 ## Account profiles
 
-agy 1.6.4 selects one live file in `$HOME/.gemini/antigravity-cli/`.
-With `antigravity-oauth-token-unified-session` present, it opens
-`antigravity-oauth-token-unified`. Otherwise it opens `antigravity-oauth-token`.
-The marker decides even when both files exist. The provider field `unified`
-does not select a file. Reading, saving or exporting a login with a missing
+Linux agy 1.6.4 and 1.6.5 select one file in `$HOME/.gemini/antigravity-cli/`.
+An applicable marker selects `antigravity-oauth-token-unified`. Its absence
+selects `antigravity-oauth-token`, even when both files exist.
+
+- Interactive `auth status`, `auth save` and `auth current` follow the caller.
+  A local shell uses `$HOME/.gemini/antigravity-unified-session`. A nonempty
+  `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY`, or forced file storage, selects
+  the inner `antigravity-oauth-token-unified-session` marker instead.
+  `AGY_UNIFIED_LOGIN=false` selects the original file in either environment.
+  Disagreeing markers produce a warning on stderr. Identity checks for save
+  and current use a temporary copy of the selected login.
+- Managed operations including renewal, export and install use the inner
+  marker. Linux provider children run with forced file storage and without
+  `AGY_UNIFIED_LOGIN`, including when invoked over SSH.
+- On macOS agy-cli retains forced file storage and the inner marker.
+  `AGY_UNIFIED_LOGIN=false` still prevents unified installation there.
+
+The provider field `unified` does not select a file. Reading, saving or
+exporting a login with a missing
 selected file and another layout on disk yields `unsupported-login-format`.
 An empty store yields `login-not-found`. When the selected file is missing,
 `auth use` and `auth remote pull --write-active` can install a replacement
-in either known layout. They never read or back up the inactive file.
-Unknown layout tags are rejected.
+in either known layout. Unknown layout tags are rejected.
 
-Every provider invocation sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`. The
-provider override `AGY_UNIFIED_LOGIN=false` selects the original file and
-prevents unified installation in the live home. Isolated homes use the saved
-layout. The marker rule was verified with synthetic logins. Marker creation
+On Linux, the destination may already hold the caller's login while managed
+sessions select the other file. Before replacing that login, both commands
+require a matching saved profile, even if the managed file is missing. The
+profile must match the layout and either the bytes or the provider-confirmed
+identity. If the caller's login can renew, the saved copy must also renew.
+Otherwise the command exits 1 with `unsaved-caller-login`, leaving logins,
+markers, profiles and the restore copy unchanged. Run `agy-cli auth save <name>`
+in the same shell, then retry.
+
+Every agy-cli provider invocation sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`.
+Isolated homes use the saved layout. The marker rule was verified with synthetic logins. Marker creation
 uses an empty private file. Its sign-in contents and the unified payload shape
 still need a provider sign-in check.
 
@@ -85,27 +107,28 @@ An untagged v2 profile represents the original agy layout. Saving or renewing a
 unified profile leaves original profiles intact, even with matching identities.
 JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 
-- `auth save <name> [--yes]` stores the live login; an existing profile needs `--yes`.
+- `auth save <name> [--yes]` stores the live login. Overwriting an existing
+  profile requires confirmation. An access-only login cannot replace a renewable
+  one even with `--yes` and returns `renewable-profile-protected`.
 - `auth use <name|name.json|email|local-part>` writes a renewed live login
   back to its matching profile. If the live login is access-only and its saved
   profile can renew, the saved file stays byte-for-byte intact.
-  The switch keeps the previous live login as `.previous-login.json` and
-  replaces the target file atomically. When changing layouts it writes the
-  destination first, then commits selection by creating
-  or removing the marker. An interruption leaves either the previous login or
-  the complete destination selected. agy ignores the inactive file.
-  A profile in the old v1 format, which could hold a
-  Keychain login, is refused with `profile-outdated`; sign in with agy and run
-  `auth save` again. A login agy kept in the Keychain is not read, so sign in
-  again once the file store is forced.
+  The switch keeps the previous managed login as `.previous-login.json` and
+  replaces the target file atomically. Linux switches and installs write
+  the destination, update the parent marker, then commit managed selection
+  with the inner marker. A local shell can see the new login before SSH and
+  managed processes do. Each sees a complete file when switching layouts.
+  Rerunning the operation completes any pending marker change.
+  A v1 profile may contain a Keychain login and returns `profile-outdated`.
+  Sign in with file storage forced and run `auth save` again.
 - `auth remove <name> [--yes]` deletes a profile; non-interactive use needs `--yes`.
 - `auth current` matches within the selected layout: `exact` for identical bytes, `identity` when agy refreshed the login and the email matches.
 
 Preserving a renewable profile during a replica switch needs no manual save.
-If `auth use` cannot match or update the previous profile, it warns on stderr
+If `auth use` cannot match or update the previous managed profile, it warns on stderr
 and completes the switch. If the provider cannot confirm the identity after
-renewal, run `agy-cli auth save <name> --yes` with the renewed
-login active before switching away.
+renewal, save the renewed login before switching away. The overwrite hint
+appears only for a login that can renew.
 
 Exit codes: 0 success, 1 runtime error, 2 ambiguous or unmatched, 64 invalid name
 or missing removal confirmation.

@@ -56,6 +56,7 @@ impl ArchivedAccount {
 
     fn of(record: &SessionRecord) -> Result<Self, CliError> {
         let account = match record.agent.as_str() {
+            "agy" => crate::agy::bound(record).map(str::to_owned),
             "claude" => crate::claude_account::account_for_archive(record)?,
             "codex" => crate::codex_account::account_for_archive(record)?,
             _ => return Ok(Self::Unknown),

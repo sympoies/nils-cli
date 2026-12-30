@@ -282,6 +282,13 @@ fn unified_usage_copy_follows_the_saved_marker_and_is_removed() {
     let env = Env::new();
     let file = env.token();
     let marker = file.with_file_name("antigravity-oauth-token-unified-session");
+    let parent = file
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("antigravity-unified-session");
+    fs::write(&parent, []).unwrap();
     fs::write(&marker, []).unwrap();
     fs::write(
         file.with_file_name("antigravity-oauth-token-unified"),
@@ -297,6 +304,7 @@ fn unified_usage_copy_follows_the_saved_marker_and_is_removed() {
             .success()
     );
     fs::remove_file(marker).unwrap();
+    fs::remove_file(parent).unwrap();
     fs::write(file, std::process::id().to_string()).unwrap();
     fs::write(
         env.dir.path().join("bin/agy"),

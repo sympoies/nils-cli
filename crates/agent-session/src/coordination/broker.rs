@@ -379,9 +379,61 @@ pub(crate) fn provision(context: &CliContext, record: &SessionRecord) -> Result<
     provision_with_previous(context, record, None)
 }
 
+#[cfg(target_os = "macos")]
+fn macos_replacement_verified(
+    context: &CliContext,
+    registry: &super::Registry,
+    session_id: &str,
+    broker: &BrokerRecord,
+    prior: Option<&PreviousRuntimeEvidence>,
+) -> bool {
+    if let Some(prior) = prior {
+        return stopped_macos_broker_matches_previous(context, broker, prior);
+    }
+    // Archive deletion removes the session record. The replacement may already
+    // own the tmux name, so prove absence using only the revoked broker's group.
+    if broker.session_id != session_id
+        || broker.incarnation.is_empty()
+        || broker.state != "stopped"
+        || !broker.capability_digest.is_empty()
+        || !fs::symlink_metadata(capability_path(context, session_id, &broker.incarnation))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        || registry
+            .claims
+            .iter()
+            .any(|claim| claim.session_id == session_id && claim.state == "active")
+        || registry.operations.iter().any(|op| {
+            op.session_id == session_id
+                && matches!(
+                    op.state.as_str(),
+                    "active" | "completing" | "reconcile_pending"
+                )
+        })
+    {
+        return false;
+    }
+    let Some(raw) = broker.runtime_identity.as_ref() else {
+        return false;
+    };
+    let Ok(mut identity) = serde_json::from_value::<crate::TmuxRuntimeIdentity>(raw.clone()) else {
+        return false;
+    };
+    if !identity.has_valid_persisted_structure(true)
+        || identity.launch_id.as_deref() != Some(&broker.incarnation)
+        || identity.macos_boot_id.is_none()
+        || identity.macos_boot_id != crate::capture_macos_boot_id()
+        || serde_json::to_value(&identity).ok().as_ref() != Some(raw)
+    {
+        return false;
+    }
+    // coordination_runtime_evidence excludes the boot ID from the digest.
+    identity.macos_boot_id = None;
+    serde_json::to_vec(&identity)
+        .is_ok_and(|bytes| digest_bytes(&bytes) == broker.runtime_identity_digest)
+        && macos_process_group_is_empty(&identity)
+}
+
 /// Resume retains the old record before the new pane identity overwrites it.
-/// Brokers without a recorded identity use the snapshot; revoked macOS brokers require
-/// their own identity to match the exact pre-launch stopped proof.
 pub(crate) fn provision_with_previous(
     context: &CliContext,
     record: &SessionRecord,
@@ -446,9 +498,13 @@ pub(crate) fn provision_with_previous(
             });
         #[cfg(target_os = "macos")]
         if previous_runtime_status == crate::CoordinationRuntimeStatus::Unknown
-            && prior_record.is_some_and(|prior| {
-                stopped_macos_broker_matches_previous(context, previous, prior)
-            })
+            && macos_replacement_verified(
+                context,
+                &locked.registry,
+                &record.id,
+                previous,
+                prior_record,
+            )
         {
             previous_runtime_status = crate::CoordinationRuntimeStatus::Stopped;
             used_stopped_macos_proof = true;
@@ -537,12 +593,15 @@ pub(crate) fn provision_with_previous(
     });
     #[cfg(target_os = "macos")]
     if used_stopped_macos_proof
-        && !previous_broker
-            .as_ref()
-            .zip(prior_record)
-            .is_some_and(|(previous, prior)| {
-                stopped_macos_broker_matches_previous(context, previous, prior)
-            })
+        && !previous_broker.as_ref().is_some_and(|previous| {
+            macos_replacement_verified(
+                context,
+                &locked.registry,
+                &record.id,
+                previous,
+                prior_record,
+            )
+        })
     {
         return Err(CliError::runtime(
             "coordination-runtime-unverified",
@@ -2558,6 +2617,37 @@ mod tests {
         assert_eq!(
             lock_registry(&context).unwrap().registry.brokers["session"].generation,
             2
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn same_id_launch_refuses_revoked_broker_with_live_group() {
+        use pretty_assertions::assert_eq;
+        let temporary = tempfile::TempDir::new().unwrap();
+        let context = CliContext {
+            state_dir: temporary.path().join("state"),
+            host: None,
+        };
+        let mut identity = test_support::process_group_identity(unsafe { libc::getpgrp() });
+        identity["macos_boot_id"] = json!(crate::capture_macos_boot_id().unwrap());
+        identity["launch_id"] = json!("old");
+        let mut prior = seed_retirable_broker(&context, identity.clone());
+        prior
+            .extra
+            .insert(crate::DELETE_TMUX_IDENTITY_KEY.to_string(), identity);
+        revoke(&context, &prior).unwrap();
+        fs::remove_file(super::super::heartbeat_path(&context.state_dir, &prior.id)).unwrap();
+        let mut replacement = prior.clone();
+        replacement.runtime.as_mut().unwrap().launch_id = "replacement".into();
+        replacement.extra.remove(crate::DELETE_TMUX_IDENTITY_KEY);
+        assert_eq!(
+            provision(&context, &replacement).unwrap_err().code(),
+            "session-incarnation-conflict"
+        );
+        assert_eq!(
+            lock_registry(&context).unwrap().registry.brokers["session"].incarnation,
+            "old"
         );
     }
 

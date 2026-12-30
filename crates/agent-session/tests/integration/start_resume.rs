@@ -85,6 +85,12 @@ fn malformed_provider_resume_ids_are_typed_before_creation() {
     for (agent, id, code) in [
         ("claude", "../invalid", "resume-unsupported"),
         ("codex", "../invalid", "resume-unsupported"),
+        ("agy", "../invalid", "resume-unsupported"),
+        (
+            "agy",
+            "00000000-0000-0000-0000-000000000000",
+            "resume-unsupported",
+        ),
     ] {
         let state = tmp.path().join(agent);
         let out = run_resolved(
