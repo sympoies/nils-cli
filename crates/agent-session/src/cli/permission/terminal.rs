@@ -107,25 +107,23 @@ pub(super) fn observe(record: &SessionRecord, tmux: &Path) -> Option<Dialog> {
         crate::send_guard::capture_styled(tmux, &target, crate::PANE_OBSERVATION_COMMAND_TIMEOUT)?;
     let plain =
         nils_common::shell::strip_ansi(&pane, nils_common::shell::AnsiStripMode::CsiAnyTerminator);
-    let rows: Vec<_> = plain
-        .lines()
-        .map(str::trim)
-        .filter(|r| !r.is_empty())
-        .collect();
+    let mut rows: Vec<_> = plain.lines().filter(|r| !r.trim().is_empty()).collect();
     // Claude Code 2.1.325 can draw the terminal title rule below the dialog.
-    let rows = if rows
-        .last()
-        .is_some_and(|r| r.starts_with('─') && r.chars().any(|c| c != '─' && !c.is_whitespace()))
-    {
-        &rows[..rows.len() - 1]
-    } else {
-        rows.as_slice()
-    };
-    if plan_dialog(rows) {
+    // Keep the original row for the stricter unnumbered dialog check.
+    let title = rows.pop_if(|row| {
+        let r = row.trim();
+        r.starts_with('─') && r.chars().any(|c| c != '─' && !c.is_whitespace())
+    });
+    for row in &mut rows {
+        *row = row.trim();
+    }
+    if plan_dialog(&rows) {
         return Some(Dialog::Plan);
     }
     let start = rows.iter().rposition(|r| question_row(r))?;
-    permission_dialog(&rows[start + 1..]).then_some(Dialog::Permission)
+    let dialog = &rows[start + 1..];
+    (permission_dialog(dialog) || unnumbered_permission_dialog(dialog, title))
+        .then_some(Dialog::Permission)
 }
 
 // Claude Code 2.1.354. A long plan can scroll its heading out of view.
@@ -178,6 +176,30 @@ fn plan_dialog(rows: &[&str]) -> bool {
                         || path.starts_with("~/.claud…/")
                         || path.starts_with('…'))
             })
+}
+
+// Claude Code 2.1.354 tool dialogs put No first and omit the numbers.
+fn unnumbered_permission_dialog(dialog: &[&str], title: Option<&str>) -> bool {
+    matches!(
+        dialog,
+        ["❯ No", "Yes", AMEND_FIRST_FOOTER | BARE_FOOTER]
+            | ["No", "❯ Yes", AMEND_FIRST_FOOTER | BARE_FOOTER]
+    ) && title.is_none_or(unnumbered_title_rule)
+}
+
+// The leading rule shrinks for long titles. The right edge is always one dash.
+fn unnumbered_title_rule(row: &str) -> bool {
+    let Some(rest) = row.strip_prefix("───") else {
+        return false;
+    };
+    rest.trim_start_matches('─')
+        .strip_prefix(' ')
+        .and_then(|s| s.strip_suffix(" ─"))
+        .is_some_and(|title| {
+            !title.is_empty()
+                && title == title.trim()
+                && !title.contains(|c: char| c == '─' || c.is_control())
+        })
 }
 
 fn permission_dialog(dialog: &[&str]) -> bool {
