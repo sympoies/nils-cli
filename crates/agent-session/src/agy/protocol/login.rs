@@ -124,6 +124,7 @@ impl<'a> Login<'a> {
         )
         .await
         .map(Some)
+        .map_err(|(error, _)| error)
     }
 
     /// Load the worker that replaces one whose login expired while it still
@@ -186,6 +187,7 @@ impl<'a> Login<'a> {
 
     /// Replace a worker that reported no open work. Late tool calls show that
     /// it still had some, so it must first be proved to have ended.
+    /// On failure, recovery needs the pre-close capture even after front exit.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn reload(
         &mut self,
@@ -196,9 +198,9 @@ impl<'a> Login<'a> {
         policy: &Policy,
         capture: &Capture,
         clear_state: &mut ClearState,
-    ) -> Result<LateTools, CliError> {
+    ) -> Result<LateTools, (CliError, Option<OldWorker>)> {
         let old = self.front.and_then(OldWorker::capture);
-        let late = self
+        let result = self
             .exchange(
                 current,
                 input,
@@ -208,7 +210,11 @@ impl<'a> Login<'a> {
                 capture,
                 clear_state,
             )
-            .await?;
+            .await;
+        let late = match result {
+            Ok(late) => late,
+            Err(error) => return Err((error, old)),
+        };
         if !late.is_empty() {
             self.old = Some(old);
         }

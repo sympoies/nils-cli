@@ -339,18 +339,21 @@ prove that the front process exited.
 
 Before starting the first provider, the bridge records the PID and start
 time of each live member of the pane's process session, process group and
-any recorded Linux scope. It also captures the worker tree at the start of
-recovery and tracks children observed during the wait. After reaping the
-front, it verifies that all captured workers and descendants have exited,
-including any that moved outside the pane's runtime.
+any recorded Linux scope. It captures the worker tree at the start of
+recovery, during the renewal wait and immediately before close. If the
+reload exchange fails, the bridge keeps that last capture together with
+every earlier observation. A missing or incomplete capture blocks
+replacement, even if a later capture succeeds.
 
-Immediately before replacement, under the session record lock, two
-consecutive listings of the same runtime must agree. Every live member
+After reaping the front, under the session record lock, the bridge requires
+proof that every observed worker and descendant has exited, even if it left
+the pane's runtime. Immediately before replacement, two consecutive
+listings of the same runtime must agree. Every live member
 must match a process recorded before launch. This catches a worker started
 during close or load even if its parent has exited and it redirected stdout.
-Missing or unreadable membership blocks replacement. As with stop, a process
-that left every recorded boundary before it was observed escapes detection.
-The replacement check sends no signals.
+Missing or unreadable membership blocks replacement. Only a descendant
+that the bridge never observed and that left every recorded boundary
+can escape detection. The replacement check sends no signals.
 
 Output must end at a frame boundary. A reload timeout blocks replacement
 even if the pipe then reaches EOF, since a cancelled read may have consumed
@@ -419,10 +422,10 @@ refused. The send is also refused if the front process has no direct child:
 then no exit could prove that the worker ended.
 
 One live agy 1.6.4 session on Linux had the worker as its only direct child;
-macOS is unmeasured. A process that had detached from the worker before the
-record was made is not tracked, and neither is one that the worker starts
-between the record and its exit. Whether agy itself ends such a command is
-unmeasured.
+macOS is unmeasured. For a normal reload on a live connection, the
+pre-close tree limits which processes the bridge can end. A command that
+detached before that capture or started afterwards can be absent from
+that tree. Whether agy itself ends such a command is unmeasured.
 
 Tool calls that the old worker first reports before its end is proved also
 count as old ones. Updates for old tool calls are ignored after the

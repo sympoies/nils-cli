@@ -123,13 +123,10 @@ pub(in crate::agy) async fn recover(
             _ = tokio::time::sleep(remaining.min(RENEWAL_POLL)) => {
                 if !live.gap.get()
                     && let Some(tree) = &mut old
-                    && !tree.refresh(front)
                 {
-                    if child.try_wait().map_err(|_| expired())?.is_some() {
-                        confirm_exit(child, frames).await?;
-                        live.gap.set(true);
-                    } else {
-                        old = None;
+                    match OldWorker::capture(front) {
+                        Some(next) => tree.include(next),
+                        None => old = None,
                     }
                 }
             }
@@ -161,16 +158,21 @@ pub(in crate::agy) async fn recover(
                 clear_state.send_pending_closes(input, turns).await;
                 turns.worker_reloaded(late);
             }
-            Err(error)
+            Err((error, before_close))
                 if error.code() == "agy-acp-provider-unavailable"
                     && !login.replacement_blocked
                     && !interrupted =>
             {
+                old.as_mut()
+                    .ok_or_else(expired)?
+                    .include(before_close.ok_or_else(expired)?);
                 confirm_exit(child, frames).await?;
                 live.gap.set(true);
             }
-            Err(error) if error.code() == "agy-acp-provider-unavailable" => return Err(expired()),
-            Err(error) => return Err(error),
+            Err((error, _)) if error.code() == "agy-acp-provider-unavailable" => {
+                return Err(expired());
+            }
+            Err((error, _)) => return Err(error),
         }
     }
 

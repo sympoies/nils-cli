@@ -42,12 +42,35 @@ tool() {
 end_failed_turn() {
   response '"stopReason":"end_turn"'
   : > expiry-answer
-  if [ -e exit-in-wait ] && [ ! -e exited ]; then
+  if { [ -e exit-in-wait ] && [ ! -e exited ]; } || [ -e renew-in-wait ]; then
     # The response to this unknown method proves the bridge has reached
     # the wait and had its chance to capture the original worker.
     printf '%s\n' '{"jsonrpc":"2.0","id":777,"method":"fixture/barrier"}'
     IFS= read -r barrier || exit 18
     case "$barrier" in *'"id":777'*) ;; *) exit 19 ;; esac
+    if [ -e renew-in-wait ]; then
+      if [ -e escape-on-close ]; then
+        # Stay in the pane until close, then leave before the front exits.
+        /usr/bin/perl -MPOSIX -e '
+          $SIG{HUP} = "IGNORE";
+          until (-e "escape-entered") {
+            exit unless -e "escape-on-close";
+            select undef, undef, undef, 0.01;
+          }
+          POSIX::setsid() == $$ or die;
+          open my $ready, ">", "escape-release" or die;
+          select undef, undef, undef, 0.05 while -e "escape-on-close";
+        ' > /dev/null &
+        echo "$!" > survivor-pid
+      else
+        kill "$worker"
+        wait "$worker" 2>/dev/null || :
+        worker=
+      fi
+      mv newer-login "$login" || exit 21
+      printf '%s\n' '{"jsonrpc":"2.0","method":"fixture/wake"}'
+      return
+    fi
     gate leave
     : > exited
     exit_front
@@ -190,6 +213,7 @@ while IFS= read -r line; do
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
       if [ -e hold-reload ]; then gate reload; fi
       if [ -e exit-on-close ]; then
+        if [ -e escape-on-close ]; then gate escape; fi
         if [ -e late-on-close ]; then late_call; fi
         exit_front
       fi
@@ -254,7 +278,7 @@ while IFS= read -r line; do
           ( sh -c "$ticker" command-ticks > /dev/null & echo "$!" > command-pid )
         fi
         if [ -e open-tool ]; then tool open; fi
-        if [ -e newer-login ]; then mv newer-login "$login"; fi
+        if [ -e newer-login ] && [ ! -e renew-in-wait ]; then mv newer-login "$login"; fi
         if [ -e unrelated-exit ]; then gate leave; exit_front; fi
         if [ -e quoted-answer ]; then
           answer "The logged failure was $expiry"
@@ -1706,6 +1730,44 @@ fn provider_exit_ambiguous_reload_worker() {
         assert_eq!(calls.last().unwrap(), &format!("session/{phase}"));
         wait_stopped(&h, "agy-login-expired");
     }
+}
+
+#[test]
+fn provider_exit_reload_capture_must_exclude_escaped_child() {
+    let h = start(
+        &["renew-in-wait", "escape-on-close", "exit-on-close"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    h.wait_file("escape-release");
+    wait_for_stop_or_continuation(&h, &record(&h));
+    let pid = fs::read_to_string(h.root.join("survivor-pid")).unwrap();
+    let pid = pid.trim().parse().unwrap();
+    assert!(control::process_identity(pid).unwrap().is_some());
+    // SAFETY: getsid takes only the fixture child's PID.
+    assert_eq!(unsafe { libc::getsid(pid) }, pid);
+    let calls = methods(&h);
+    assert_eq!(
+        (
+            calls.iter().filter(|m| *m == "initialize").count(),
+            prompts(&h).len()
+        ),
+        (1, 1)
+    );
+    assert_eq!(calls.last().unwrap(), "session/close");
+    wait_stopped(&h, "agy-login-expired");
+}
+
+#[test]
+fn provider_exit_reload_capture_must_be_available() {
+    let h = start(
+        &["renew-in-wait", "exit-on-close"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    h.wait_file("expiry-answer");
+    wait_for_stop_or_continuation(&h, &record(&h));
+    assert_eq!(prompts(&h).len(), 1);
+    assert_eq!(methods(&h).last().unwrap(), "session/close");
+    wait_stopped(&h, "agy-login-expired");
 }
 
 #[test]

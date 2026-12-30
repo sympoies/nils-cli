@@ -131,7 +131,12 @@ struct Tree {
     below: Vec<TmuxProcessIdentity>,
 }
 
-pub(super) struct OldWorker(Vec<Tree>);
+pub(super) struct OldWorker {
+    trees: Vec<Tree>,
+    // A retry can prove descent for normal close, but may no longer see a
+    // process observed during the failed attempt. Never replace on that basis.
+    complete: bool,
+}
 
 pub(super) fn live(process: &TmuxProcessIdentity) -> bool {
     // An unreadable identity counts as live, so it is never taken as ended.
@@ -149,7 +154,7 @@ impl OldWorker {
     /// Record the worker's processes while it still runs. Without a direct
     /// child of the front nothing could prove its end, so there is no record.
     pub(super) fn capture(front: libc::pid_t) -> Option<Self> {
-        (0..CAPTURE_ATTEMPTS).find_map(|_| {
+        (0..CAPTURE_ATTEMPTS).find_map(|attempt| {
             let snapshot = Snapshot::below(&[front])?;
             let all = snapshot.descendants(front)?;
             children(&snapshot.before, front)
@@ -163,36 +168,41 @@ impl OldWorker {
                 })
                 .collect::<Option<Vec<_>>>()
                 .filter(|trees| !trees.is_empty())
-                .map(Self)
+                .map(|trees| Self {
+                    // A root can vanish between listings. Its descendants
+                    // then have no tree here, even if we read their identities.
+                    complete: attempt == 0
+                        && trees.iter().map(|tree| 1 + tree.below.len()).sum::<usize>()
+                            == snapshot.identities.len(),
+                    trees,
+                })
         })
     }
 
     /// After a front exit there is no close acknowledgement. Keep the
     /// identities already seen, including children that were reparented.
     /// Never signal them on this path. A survivor vetoes automatic recovery.
-    pub(super) fn refresh(&mut self, front: libc::pid_t) -> bool {
-        let Some(next) = Self::capture(front) else {
-            return false;
-        };
-        for tree in next.0 {
-            if let Some(previous) = self.0.iter_mut().find(|item| item.root == tree.root) {
-                previous.below.retain(live);
+    pub(super) fn include(&mut self, next: Self) {
+        self.complete &= next.complete;
+        for tree in next.trees {
+            if let Some(previous) = self.trees.iter_mut().find(|item| item.root == tree.root) {
                 for process in tree.below {
                     if !previous.below.contains(&process) {
                         previous.below.push(process);
                     }
                 }
             } else {
-                self.0.push(tree);
+                self.trees.push(tree);
             }
         }
-        true
     }
 
     pub(super) fn gone(&self) -> bool {
-        self.0
-            .iter()
-            .all(|tree| !live(&tree.root) && !tree.below.iter().any(live))
+        self.complete
+            && self
+                .trees
+                .iter()
+                .all(|tree| !live(&tree.root) && !tree.below.iter().any(live))
     }
 
     /// Wait until the closed worker has exited, and end what it left behind.
@@ -210,13 +220,13 @@ impl OldWorker {
     fn settle(&self) -> bool {
         // Nothing tells the worker from another child of the front. Only the
         // exit of all of them proves that the worker ended.
-        if self.0.iter().any(|tree| live(&tree.root)) {
+        if self.trees.iter().any(|tree| live(&tree.root)) {
             return false;
         }
-        if !self.0.iter().flat_map(|tree| &tree.below).any(live) {
+        if !self.trees.iter().flat_map(|tree| &tree.below).any(live) {
             return true;
         }
-        if let [worker] = self.0.as_slice() {
+        if let [worker] = self.trees.as_slice() {
             end(&worker.below);
         }
         false
