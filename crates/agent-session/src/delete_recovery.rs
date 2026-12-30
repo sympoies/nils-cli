@@ -1371,6 +1371,50 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn refusal_preserves_unknown_cgroup_after_tmux_timeout() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let context = crate::tests::test_context(tmp.path());
+        let id = crate::tests::create_test_record_id(&context, AgentKind::Codex, None, None);
+        let record = load_session_record(&context, &id).unwrap();
+        let identity: crate::TmuxRuntimeIdentity = serde_json::from_value(json!({
+            "session_id": "$91", "pane_id": "%91", "pane_pid": 2000000000,
+            "control_group": {"path": "/nonexistent-fixture", "device": 1, "inode": 1}
+        }))
+        .unwrap();
+        let stub = nils_test_support::StubBinDir::new();
+        stub.write_exe(
+            "tmux",
+            r#"#!/bin/sh
+if [ -e "$0.absent" ]; then
+    exec sleep 5
+fi
+: > "$0.absent"
+echo "can't find session: $3" >&2
+exit 1
+"#,
+        );
+        let tmux = stub.path().join("tmux");
+        let reason =
+            crate::verify_stopped_tmux_runtime(&tmux, "fixture", &identity, Duration::from_secs(1))
+                .unwrap_err();
+        assert!(
+            matches!(
+                reason,
+                SessionTerminationFailure::ObservedProcessStatusUnavailable(_)
+            ),
+            "assertion failed: expected an unknown process observation, got {reason:?}"
+        );
+        let error = session_termination_error(&record, reason, SessionTerminationOperation::Delete);
+        assert!(
+            error
+                .0
+                .message
+                .contains("cgroup: unknown (no verified mount provenance)")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn refusal_reports_later_unreadable_boundary_after_survivor_exits() {
         let tmp = tempfile::TempDir::new().unwrap();
         let context = crate::tests::test_context(tmp.path());

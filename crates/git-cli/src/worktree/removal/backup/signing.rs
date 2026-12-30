@@ -1,5 +1,5 @@
 //! Authorize the logical snapshot commit without changing repository config.
-use super::{CliError, caused_failure, failure, git_error_reason, lease, probe_error_reason};
+use super::{CliError, caused_failure, failure, git_error_reason, lease, probe_failure};
 use nils_common::forge_identity;
 use serde_json::json;
 use std::{
@@ -40,10 +40,8 @@ pub(super) fn commit(target: &Path, args: &[&str]) -> Result<String, CliError> {
         command.arg("-S");
     }
     let result = (|| {
-        let mut output = lease::removal_probe(&mut command).map_err(|error| {
-            failure("bounded snapshot commit failed")
-                .with_details(json!({"reason": probe_error_reason(&error)}))
-        })?;
+        let mut output = lease::removal_probe(&mut command)
+            .map_err(|error| probe_failure(failure("bounded snapshot commit failed"), &error))?;
         if let Some(auth) = &authorization {
             auth.redact_output(&mut output);
         }
@@ -86,7 +84,12 @@ pub(super) fn commit(target: &Path, args: &[&str]) -> Result<String, CliError> {
     }
     result.map_err(|error| {
         if authorization.is_some() {
-            error.with_hint(IDENTITY_RECOVERY)
+            if let Some(hint) = super::worker_hint(&error) {
+                let combined = format!("{hint}. {IDENTITY_RECOVERY}");
+                error.with_hint(combined)
+            } else {
+                error.with_hint(IDENTITY_RECOVERY)
+            }
         } else {
             error
         }
