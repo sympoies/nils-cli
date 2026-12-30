@@ -350,6 +350,9 @@ fn inventory_warning(inventory: &ProcessInventory) -> String {
 }
 
 pub(super) fn run_delete(context: &CliContext, args: cli::DeleteArgs) -> i32 {
+    if let Err(error) = args.request.key() {
+        return render_error(DELETE_COMMAND, args.format, error);
+    }
     let tmux = resolve_tmux_bin(args.tmux_bin.as_deref());
     cli::archive::transition::before(context, &args.id, &tmux, "cli");
     if args.if_stopped || args.if_idle {

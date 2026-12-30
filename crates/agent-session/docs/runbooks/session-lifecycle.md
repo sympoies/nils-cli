@@ -814,6 +814,13 @@ restoring mode authority. Retirement does not migrate or delete durable state.
 
 ## Delete a session
 
+Use `agent-session delete <ID> --request-id close:17` to supply an operation
+key. Use the equals form for keys beginning with a hyphen, for example
+`--request-id=--close`. The equivalent [HTTP DELETE](../specs/serve-history-v1.md) accepts the
+same value as `request_id` in JSON. Use one key per target and set of options.
+The key is optional with enforcement off. In that mode validation does not
+enable replay protection or contact an authority.
+
 By default, `delete` removes provider runtime files and session metadata only after bounded
 checks verify the recorded runtime is stopped.
 

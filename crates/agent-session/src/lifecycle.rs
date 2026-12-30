@@ -18,6 +18,17 @@ pub(crate) use refusals::Refusals;
 #[allow(dead_code)]
 pub(crate) mod writer;
 
+pub(crate) fn identifier(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
+}
+
+pub(crate) fn valid_work_id(s: &str) -> bool {
+    identifier(s)
+        || (s.len() <= 256 && s.starts_with("github:") && crate::lineage::WorkRef::parse(s).is_ok())
+}
+
 const SEGMENT_BYTES: u64 = 256 * 1024;
 const RECORD_BYTES: usize = 8192;
 thread_local! {
