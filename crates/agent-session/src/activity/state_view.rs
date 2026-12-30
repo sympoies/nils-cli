@@ -55,6 +55,26 @@ pub(crate) fn archive_provider_matches(
     true
 }
 
+/// SessionStart settles readiness without appending a turn event. The journal
+/// survives runtime changes, even if a later activity snapshot was rebuilt.
+pub(crate) fn claude_before_first_turn(context: &CliContext, record: &SessionRecord) -> bool {
+    let dir = session_dir(context, &record.id);
+    match fs::symlink_metadata(dir.join(ACTIVITY_JOURNAL_FILE)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(meta) if meta.is_file() && meta.len() == 0 => {}
+        _ => return false,
+    }
+    bound_claude_state(context, record).is_some_and(|state| {
+        state.current_turn.is_none()
+            && state.last_turn.is_none()
+            && (matches!(state.phase, TurnPhase::Starting | TurnPhase::Waiting)
+                || state
+                    .diagnostic
+                    .as_ref()
+                    .is_some_and(|d| d.reason == "claude_runtime_stopped"))
+    })
+}
+
 /// Queued terminal admission requires activity bound to the exact Claude conversation.
 pub(crate) fn bound_claude_state(
     context: &CliContext,

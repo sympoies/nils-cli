@@ -301,10 +301,20 @@ mismatched nickname is `claude-account-broker-invalid-response`.
 
   A refusal returns `claude-account-switch-refused` (HTTP 422, with the broker's `cause` code) before
   anything is stopped or written, so the running session, its binding, and any previously queued intent
-  stay unchanged. Otherwise it stops the runtime through the verified stop path and resumes the same
-  conversation (`--resume <session-id>`) in the new account directory, then returns the new
-  `session_incarnation`. The daemon rechecks queued Claude intents every two seconds and applies the
-  same admission rules, including the Stop completion quiet window for `waiting` turns.
+  stay unchanged. Otherwise it verifies the stop, launches Claude in the new account directory
+  and returns the new `session_incarnation`. The daemon rechecks queued Claude intents every
+  two seconds and applies the same admission rules, including the Stop completion quiet window
+  for `waiting` turns.
+
+  A switch, plain restart or explicit resume normally restores the same conversation with
+  `--resume <session-id>`. Before the first turn, a session created with an explicit ID can
+  launch again with `--session-id <same-id>` and its original arguments. This requires both
+  a turn-free activity record and a complete check of the outgoing runtime's config directory
+  that finds no transcript for that ID. The stored resume identity and conversation lock
+  stay the same. This launch has no history to restore, so its timing kind is `initial`.
+
+  An existing transcript, a recorded turn, an unresolved directory, a broken link or an
+  incomplete scan keeps `--resume`. A failure to restore history remains visible.
 
   This explicit switch is independent of auto-resume enablement and recovered auth incidents. An external
   switch reissued while idle applies synchronously. A stopped session retains the intent for its next

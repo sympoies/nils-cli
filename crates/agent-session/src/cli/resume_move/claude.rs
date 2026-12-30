@@ -28,10 +28,7 @@ impl Destination {
     }
 
     pub(super) fn observe(account: &Path, cwd: &Path, thread: &str) -> Result<Self, CliError> {
-        let account_root = fs::canonicalize(account).map_err(|_| path_mismatch())?;
-        validate_directory(&account_root)?;
-        let projects = projects_root(&account_root)?;
-        check_no_transcript(&projects, thread)?;
+        let (account_root, projects) = roots_without_transcript(account, thread)?;
         let transcript = projects
             .join(project_slug(cwd)?)
             .join(transcript_name(thread)?);
@@ -75,6 +72,20 @@ pub(super) fn project_path(account: &Path, cwd: &Path, thread: &str) -> Result<P
     Ok(projects_root(account)?
         .join(project_slug(cwd)?)
         .join(transcript_name(thread)?))
+}
+
+/// Only a complete name scan under the resolved config directory proves absence.
+/// Parsing transcript contents would miss empty, malformed or unreadable files.
+pub(crate) fn claude_transcript_absent(config: &Path, thread: &str) -> bool {
+    config.is_absolute() && roots_without_transcript(config, thread).is_ok()
+}
+
+fn roots_without_transcript(account: &Path, thread: &str) -> Result<(PathBuf, PathBuf), CliError> {
+    let account_root = fs::canonicalize(account).map_err(|_| path_mismatch())?;
+    validate_directory(&account_root)?;
+    let projects = projects_root(&account_root)?;
+    check_no_transcript(&projects, thread)?;
+    Ok((account_root, projects))
 }
 
 fn projects_root(account: &Path) -> Result<PathBuf, CliError> {
