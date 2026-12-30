@@ -4,9 +4,11 @@
 //! without one, a client that waits for an idle phase never sends its first
 //! prompt. The bridge is that reporter: once its conversation is connected
 //! and its tracker repeatedly proves no turn is open, the shared startup
-//! transition settles the phase through [`settle_starting`], which keeps
-//! every guard — the exact runtime and generation, no current turn, no
-//! pending attention and a healthy runtime. No turn or completion is
+//! transition settles the phase through [`settle_starting_observed`], which
+//! keeps every guard — the exact runtime and generation, no current turn, no
+//! pending attention and a healthy runtime — and revalidates the observation
+//! under the activity lock the settle waits behind, so a bridge that closes
+//! admission mid-wait never receives the authoritative write. No turn or completion is
 //! invented, a turn that starts at the same time wins, and `starting` never
 //! changes on age alone. A session that starts with a prompt spawns no
 //! observer: its own turn owns the phase from the first observation, and no
@@ -20,7 +22,8 @@ use std::time::{Duration, Instant};
 
 use crate::CliContext;
 use crate::SessionRecord;
-use crate::activity::{TurnPhase, controller_state_for_record, settle_starting};
+use crate::activity::state_view::settle_starting_observed;
+use crate::activity::{TurnPhase, controller_state_for_record};
 
 use super::turn::{SharedView, View};
 
@@ -59,10 +62,31 @@ fn settle(context: CliContext, record: SessionRecord, view: SharedView) {
                     if state.phase != TurnPhase::Starting {
                         return;
                     }
-                    // The revision observed before the settle lets a turn
-                    // that began in the same interval win over this
-                    // observation.
-                    if settle_starting(&context, &record, Some(state.revision)).unwrap_or(false) {
+                    // The settle waits behind the same activity lock as every
+                    // writer, and that wait can outlive this observation: the
+                    // remaining window bounds the acquisition, and the
+                    // revalidation re-reads the view under the lock, so a
+                    // bridge that closed admission in between — or a window
+                    // that expired — never receives the authoritative write.
+                    // The observed revision still lets a turn that began in
+                    // the same interval win.
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let revalidate = || {
+                        Instant::now() < deadline
+                            && view
+                                .lock()
+                                .ok()
+                                .is_some_and(|observed| *observed == View::Idle)
+                    };
+                    if settle_starting_observed(
+                        &context,
+                        &record,
+                        state.revision,
+                        remaining,
+                        &revalidate,
+                    )
+                    .unwrap_or(false)
+                    {
                         return;
                     }
                 }

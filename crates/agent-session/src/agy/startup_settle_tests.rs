@@ -35,6 +35,29 @@ touch permission-refused
 exec cat
 "#;
 
+/// The scripted provider that stays connected and idle through the startup
+/// observer's window, then asks permission outside any turn: the close lands
+/// while the settle contends on the activity lock, and the marker waits a
+/// beat longer so the closed view is published before the test releases.
+const IDLE_THEN_CLOSING_PROVIDER: &str = r#"#!/bin/sh
+if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
+if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
+[ "$*" = "acp --stdio" ] || exit 10
+SID=f9bff36a-8b35-4a34-8be3-706623580c78
+IFS= read -r line || exit 11
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+IFS= read -r line || exit 12
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"'$SID'","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}}}'
+IFS= read -r line || exit 13
+printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'
+sleep 1
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/request_permission","id":21,"params":{"options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]}}'
+IFS= read -r reply || exit 15
+sleep 1
+touch permission-refused
+exec cat
+"#;
+
 fn turn_rows(h: &Harness, id: &str, kind: &str) -> usize {
     let path = crate::session_dir(&h.context, id).join("activity.journal.jsonl");
     // A session that never ran a turn has no journal at all: zero rows.
@@ -67,8 +90,30 @@ fn a_closed_bridge_never_reports_waiting() {
     let h = harness_with(CLOSING_PROVIDER);
     h.start_idle(ID);
     h.wait_file("permission-refused");
-    // Give a settling bridge its whole window: the closed bridge may never
-    // prove idle, and the phase must not move.
+    // After the close is published, give any stale settle its chance to
+    // (wrongly) write: the phase must not move.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(h.turn_state(ID)["phase"], "starting");
+}
+
+/// A settle waits behind the activity lock like every writer, and that wait
+/// can outlive the observation that triggered it: a bridge that closes
+/// admission while the settle contends never receives the authoritative
+/// waiting, and the startup phase stays.
+#[test]
+fn a_close_during_settle_contention_never_reports_waiting() {
+    let h = harness_with(IDLE_THEN_CLOSING_PROVIDER);
+    h.start_idle(ID);
+    // Contend before the observer's settle can take the lock: the idle
+    // bridge is already proving readiness by now.
+    let held = crate::activity::acquire_coordination_activity_lock(&h.context, ID)
+        .expect("coordination activity lock");
+    // The provider closes admission while the settle contends.
+    h.wait_file("permission-refused");
+    // Releasing the lock lets the settle finish its transition: the
+    // revalidation under the lock sees the closed view and writes nothing.
+    drop(held);
+    // Give the observer its whole remaining window: the phase must not move.
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(h.turn_state(ID)["phase"], "starting");
 }
