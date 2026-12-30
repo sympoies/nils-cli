@@ -79,7 +79,15 @@ fn paste_prompt_file_observing(
         }
     }
     paste::load_and_paste_buffer(tmux_bin, &buffer_name, &target, prompt_file, record, || {
-        if let Some((context, _, _)) = response_context {
+        if let Some((context, _, _)) = response_context
+            && record.agent == "claude"
+        {
+            send_guard::check_claude_focus(
+                record,
+                tmux_bin,
+                "admission",
+                PANE_OBSERVATION_COMMAND_TIMEOUT,
+            )?;
             send_guard::check_claude_conversation(context, record, "admission")?;
         }
         if let Some((pasting, _)) = &delivery_out {

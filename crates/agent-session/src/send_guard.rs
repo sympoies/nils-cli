@@ -163,15 +163,7 @@ impl Admission<'_> {
     }
 
     fn check_fork(&self, pane: &str, stage: &str) -> Result<(), CliError> {
-        if self.record.agent == "claude" && crate::conversation::unfollowed::fork_composer(pane) {
-            return Err(self.refusal(
-                "conversation-switch-unfollowed",
-                "Return to the main Claude conversation before sending",
-                "conversation",
-                stage,
-            ));
-        }
-        Ok(())
+        check_fork(self.record, pane, stage)
     }
 
     fn check_with_draft_repair(
@@ -210,22 +202,7 @@ impl Admission<'_> {
         let observe =
             self.args.require_empty_composer || self.verify_composer || pasted_text.is_some();
         if !observe && self.record.agent == "claude" {
-            let target = crate::managed_tmux_pane_target(&self.record.tmux_session);
-            match crate::capture_visible_pane_with_timeout(
-                self.tmux_bin,
-                &target,
-                self.timeout(stage)?,
-            ) {
-                Some(pane) => self.check_fork(&pane, stage)?,
-                // Native notices have no subsequent terminal composer check.
-                None if self.args.notice_envelope => {
-                    return Err(
-                        self.unobserved_composer(send_submit::Unobserved::CaptureFailed, stage)
-                    );
-                }
-                // Retained input recovery owns its own missing-proof refusal.
-                None => {}
-            }
+            check_claude_focus(self.record, self.tmux_bin, stage, self.timeout(stage)?)?;
         }
         if observe {
             let target = format!("{}:0.0", self.record.tmux_session);
@@ -388,6 +365,7 @@ impl Admission<'_> {
                         {
                             reason = send_submit::Unobserved::CaptureFailed;
                             let normal = capture_styled(self.tmux_bin, target, timeout)?;
+                            observation.check_fork(&normal, stage).ok()?;
                             reason = send_submit::Unobserved::PasteNotVerified;
                             if !send_submit::known_multiline_cursor_holds(
                                 "claude",
@@ -842,6 +820,40 @@ fn refusal(
             "guard": guard, "stage": stage, "atomic": false, "pasted": pasted, "submitted": false,
             "safe_to_retry": stage == "admission"})),
     )
+}
+
+/// Key-only input, native notices and the last check before a direct paste
+/// have no composer proof of their own.
+pub(crate) fn check_claude_focus(
+    record: &SessionRecord,
+    tmux: &Path,
+    stage: &str,
+    timeout: Duration,
+) -> Result<(), CliError> {
+    let target = crate::managed_tmux_pane_target(&record.tmux_session);
+    match crate::capture_visible_pane_with_timeout(tmux, &target, timeout) {
+        Some(pane) => check_fork(record, &pane, stage),
+        None => Err(observation::unobserved_composer(
+            record,
+            send_submit::Unobserved::CaptureFailed,
+            stage,
+            false,
+        )),
+    }
+}
+
+fn check_fork(record: &SessionRecord, pane: &str, stage: &str) -> Result<(), CliError> {
+    if record.agent == "claude" && crate::conversation::unfollowed::fork_composer(pane) {
+        return Err(refusal(
+            record,
+            "conversation-switch-unfollowed",
+            "Return to the main Claude conversation before sending",
+            "conversation",
+            stage,
+            false,
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn check_claude_conversation(

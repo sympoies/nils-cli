@@ -23,6 +23,7 @@ impl Admission<'_> {
         }
         let target = format!("{}:0.0", self.record.tmux_session);
         let pane = capture_styled(self.tmux_bin, &target, self.timeout("submit").ok()?)?;
+        self.check_fork(&pane, "submit").ok()?;
         send_submit::claude_paste_placeholder(&pane)
     }
 
@@ -255,6 +256,9 @@ pub(crate) fn submit_after_empty(
                     None,
                 )
             })?;
+            if kind == SubmitKind::Image {
+                super::check_fork(record, &pane, "submit")?;
+            }
             if let Some(current) = send_submit::claude_paste_placeholder(&pane) {
                 if !navigation.identity() {
                     return Err(CliError::runtime(
@@ -480,7 +484,9 @@ impl Navigation<'_> {
                 observation::pane_and_cursor(self.tmux, &target, self.remaining())?;
             reads += 1;
             (self.note)(&pane);
-            if send_submit::claude_paste_placeholder(&pane).as_deref() != Some(label) {
+            if crate::conversation::unfollowed::fork_composer(&pane)
+                || send_submit::claude_paste_placeholder(&pane).as_deref() != Some(label)
+            {
                 return None;
             }
             if expected.map_or_else(
@@ -505,6 +511,9 @@ impl Navigation<'_> {
         if capture_styled(self.tmux, &target, self.remaining())
             .and_then(|pane| {
                 (self.note)(&pane);
+                if crate::conversation::unfollowed::fork_composer(&pane) {
+                    return None;
+                }
                 send_submit::claude_paste_placeholder(&pane)
             })
             .as_deref()

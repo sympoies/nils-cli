@@ -37,10 +37,15 @@ pub(crate) fn require_empty_composer_within(
     hold: std::time::Duration,
 ) -> Result<(), CliError> {
     let target = format!("{}:0.0", record.tmux_session);
-    let input = capture_styled(tmux_bin, &target, PANE_OBSERVATION_COMMAND_TIMEOUT)
-        .ok_or(Unobserved::CaptureFailed)
-        .and_then(|pane| send_submit::direct_composer_observation(&record.agent, &pane));
+    let pane = capture_styled(tmux_bin, &target, PANE_OBSERVATION_COMMAND_TIMEOUT);
     super::check_claude_conversation(context, record, "admission")?;
+    if let Some(pane) = &pane {
+        super::check_fork(record, pane, "admission")?;
+    }
+    let input = pane
+        .as_deref()
+        .ok_or(Unobserved::CaptureFailed)
+        .and_then(|pane| send_submit::direct_composer_observation(&record.agent, pane));
     let draft = input.as_deref().ok().and_then(|text| {
         draft_text(
             &record.agent,

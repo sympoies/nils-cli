@@ -219,9 +219,11 @@ impl Admission<'_> {
         let identity =
             || self.bounded_call("cleanup", timed_out, |_| self.identity("cleanup").ok());
         let capture = |stage: &str| {
-            self.bounded_call(stage, timed_out, |timeout| {
+            let pane = self.bounded_call(stage, timed_out, |timeout| {
                 capture_styled(self.tmux_bin, &target, timeout)
-            })
+            })?;
+            self.check_fork(&pane, stage).ok()?;
+            Some(pane)
         };
         let observe = |stage: &str, navigate: bool| {
             if !exact_draft && self.record.agent == "codex" && self.args.notice_envelope {
@@ -303,8 +305,11 @@ impl Admission<'_> {
         let recheck = if terminal_proven || moved {
             None
         } else {
-            capture("cleanup")
-                .and_then(|pane| send_submit::exact_composer_input(&self.record.agent, &pane))
+            let pane = capture("cleanup");
+            if self.record.agent == "claude" && pane.is_none() {
+                return None;
+            }
+            pane.and_then(|pane| send_submit::exact_composer_input(&self.record.agent, &pane))
         };
         let ready_to_delete = terminal_proven
             || recheck.as_ref().is_some_and(|current| {
@@ -340,6 +345,7 @@ impl Admission<'_> {
                 let (pane, coordinates) = self.bounded_call("cleanup", timed_out, |timeout| {
                     super::observation::pane_and_cursor(self.tmux_bin, &target, timeout)
                 })?;
+                self.check_fork(&pane, "cleanup").ok()?;
                 let Some(current) =
                     send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
                 else {
@@ -392,6 +398,7 @@ impl Admission<'_> {
                                         &target,
                                         self.timeout("cleanup").ok()?,
                                     )?;
+                                    self.check_fork(&pane, "cleanup").ok()?;
                                     let current = send_submit::exact_composer_input(
                                         &self.record.agent,
                                         &pane,
