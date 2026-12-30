@@ -124,7 +124,7 @@ pub(crate) use session_previews::run_previews;
 mod history_resume;
 #[path = "serve_remote_outbox.rs"]
 mod remote_outbox;
-use history_resume::history_resume_identity;
+use history_resume::{history_resume_identity, history_resume_not_supported};
 #[path = "serve/resume_start.rs"]
 mod resume_start;
 use create_body::{CreateBody, create_body_lineage, validate_create_accounts};
@@ -4970,6 +4970,7 @@ async fn history_resume_handler_inner(
         }
         let restored = history_resume_identity(&context, &machine, &history)?;
         match history.provider.as_str() {
+            "agy" => history_resume::start_agy(&context, tmux_bin, history, restored, creation),
             "dsh" => Err(history_resume_not_supported(
                 "DSH history resume is no longer supported",
             )),
@@ -5069,10 +5070,6 @@ fn history_resume_catalog_error(error: HistoryError) -> CliError {
             CliError::runtime("history-read-failed", "history could not be read", None)
         }
     }
-}
-
-fn history_resume_not_supported(message: &'static str) -> CliError {
-    CliError::data("history-resume-not-supported", message, None)
 }
 
 fn history_resume_profile_unavailable(profile_id: &str) -> CliError {

@@ -28,9 +28,7 @@ fn profile_path(name: &str) -> Checked<PathBuf> {
 }
 
 fn isolated_home(login: &Login) -> Checked<tempfile::TempDir> {
-    let home = tempfile::tempdir().map_err(|_| "cannot isolate login")?;
-    store::install(home.path(), login).map_err(|_| "cannot copy login")?;
-    Ok(home)
+    store::isolated_home(login).map_err(|_| "cannot copy login")
 }
 
 fn parse(login: &Login) -> Checked<Value> {

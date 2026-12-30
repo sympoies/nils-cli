@@ -193,6 +193,13 @@ no credential isolation. See the [launch-context contract](../specs/session-line
 
 ## New managed record from a provider conversation
 
+For an agy conversation with a stopped managed source or a private archive,
+use `agent-session start --agent agy --resume PROVIDER_SESSION_ID`. Add
+`--check-resume` for a read-only admission check. Omit the initial prompt.
+The [agy provider](../specs/agy-provider-design.md#transcript-and-resume)
+loads the original conversation in its recorded workspace and home before
+accepting a follow-up.
+
 For a Codex or Claude conversation with a retained, account-bound managed
 source, or a deleted Claude source with an explicitly selected broker account:
 
@@ -930,11 +937,10 @@ sockets remain ordinary session work.
 The same inventory field reports retained servers when another survivor blocks
 deletion. Retaining a shared daemon never grants signaling authority over it.
 
-Every deletion success includes `process_inventory` with `complete`,
-`inspected_processes`, `uninspected_processes`, and a `reasons` count map.
-An incomplete inventory remains advisory on top of recorded-boundary verification;
-ordinary success prints the counts and reasons and warns that additional processes
-may remain. For example:
+Every deletion success, including `--leave-processes`, includes
+`data.process_inventory`. A `session-termination-failed` refusal on delete
+reports the same snapshot under `error.details.process_inventory`, even if
+the marker scan found no blockers. For example, a successful close can report
 
 ```json
 {
@@ -942,11 +948,48 @@ may remain. For example:
   "process_inventory": {
     "complete": false,
     "inspected_processes": 12,
-    "uninspected_processes": 2,
-    "reasons": { "permission-denied": 2 }
+    "uninspected_processes": 1,
+    "reasons": { "permission-denied": 1 },
+    "skipped_processes": [
+      { "pid": 41, "reason": "permission-denied", "membership": "outside" }
+    ],
+    "boundary": {
+      "populated": false,
+      "member_pids": [],
+      "members_complete": true,
+      "populated_without_visible_members": false
+    }
   }
 }
 ```
+
+Each skipped PID keeps the marker scan incomplete. Scan-wide failures such
+as a time limit contribute a reason without a PID. Text retains the counts and
+warns that additional processes may remain unless every skip is verified
+outside, every recorded scope is empty and no scan-wide failure occurred.
+An outside process may have left the scope. Membership describes only the
+snapshot, and is `unknown` without trustworthy cgroup and process identity
+evidence, including on macOS.
+
+For example, a refusal can include this `boundary` even with a complete marker scan
+
+```json
+{
+  "populated": true,
+  "member_pids": [],
+  "members_complete": false,
+  "populated_without_visible_members": true
+}
+```
+
+On Linux, `populated` is true if any verified current or retained scope
+reports population, false only for verified empty scopes, and `null` when
+unknown. The sorted `member_pids` include visible descendants and shared
+daemons. A partial walk keeps readable PIDs and sets `members_complete` to
+false. A populated scope with no visible members sets
+`populated_without_visible_members` even if other scopes expose PIDs.
+Check the original process namespace before retrying. This diagnostic
+snapshot does not change the earlier stop verdict or authorize signaling.
 
 ### Delete only an already-stopped session
 
@@ -1248,11 +1291,17 @@ launchd services are unchanged.
   provably stopped sessions past the grace period and aged orphans with an absent
   record in the same state root. Foreign state roots are always preserved, even
   when the foreign root no longer exists. Unreadable records, uncertain liveness,
-  locked sessions, symlinks and untrusted filesystem ownership are preserved.
-  Mounted subtrees, including same-device bind mounts, are retained. Both the
-  preflight and deletion walk verify mount identity; unavailable mount evidence
-  prevents reclamation. Linux requires `STATX_MNT_ID` (Linux 5.8 or newer).
+  locked sessions and untrusted filesystem ownership prevent reclamation.
   The session lock remains held through reclamation.
+- Sweep and relaunch unlink owned symlinks (including dangling links) and Unix
+  sockets inside an expired directory without opening them or following links.
+  The temporary root and session directory must be real directories. A foreign
+  owner anywhere in the tree, a FIFO, a device or another unsupported file type
+  keeps the whole tree. Group or other write access also prevents reclamation
+  except on symlinks, which always report mode 0777 on Linux.
+- Mounted subtrees, including same-device bind mounts, are retained. Both the
+  preflight and deletion walk verify mount identity. Missing mount evidence
+  prevents reclamation. Linux requires `STATX_MNT_ID` (Linux 5.8 or newer).
 - On macOS in the current boot, the sweep requires a stopped, revoked broker
   that matches the persisted runtime's boot UUID, launch ID, generation and tmux
   identity. The managed name and captured tmux target must be absent. The pane

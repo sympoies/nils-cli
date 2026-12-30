@@ -34,8 +34,16 @@ if [ "$*" = "usage --json" ]; then
   cat "$HOME/usage.json"
   exit $?
 fi
+if [ -f require-file-storage ] && { [ "$1" = models ] || [ "$2" = --stdio ]; }; then
+  [ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1 ] && [ -z "${AGY_UNIFIED_LOGIN+x}" ] || exit 1
+fi
 if [ "$*" = "models" ]; then
   touch "$HOME/listed"
+  if [ -f models-signed-out ]; then
+    echo 'Error: Please sign in to view available models. Launch the CLI without arguments to sign in.' >&2
+    echo 'private diagnostic' >&2
+    exit 1
+  fi
   if [ -f listing-prefix-only ]; then
     printf 'fixture-neon\tFixture Neon\n'
     printf 'fixture-carbon\tFixture Carbon\n'
@@ -212,6 +220,35 @@ fn launch_refuses_a_listing_that_carries_only_a_longer_id() {
     // never run. This is the red anchor for the `id.starts_with(model)`
     // mutant of the listing gate (reviewer 06b26a28, generation 2).
     assert!(!h.root.join("model-set").is_file());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn managed_model_and_session_children_force_file_storage() {
+    let h = harness_with(PROVIDER);
+    h.touch("require-file-storage");
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
+    let _override = EnvGuard::set(&h.lock, "AGY_UNIFIED_LOGIN", "false");
+    let result = h.start_idle_outcome("agy-model-managed");
+    assert_eq!(result.as_ref().err().map(|e| e.code()), None);
+}
+
+#[test]
+fn signed_out_models_probe_returns_only_the_login_refusal() {
+    let h = harness_with(PROVIDER);
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
+    h.touch("models-signed-out");
+    let error = match h.start_idle_outcome("agy-models-signed-out") {
+        Ok(_) => panic!("signed-out model probe admitted a launch"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), "agy-not-logged-in");
+    assert!(!error.message().contains("private diagnostic"));
+    assert!(
+        !error
+            .message()
+            .contains("Please sign in to view available models")
+    );
 }
 
 #[test]

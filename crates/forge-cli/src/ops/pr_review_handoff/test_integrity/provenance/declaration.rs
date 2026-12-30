@@ -32,13 +32,34 @@ fn problem(cause: &str, line: Option<&str>) -> Problem {
     }
 }
 
+/// A backslash is admitted only as a systemd-style `\xHH` escape, kept in
+/// its literal form so it stays distinct from the decoded byte and from a
+/// `/` separator. Escapes decoding to a separator, backslash, dot, control,
+/// whitespace, quote or pipe are ambiguous and rejected.
+fn valid_escape(bytes: &[u8], index: usize) -> bool {
+    let decoded = match bytes.get(index + 1..index + 4) {
+        Some([b'x', hi, lo]) if hi.is_ascii_hexdigit() && lo.is_ascii_hexdigit() => {
+            u8::from_str_radix(std::str::from_utf8(&[*hi, *lo]).unwrap_or(""), 16)
+                .unwrap_or(u8::MAX)
+        }
+        _ => return false,
+    };
+    !decoded.is_ascii_whitespace()
+        && !decoded.is_ascii_control()
+        && !matches!(decoded, b'"' | b'|' | b'\\' | b'/' | b'.')
+}
+
 pub(crate) fn valid_path(path: &str) -> bool {
     !path.is_empty()
         && path.is_ascii()
-        && !path.bytes().any(|b| {
-            b.is_ascii_whitespace() || b.is_ascii_control() || matches!(b, b'"' | b'|' | b'\\')
-        })
+        && !path
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control() || matches!(b, b'"' | b'|'))
         && path.split('/').all(|p| !matches!(p, "" | "." | ".."))
+        && path
+            .bytes()
+            .enumerate()
+            .all(|(index, b)| b != b'\\' || valid_escape(path.as_bytes(), index))
 }
 
 fn prefix(path: &str) -> bool {

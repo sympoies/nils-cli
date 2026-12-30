@@ -113,14 +113,24 @@ pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Re
                 event.kind == TurnEventKind::Progress
             }
         };
-        if event.provider != "claude"
-            || event.source_kind != SourceKind::ProviderHook
-            || !kind_matches
-            || !call.is_well_formed()
-        {
+        let claude = event.provider == "claude" && call.is_well_formed();
+        let command = event.provider == "codex"
+            && admission == EventAdmission::CodexProtocol
+            && event.schema_version == CODEX_PROTOCOL_TURN_EVENT_VERSION
+            && event.provider_session_id.is_some()
+            && event.provider_turn_id.is_some()
+            && call.phase != ToolCallPhase::Permission
+            && !call.subagent
+            && call.input_digest.is_none()
+            && call.tool_name.is_none()
+            && call
+                .call_id
+                .as_deref()
+                .is_some_and(crate::codex_app_server::projected_identity_digest_is_valid);
+        if !(claude || command) || event.source_kind != SourceKind::ProviderHook || !kind_matches {
             return Err(CliError::data(
                 "activity-tool-call-invalid",
-                "tool_call requires a well-formed Claude provider-hook progress or approval event",
+                "tool_call requires Claude hook evidence or a private Codex command item",
                 None,
             ));
         }

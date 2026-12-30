@@ -550,6 +550,7 @@ pub(crate) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
                 launch_args,
                 provider_resume: Some(provider_resume),
                 move_lineage: Some(lineage),
+                ..Default::default()
             }),
         )
     })

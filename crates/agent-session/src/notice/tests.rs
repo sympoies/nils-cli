@@ -123,7 +123,11 @@ fn queue_retries_only_an_explicitly_safe_preclaim_admission() {
             stage.map(|stage| serde_json::json!({"stage": stage, "safe_to_retry": safe})),
         )
     };
-    for code in ["send-session-not-idle", "send-completion-evidence-missing"] {
+    for code in [
+        "send-session-not-idle",
+        "send-completion-evidence-missing",
+        "send-provider-event-pending",
+    ] {
         assert!(queue_retryable(&error(code, Some("admission"), Some(true))));
         for stage in [Some("claimed"), Some("submit"), None] {
             assert!(!queue_retryable(&error(code, stage, Some(true))));

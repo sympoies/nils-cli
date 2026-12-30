@@ -1,5 +1,8 @@
 use super::*;
 
+mod boundary;
+use boundary::{Boundary, SkippedProcess};
+
 #[cfg(target_os = "linux")]
 pub(crate) mod codex_daemons;
 pub(crate) mod idle;
@@ -300,7 +303,8 @@ struct ProcessScan {
     orphan_pids: Vec<libc::pid_t>,
     complete: bool,
     inspected: usize,
-    uninspected: usize,
+    skipped: Vec<SkippedProcess>,
+    boundary: Boundary,
     reasons: std::collections::BTreeMap<&'static str, usize>,
 }
 
@@ -309,27 +313,37 @@ pub struct ProcessInventory {
     pub complete: bool,
     pub inspected_processes: usize,
     pub uninspected_processes: usize,
+    pub skipped_processes: Vec<SkippedProcess>,
+    pub boundary: Boundary,
     pub reasons: std::collections::BTreeMap<&'static str, usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub retained_shared_daemons: Vec<shared_daemons::RetainedDaemon>,
 }
 
 impl ProcessScan {
-    fn incomplete(&mut self, reason: &'static str, uninspected: usize) {
+    fn incomplete(&mut self, reason: &'static str) {
         self.complete = false;
-        self.uninspected += uninspected;
         *self.reasons.entry(reason).or_default() += 1;
     }
 
-    fn read_failed(&mut self, error: &io::Error) {
-        self.incomplete(
-            if error.kind() == io::ErrorKind::PermissionDenied {
-                "permission-denied"
-            } else {
-                "process-read-failed"
-            },
-            1,
-        );
+    fn skip(&mut self, pid: libc::pid_t, reason: &'static str, _start_time: Option<u64>) {
+        self.incomplete(reason);
+        self.skipped.push(SkippedProcess {
+            pid,
+            reason,
+            #[cfg(any(target_os = "linux", test))]
+            start_time: _start_time,
+            membership: "unknown",
+        });
+    }
+
+    fn read_failed(&mut self, pid: libc::pid_t, error: &io::Error, start_time: Option<u64>) {
+        let reason = if error.kind() == io::ErrorKind::PermissionDenied {
+            "permission-denied"
+        } else {
+            "process-read-failed"
+        };
+        self.skip(pid, reason, start_time);
     }
 
     fn inventory(&self) -> ProcessInventory {
@@ -337,10 +351,14 @@ impl ProcessScan {
         if !self.complete && reasons.is_empty() {
             reasons.insert("scan-unavailable", 1);
         }
+        let mut skipped_processes = self.skipped.clone();
+        skipped_processes.sort_by_key(|process| process.pid);
         ProcessInventory {
             complete: self.complete,
             inspected_processes: self.inspected,
-            uninspected_processes: self.uninspected,
+            uninspected_processes: skipped_processes.len(),
+            skipped_processes,
+            boundary: self.boundary.clone(),
             reasons,
             retained_shared_daemons: self.shared_daemons.clone(),
         }
@@ -348,9 +366,27 @@ impl ProcessScan {
 }
 
 fn inventory_warning(inventory: &ProcessInventory) -> String {
+    let pointer = "see JSON process_inventory.skipped_processes and process_inventory.boundary\n";
     if inventory.complete {
-        return String::new();
+        return if inventory.boundary.populated == Some(true) {
+            pointer.into()
+        } else {
+            String::new()
+        };
     }
+    // Scan-wide failures add a reason without a corresponding skipped PID.
+    let suffix = if inventory.boundary.populated == Some(false)
+        && !inventory.skipped_processes.is_empty()
+        && inventory.reasons.values().sum::<usize>() == inventory.skipped_processes.len()
+        && inventory
+            .skipped_processes
+            .iter()
+            .all(|process| process.membership == "outside")
+    {
+        "all uninspected processes are outside the session boundary"
+    } else {
+        "additional processes may remain"
+    };
     let reasons = inventory
         .reasons
         .iter()
@@ -358,7 +394,7 @@ fn inventory_warning(inventory: &ProcessInventory) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "process inventory incomplete (inspected: {}, uninspected: {}; {}); additional processes may remain\n",
+        "process inventory incomplete (inspected: {}, uninspected: {}; {}); {suffix}\n{pointer}",
         inventory.inspected_processes, inventory.uninspected_processes, reasons
     )
 }
@@ -441,9 +477,7 @@ pub(super) fn run_delete(context: &CliContext, args: cli::DeleteArgs) -> i32 {
                 text.push_str(&shared_daemons::render_retained(
                     &result.deleted.process_inventory,
                 ));
-                if !result.survivor_scan_complete {
-                    text.push_str(&inventory_warning(&result.deleted.process_inventory));
-                }
+                text.push_str(&inventory_warning(&result.deleted.process_inventory));
                 for child in result
                     .deleted
                     .children
@@ -642,7 +676,7 @@ fn delete_leaving_processes(
     {
         return Err(error(SessionTerminationFailure::TmuxStatusUnavailable));
     }
-    let scan = associated_processes(&record, Some(context));
+    let scan = receipt_scan(&record, Some(context));
     let inventory = scan.inventory();
     let fence = SessionRegistryFence::from_record(&record);
     let mut deleted = commit_session_delete(
@@ -686,7 +720,7 @@ pub(super) fn finish_session_delete(
     close_reason: board::CloseReason,
 ) -> Result<DeleteResult, CliError> {
     ensure_session_deletion_supported(&record)?;
-    let scan = associated_processes(&record, Some(context));
+    let scan = receipt_scan(&record, Some(context));
     finish_session_delete_with_scan(
         context,
         record,
@@ -774,7 +808,7 @@ pub(super) fn session_termination_error(
     operation: SessionTerminationOperation,
 ) -> CliError {
     let scan = if operation == SessionTerminationOperation::Delete {
-        associated_processes(record, None)
+        receipt_scan(record, None)
     } else {
         ProcessScan::default()
     };
@@ -818,12 +852,11 @@ fn termination_error_with_scan(
     if split {
         details["check"] = json!("process-session-member-cgroup");
     }
-    if operation == SessionTerminationOperation::Delete
-        && (!scan.processes.is_empty() || !scan.shared_daemons.is_empty() || !scan.complete)
-    {
+    let inventory = scan.inventory();
+    if operation == SessionTerminationOperation::Delete {
         details["blocking_processes"] = json!(scan.processes);
         details["process_scan_complete"] = json!(scan.complete);
-        details["process_inventory"] = json!(scan.inventory());
+        details["process_inventory"] = json!(inventory);
         // Ownership/identity errors still require their original remedy.
         if !scan.processes.is_empty()
             && matches!(
@@ -904,16 +937,31 @@ fn termination_error_with_scan(
         hint.push_str(recovery_hint);
         hint.push('\n');
     }
-    hint.push_str(&shared_daemons::render_retained(&scan.inventory()));
-    hint.push_str(&inventory_warning(&scan.inventory()));
+    hint.push_str(&shared_daemons::render_retained(&inventory));
+    hint.push_str(&inventory_warning(&inventory));
+    if inventory.complete && inventory.boundary.populated != Some(true) {
+        hint.push_str("see JSON error.details.process_inventory.boundary\n");
+    }
     if !scan.processes.is_empty() {
         hint.push_str("inspect associated processes or use delete --leave-processes\n");
     }
-    if hint.is_empty() {
-        error
-    } else {
-        error.with_hint(hint.trim_end())
-    }
+    error.with_hint(hint.trim_end())
+}
+
+fn receipt_scan(record: &SessionRecord, context: Option<&CliContext>) -> ProcessScan {
+    let scan = associated_processes(record, context);
+    #[cfg(target_os = "linux")]
+    let scan = boundary::observe(
+        scan,
+        record,
+        Path::new("/sys/fs/cgroup"),
+        Path::new("/proc"),
+        |pid| {
+            let identity = read_linux_process_identity(pid).ok()??;
+            (!identity.zombie).then_some(identity.start_time)
+        },
+    );
+    scan
 }
 
 fn associated_processes(record: &SessionRecord, context: Option<&CliContext>) -> ProcessScan {
@@ -984,6 +1032,7 @@ fn scan_processes(
         runtime,
         Path::new("/proc"),
         policy,
+        fs::read,
         read_linux_process_identity,
     )
 }
@@ -994,6 +1043,7 @@ fn scan_linux_processes(
     runtime: &str,
     root: &Path,
     policy: Option<&shared_daemons::DaemonPaths>,
+    read_environment: impl Fn(PathBuf) -> io::Result<Vec<u8>>,
     mut read_identity: impl FnMut(
         libc::pid_t,
     )
@@ -1009,15 +1059,15 @@ fn scan_linux_processes(
     let deadline = Instant::now() + Duration::from_secs(1);
     for entry in entries {
         if Instant::now() >= deadline {
-            scan.incomplete("time-budget-exhausted", 0);
+            scan.incomplete("time-budget-exhausted");
             break;
         }
         if scan.processes.len() + scan.shared_daemons.len() >= 128 {
-            scan.incomplete("entry-limit-reached", 0);
+            scan.incomplete("entry-limit-reached");
             break;
         }
         let Ok(entry) = entry else {
-            scan.incomplete("process-list-failed", 0);
+            scan.incomplete("process-list-failed");
             continue;
         };
         let Some(pid) = entry
@@ -1040,15 +1090,15 @@ fn scan_linux_processes(
             Ok(Some(identity)) if !identity.zombie => identity,
             Ok(_) => continue,
             Err(_) => {
-                scan.incomplete("process-identity-unavailable", 1);
+                scan.skip(pid, "process-identity-unavailable", None);
                 continue;
             }
         };
-        let bytes = match fs::read(entry.path().join("environ")) {
+        let bytes = match read_environment(entry.path().join("environ")) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => {
-                scan.read_failed(&error);
+                scan.read_failed(pid, &error, Some(before.start_time));
                 continue;
             }
         };
@@ -1084,7 +1134,7 @@ fn scan_linux_processes(
                 });
             }
         } else {
-            scan.incomplete("process-changed", 0);
+            scan.incomplete("process-changed");
         }
     }
     scan.processes.sort_by_key(|process| process.pid);
@@ -1092,7 +1142,7 @@ fn scan_linux_processes(
     scan
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn marker_cgroup_path(process: &Path) -> Option<String> {
     let text = fs::read_to_string(process.join("cgroup")).ok()?;
     let mut paths = text.lines().filter_map(|line| line.strip_prefix("0::"));
@@ -1145,14 +1195,11 @@ fn macos_process_listing(command: ProcessCommand) -> io::Result<std::process::Ou
 #[cfg(any(target_os = "macos", test))]
 fn failed_macos_process_listing(error: &io::Error) -> ProcessScan {
     let mut scan = ProcessScan::default();
-    scan.incomplete(
-        if error.kind() == io::ErrorKind::InvalidData {
-            "process-list-output-limit"
-        } else {
-            "process-list-failed"
-        },
-        0,
-    );
+    scan.incomplete(if error.kind() == io::ErrorKind::InvalidData {
+        "process-list-output-limit"
+    } else {
+        "process-list-failed"
+    });
     scan
 }
 
@@ -1171,7 +1218,7 @@ fn scan_macos_processes(
     let deadline = Instant::now() + Duration::from_secs(1);
     for line in String::from_utf8_lossy(listing).lines() {
         if Instant::now() >= deadline {
-            scan.incomplete("time-budget-exhausted", 0);
+            scan.incomplete("time-budget-exhausted");
             break;
         }
         let mut fields = line.split_whitespace();
@@ -1194,7 +1241,7 @@ fn scan_macos_processes(
         let bytes = match read_arguments(pid) {
             Ok(bytes) => bytes,
             Err(error) => {
-                scan.read_failed(&error);
+                scan.read_failed(pid, &error, None);
                 continue;
             }
         };
@@ -1207,7 +1254,7 @@ fn scan_macos_processes(
             (parent == Some(1), policy),
         );
         if scan.processes.len() + scan.shared_daemons.len() >= 128 {
-            scan.incomplete("entry-limit-reached", 0);
+            scan.incomplete("entry-limit-reached");
             break;
         }
     }
@@ -1253,7 +1300,7 @@ fn classify_macos_environment(
             }
         }
         // A successful argv read can still omit the environment under SIP.
-        None => scan.incomplete("argv-only-or-sip-redacted", 1),
+        None => scan.skip(pid, "argv-only-or-sip-redacted", None),
     }
 }
 
@@ -1351,6 +1398,7 @@ fn scan_processes(_: &str, _: &str, _: Option<&shared_daemons::DaemonPaths>) -> 
 
 #[cfg(test)]
 mod tests {
+    mod boundary;
     #[cfg(target_os = "linux")]
     mod codex_daemons;
     #[cfg(target_os = "macos")]
@@ -1450,6 +1498,50 @@ mod tests {
                 .contains("cgroup: unknown (no verified mount provenance)")
         );
         assert!(error.0.message.contains("Unix time"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refusal_preserves_unknown_cgroup_after_tmux_timeout() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let context = crate::tests::test_context(tmp.path());
+        let id = crate::tests::create_test_record_id(&context, AgentKind::Codex, None, None);
+        let record = load_session_record(&context, &id).unwrap();
+        let identity: crate::TmuxRuntimeIdentity = serde_json::from_value(json!({
+            "session_id": "$91", "pane_id": "%91", "pane_pid": 2000000000,
+            "control_group": {"path": "/nonexistent-fixture", "device": 1, "inode": 1}
+        }))
+        .unwrap();
+        let stub = nils_test_support::StubBinDir::new();
+        stub.write_exe(
+            "tmux",
+            r#"#!/bin/sh
+if [ -e "$0.absent" ]; then
+    exec sleep 5
+fi
+: > "$0.absent"
+echo "can't find session: $3" >&2
+exit 1
+"#,
+        );
+        let tmux = stub.path().join("tmux");
+        let reason =
+            crate::verify_stopped_tmux_runtime(&tmux, "fixture", &identity, Duration::from_secs(1))
+                .unwrap_err();
+        assert!(
+            matches!(
+                reason,
+                SessionTerminationFailure::ObservedProcessStatusUnavailable(_)
+            ),
+            "assertion failed: expected an unknown process observation, got {reason:?}"
+        );
+        let error = session_termination_error(&record, reason, SessionTerminationOperation::Delete);
+        assert!(
+            error
+                .0
+                .message
+                .contains("cgroup: unknown (no verified mount provenance)")
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -1731,6 +1823,7 @@ mod tests {
         assert!(!scan.complete);
         assert!(scan.processes.is_empty());
         assert_eq!(scan.inventory().reasons["process-list-output-limit"], 1);
+        assert!(scan.inventory().skipped_processes.is_empty());
     }
 
     // A locally built child keeps its environment inspectable under macOS
@@ -1772,7 +1865,7 @@ mod tests {
         ) {
             Ok(bytes) => bytes,
             Err(error) => {
-                scan.read_failed(&error);
+                scan.read_failed(child.0.id() as libc::pid_t, &error, None);
                 assert!(!scan.complete);
                 assert_eq!(scan.inventory().uninspected_processes, 1);
                 assert_eq!(
@@ -1825,17 +1918,24 @@ mod tests {
         fs::write(process.join("comm"), "provider\n").unwrap();
         for replacement_start in [100, 101] {
             let mut reads = 0;
-            let scan = scan_linux_processes("session", "runtime", tmp.path(), None, |observed| {
-                assert_eq!(observed, pid);
-                reads += 1;
-                Ok(Some(LinuxProcessIdentity {
-                    pid,
-                    process_group_id: pid,
-                    session_id: pid,
-                    start_time: if reads == 1 { 100 } else { replacement_start },
-                    zombie: false,
-                }))
-            });
+            let scan = scan_linux_processes(
+                "session",
+                "runtime",
+                tmp.path(),
+                None,
+                fs::read,
+                |observed| {
+                    assert_eq!(observed, pid);
+                    reads += 1;
+                    Ok(Some(LinuxProcessIdentity {
+                        pid,
+                        process_group_id: pid,
+                        session_id: pid,
+                        start_time: if reads == 1 { 100 } else { replacement_start },
+                        zombie: false,
+                    }))
+                },
+            );
             assert_eq!(reads, 2, "identity must be checked after reading markers");
             if replacement_start == 100 {
                 assert_eq!(scan.processes.len(), 1);
@@ -1879,6 +1979,7 @@ mod tests {
             &record.runtime.as_ref().unwrap().launch_id,
             tmp.path(),
             None,
+            fs::read,
             |observed| {
                 Ok(Some(LinuxProcessIdentity {
                     pid: observed,
@@ -1938,6 +2039,7 @@ mod tests {
             &record.runtime.as_ref().unwrap().launch_id,
             tmp.path(),
             None,
+            fs::read,
             |observed| {
                 Ok(Some(LinuxProcessIdentity {
                     pid: observed,
@@ -2019,6 +2121,7 @@ mod tests {
             "runtime",
             tmp.path(),
             allowed.then_some(&policy),
+            fs::read,
             |pid| {
                 Ok(Some(LinuxProcessIdentity {
                     pid,
@@ -2078,15 +2181,22 @@ mod tests {
         fs::write(process.join("stat"), "41000 (dirmngr) S 1 0 0").unwrap();
         std::os::unix::fs::symlink(executable, process.join("exe")).unwrap();
         let policy = shared_daemons::DaemonPaths::fixture(&package);
-        let scan = scan_linux_processes("session", "runtime", tmp.path(), Some(&policy), |pid| {
-            Ok(Some(LinuxProcessIdentity {
-                pid,
-                process_group_id: pid,
-                session_id: pid,
-                start_time: 100,
-                zombie: false,
-            }))
-        });
+        let scan = scan_linux_processes(
+            "session",
+            "runtime",
+            tmp.path(),
+            Some(&policy),
+            fs::read,
+            |pid| {
+                Ok(Some(LinuxProcessIdentity {
+                    pid,
+                    process_group_id: pid,
+                    session_id: pid,
+                    start_time: 100,
+                    zombie: false,
+                }))
+            },
+        );
         let (_tmp, context, record) = session_fixture();
         let error = finish_session_delete_with_scan(
             &context,
@@ -2299,6 +2409,11 @@ mod tests {
                 assert_eq!(inventory.inspected_processes, 0);
                 assert_eq!(inventory.uninspected_processes, 1);
                 assert_eq!(inventory.reasons["argv-only-or-sip-redacted"], 1);
+                let value = serde_json::to_value(&inventory).unwrap();
+                assert_eq!(
+                    value["skipped_processes"],
+                    json!([{"pid": 41, "reason": "argv-only-or-sip-redacted", "membership": "unknown"}])
+                );
                 assert!(scan.processes.is_empty());
             }
         }
@@ -2387,8 +2502,8 @@ mod tests {
             inspected: 3,
             ..Default::default()
         };
-        scan.read_failed(&io::Error::from(io::ErrorKind::PermissionDenied));
-        scan.incomplete("argv-only-or-sip-redacted", 1);
+        scan.read_failed(42, &io::Error::from(io::ErrorKind::PermissionDenied), None);
+        scan.skip(41, "argv-only-or-sip-redacted", None);
         let result = finish_session_delete_with_scan(
             &context,
             record.clone(),
@@ -2414,6 +2529,15 @@ mod tests {
         let text = render_delete_text(&result);
         assert!(text.contains("process inventory incomplete"));
         assert!(text.contains("permission-denied: 1"));
+        assert!(text.contains("process_inventory.skipped_processes"));
+        assert_eq!(
+            value["process_inventory"]["skipped_processes"][0]["pid"],
+            41
+        );
+        assert_eq!(
+            value["process_inventory"]["skipped_processes"][1]["pid"],
+            42
+        );
         assert!(text.contains("additional processes may remain"));
         assert!(result.deleted);
         assert!(result.killed);
@@ -2453,7 +2577,7 @@ mod tests {
     fn delete_incomplete_inventory_preserves_retry_for_unobserved_failures() {
         let (_tmp, _context, record) = session_fixture();
         let mut scan = ProcessScan::default();
-        scan.read_failed(&io::Error::from(io::ErrorKind::PermissionDenied));
+        scan.read_failed(42, &io::Error::from(io::ErrorKind::PermissionDenied), None);
         let error = termination_error_with_scan(
             &record,
             SessionTerminationFailure::VerificationFailed,
@@ -2465,6 +2589,12 @@ mod tests {
         assert_eq!(details["action"], "retry-delete");
         assert_eq!(details["process_inventory"]["complete"], false);
         assert_eq!(details["process_inventory"]["uninspected_processes"], 1);
+        assert_eq!(
+            details["process_inventory"]["skipped_processes"],
+            json!([{
+                "pid": 42, "reason": "permission-denied", "membership": "unknown"
+            }])
+        );
         assert_eq!(
             details["process_inventory"]["reasons"]["permission-denied"],
             1

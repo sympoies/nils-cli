@@ -361,6 +361,107 @@ fn an_old_format_profile_is_refused_with_a_resave_hint() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn interactive_save_follows_the_callers_marker_without_changing_either() {
+    let env = Env::new();
+    let file = env.token();
+    let unified = file.with_file_name("antigravity-oauth-token-unified");
+    let inner = file.with_file_name("antigravity-oauth-token-unified-session");
+    let parent = env
+        .dir
+        .path()
+        .join("home/.gemini/antigravity-unified-session");
+    fs::write(&file, std::process::id().to_le_bytes()).unwrap();
+    fs::write(&unified, std::process::id().to_be_bytes()).unwrap();
+    let mut index = 0;
+    for (outer, local) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (path, present) in [(&parent, outer), (&inner, local)] {
+            if present {
+                fs::write(path, []).unwrap();
+            } else if path.exists() {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        for (setting, expected) in [
+            (None, outer),
+            (Some(("SSH_CONNECTION", "set")), local),
+            (Some(("SSH_TTY", "set")), local),
+            (Some(("SSH_CLIENT", "set")), local),
+            (Some(("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")), local),
+            (Some(("AGY_UNIFIED_LOGIN", "false")), false),
+        ] {
+            let mut cmd = env.cmd();
+            cmd.envs(setting);
+            index += 1;
+            let name = index.to_string();
+            let output = cmd
+                .args(["auth", "save", &name, "--format", "json"])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let saved: Value = serde_json::from_slice(
+                &fs::read(env.secrets().join(format!("{name}.json"))).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(saved["login_format"] == "unified", expected);
+            let warning = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(warning.contains("markers disagree"), outer != local);
+            assert!(parent.exists() == outer && inner.exists() == local);
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn status_and_current_follow_the_interactive_login_on_split_markers() {
+    let env = Env::new();
+    let file = env.token();
+    let parent = env
+        .dir
+        .path()
+        .join("home/.gemini/antigravity-unified-session");
+    fs::write(&parent, []).unwrap();
+    fs::write(&file, std::process::id().to_le_bytes()).unwrap();
+    fs::write(
+        file.with_file_name("antigravity-oauth-token-unified"),
+        std::process::id().to_be_bytes(),
+    )
+    .unwrap();
+    script(
+        &env.dir.path().join("bin/agy"),
+        r#"#!/bin/sh
+case "$1" in
+  --version) echo 1.6.5 ;;
+  usage|login)
+    [ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1 ] || exit 1
+    file="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+    [ -s "$file-unified" ] && [ -f "$file-unified-session" ] && [ ! -e "$file" ] || exit 1
+    echo '{}' ;;
+esac
+"#,
+    );
+    let (code, _, warning) = env.run(&["auth", "status", "--format", "json"]);
+    assert_eq!(code, 0);
+    assert!(warning.contains("markers disagree"));
+    let name = std::process::id().to_string();
+    assert_eq!(env.json(&["auth", "save", &name]).0, 0);
+    let (code, value) = env.json(&["auth", "current"]);
+    assert_eq!(code, 0);
+    assert!(
+        value["result"]["auth_file"]
+            .as_str()
+            .unwrap()
+            .ends_with("-unified")
+    );
+    assert!(
+        parent.exists()
+            && !file
+                .with_file_name("antigravity-oauth-token-unified-session")
+                .exists()
+    );
+}
+
+#[test]
 fn unified_switch_tracks_layout_even_for_identical_bytes_and_identity() {
     let env = Env::new();
     let original = env.token();
@@ -371,6 +472,11 @@ fn unified_switch_tracks_layout_even_for_identical_bytes_and_identity() {
     assert_eq!(env.json(&["auth", "save", "one"]).0, 0);
     let saved = || fs::read(env.secrets().join("one.json")).unwrap();
     let before = saved();
+    let parent = env
+        .dir
+        .path()
+        .join("home/.gemini/antigravity-unified-session");
+    fs::write(&parent, []).unwrap();
     fs::write(&marker, []).unwrap();
     let (status, missing) = env.json(&["auth", "current"]);
     assert_eq!(status, 1);
@@ -407,10 +513,16 @@ fn unified_save_and_failed_install_keep_the_previous_selection() {
     let original = env.token();
     let unified = original.with_file_name("antigravity-oauth-token-unified");
     let marker = original.with_file_name("antigravity-oauth-token-unified-session");
+    let parent = env
+        .dir
+        .path()
+        .join("home/.gemini/antigravity-unified-session");
+    fs::write(&parent, []).unwrap();
     fs::write(&marker, []).unwrap();
     fs::write(&unified, std::process::id().to_le_bytes()).unwrap();
     assert_eq!(env.json(&["auth", "save", "two"]).0, 0);
     fs::remove_file(&marker).unwrap();
+    fs::remove_file(&parent).unwrap();
     fs::write(&original, std::process::id().to_be_bytes()).unwrap();
     fs::remove_file(&unified).unwrap();
     fs::create_dir(&unified).unwrap();
@@ -449,6 +561,11 @@ fn missing_selected_unified_can_be_replaced_by_a_saved_original() {
     fs::write(&original, saved).unwrap();
     assert_eq!(env.json(&["auth", "save", "slot"]).0, 0);
     fs::remove_file(&original).unwrap();
+    let parent = env
+        .dir
+        .path()
+        .join("home/.gemini/antigravity-unified-session");
+    fs::write(&parent, []).unwrap();
     fs::write(&marker, []).unwrap();
     assert_eq!(env.json(&["auth", "use", "slot"]).0, 0);
     assert!(!marker.exists() && fs::read(original).unwrap() == saved);
@@ -500,7 +617,8 @@ fn use_warns_before_losing_track_of_an_unidentified_renewal() {
     let (status, _, warning) = switch();
     assert!(status == 0 && warning.is_empty());
 
-    let changed = std::process::id().to_string();
+    let changed =
+        serde_json::json!({"token":{"refresh_token":std::process::id().to_string()}}).to_string();
     fs::write(&live, &changed).unwrap();
     let (status, stdout, warning) = switch();
     assert_eq!(status, 0);

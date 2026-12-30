@@ -22,6 +22,7 @@ pub(crate) mod transport;
 
 pub use args::MoveArgs;
 pub(crate) use args::{move_preflight, refuse_lineage_flags, run, start};
+pub(crate) use claude::claude_transcript_absent;
 pub use ssh::Verifier;
 
 pub const TICKET_SCHEMA: &str = "agent-session.resume-move-ticket.v1";

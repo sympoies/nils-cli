@@ -386,7 +386,8 @@ fn run_prompt_segment(args: PromptSegmentArgs) -> i32 {
 /// Makes agy keep its login in the token file instead of the macOS Keychain.
 /// Source: the agy 1.5.30 binary. A live check on a Linux host saw agy log the
 /// forced file storage; macOS is unverified until its live check.
-pub(crate) const FILE_TOKEN_STORAGE_ENV: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+pub(crate) const FILE_TOKEN_STORAGE_ENV: &str =
+    nils_common::provider_runtime::agy::FORCE_FILE_STORAGE;
 
 const DEADLINE: Duration = Duration::from_secs(3);
 const TIMEOUT: (&str, &str, i32) = ("upstream-timeout", "agy exceeded the deadline", 1);
@@ -420,8 +421,11 @@ pub(crate) fn invoke_in(
         .args(args)
         .env(FILE_TOKEN_STORAGE_ENV, "1")
         .stdin(Stdio::null());
+    if cfg!(target_os = "linux") || home.is_some() {
+        command.env_remove("AGY_UNIFIED_LOGIN");
+    }
     if let Some(home) = home {
-        command.env("HOME", home).env_remove("AGY_UNIFIED_LOGIN");
+        command.env("HOME", home);
     }
     output_with_limits(&mut command, deadline, 64 * 1024).map_err(|e| match e {
         ProcessOutputError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -480,7 +484,10 @@ fn auth() -> ResultValue {
     if version.is_empty() || version.lines().count() != 1 {
         return Err(("invalid-output", "agy returned an invalid version", 65));
     }
-    let usage = invoke_within(&["usage", "--json"], USAGE_DEADLINE)?;
+    let isolated =
+        store::status_home().map_err(|e| (e.code, "cannot determine agy login", e.exit))?;
+    let home = isolated.as_ref().map(|tmp| tmp.path());
+    let usage = invoke_in(&["usage", "--json"], USAGE_DEADLINE, home)?;
     if !usage.status.success() {
         if !combined_text(&usage).contains("Please sign in") {
             return Err(("provider-failed", "agy command failed", 1));
@@ -488,8 +495,8 @@ fn auth() -> ResultValue {
         return Ok(auth_value(version, Some(false), "logged-out", None));
     }
     parse_usage(&usage)?;
-    // `agy login --status` reports the account; the token file is never opened.
-    let account = invoke(&["login", "--status"])
+    // Ask the same provider home for the account identity.
+    let account = invoke_in(&["login", "--status"], DEADLINE, home)
         .ok()
         .filter(|output| output.status.success())
         .and_then(|output| parse_signed_in(&combined_text(&output)));
