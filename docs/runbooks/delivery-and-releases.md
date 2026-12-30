@@ -427,6 +427,8 @@ rerun only **Publish crates.io packages** after recovery. The registry token
 must be authorized to publish existing crates and create crates that are not
 yet on crates.io.
 For an out-of-cycle publication, use the manual [`publish-crates.yml`](../../.github/workflows/publish-crates.yml) flow.
+In `publish` mode, the selected ref must pass a fresh full cargo-deny audit
+before any crate is published, while dry runs skip the audit.
 
 After a release, upgrade hosts that run reviewers to the new forge-cli version
 before starting new reviews.

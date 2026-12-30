@@ -12,6 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 CI = (ROOT / '.github/workflows/ci.yml').read_text()
 RELEASE = (ROOT / '.github/workflows/release.yml').read_text()
+MANUAL = (ROOT / '.github/workflows/publish-crates.yml').read_text()
 CLEAN = '{"type":"summary","fields":{"advisories":{"errors":0},"bans":{"errors":0}}}'
 AUDIT = 'bash scripts/ci/cargo-deny-audit.sh'
 PUBLISHERS = {
@@ -163,6 +164,39 @@ exit "$STATUS"
         self.assertNotRegex(step, r'if:|continue-on-error:|CARGO_DENY_MODE')
         self.assertLess(gate.index('requireReleaseValidation'), gate.index(AUDIT))
         self.assertNotEqual(self.audit(command=step.split('run: ')[1].strip()).returncode, 0)
+
+    def test_manual_publish_requires_install_and_audit(self):
+        before, publish = MANUAL.split('      - name: Publish selected crates\n')
+        self.assertNotIn('if:', publish.split('        run:')[0])
+        self.assertNotRegex(before, r'continue-on-error:|CARGO_DENY_MODE')
+        steps = before.split('\n      - ')[1:]
+        checkout = next(s for s in steps if 'uses: actions/checkout@' in s)
+        install = next((s for s in steps if 'tool: cargo-deny' in s), '')
+        audit = next((s for s in steps if 'run: ' + AUDIT in s), '')
+        for step in (install, audit):
+            conditions = [line.strip() for line in step.splitlines() if line.strip().startswith('if:')]
+            self.assertEqual(conditions, ["if: inputs.mode == 'publish'"])
+        self.assertIn('uses: taiki-e/install-action@v2', install)
+        self.assertLess(steps.index(checkout), steps.index(install))
+        self.assertLess(steps.index(install), steps.index(audit))
+
+    def test_manual_publish_stops_on_audit_failure(self):
+        before = MANUAL.split('      - name: Publish selected crates\n')[0]
+        # Without a preceding audit the simulated write runs unconditionally.
+        step = next((s for s in before.split('\n      - ') if AUDIT in s), '')
+        command = step.partition('run: ')[2].strip()
+        for case, env in [('new advisory', self.audit_env()),
+                          ('unreadable', self.audit_env(diagnostics='unreadable')),
+                          ('clean', self.audit_env(status=0, diagnostics=CLEAN))]:
+            with self.subTest(case=case):
+                result = subprocess.run(['bash', '-eo', 'pipefail', '-c', command + '\necho published'],
+                                        cwd=self.root, text=True, env=env, capture_output=True)
+                if case == 'clean':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('published', result.stdout)
+                else:
+                    self.assertNotIn('published', result.stdout, f'{case} must stop publication')
+                    self.assertNotEqual(result.returncode, 0)
 
     def publisher_steps(self, job):
         body = RELEASE.split(f'\n  {job}:\n')[1]
