@@ -121,8 +121,12 @@ recorded in `sympoies/nils-cli#1409`.
   `false`. `data.capabilities.agy_version` is the version
   the resolved executable reported (`null` when none ran); it is informational and never refuses a
   launch. While creation is refused, `data.capabilities.agy_create_refusal` is `{"code": "<reason>"}`
-  and `null` otherwise. Older daemons omit both. The probe result is cached for 30 seconds per resolved binary. Creation takes no account or
-  profile selection.
+  and `null` otherwise. Older daemons omit both. The probe result is cached for 30 seconds per resolved binary.
+  `data.capabilities.agy_create_account` is `true` only while `agy_create` is `true` and
+  `AGENT_SESSION_AGY_ACCOUNT_ROOT` is set to an absolute path in the daemon's environment; otherwise it is
+  `false`, and clients treat an absent field as `false`. It does not promise that a given nickname has a
+  usable login: a nickname without one is refused at create time with the existing `agy-account-*` codes.
+  The check reads only the environment, never login files or nickname lists.
 
   `data.capabilities.session_modes`, the `session_modes` of a Claude launch
   profile summary, and each row's `session_mode`, `terminal`, `terminal_input`
@@ -360,11 +364,15 @@ recorded in `sympoies/nils-cli#1409`.
   content-free `oversized_snapshot` reset that requires immediate polling rather than entering replay or
   broadcast retention. Notification storms converge through a trailing quiet debounce and refresh starts
   spaced by an explicit minimum cadence. Backend rescan flags force a full refresh; sessions-root loss
-  re-arms a replacement recursive watcher or degrades the stream. Watcher or snapshot-source failures
-  send existing streams one reset before closing, stop heartbeats, and make new stream requests return
-  the polling-fallback error.
+  re-arms a replacement recursive watcher or degrades the stream. A runtime refresh failure sends
+  existing subscribers one terminal reset followed by EOF, pauses heartbeats and returns 503
+  `activity-stream-unavailable` to new subscribers. The broker retries one collection at a time after
+  250 ms, doubling the delay up to 15 seconds while the watcher remains healthy. It logs one timestamped
+  warning with a safe error code per episode. A successful refresh installs the snapshot before
+  heartbeats and new subscriptions resume, even if sessions are unchanged. Startup failures, watcher
+  errors, failed root rearming and closed notification channels keep the stream unavailable until restart.
 
-  The stream and `/sessions` share one snapshot source; degraded resets use unique sequences while
+  The stream and `/sessions` share one snapshot source. Terminal resets use unique sequences while
   retaining the last successful snapshot observation anchor, and typed projection omits absent nested
   leaves while preserving session-level `turn_state: null`. The existing `/sessions` read remains the
   old-peer and gap-reconciliation path. The exact wire/privacy contract is

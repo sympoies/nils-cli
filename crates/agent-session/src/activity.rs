@@ -2469,11 +2469,11 @@ fn restore_activity_file(path: &Path, snapshot: Option<&[u8]>) -> Result<(), Cli
     }
 }
 
-pub(crate) fn read_event_from_stdin() -> Result<TurnEvent, CliError> {
-    let mut bytes = Vec::new();
+/// Retain the exact input bytes to bind a display request to this event.
+pub(crate) fn read_event_from_stdin(bytes: &mut Vec<u8>) -> Result<TurnEvent, CliError> {
     io::stdin()
         .take(MAX_EVENT_BYTES + 1)
-        .read_to_end(&mut bytes)
+        .read_to_end(bytes)
         .map_err(|err| {
             CliError::runtime(
                 "activity-stdin-read-failed",
@@ -2488,7 +2488,7 @@ pub(crate) fn read_event_from_stdin() -> Result<TurnEvent, CliError> {
             Some(json!({ "max_bytes": MAX_EVENT_BYTES })),
         ));
     }
-    serde_json::from_slice(&bytes).map_err(|err| {
+    serde_json::from_slice(bytes).map_err(|err| {
         CliError::data(
             "activity-event-invalid",
             format!("activity event is not valid allowlisted JSON: {err}"),

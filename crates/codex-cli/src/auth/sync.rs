@@ -1,7 +1,7 @@
 use anyhow::Result;
 use nils_common::fs;
 use nils_common::provider_runtime::persistence::{
-    SyncSecretsError, TimestampPolicy, sync_auth_to_matching_secrets,
+    SyncRefusal, SyncSecretsError, TimestampPolicy, sync_auth_to_matching_secrets,
 };
 use serde_json::json;
 
@@ -41,8 +41,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
         TimestampPolicy::Strict,
     ) {
         Ok(result) => result,
-        Err(SyncSecretsError::HashAuthFile { path, .. })
-        | Err(SyncSecretsError::HashSecretFile { path, .. }) => {
+        Err(SyncSecretsError::HashSecretFile { path, .. }) => {
             if output_json {
                 output::emit_error(
                     "auth sync",
@@ -112,8 +111,13 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
         .collect();
     if !output_json {
         for refusal in &refused {
+            let recovery = if refusal.reason == SyncRefusal::RefreshOrderUnknown.code() {
+                ". To replace it explicitly, run auth save --yes <name>"
+            } else {
+                ""
+            };
             eprintln!(
-                "codex: kept {} unchanged ({}): refusing to replace its refresh token",
+                "codex: kept {} unchanged ({}): refusing to replace its refresh token{recovery}",
                 refusal.file, refusal.reason
             );
         }

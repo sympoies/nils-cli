@@ -11,7 +11,7 @@ use github_app_cli::cli::{AppAuthArgs, Cli, Command, InstallationsArgs, TokenArg
 use github_app_cli::commands::installations::InstallationsPayload;
 use github_app_cli::commands::token::TokenMetadata;
 use github_app_cli::error::CommandError;
-use github_app_cli::github::Client;
+use github_app_cli::github::{Client, TokenLimits};
 use github_app_cli::{BINARY, completion, now_unix};
 use nils_common::cli_contract::{
     Envelope, EnvelopeError, OutputFormat, emit_parse_error, exit, schema_version_for,
@@ -31,7 +31,7 @@ fn main() {
 }
 
 fn dispatch_token(format: OutputFormat, args: &TokenArgs) -> i32 {
-    match mint_token(&args.auth, &args.installation_id) {
+    match mint_token(args) {
         Ok((raw_token, metadata)) => match format {
             OutputFormat::Text => {
                 println!("{raw_token}");
@@ -57,13 +57,11 @@ fn dispatch_installations(format: OutputFormat, args: &InstallationsArgs) -> i32
 }
 
 /// Mint a token, returning `(raw_token_for_text_mode, non_secret_metadata)`.
-fn mint_token(
-    auth: &AppAuthArgs,
-    installation_id: &str,
-) -> Result<(String, TokenMetadata), CommandError> {
-    let jwt = make_jwt(auth)?;
-    let client = Client::new(&auth.api_url)?;
-    let token = client.mint_installation_token(&jwt, installation_id)?;
+fn mint_token(args: &TokenArgs) -> Result<(String, TokenMetadata), CommandError> {
+    let limits = TokenLimits::parse(&args.repositories, &args.permissions)?;
+    let jwt = make_jwt(&args.auth)?;
+    let client = Client::new(&args.auth.api_url)?;
+    let token = client.mint_installation_token(&jwt, &args.installation_id, &limits)?;
     let metadata = TokenMetadata::from_token(&token);
     Ok((token.token, metadata))
 }

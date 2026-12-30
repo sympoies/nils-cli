@@ -5,6 +5,7 @@ use history_archive::prepare_session_archive;
 mod account_broker;
 #[doc(hidden)]
 pub mod activity;
+mod activity_event;
 mod activity_ingress;
 mod activity_setup;
 use activity_setup::forward_activity_setup_to_agent_hook;
@@ -430,34 +431,7 @@ fn run_resume(context: &CliContext, args: cli::ResumeArgs) -> i32 {
 
 fn run_activity(context: &CliContext, args: cli::ActivityArgs) -> i32 {
     match args.command {
-        cli::ActivityCommand::Event(args) => {
-            let format = args.format;
-            let retry_agent = std::env::var(activity::ACTIVITY_RETRY_PROVIDER_ENV)
-                .ok()
-                .and_then(|provider| AgentKind::from_name(&provider));
-            let result = activity::read_event_from_stdin().and_then(|event| {
-                if retry_agent.is_some() {
-                    activity::ingest_event_retry(context, &args.id, event)
-                } else {
-                    activity::ingest_event(context, &args.id, event)
-                }
-            });
-            if let Some(agent) = retry_agent {
-                match &result {
-                    Ok(_) => activity::clear_hook_diagnostic(context, agent),
-                    Err(error) => activity::record_hook_diagnostic(context, agent, error.code()),
-                }
-            }
-            match result {
-                Ok(result) => render_single_success(
-                    ACTIVITY_EVENT_COMMAND,
-                    format,
-                    &result,
-                    render_activity_text,
-                ),
-                Err(err) => render_error(ACTIVITY_EVENT_COMMAND, format, err),
-            }
-        }
+        cli::ActivityCommand::Event(args) => activity_event::run(context, args),
         cli::ActivityCommand::Status(args) => match activity::activity_status(context, &args.id) {
             Ok(result) => render_single_success(
                 ACTIVITY_STATUS_COMMAND,
@@ -3095,7 +3069,7 @@ fn start_run_tmux(
         }
     }
     parts.extend(
-        agent_args
+        startup::claude_settings::launch_args(record, agent_args, Some(agent_bin))?
             .iter()
             .map(|arg| shell_words::quote(arg).into_owned()),
     );

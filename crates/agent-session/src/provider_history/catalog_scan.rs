@@ -4,7 +4,9 @@ use crate::session_config_dir::local_claude;
 use std::collections::BTreeSet;
 
 mod catalog_stamp;
+mod discovery;
 pub(super) use catalog_stamp::{IncrementalCatalogStamp, directory_identity};
+use discovery::Managed;
 
 /// The discovery scan's time budget. The canonical tuning variable lets a
 /// throttled or slow host finish discovery; the built-in default is unchanged.
@@ -93,8 +95,8 @@ pub(super) fn scan_catalog(
 
     // Inspect all registry-bound transcripts before directory-generation stamps
     // or the broad scan can spend the shared deadline on an older source.
-    for mut session in preferred {
-        if session.agy_session_id.is_some() {
+    for mut session in preferred.sessions {
+        if session.provider == "agy" {
             // A restored agy launch now owns the transcript and shell ledger.
             session.starred_at = stars.get(&session.id).cloned();
             if seen.insert(session.id.clone()) {
@@ -123,75 +125,48 @@ pub(super) fn scan_catalog(
         }
     }
 
-    if session_state_dir.is_some() {
-        for archive in archives
-            .values()
-            .filter(|archive| archive.provider == "agy")
-        {
-            if !scan_step(&mut visited, deadline, &mut truncated) {
-                break;
-            }
-            if !seen.contains(&archive.history_id)
-                && let Some(mut session) = agy::archived_session(archive)
-            {
-                session.starred_at = stars.get(&session.id).cloned();
-                seen.insert(session.id.clone());
-                sessions.push(session);
-            }
+    // Inspection order controls which rows survive a deadline, not which
+    // segment supplies metadata when a History ID occurs more than once.
+    let mut inspected = Vec::new();
+    for candidate in preferred.files {
+        if deadline_expired(deadline) {
+            truncated = true;
+            break;
+        }
+        let path = candidate.path;
+        let physical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if !seen_transcripts.insert(physical) {
+            continue;
+        }
+        #[cfg(test)]
+        if tests::inspection_deadline_reached() {
+            truncated = true;
+            break;
+        }
+        if let Some(session) = inspect_history_file(
+            &preferred.sources[candidate.source],
+            &path,
+            deadline,
+            &mut catalog_stamps,
+            &mut truncated,
+            true,
+        ) {
+            inspected.push((candidate.source, session));
         }
     }
-
-    for source in sources
-        .iter()
-        .cloned()
-        .chain(local_sources(session_state_dir))
-    {
-        let mut paths = Vec::new();
-        collect_jsonl(
-            &source.root,
-            if source.provider == "codex" { 6 } else { 2 },
-            0,
-            &mut paths,
-            &mut visited,
-            deadline,
-            &mut truncated,
-        );
-        paths.sort();
-        for path in paths {
-            if deadline_expired(deadline) {
-                truncated = true;
-                break;
-            }
-            let physical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if !seen_transcripts.insert(physical) {
-                continue;
-            }
-            let Some(mut session) = inspect_history_file(
-                &source,
-                &path,
-                deadline,
-                &mut catalog_stamps,
-                &mut truncated,
-                true,
-            ) else {
-                continue;
-            };
-            overlay_saved_metadata(&mut session, &archives, &stars);
-            incremental_segments
-                .entry(session.id.clone())
-                .or_default()
-                .push(session.clone());
-            if !seen.insert(session.id.clone()) {
-                continue;
-            }
+    truncated |= deadline_expired(deadline);
+    inspected.sort_unstable_by(|(a, left), (b, right)| {
+        a.cmp(b)
+            .then_with(|| left.transcript_path.cmp(&right.transcript_path))
+    });
+    for (_, mut session) in inspected {
+        overlay_saved_metadata(&mut session, &archives, &stars);
+        incremental_segments
+            .entry(session.id.clone())
+            .or_default()
+            .push(session.clone());
+        if seen.insert(session.id.clone()) {
             sessions.push(session);
-            if deadline_expired(deadline) {
-                truncated = true;
-                break;
-            }
-        }
-        if truncated {
-            break;
         }
     }
 
@@ -298,8 +273,6 @@ pub(super) fn overlay_saved_metadata(
 }
 
 // This pass shares SCAN_MAX_ENTRIES and the catalog deadline with discovery.
-// It reads only bounded registry documents and named transcripts; it never
-// enumerates the old transcript filenames in each project.
 fn managed_sessions(
     sources: &[HistorySource],
     state_dir: Option<&Path>,
@@ -307,18 +280,13 @@ fn managed_sessions(
     deadline: Instant,
     visited: &mut usize,
     truncated: &mut bool,
-) -> Vec<HistorySession> {
-    let mut sessions = Vec::new();
-    let Some(state_dir) = state_dir else {
-        return sessions;
-    };
-    let Ok(entries) = fs::read_dir(state_dir.join("sessions")) else {
-        return sessions;
-    };
+) -> Managed {
+    let mut managed = Managed::default();
+    let entries = state_dir.and_then(|state| fs::read_dir(state.join("sessions")).ok());
     let mut agy_rows = Vec::new();
     let mut identities = BTreeSet::new();
-    let mut pinned = Vec::new();
-    for entry in entries.flatten() {
+    let mut pinned = BTreeMap::<PathBuf, BTreeSet<String>>::new();
+    for entry in entries.into_iter().flatten().flatten() {
         if !scan_step(visited, deadline, truncated) {
             break;
         }
@@ -357,8 +325,9 @@ fn managed_sessions(
         };
         let id = id.hyphenated().to_string();
         if let Some(dir) = local_claude::directory(&record) {
-            if let Some(root) = local_claude::project_root(state_dir, &dir) {
-                pinned.push((HistorySource::local_claude(root), id));
+            if let Some(root) = state_dir.and_then(|state| local_claude::project_root(state, &dir))
+            {
+                pinned.entry(root).or_default().insert(id);
             }
         } else {
             identities.insert(id);
@@ -371,56 +340,45 @@ fn managed_sessions(
             .then_with(|| right.created_at.cmp(&left.created_at))
             .then_with(|| right.agy_session_id.cmp(&left.agy_session_id))
     });
-    sessions.extend(agy_rows.into_iter().map(|(_, session)| session));
-    // A private session has exactly one root. Never probe every retained
-    // directory for every managed id.
-    let identities: Vec<_> = identities.into_iter().collect();
-    let shared = sources
-        .iter()
-        .filter(|source| !identities.is_empty() && source.provider == "claude")
-        .map(|source| (source, identities.as_slice()));
-    let mut seen = HashSet::new();
-    for (source, ids) in pinned
-        .iter()
-        .map(|(source, id)| (source, std::slice::from_ref(id)))
-        .chain(shared)
-    {
-        let Ok(projects) = fs::read_dir(&source.root) else {
-            continue;
-        };
-        for project in projects.flatten() {
+    managed
+        .sessions
+        .extend(agy_rows.into_iter().map(|(_, session)| session));
+    if state_dir.is_some() {
+        let active: HashSet<_> = managed.sessions.iter().map(|row| row.id.clone()).collect();
+        for archive in archives
+            .values()
+            .filter(|archive| archive.provider == "agy")
+        {
             if !scan_step(visited, deadline, truncated) {
-                return sessions;
+                break;
             }
-            if !project.file_type().is_ok_and(|kind| kind.is_dir()) {
-                continue;
-            }
-            for id in ids {
-                if !scan_step(visited, deadline, truncated) {
-                    return sessions;
-                }
-                let path = project.path().join(format!("{id}.jsonl"));
-                if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file()) {
-                    continue;
-                }
-                let physical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                if !seen.insert(physical) {
-                    continue;
-                }
-                if let Some(session) = inspect_history_file(
-                    source,
-                    &path,
-                    deadline,
-                    &mut IncrementalCatalogStampCache::default(),
-                    truncated,
-                    false,
-                ) {
-                    sessions.push(session);
-                }
+            if !active.contains(&archive.history_id)
+                && let Some(session) = agy::archived_session(archive)
+            {
+                managed.sessions.push(session);
             }
         }
     }
-    sessions
+    let empty = BTreeSet::new();
+    let configured = sources.iter().cloned().map(|source| {
+        let ids = if source.provider == "claude" {
+            &identities
+        } else {
+            &empty
+        };
+        (source, ids)
+    });
+    let private = pinned
+        .iter()
+        .map(|(root, ids)| (HistorySource::local_claude(root.clone()), ids));
+    let unbound = local_sources(state_dir)
+        .filter(|source| !pinned.contains_key(&source.root))
+        .map(|source| (source, &empty));
+    let roots = private.chain(configured).chain(unbound);
+    if !*truncated {
+        managed.discover(roots, visited, deadline, truncated);
+    }
+    managed
 }
 
 // Use the registry reader and its identity-bound resume sidecars. Skip links
@@ -460,8 +418,42 @@ pub(super) mod tests;
 // Tests can freeze the scan clock for assertions unrelated to time limits.
 pub(super) fn deadline_expired(deadline: Instant) -> bool {
     #[cfg(test)]
-    if tests::scan_clock_frozen() {
-        return false;
+    {
+        if tests::scan_clock_frozen() {
+            return false;
+        }
+        if tests::project_deadline_reached() {
+            return true;
+        }
     }
     Instant::now() >= deadline
+}
+
+#[cfg(test)]
+pub(super) fn find_session(sources: &[HistorySource], history_id: &str) -> Option<HistorySession> {
+    let deadline = Instant::now() + SCAN_MAX_DURATION;
+    let mut truncated = false;
+    let discovered = managed_sessions(
+        sources,
+        None,
+        &BTreeMap::new(),
+        deadline,
+        &mut 0,
+        &mut truncated,
+    );
+    let mut stamps = IncrementalCatalogStampCache::default();
+    discovered
+        .files
+        .into_iter()
+        .filter_map(|file| {
+            inspect_history_file(
+                &discovered.sources[file.source],
+                &file.path,
+                deadline,
+                &mut stamps,
+                &mut truncated,
+                true,
+            )
+        })
+        .find(|session| session.id == history_id)
 }

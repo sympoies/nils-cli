@@ -279,8 +279,9 @@ if [ "$1" = "list-sessions" ]; then
   exit 0
 fi
 
+__RESUME_READY__
 if [ "$1" = "has-session" ]; then
-  if [ "${AGENT_SESSION_FAKE_TMUX_HAS_SESSION:-1}" = "0" ] || target_was_killed; then
+  if { [ "${AGENT_SESSION_FAKE_TMUX_HAS_SESSION:-1}" = "0" ] && [ "$resume_live" = false ]; } || target_was_killed; then
     printf "%s\n" "can't find session: $target" >&2
     exit 1
   fi
@@ -532,6 +533,7 @@ fi
 
 exit 0
 "##
+        .replace("__RESUME_READY__", include_str!("../fixtures/resume-ready.sh"))
         .replace("__NILS_TEST_PANE_PARENT__", &pane_parent)
         .replace("__NILS_TEST_PANE_START_TIME__", pane_start_time),
     );

@@ -28,20 +28,36 @@ local and UTC dates encoded by the ID, visiting each distinct day once. Only
 `rollout-*` files ending in `-<id>.jsonl` are candidates. The resumable session
 metadata must identify the requested session. Partial queries use the catalog.
 
-Catalog refreshes share a two-second deadline and a 10,000-entry discovery/probe
-budget across configured roots. Before the general transcript walk, the daemon
-reads managed registry records and probes named Claude transcripts in configured
-project directories. Registry entries, project entries and named-file probes
-consume that same entry budget; registry documents and resume sidecars are each
-limited to 1 MiB. Only validated existing transcripts produce rows, with identity
-and profile attributed to their configured source. This gives managed Claude
-sessions priority over older transcript discovery without raising either bound.
+Catalog refreshes share a two-second default deadline and a 10,000-entry
+discovery budget across configured roots. Registry entries, directory entries
+and named-file probes count against that budget. The daemon reads archive and
+star metadata first. These reads and ancestor-directory stamps have separate
+entry caps and share the deadline. Registry documents and resume sidecars
+are each limited to 1 MiB.
 
-Archive/star metadata is loaded before the managed probes. Those reads and
-ancestor-directory stamps retain their existing entry caps and consume the
-shared deadline. Remaining discovery keeps configured-root,
-filesystem-walk and lexical-path inspection order. An incomplete scan still reports `truncated: true`; catalog
-snapshots retain the existing 30-second cache lifetime.
+The daemon inspects managed Claude transcripts before ordinary transcripts
+and directory stamps. A private identity stays pinned to its validated root.
+For one managed identity the daemon checks its filename in each project.
+For multiple identities it matches filenames against the set of IDs in
+batches across projects. It finishes these batches across all roots before
+scanning subdirectories inside Claude projects. The general scan reuses
+files found in that pass.
+Only validated transcripts produce rows, attributed to their configured source.
+
+Discovery takes bounded turns across roots. It visits Codex date directories
+newest first and Claude projects by descending directory modification time.
+Claude projects take turns within a root, as do their subdirectories.
+It inspects the ordinary transcripts it found by descending **file**
+modification time across all roots. Ties use configured source order and
+then lexical path. Overlapping sources retain their original attribution.
+These priorities govern discovery and inspection. The list still puts
+starred conversations first and uses the same cursor order.
+
+If discovery or inspection runs out of entries or time, the response reports
+`truncated: true`. Priority applies only to files reached within those limits.
+Appending to an old transcript can leave its directory's modification time
+unchanged, so a recent conversation in an older directory may be missed.
+Catalog snapshots remain cached for 30 seconds.
 
 The query never searches arbitrary conversation text or the latest-user-prompt preview. Optional
 `provider`, `cursor`, and `limit` further bound the

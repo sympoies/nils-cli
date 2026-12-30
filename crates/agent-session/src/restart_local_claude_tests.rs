@@ -228,6 +228,7 @@ fn restart_before_first_turn_preserves_the_creation_argv_and_identity() {
     assert_eq!(crate::session_status(&context, &tmux, &after), "running");
     assert_eq!(after.runtime.as_ref().unwrap().generation, 2);
     assert_eq!(json!(after.provider_resume), json!(before.provider_resume));
+    fixture::check(root, &after);
     assert_eq!(fs::read_to_string(root.join("argv")).unwrap(), argv);
     let metrics = json!(crate::startup::resume_metrics::projection(&context, &after));
     assert_eq!(metrics["kind"], "initial");
@@ -298,6 +299,15 @@ fn explicit_resume_after_exit_keeps_the_unused_creation_id() {
     crate::write_session_record(&context, &record).unwrap();
     crate::activity::activate_runtime(&context, &record).unwrap();
     let tmux = fake_tmux(root);
+    on_relaunch(&context, OLD, |context, launch| {
+        let record = load_session_record(context, ID).unwrap();
+        claude_hook(
+            context,
+            launch,
+            json!({"hook_event_name":"SessionStart","source":"startup",
+                "session_id":record.provider_resume.unwrap().session_id}),
+        );
+    });
     let resumed = crate::resume_session_by_id(&context, ID, &tmux).unwrap();
     assert_eq!(resumed.status, "running");
     let log = fs::read_to_string(root.join("tmux.log")).unwrap();
