@@ -23,7 +23,11 @@ Send one JSON object of at most 1 MiB with `schema_version` set to
 Each contains a unique `correlation_id` and an `input` object. Unknown fields
 are errors. Identifiers and codes contain 1 to 128 ASCII letters, digits,
 dots, underscores, colons or hyphens. Repository path components follow the
-same rule. Times are signed Unix seconds and revisions are unsigned 64-bit
+same rule. For Start and Transfer, `work_id` also accepts a GitHub issue
+reference such as `github:owner/repo#17` (at most 256 ASCII bytes, positive
+issue number). The slash and number sign remain invalid in `request_id`.
+
+Times are signed Unix seconds and revisions are unsigned 64-bit
 integers. Names and enum values are case sensitive.
 
 | Input field | Required representation |
@@ -105,3 +109,17 @@ Recompute. A known blocker precedes missing evidence. Partial observations
 never qualify. Fresh resampling alone preserves the ID and updates the
 observation time. A changed relevant revision invalidates the candidate.
 Writers alone can establish the receipts needed for completion or reconciliation.
+
+## Writer authority evidence
+
+The writer sends the caller's `request_id` unchanged for each query. Each
+query has a fresh `correlation_id`. The authority supplies the operation
+generation independently of both identifiers and the runtime generation.
+
+In `agent-session.lifecycle-authority.response.v1`, a positive `generation`
+requires an expiry. A response such as
+`"generation": null, "missing": "Absent", "expires_at": null` means the
+authority cannot establish the generation. The writer refuses with
+`EvidenceNeeded` and `authority-generation-missing`. Omitting the generation,
+omitting the reason for a null generation or attaching a reason to a known
+generation is a schema error. Neither refusal permits an effect.

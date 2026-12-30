@@ -13,13 +13,13 @@ crates/agent-session/src/provider_history.rs	impl	2128
 crates/agent-session/src/retitle.rs	impl	3271
 crates/agent-session/src/retitle_v3.rs	impl	3500
 crates/agent-session/src/retitle_v3.rs	test	3595
-crates/agent-session/src/serve.rs	impl	9427
+crates/agent-session/src/serve.rs	impl	9372
 crates/agent-session/src/serve/tests.rs	test	21359
 crates/agent-session/tests/integration/cli.rs	test	11333
 crates/agent-session/tests/integration/coordination.rs	test	4916
 crates/agent-workflow-primitives/src/heuristic_inbox.rs	impl	4085
 crates/agent-workflow-primitives/src/repo_retro.rs	impl	2487
-crates/agent-workflow-primitives/src/review_specialists.rs	impl	2693
+crates/agent-workflow-primitives/src/review_specialists.rs	impl	2635
 crates/agent-workflow-primitives/tests/integration/cli.rs	test	3656
 crates/codex-cli/src/agent/capsule.rs	impl	2626
 crates/codex-cli/tests/integration/execution_capsule.rs	test	3083

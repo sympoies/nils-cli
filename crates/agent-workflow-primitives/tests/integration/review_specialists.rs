@@ -283,7 +283,7 @@ fn review_specialists_delivery_merges_distinct_lenses_by_root_cause() {
     fs::write(
         &input,
         concat!(
-            r#"{"severity":"high","confidence":0.9,"path":"src/lib.rs","line":10,"category":"correctness","summary":"First lens","evidence":"evidence","recommendation":"fix","specialist":"testing","fingerprint":"correctness:review-loop:typed-state","root_cause_fingerprint":"correctness:review-loop:shared-root","actionable":true}"#,
+            r#"{"severity":"high","confidence":0.9,"path":"src/lib.rs","line":10,"category":"correctness","summary":"First lens","input_or_state":"empty queue","wrong_result":"worker panics","evidence":"evidence","recommendation":"fix","specialist":"testing","fingerprint":"correctness:review-loop:typed-state","root_cause_fingerprint":"correctness:review-loop:shared-root","actionable":true}"#,
             "\n",
             r#"{"severity":"medium","confidence":0.8,"path":"src/lib.rs","line":12,"category":"correctness","summary":"Second lens","evidence":"evidence","recommendation":"fix","specialist":"maintainability","fingerprint":"correctness:review-loop:maintainable-state","root_cause_fingerprint":"correctness:review-loop:shared-root","actionable":false}"#,
             "\n",
@@ -303,6 +303,14 @@ fn review_specialists_delivery_merges_distinct_lenses_by_root_cause() {
     assert_eq!(output.code, 0, "stderr={}", output.stderr_text());
     let value = output.stdout_json();
     assert_eq!(value["data"]["schema"], "review-specialists.merged.v2");
+    assert_eq!(
+        value["data"]["findings"][0]["primary"]["input_or_state"],
+        "empty queue"
+    );
+    assert_eq!(
+        value["data"]["findings"][0]["primary"]["wrong_result"],
+        "worker panics"
+    );
     assert_eq!(value["data"]["counts"]["merged"], 1);
     assert_eq!(
         value["data"]["findings"][0]["lifecycle_fingerprint"],

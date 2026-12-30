@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::{CliContext, CliError, SessionRecord};
@@ -17,6 +17,17 @@ pub(crate) use refusals::Refusals;
 // Activated only by the coordinated writer cutover.
 #[allow(dead_code)]
 pub(crate) mod writer;
+
+pub(crate) fn identifier(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
+}
+
+pub(crate) fn valid_work_id(s: &str) -> bool {
+    identifier(s)
+        || (s.len() <= 256 && s.starts_with("github:") && crate::lineage::WorkRef::parse(s).is_ok())
+}
 
 const SEGMENT_BYTES: u64 = 256 * 1024;
 const RECORD_BYTES: usize = 8192;
@@ -352,11 +363,9 @@ fn unavailable() -> CliError {
     )
 }
 fn private_dir(path: &Path) -> Result<(), CliError> {
-    match fs::create_dir(path) {
-        Ok(()) => {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-                .map_err(|_| unavailable())?;
-        }
+    // A concurrent creator may validate the directory as soon as it exists.
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(_) => return Err(unavailable()),
     }
@@ -782,6 +791,49 @@ mod tests {
         CliContext {
             state_dir: dir.to_path_buf(),
             host: None,
+        }
+    }
+
+    #[test]
+    fn concurrent_first_creators_always_observe_a_private_journal_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = (0..32)
+            .map(|i| root.path().join(format!("session-{i}")))
+            .collect::<Vec<_>>();
+        let ready = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    // Finish all barrier rounds even if a creator was refused.
+                    let mut failures = Vec::new();
+                    for path in &paths {
+                        ready.wait();
+                        if let Err(error) = private_dir(path) {
+                            failures.push(error.code().to_string());
+                        }
+                    }
+                    assert_eq!(failures, Vec::<String>::new());
+                });
+            }
+        });
+        for path in paths {
+            assert_eq!(fs::metadata(path).unwrap().mode() & 0o777, 0o700);
+        }
+    }
+
+    #[test]
+    fn existing_permissive_journal_directory_is_refused_without_repair() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("lifecycle");
+        fs::create_dir(&path).unwrap();
+        for mode in [0o750, 0o701] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                private_dir(&path).unwrap_err().code(),
+                "lifecycle-journal-unavailable"
+            );
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, mode);
         }
     }
 

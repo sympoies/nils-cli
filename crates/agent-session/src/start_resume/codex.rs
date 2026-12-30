@@ -22,7 +22,7 @@ pub(super) fn admit(
         ) {
             return Err(refusal("resume-source-unknown"));
         }
-        let account = codex_account::resume_source_account(record)?;
+        let (account, _) = codex_account::resume_source_binding(record)?;
         if request
             .account
             .as_ref()

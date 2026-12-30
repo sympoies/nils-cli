@@ -143,7 +143,7 @@ fn successful_completion<'a>(reducer: &FailureReducer, message: &'a Value) -> Op
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::record_with_runtime;
+    use super::super::tests::{control_fixture, record_with_runtime};
     use super::*;
     use pretty_assertions::assert_eq;
     use std::fs;
@@ -178,14 +178,19 @@ mod tests {
         projected
     }
 
-    #[tokio::test]
-    async fn successful_turn_completed_closes_only_the_bound_open_turn_once() {
-        let tmp = tempfile::TempDir::new().unwrap();
+    #[test]
+    fn successful_turn_completed_closes_only_the_bound_open_turn_once() {
+        // The live completion can reacquire the session lock after publishing
+        // "waiting". Drain its blocking worker before removing the fixture.
+        control_fixture::run(exercise_completion);
+    }
+
+    async fn exercise_completion(root: &Path) {
         let context = CliContext {
-            state_dir: tmp.path().join("state"),
+            state_dir: root.join("state"),
             host: None,
         };
-        let record = record_with_runtime("turn-complete", &tmp.path().join("server.sock"));
+        let record = record_with_runtime("turn-complete", &root.join("server.sock"));
         fs::create_dir_all(crate::session_dir(&context, &record.id)).unwrap();
         crate::write_session_record(&context, &record).unwrap();
         crate::activity::activate_runtime(&context, &record).unwrap();

@@ -28,20 +28,24 @@ local and UTC dates encoded by the ID, visiting each distinct day once. Only
 `rollout-*` files ending in `-<id>.jsonl` are candidates. The resumable session
 metadata must identify the requested session. Partial queries use the catalog.
 
-Catalog refreshes share a two-second deadline and a 10,000-entry discovery/probe
-budget across configured roots. Before the general transcript walk, the daemon
-reads managed registry records and probes named Claude transcripts in configured
-project directories. Registry entries, project entries and named-file probes
-consume that same entry budget; registry documents and resume sidecars are each
-limited to 1 MiB. Only validated existing transcripts produce rows, with identity
-and profile attributed to their configured source. This gives managed Claude
-sessions priority over older transcript discovery without raising either bound.
+Catalog refreshes share a two-second default deadline and a 10,000-entry
+discovery budget across configured roots. Registry entries, directory entries
+and named-file probes count against that budget. The daemon reads archive and
+star metadata first. These reads and ancestor-directory stamps have separate
+entry caps and share the deadline. Registry documents and resume sidecars
+are each limited to 1 MiB.
 
-Archive/star metadata is loaded before the managed probes. Those reads and
-ancestor-directory stamps retain their existing entry caps and consume the
-shared deadline. Remaining discovery keeps configured-root,
-filesystem-walk and lexical-path inspection order. An incomplete scan still reports `truncated: true`; catalog
-snapshots retain the existing 30-second cache lifetime.
+The daemon inspects managed Claude transcripts before ordinary transcripts
+and directory stamps. A private identity stays pinned to its validated root.
+For one managed identity the daemon checks its filename in each project.
+For multiple identities it matches filenames against the set of IDs in
+batches across projects. The general scan reuses files found in that pass.
+Only validated transcripts produce rows, attributed to their configured source.
+
+The remaining walk follows configured roots and inspects paths in lexical
+order within each root. An incomplete scan reports `truncated: true` even
+when the deadline expires below the entry limit. Catalog snapshots remain
+cached for 30 seconds.
 
 The query never searches arbitrary conversation text or the latest-user-prompt preview. Optional
 `provider`, `cursor`, and `limit` further bound the
@@ -371,6 +375,13 @@ the managed session record.
 
 Archive never deletes or rewrites the provider transcript. Existing `DELETE /sessions/{id}` remains the
 distinct permanent Console-record removal operation and likewise does not delete provider history.
+
+An authenticated DELETE may omit the body or send a JSON object with an
+optional `request_id`, for example `{"request_id":"close:17"}`. Use 1 to 128
+ASCII letters, digits, dots, underscores, colons or hyphens. A malformed
+body, explicit null, duplicate key, unknown field or invalid key returns
+HTTP 400 before deletion. Keep `orphan_children` in the query. With lifecycle
+enforcement off the key is validated only and provides no replay guarantee.
 
 Both routes refuse a session that sessions on this machine still name as their
 parent: HTTP 409 `session-has-live-children`, with

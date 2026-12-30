@@ -134,6 +134,7 @@ Every board surface carries records with this shape. The record has no
     "current_turn": {
       "provider_turn_id": "turn-1",
       "last_progress_at": "2030-01-01T00:04:00Z",
+      "in_flight_tool": {"started_at": "2030-01-01T00:02:00Z"},
       "attention": null
     },
     "last_turn": {"provider_turn_id": "t0", "completed_at": "2030-01-01T00:00:00Z", "outcome": "completed"},
@@ -210,9 +211,10 @@ the extension. A session with lineage and work looks like this:
 | Progress | `unsubmitted_attempt` | optional true | The latest retained guarded or structured prompt may remain in the live composer, which is observably occupied or cannot be observed. JSON list rows expose the same signal. See [attempt read-back](send-v1.md#read-back-a-guarded-attempt). |
 | Progress | `turn_state.phase_changed_at` | string | `TurnState.phase_changed_at`. |
 | Progress | `turn_state.diagnostic` | optional object | Bounded reasons `completion_evidence_pending`, `completion_evidence_missing`, `resolved_after_quiet_threshold`, `codex_progress_quiet`, `codex_startup_idle_unverified`, `codex_runtime_stopped`, `claude_runtime_stopped`, or `agy_runtime_stopped`. Startup and stopped runtime diagnostics carry only their reason. Quiet reasons include `quiet_threshold_seconds: 300`, parseable `quiet_since`, and `quiet_signal` (`current_turn.last_progress_at`, `current_turn.started_at`, or `semantic_event.observed_at`). Completion reasons may include the allowlisted `completion_candidate_reason` enum. Unknown members are excluded. |
-| Progress | `turn_state.current_turn` | object or null | `TurnState.current_turn`, projected to `provider_turn_id`, `last_progress_at` and `attention`. |
+| Progress | `turn_state.current_turn` | object or null | `TurnState.current_turn`, projected to `provider_turn_id`, `last_progress_at`, optional `in_flight_tool` and `attention`. |
 | Progress | `turn_state.current_turn.provider_turn_id` | string or null | `CurrentTurn.provider_turn_id`. |
 | Progress | `turn_state.current_turn.last_progress_at` | string or null | `CurrentTurn.last_progress_at`. |
+| Progress | `turn_state.current_turn.in_flight_tool` | optional object | Only `started_at`, the RFC 3339 receipt time of the oldest unfinished tool in the open turn. Omitted on stopped or closed rows and when evidence is insufficient. Absence does not establish idle. |
 | Progress | `turn_state.current_turn.attention` | object or null | `CurrentTurn.attention`, projected to `kind`, `requested_at`, optional nonnegative integer `pending_count`, and optional `certainty` (`exact` or `conservative`). Older inputs omit the new fields. |
 | Progress | `turn_state.last_turn` | object or null | `TurnState.last_turn`, projected to `provider_turn_id`, `completed_at`, `outcome` and an optional allowlisted `provider_failure_kind` (`agy_login_expired`, `authentication`, `provider_capacity`, or `usage_exhausted`). |
 | Progress | `auth_incident` | optional object | Typed provider authentication incident and notification receipts, bound to the current runtime directly or through a carried `auto_settle` schedule; see the [turn-state contract](../turn-state-contract.md#provider-authentication-incidents). Absent before an incident is observed. |

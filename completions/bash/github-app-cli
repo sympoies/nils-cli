@@ -98,7 +98,7 @@ _github__app__cli() {
             return 0
             ;;
         github__app__cli__token)
-            opts="-h --app-id --key --api-url --installation-id --format --help"
+            opts="-h --app-id --key --api-url --installation-id --repository --permission --format --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -117,6 +117,14 @@ _github__app__cli() {
                     return 0
                     ;;
                 --installation-id)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --repository)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --permission)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

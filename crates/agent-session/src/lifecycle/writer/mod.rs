@@ -1,6 +1,7 @@
 //! Internal, first-party writer boundary. Only the native transport adapters
 //! authenticate principals and preallocate records. Neither operations, proofs
 //! nor inspections can be deserialized from a request.
+use super::{identifier as code, valid_work_id};
 use crate::{CliContext, SessionRecord};
 use nils_common::lifecycle::*;
 use serde::{Deserialize, Serialize};
@@ -25,12 +26,6 @@ fn now() -> i64 {
 
 fn digest(data: &impl Serialize) -> String {
     crate::coordination::digest_bytes(&serde_json::to_vec(data).expect("typed writer metadata"))
-}
-
-fn code(s: &str) -> bool {
-    (1..=128).contains(&s.len())
-        && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
 }
 
 #[derive(Debug)]
@@ -199,7 +194,7 @@ impl Operation {
             return Err(changed());
         }
         if let Change::Start { work_id } | Change::Reparent { work_id, .. } = &change
-            && !code(work_id)
+            && !valid_work_id(work_id)
         {
             return Err(missing("work-id"));
         }

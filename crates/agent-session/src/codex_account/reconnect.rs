@@ -24,9 +24,9 @@ impl AppliedBinding {
 }
 
 /// The caller holds the source lock and must independently prove it stopped.
-pub(crate) fn resume_source_account(record: &SessionRecord) -> Result<String, CliError> {
-    if let BindingSnapshot::Bound { account, .. } = binding_snapshot(record) {
-        return Ok(account);
+pub(crate) fn resume_source_binding(record: &SessionRecord) -> Result<(String, u64), CliError> {
+    if let BindingSnapshot::Bound { account, revision } = binding_snapshot(record) {
+        return Ok((account, revision));
     }
     let DecodedBinding::Valid(binding) = decode_binding(record) else {
         return Err(refusal("resume-source-unknown"));
@@ -55,7 +55,7 @@ pub(crate) fn resume_source_account(record: &SessionRecord) -> Result<String, Cl
     {
         return Err(refusal("resume-source-unknown"));
     }
-    Ok(binding.selected_account)
+    Ok((binding.selected_account, binding.revision))
 }
 
 #[cfg(test)]
@@ -77,6 +77,8 @@ mod tests {
         }));
         std::fs::create_dir_all(crate::session_dir(&context, &record.id)).unwrap();
         write_session_record(&context, &record).unwrap();
+        let applied = ("original".to_owned(), 2);
+        assert_eq!(resume_source_binding(&record).unwrap(), applied);
         let mut pending =
             prepare_control_reconnect(&context, &record.id, "runtime-binding-fixture").unwrap();
         assert_eq!(binding_snapshot(&pending), BindingSnapshot::Blocked);
@@ -85,8 +87,8 @@ mod tests {
             account_for_control_rebind(&pending).unwrap(),
             Some(("original".to_owned(), 2))
         );
-        assert_eq!(resume_source_account(&pending).unwrap(), "original");
+        assert_eq!(resume_source_binding(&pending).unwrap(), applied);
         mark_runtime_pending(&mut pending).unwrap();
-        assert!(resume_source_account(&pending).is_err());
+        assert!(resume_source_binding(&pending).is_err());
     }
 }

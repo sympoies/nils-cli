@@ -245,6 +245,9 @@ esac
     pane_reaper.join().expect("reap fake tmux pane");
     assert_eq!(output.code, 1, "{}", output.stdout_text());
     let error = output.stdout_json();
+    let inventory = &error["error"]["details"]["process_inventory"];
+    assert!(inventory["skipped_processes"].is_array());
+    assert!(inventory["boundary"]["member_pids"].is_array());
     let blockers = error["error"]["details"]["blocking_processes"]
         .as_array()
         .expect("blocking PIDs and commands");
@@ -271,6 +274,7 @@ esac
     assert_eq!(text.code, 1);
     assert!(text.stderr_text().contains(&daemon.0.id().to_string()));
     assert!(text.stderr_text().contains("blocking process:"));
+    assert!(text.stderr_text().contains("process_inventory.boundary"));
     assert!(!text.stderr_text().contains("private-argument-sentinel"));
     let output = run(
         tmp.path(),
@@ -290,6 +294,13 @@ esac
     assert_eq!(output.code, 0, "{}", output.stdout_text());
     let result = output.stdout_json();
     assert_eq!(result["data"]["killed"], false);
+    let inventory = &result["data"]["process_inventory"];
+    assert!(inventory["boundary"]["populated"].is_null());
+    assert_eq!(inventory["boundary"]["members_complete"], false);
+    assert_eq!(
+        inventory["skipped_processes"].as_array().unwrap().len() as u64,
+        inventory["uninspected_processes"].as_u64().unwrap()
+    );
     assert_eq!(result["data"]["termination_scope"], "tmux-only");
     assert!(
         result["data"]["survivors"]

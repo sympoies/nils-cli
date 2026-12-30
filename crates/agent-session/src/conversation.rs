@@ -1530,6 +1530,10 @@ esac
         let _policy = nils_test_support::EnvGuard::remove(&lock, crate::launch_env::ALLOWLIST_ENV);
         let tmp = tempfile::TempDir::new().unwrap();
         let (context, mut record, tmux) = fixture(&tmp, AgentKind::Claude);
+        record.agent_args = vec![
+            "--settings".into(),
+            r#"{"crossSessionInbound":"hold"}"#.into(),
+        ];
         record.extra.insert(
             "launch_env".into(),
             json!({"AGENT_RUNTIME_SUPPRESS_MEMORY":"1"}),
@@ -1572,6 +1576,7 @@ esac
         assert_eq!(result["changed"], true);
         let current = load_session_record(&context, &record.id).unwrap();
         assert_eq!(current.extra["launch_env"], record.extra["launch_env"]);
+        assert_eq!(current.agent_args, record.agent_args);
         assert_eq!(
             current.provider_resume.unwrap().resume_args,
             vec!["--resume", "new-conversation"]

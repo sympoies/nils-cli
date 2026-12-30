@@ -821,6 +821,13 @@ restoring mode authority. Retirement does not migrate or delete durable state.
 
 ## Delete a session
 
+Use `agent-session delete <ID> --request-id close:17` to supply an operation
+key. Use the equals form for keys beginning with a hyphen, for example
+`--request-id=--close`. The equivalent [HTTP DELETE](../specs/serve-history-v1.md) accepts the
+same value as `request_id` in JSON. Use one key per target and set of options.
+The key is optional with enforcement off. In that mode validation does not
+enable replay protection or contact an authority.
+
 By default, `delete` removes provider runtime files and session metadata only after bounded
 checks verify the recorded runtime is stopped.
 
@@ -938,11 +945,10 @@ sockets remain ordinary session work.
 The same inventory field reports retained servers when another survivor blocks
 deletion. Retaining a shared daemon never grants signaling authority over it.
 
-Every deletion success includes `process_inventory` with `complete`,
-`inspected_processes`, `uninspected_processes`, and a `reasons` count map.
-An incomplete inventory remains advisory on top of recorded-boundary verification;
-ordinary success prints the counts and reasons and warns that additional processes
-may remain. For example:
+Every deletion success, including `--leave-processes`, includes
+`data.process_inventory`. A `session-termination-failed` refusal on delete
+reports the same snapshot under `error.details.process_inventory`, even if
+the marker scan found no blockers. For example, a successful close can report
 
 ```json
 {
@@ -950,11 +956,48 @@ may remain. For example:
   "process_inventory": {
     "complete": false,
     "inspected_processes": 12,
-    "uninspected_processes": 2,
-    "reasons": { "permission-denied": 2 }
+    "uninspected_processes": 1,
+    "reasons": { "permission-denied": 1 },
+    "skipped_processes": [
+      { "pid": 41, "reason": "permission-denied", "membership": "outside" }
+    ],
+    "boundary": {
+      "populated": false,
+      "member_pids": [],
+      "members_complete": true,
+      "populated_without_visible_members": false
+    }
   }
 }
 ```
+
+Each skipped PID keeps the marker scan incomplete. Scan-wide failures such
+as a time limit contribute a reason without a PID. Text retains the counts and
+warns that additional processes may remain unless every skip is verified
+outside, every recorded scope is empty and no scan-wide failure occurred.
+An outside process may have left the scope. Membership describes only the
+snapshot, and is `unknown` without trustworthy cgroup and process identity
+evidence, including on macOS.
+
+For example, a refusal can include this `boundary` even with a complete marker scan
+
+```json
+{
+  "populated": true,
+  "member_pids": [],
+  "members_complete": false,
+  "populated_without_visible_members": true
+}
+```
+
+On Linux, `populated` is true if any verified current or retained scope
+reports population, false only for verified empty scopes, and `null` when
+unknown. The sorted `member_pids` include visible descendants and shared
+daemons. A partial walk keeps readable PIDs and sets `members_complete` to
+false. A populated scope with no visible members sets
+`populated_without_visible_members` even if other scopes expose PIDs.
+Check the original process namespace before retrying. This diagnostic
+snapshot does not change the earlier stop verdict or authorize signaling.
 
 ### Delete only an already-stopped session
 
@@ -1177,6 +1220,48 @@ cleanup so the failed create does not leave a silent live orphan.
 An unobservable or still-starting runtime is not proof of failure; reconcile
 that attempt before creating another session.
 
+## Claude native messages
+
+With Claude Code 2.1.224 or later, managed sessions default to
+`crossSessionInbound: "refuse"` when no settings file is supplied. With
+`refuse`, other Claude sessions cannot send native
+messages or idle notices to them. A sender can see an initial success result
+before the refusal notice arrives. Use the coordination mailbox for messages
+that need a receipt. The launcher does not deny `SendMessage`, which Claude
+also uses for subagents and teammates. Unmanaged sessions are unchanged.
+
+To allow inbound messages for one session, add these arguments to its start
+command. This opts into accepting messages that bypass the mailbox.
+
+```bash
+--agent-arg=--settings --agent-arg='{"crossSessionInbound":"accept"}'
+```
+
+With repeated `--settings` options, Claude Code 2.1.354 uses only the last
+source. The launcher adds `refuse` to inline JSON if the key is missing.
+An explicit `accept`, `hold` (queue messages until accepted) or `refuse`
+takes precedence over the default. [Claude Code inbound controls](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
+can still enforce stricter project or local settings.
+
+A settings file must specify `crossSessionInbound` itself. The launcher passes
+the original path unchanged because Claude resolves [permission rules such
+as `Read(/private/**)`](https://code.claude.com/docs/en/permissions) from the
+file's directory. Relative paths resolve from the session working directory.
+Keep the file available and unchanged during launch. After an upgrade, an
+existing session keeps running. If its file lacks the key, add it before
+restart or resume. Restart, account switching and automatic authentication
+recovery check the file before cancelling auto-resume or stopping the session.
+A blocked account switch reports `invalid-claude-settings`. The launcher checks
+the file again on relaunch. Clear keeps the running process.
+
+Claude can ignore an entire invalid settings source in print mode. For
+`run` with caller settings, the launcher checks the effective source with
+the selected provider's [`doctor` command](https://code.claude.com/docs/en/cli-reference)
+before starting the prompt, even for an explicit `refuse`. Invalid settings
+or an unrecognized diagnostic report stop the run. This check requires a
+compatible doctor report (verified with Claude Code 2.1.354). Keep secrets
+out of settings.
+
 ## Local Claude settings
 
 A profile-free interactive Claude start with a custom `ANTHROPIC_BASE_URL`
@@ -1184,8 +1269,8 @@ uses `<state-dir>/local-claude/<uuid>` as its own `CLAUDE_CONFIG_DIR`.
 Each start gets a new directory with mode `0700`. Its `settings.json` has
 mode `0600` and starts with only the managed hooks from the configured
 `agent-hook` policy, or an empty object when no policy is installed.
-The launcher passes the original inline settings, hooks, model and effort
-to Claude. It copies no credentials or settings from a login.
+The launcher preserves caller settings, hooks, model and effort when
+applying the [native message default](#claude-native-messages). It copies no credentials or settings from a login.
 
 The private directory also links `CLAUDE.md` and `rules/` from
 `$HOME/.claude`, so the session gets the user's global instructions and later

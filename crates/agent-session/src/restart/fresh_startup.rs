@@ -43,8 +43,8 @@ pub(crate) fn conversation_guards(
     Ok((Some(conversation), sources))
 }
 
-/// Check capacity and conversation ownership before asking the provider to
-/// exit. The relaunch takes the same guards again after the stop.
+/// Check capacity, settings and conversation ownership before provider exit.
+/// The relaunch repeats these checks after the stop.
 pub(crate) fn ensure_relaunchable(
     context: &CliContext,
     record: &SessionRecord,
@@ -58,6 +58,7 @@ pub(crate) fn ensure_relaunchable(
         Some(tmux),
         Some(&record.id),
     )?);
+    crate::startup::claude_settings::launch_args(record, &record.agent_args, None)?;
     let (Some(agent), Some(resume)) =
         (AgentKind::from_name(&record.agent), &record.provider_resume)
     else {
@@ -86,6 +87,8 @@ pub(crate) fn launch_plan(
     crate::session_config_dir::local_claude::validate(&context.state_dir, record)?;
     let (resume, agent) = crate::validate_resume_metadata(record)?;
     crate::admission::check_relaunch(context, record)?;
+    // Shared by restart before provider exit and resume before runtime retirement.
+    crate::startup::claude_settings::launch_args(record, &record.agent_args, None)?;
     // Inspect the outgoing runtime's directory before applying any queued
     // account. Keep the canonical resume identity and its conversation locks.
     let args = if agent == AgentKind::Claude

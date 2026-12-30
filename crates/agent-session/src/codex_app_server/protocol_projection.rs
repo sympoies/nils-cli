@@ -57,6 +57,11 @@ pub(super) fn server_observation(value: &Value) -> ServerProjection {
     let Some(method) = value.get("method").and_then(Value::as_str) else {
         return ServerProjection::Irrelevant;
     };
+    if matches!(method, "item/started" | "item/completed") {
+        return command_observation(method, &value["params"])
+            .map(ServerProjection::Unique)
+            .unwrap_or(ServerProjection::Irrelevant);
+    }
     if let Some(projection) = exact_attention::nonblocking_input(value) {
         return projection;
     }
@@ -260,3 +265,69 @@ pub(super) fn project_model_settings(value: &Value) -> Value {
 fn bounded_observation(value: Value) -> Option<Value> {
     (serde_json::to_vec(&value).ok()?.len() <= MAX_PROXY_OBSERVATION_BYTES).then_some(value)
 }
+
+// Codex 0.180.0 app-server v2 pairs command execution notifications by
+// thread, turn and item. An approval request is a separate protocol message.
+fn command_observation(method: &str, params: &Value) -> Option<Value> {
+    let item = &params["item"];
+    if item["type"] != "commandExecution" {
+        return None;
+    }
+    let started = match (method, item["status"].as_str()?) {
+        ("item/started", "inProgress") => true,
+        ("item/completed", "completed" | "failed" | "declined") => false,
+        _ => return None,
+    };
+    let id = |value: &Value| {
+        value
+            .as_str()
+            .filter(|s| protocol_id_is_valid(s) && !s.chars().any(char::is_control))
+            .map(str::to_owned)
+    };
+    bounded_observation(json!({
+        "method":"agent-session/command",
+        "params":{"threadId":id(&params["threadId"])?, "turnId":id(&params["turnId"])?,
+            "itemId":id(&item["id"])?, "started":started}
+    }))
+}
+
+pub(super) async fn observe_command(
+    context: &CliContext,
+    record: &SessionRecord,
+    reducer: &FailureReducer,
+    value: &Value,
+) -> Result<(), String> {
+    use agent_hook::tool_call::ToolCallPhase;
+    let params = &value["params"];
+    if params["threadId"] != reducer.thread_id {
+        return Ok(());
+    }
+    let phase = if params["started"] == true {
+        ToolCallPhase::Started
+    } else {
+        ToolCallPhase::Finished
+    };
+    let context = context.clone();
+    let record = record.clone();
+    let thread = reducer.thread_id.clone();
+    let turn = params["turnId"]
+        .as_str()
+        .expect("projected turn")
+        .to_owned();
+    let item = params["itemId"]
+        .as_str()
+        .expect("projected item")
+        .to_owned();
+    tokio::task::spawn_blocking(move || {
+        crate::activity::in_flight_tool::ingest_command(
+            &context, &record, &thread, &turn, &item, phase,
+        )
+    })
+    .await
+    .map_err(|_| "Codex command worker failed".to_string())?
+    .map_err(|error| format!("Codex command ingestion failed: {}", error.code()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod in_flight_tool;

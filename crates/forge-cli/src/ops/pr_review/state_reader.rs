@@ -20,6 +20,7 @@ pub(crate) struct ReviewLoopStateView {
     pub(crate) viewer_login: String,
     pub chain: review_state::ReviewStateChain,
     pub publisher_provenance: Option<PublisherProvenance>,
+    pub created_at: std::collections::BTreeMap<String, String>,
     pub tip_created_at: Option<String>,
     pub handoff_created_at: Option<String>,
     /// Raw bodies of the privileged comments this chain was parsed from. Needed
@@ -60,15 +61,20 @@ fn review_loop_state_view<R: BackendRunner>(
 ) -> Result<ReviewLoopStateView, ForgeError> {
     let snapshot =
         read_review_state_after(runner, ctx, repository, number, None, inspecting_handoff)?;
-    let tip_created_at = snapshot.chain.tip_digest.as_deref().and_then(|tip| {
-        snapshot.trusted_comments.iter().find_map(|comment| {
-            review_state::parse_state_marker(&comment.body)
-                .ok()
-                .flatten()
-                .filter(|record| record.record_digest == tip)
-                .map(|_| comment.created_at.clone())
-        })
-    });
+    let mut created_at = std::collections::BTreeMap::new();
+    for comment in &snapshot.trusted_comments {
+        if let Ok(Some(record)) = review_state::parse_state_marker(&comment.body) {
+            created_at
+                .entry(record.record_digest)
+                .or_insert_with(|| comment.created_at.clone());
+        }
+    }
+    let tip_created_at = snapshot
+        .chain
+        .tip_digest
+        .as_ref()
+        .and_then(|tip| created_at.get(tip))
+        .cloned();
     let handoff_created_at = snapshot
         .chain
         .records
@@ -80,15 +86,8 @@ fn review_loop_state_view<R: BackendRunner>(
                 review_state::ReviewStatePayload::ReviewHandoff { .. }
             )
         })
-        .and_then(|record| {
-            snapshot.trusted_comments.iter().find_map(|c| {
-                review_state::parse_state_marker(&c.body)
-                    .ok()
-                    .flatten()
-                    .filter(|r| r.record_digest == record.record_digest)
-                    .map(|_| c.created_at.clone())
-            })
-        });
+        .and_then(|record| created_at.get(&record.record_digest))
+        .cloned();
     let trusted_comment_bodies = snapshot
         .trusted_comments
         .iter()
@@ -98,6 +97,7 @@ fn review_loop_state_view<R: BackendRunner>(
         viewer_login: snapshot.viewer_login,
         chain: snapshot.chain,
         publisher_provenance: snapshot.publisher_provenance,
+        created_at,
         tip_created_at,
         handoff_created_at,
         trusted_comment_bodies,

@@ -202,7 +202,19 @@ fn send_observing(
     }
     preflight(
         &args.guards,
-        cli::permission::refuse_terminal(context, &record, text.as_deref(), &args.keys),
+        cli::permission::refuse_terminal(context, &record, text.as_deref(), &args.keys).map_err(
+            |mut error| {
+                // Only this preflight precedes every claim. The same ingress
+                // probe also guards later writes, which must never be replayed.
+                if args.guards.notice_envelope && error.code() == "send-provider-event-pending" {
+                    *error.details_mut() = Some(json!({
+                        "id": record.id, "guard": "idle", "stage": "admission", "atomic": false,
+                        "pasted": false, "submitted": false, "safe_to_retry": true
+                    }));
+                }
+                error
+            },
+        ),
     )?;
     if !(record.agent == "claude"
         && owner_command.as_ref().is_some_and(|command| {
