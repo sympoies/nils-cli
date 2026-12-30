@@ -1,5 +1,11 @@
 //! Bounded display labels shared by hook projection and session records.
 
+/// Private, per-invocation rendezvous for Claude display settings. The event
+/// helper sends this datagram only after admission and successful rendering.
+pub const DISPLAY_CHANNEL: &str = "AGENT_HOOK_CLAUDE_DISPLAY";
+pub const EVENT_ADMITTED: &[u8] = b"claude-event-admitted\n";
+pub const DISPLAY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+
 pub fn model_label(value: &str) -> Option<String> {
     let lower = value.to_ascii_lowercase();
     let bot_credential = value.split_once(':').is_some_and(|(prefix, suffix)| {

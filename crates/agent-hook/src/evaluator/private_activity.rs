@@ -2,7 +2,7 @@ use super::{
     ExecutionBudget, RuleOutcome, activity_helper_error_code, resolve_activity_helper, run_bounded,
     run_session_activity, run_with_budget, simple, terminal_activity_failure_decision,
 };
-use crate::adapter::{hook_deadline, project_private_activity_hook};
+use crate::adapter::hook_deadline;
 use crate::error::HookError;
 use crate::model::{Capability, DecisionAction, NormalizedRequest, Product};
 use crate::observe::{self, Severity};
@@ -11,6 +11,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 pub(super) mod archive;
+pub(super) mod display;
 
 const CODEX_CAPTURE_FAILED: &str = "codex-resume-identity-capture-failed";
 
@@ -41,11 +42,12 @@ pub(super) fn evaluate(
 pub(super) fn send_event(
     request: &NormalizedRequest,
     raw: &[u8],
-    (session_id, runtime_id): (&str, &str),
+    session_id: &str,
     event: &[u8],
+    metadata: &mut Option<Vec<u8>>,
     execution_budget: &mut ExecutionBudget,
 ) -> Result<Option<Option<String>>, HookError> {
-    let mut send_once = || {
+    let mut send_once = |metadata: &mut Option<Vec<u8>>| {
         let mut command = Command::new(resolve_activity_helper()?);
         command
             .args([
@@ -54,16 +56,22 @@ pub(super) fn send_event(
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let output = run_with_budget(command, event, execution_budget)?;
+        let offer = display::Offer::prepare(&mut command, request.product, metadata);
+        let output = run_with_budget(command, event, execution_budget, offer)?;
         Ok((!output.status.success()).then(|| activity_helper_error_code(&output.stdout)))
     };
-    let cause = send_once()?;
+    let cause = send_once(metadata)?;
     let followed = request.product == Product::Codex
         && matches!(&cause, Some(Some(code)) if code == "provider-session-id-mismatch")
         && is_in_primary_codex_thread(raw)
-        && project_private_activity_hook(request, raw, runtime_id)
-            .is_some_and(|metadata| codex_identity_accepted(&send(request, &metadata)));
-    if followed { send_once() } else { Ok(cause) }
+        && metadata
+            .as_deref()
+            .is_some_and(|data| codex_identity_accepted(&send(request, data)));
+    if followed {
+        send_once(metadata)
+    } else {
+        Ok(cause)
+    }
 }
 
 /// Whether Codex can reopen the thread of this prompt. A prompt in a side chat
@@ -110,15 +118,8 @@ fn send(request: &NormalizedRequest, metadata: &[u8]) -> Result<Output, HookErro
     })
 }
 
-pub(super) fn deliver(
-    request: &NormalizedRequest,
-    raw: &[u8],
-    runtime_id: &str,
-) -> Result<(), HookError> {
-    let Some(metadata) = project_private_activity_hook(request, raw, runtime_id) else {
-        return Ok(());
-    };
-    let result = send(request, &metadata);
+pub(super) fn deliver(request: &NormalizedRequest, metadata: &[u8]) -> Result<(), HookError> {
+    let result = send(request, metadata);
     // A fail-open hook can exit zero after a failed write. Require its
     // fixed acknowledgment and never serialize child output into diagnostics.
     if request.product == Product::Codex && !codex_identity_accepted(&result) {

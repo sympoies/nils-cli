@@ -52,6 +52,14 @@ on stdin. This best-effort call accepts just the applicable prompt or final
 answer and turn metadata. It has a 250 ms deadline. Its output and status
 never contribute to an activity event or a policy decision.
 
+When a Claude event also reports display settings, the event helper can
+request the projected `ModelSettings` over a private socket after it admits
+the event and renders success. The display write has its own 250 ms limit.
+A failure or timeout cannot reverse admission. If the helper exits successfully
+without requesting the projection, the hook sends it through `activity hook`.
+Once sent, the projection is never replayed. Session readiness, conversation
+clear and Codex identity receipts remain separate operations.
+
 Every `Stop` warning renders
 the provider-native neutral `{}` response and is never model-visible: Codex
 `Stop` does not support additional context, and Claude turns `Stop` or

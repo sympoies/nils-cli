@@ -683,7 +683,7 @@ fn evaluate_read_only(
     reason_code: &str,
 ) -> Result<RuleOutcome, HookError> {
     let verified = crate::read_only::candidate(raw, request).and_then(|candidate| {
-        let output = run_with_budget(candidate.descriptor_command(), &[], execution_budget)?;
+        let output = run_with_budget(candidate.descriptor_command(), &[], execution_budget, None)?;
         crate::read_only::verify_output(&candidate, &output)
     });
     verified.map(|()| simple(DecisionAction::Allow, reason_code))
@@ -1380,20 +1380,25 @@ pub(crate) fn run_session_activity(
     // Archive intake independently verifies the provider binding. A failed
     // activity observation must not prevent the private projection.
     private_activity::archive::deliver(request, raw);
-    if let Some(event) = crate::adapter::normalize_activity_event(request, raw, &runtime_id)? {
-        let managed = (session_id.as_str(), runtime_id.as_str());
-        if let Some(cause) =
-            private_activity::send_event(request, raw, managed, &event, execution_budget)?
-        {
-            let mut error = HookError::runtime(
-                "session-activity-failed",
-                "agent-session activity capability failed",
-            );
-            if let Some(cause) = cause {
-                error.details = Some(Box::new(serde_json::json!({ "cause": cause })));
-            }
-            return Err(error);
+    let mut metadata = crate::adapter::project_private_activity_hook(request, raw, &runtime_id);
+    if let Some(event) = crate::adapter::normalize_activity_event(request, raw, &runtime_id)?
+        && let Some(cause) = private_activity::send_event(
+            request,
+            raw,
+            &session_id,
+            &event,
+            &mut metadata,
+            execution_budget,
+        )?
+    {
+        let mut error = HookError::runtime(
+            "session-activity-failed",
+            "agent-session activity capability failed",
+        );
+        if let Some(cause) = cause {
+            error.details = Some(Box::new(serde_json::json!({ "cause": cause })));
         }
+        return Err(error);
     }
     if let Some(receipt) = crate::adapter::project_conversation_clear_hook(request, raw) {
         crate::conversation_receipt::retain(&session_id, &runtime_id, &receipt)?;
@@ -1414,7 +1419,9 @@ pub(crate) fn run_session_activity(
             ));
         }
     }
-    private_activity::deliver(request, raw, &runtime_id)
+    metadata
+        .as_deref()
+        .map_or(Ok(()), |data| private_activity::deliver(request, data))
 }
 
 /// The helper's typed error code from its `--format json` envelope, restricted
@@ -1623,22 +1630,41 @@ fn run_with_budget(
     command: Command,
     input: &[u8],
     budget: &mut ExecutionBudget,
+    display: Option<private_activity::display::Offer<'_>>,
 ) -> Result<std::process::Output, HookError> {
     let (timeout, output_limit) = budget.reserve_child()?;
-    let output = run_bounded(command, input, timeout, output_limit, false)?;
+    let output = run_child(command, input, timeout, output_limit, false, display)?;
     budget.retain_output(output.stdout.len().saturating_add(output.stderr.len()))?;
     Ok(output)
 }
 
 pub(crate) fn run_bounded(
-    mut command: Command,
+    command: Command,
     input: &[u8],
     timeout: Duration,
     output_limit: usize,
     dispatch_deadline: bool,
 ) -> Result<std::process::Output, HookError> {
+    run_child(
+        command,
+        input,
+        timeout,
+        output_limit,
+        dispatch_deadline,
+        None,
+    )
+}
+
+fn run_child(
+    mut command: Command,
+    input: &[u8],
+    timeout: Duration,
+    output_limit: usize,
+    dispatch_deadline: bool,
+    mut display: Option<private_activity::display::Offer<'_>>,
+) -> Result<std::process::Output, HookError> {
     command.process_group(0);
-    let deadline = Instant::now() + timeout;
+    let mut deadline = Instant::now() + timeout;
     let mut child = command
         .spawn()
         .map_err(|_| HookError::runtime("capability-unavailable", "capability could not start"))?;
@@ -1671,6 +1697,15 @@ pub(crate) fn run_bounded(
         .take()
         .map(|stderr| thread::spawn(move || read_capped(stderr, output_limit + 1)));
     let status = loop {
+        if let Some(offer) = display.as_mut()
+            && Instant::now() < deadline
+            && let Some(elapsed) = offer.finish_if_admitted(&mut child)
+        {
+            // The event is complete. Charge only the independent display
+            // phase to its own limit, then drain the usual event pipes.
+            deadline += elapsed;
+            break std::process::ExitStatus::default();
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {
