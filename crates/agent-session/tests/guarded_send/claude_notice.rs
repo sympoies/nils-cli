@@ -226,6 +226,12 @@ fn claude_fork_focus_blocks_guarded_input_and_mailbox_until_main_returns() {
         "{fork}────────────────\n❯ \n────────────────\n  ⏺ main\n  ◯ task\n"
     ));
     assert!(main["conversation_switch"].is_null());
+    let output = fixture.send(&["--require-idle", "--require-empty-composer"]);
+    assert_eq!(output.code, 0, "{}", output.stdout_text());
+    assert_eq!(
+        output.stdout_json()["data"]["submission"]["outcome"],
+        "submitted"
+    );
 }
 
 #[test]

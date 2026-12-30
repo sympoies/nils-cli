@@ -188,20 +188,39 @@ pub(crate) fn fork_composer(pane: &str) -> bool {
     if !pane.contains('@') {
         return false;
     }
-    let plain = strip_ansi(pane, AnsiStripMode::CsiSgrOnly);
-    // Only the last pair of borders frames the current input. The footer
-    // may contain another selection cursor, and old prompts can remain above.
-    let mut borders = plain
-        .lines()
-        .rev()
-        .map(str::trim)
-        .filter(|line| line.starts_with("──"));
-    borders
-        .next()
-        .is_some_and(|line| line.trim_matches('─').is_empty())
-        && borders.next().is_some_and(|line| {
-            line.trim_start_matches('─').starts_with(" @") && line.ends_with(" ─")
-        })
+    let plain = strip_ansi(pane, AnsiStripMode::CsiAnyTerminator);
+    let rows: Vec<_> = plain.lines().map(str::trim_end).collect();
+    // A long title can consume all the dashes before the label.
+    let Some(fork) = rows.iter().rposition(|row| {
+        let title = row.trim_start().trim_start_matches('─').trim_start();
+        title.starts_with('@') && title.ends_with(" ─")
+    }) else {
+        return false;
+    };
+
+    // A dialog can add rules and selection cursors below the input. Only a
+    // separate, complete composer below the last fork proves it is history.
+    // Never reuse the fork's closing rule as the top of a suggestion list.
+    let rule = |row: &str| row.starts_with("──") && row.trim_matches('─').is_empty();
+    let mut below = rows.iter().enumerate().skip(fork + 1);
+    if !below.any(|(_, row)| rule(row)) {
+        return true;
+    }
+    let mut top: Option<usize> = None;
+    for (index, row) in below {
+        if rule(row) {
+            if let Some(start) = top
+                && rows[start + 1].starts_with('❯')
+                && crate::send_submit::claude_composer(&rows[start..=index]).is_some()
+            {
+                return false;
+            }
+            top = Some(index);
+        } else if row.ends_with(" ─") && !row.starts_with("  ") && !row.starts_with('❯') {
+            top = Some(index);
+        }
+    }
+    true
 }
 
 fn describe(

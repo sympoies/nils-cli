@@ -2,6 +2,8 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+pub(super) const FORK: &str = "──────── @task ─\n❯ fork draft\n────────────────\n";
+const TITLE: &str = "─── session title ─────────\n";
 const DIALOG: &str = "Bash command\n  fixture-operation\n\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No\nEsc to cancel · Tab to amend\n";
 
 /// Claude Code 2.1.354 spells the footer lower case and leads with the amend
@@ -265,11 +267,68 @@ fn claude_permission_outside_fence_refuses_text_even_with_allow_blocked() {
 #[test]
 fn permission_key_refuses_a_dialog_over_a_focused_fork() {
     let f = pending("2.1.354");
-    pane(
-        &f,
-        &format!("──────── @task ─\n❯ fork draft\n────────────────\n{DIALOG}"),
-    );
+    pane(&f, &format!("{FORK}{DIALOG}"));
     let output = f.send_text(None, &[]);
     f.no_delivery();
     f.refused(&output, "permission-dialog-unobservable");
+}
+
+#[test]
+fn titled_permission_refuses_direct_enter_over_a_fork() {
+    let f = pending("2.1.354");
+    pane(&f, &format!("{FORK}{DIALOG}{TITLE}"));
+    let output = f.send_text(None, &[]);
+    f.no_delivery();
+    f.refused(&output, "permission-dialog-unobservable");
+}
+
+#[test]
+fn titled_permission_refuses_guarded_enter_over_a_fork() {
+    let f = pending("2.1.354");
+    let dialog = DIALOG.replace("Esc to cancel · Tab to amend", FOOTER_2_1_354);
+    pane(&f, &format!("{FORK}{dialog}{TITLE}"));
+    let output = approve(&f);
+    f.no_delivery();
+    f.refused(&output, "conversation-switch-unfollowed");
+}
+
+#[test]
+fn permission_refuses_an_ambiguous_fork_frame() {
+    for prefix in [
+        "──────── @task ─\n",
+        " @task ─\n❯ draft\n────────────────\n",
+        "──────── @task ─\n❯ draft\n────────────────\n❯ /model\n────────────────\n",
+        "──────── @task ─\n❯ draft\n────────────────\n────────────────\n❯ 1. Yes\n  2. No\n────────────────\n",
+    ] {
+        let f = pending("2.1.354");
+        pane(&f, &format!("{prefix}{DIALOG}"));
+        let output = f.send_text(None, &[]);
+        f.no_delivery();
+        f.refused(&output, "permission-dialog-unobservable");
+    }
+}
+
+#[test]
+fn claude_command_rules_do_not_hide_a_fork_from_guarded_enter() {
+    for dialog in [
+        "Settings Status Config Usage Stats\n───────▲────────\nEsc to cancel",
+        "Select model\n  ❯ 1. Model\nEnter to set as default · Esc to cancel",
+        "Effort\n  ───────▲────────\nEnter to confirm · Esc to cancel",
+    ] {
+        let f = Fixture::new("claude");
+        pane(&f, &format!("{FORK}────────────────\n{dialog}\n"));
+        let output = f.send_text(None, &["--require-idle"]);
+        f.no_delivery();
+        f.refused(&output, "conversation-switch-unfollowed");
+    }
+}
+
+#[test]
+fn titled_main_composer_below_an_old_fork_admits_permission() {
+    let f = pending("2.1.354");
+    pane(
+        &f,
+        &format!("{FORK}─── main title ─\n❯ \n────────────────\n{DIALOG}{TITLE}"),
+    );
+    admitted(&f);
 }
