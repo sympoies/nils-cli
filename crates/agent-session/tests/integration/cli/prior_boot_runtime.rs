@@ -847,10 +847,18 @@ fn recovered_private_tmux_runtime_survives_daemon_exit() {
     let state = tmp.path().join("state");
     let cwd = tmp.path().join("repo");
     fs::create_dir(&cwd).unwrap();
-    let agent = fake_agent(tmp.path(), "claude");
+    let agent = tmp.path().join("claude");
+    fs::write(tmp.path().join("fake-composer.py"), FAKE_COMPOSER_TUI).unwrap();
     write_executable(
         &agent,
-        "#!/bin/sh\n[ \"$1\" = --version ] && { echo '9.9.9 (Fixture)'; exit 0; }\nsleep 60\n",
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo '9.9.9 (Fixture)'; exit 0; fi
+test "$1" = --resume
+printf '{"hook_event_name":"SessionStart","source":"resume","session_id":"%s"}\n' "$2" |
+    "$AGENT_SESSION_BIN" activity hook --agent claude
+exec python3 "${0%/*}/fake-composer.py" claude normal /dev/null
+"#,
     );
     let session = write_resumable_session_record_with_agent_bin(
         &state,
