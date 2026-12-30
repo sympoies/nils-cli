@@ -97,6 +97,8 @@ mod resume_contention;
 mod resume_mail;
 #[path = "integration/resume_status.rs"]
 mod resume_status;
+#[path = "integration/resumed_thread.rs"]
+mod resumed_thread;
 #[path = "integration/retitle_v3.rs"]
 mod retitle_v3;
 #[path = "integration/session_mode.rs"]

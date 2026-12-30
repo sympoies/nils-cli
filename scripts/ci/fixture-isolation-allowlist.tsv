@@ -49,7 +49,7 @@ crates/agent-session/tests/guarded_send/claude_notice.rs	unix-socket	let mut str
 crates/agent-session/tests/guarded_send/claude_notice/refusals.rs	unix-socket	let mut stream = UnixStream::connect(boot["socket_path"].as_str().unwrap()).unwrap();	2	Existing fixture to migrate under #4172.
 crates/agent-session/tests/guarded_send/native.rs	unix-socket	std::os::unix::net::UnixListener::bind(fixture.root().join("cx.sock")).unwrap();	1	Existing fixture to migrate under #4172.
 crates/agent-session/tests/guarded_send/permission.rs	unix-socket	std::os::unix::net::UnixStream::connect(private["socket"].as_str().unwrap()).unwrap();	1	Existing fixture to migrate under #4172.
-crates/agent-session/tests/integration/cli/prior_boot_runtime.rs	unix-socket	tokio::net::UnixListener::bind(runtime["codex_app_server_socket"].as_str().unwrap())	1	The fake Codex server must bind the socket in the new runtime record to verify that resume probes the new generation.
+crates/agent-session/tests/integration/resumed_thread.rs	unix-socket	tokio::net::UnixListener::bind(runtime["codex_app_server_socket"].as_str().unwrap())	1	The fake Codex server must bind the socket in the new runtime record to verify that resume probes the new generation.
 crates/agent-session/tests/integration/coordination.rs	git	let init = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-session/tests/integration/coordination.rs	git	let remote_add = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-session/tests/integration/coordination.rs	git	let removed = Command::new("git")	1	Existing fixture to migrate under #4172.
