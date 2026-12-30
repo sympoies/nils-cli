@@ -1011,7 +1011,7 @@ fn direct_claude_switch_after_composer_admission_prevents_paste() {
         &|| crate::conversation::retain_observation(&st.context, &record, "other-conversation"),
         None,
     );
-    let error = result.err().expect("a switched prompt must refuse");
+    let error = result.expect_err("a switched prompt must refuse");
     assert_eq!(error.code(), "send-identity-mismatch");
     assert_eq!(error.details().unwrap()["not_sent"], true);
     let calls = fs::read_to_string(root.join("transport-calls")).unwrap();
