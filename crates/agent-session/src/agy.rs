@@ -43,6 +43,9 @@ mod send;
 pub(crate) mod send_tests;
 mod settings;
 pub(crate) mod shell;
+mod startup_settle;
+#[cfg(test)]
+mod startup_settle_tests;
 #[cfg(test)]
 mod tests;
 mod turn;
@@ -695,6 +698,13 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         let mut frames = protocol::FrameReader::new(output);
         let login = login.map(|login| login.served_by(child_pid));
         let listener = control::Listener::bind(&socket)?;
+        // The connected bridge reports its own readiness: an observed idle
+        // tracker settles the startup phase off the bridge loop (#5097). A
+        // session that starts with a prompt lets its own turn own the phase,
+        // so no observation competes with the prompt's projection.
+        if prompt.is_none() {
+            startup_settle::spawn(context.clone(), record.clone(), control.view.clone());
+        }
         println!("{}", ready_line(session.mode));
         tokio::select! {
             biased;

@@ -1,0 +1,79 @@
+//! Startup settling from the bridge's own observed readiness (#5097).
+//!
+//! A new agy session stays `starting` until something reports readiness;
+//! without one, a client that waits for an idle phase never sends its first
+//! prompt. The bridge is that reporter: once its conversation is connected
+//! and its tracker repeatedly proves no turn is open, the shared startup
+//! transition settles the phase through [`settle_starting`], which keeps
+//! every guard — the exact runtime and generation, no current turn, no
+//! pending attention and a healthy runtime. No turn or completion is
+//! invented, a turn that starts at the same time wins, and `starting` never
+//! changes on age alone. A session that starts with a prompt spawns no
+//! observer: its own turn owns the phase from the first observation, and no
+//! readiness report competes with that projection.
+//!
+//! Like the turn projector, the observation runs on its own worker thread:
+//! the settle takes the activity lock, and the bridge loop never waits on
+//! the session lock.
+
+use std::time::{Duration, Instant};
+
+use crate::CliContext;
+use crate::SessionRecord;
+use crate::activity::{TurnPhase, controller_state_for_record, settle_starting};
+
+use super::turn::{SharedView, View};
+
+/// How long the worker keeps looking for the observed idle bridge. A turn
+/// that is still open when the window ends owns its own phase projection, so
+/// nothing has to settle afterwards.
+const SETTLE_WINDOW: Duration = Duration::from_secs(10);
+const SETTLE_POLL: Duration = Duration::from_millis(100);
+/// A settle needs the idle bridge observed repeatedly: a bridge that closes
+/// admission right after the handshake is briefly idle on its first
+/// observations, and only its own close proves it never was.
+const SETTLE_OBSERVATIONS: u32 = 3;
+
+/// Report the bridge's readiness from a worker thread: an observed idle
+/// bridge settles the startup phase, and nothing else ever does.
+pub(super) fn spawn(context: CliContext, record: SessionRecord, view: SharedView) {
+    std::thread::spawn(move || settle(context, record, view));
+}
+
+fn settle(context: CliContext, record: SessionRecord, view: SharedView) {
+    let deadline = Instant::now() + SETTLE_WINDOW;
+    let mut idle_streak: u32 = 0;
+    loop {
+        // A closed bridge never proves idle, and a lost lock proves nothing.
+        let observed = view.lock().ok().map(|view| *view);
+        match observed {
+            None | Some(View::Closed) => return,
+            // Whatever moved the phase already owns it: a recorded turn, a
+            // completion or another readiness observation.
+            Some(View::Idle) => {
+                idle_streak = idle_streak.saturating_add(1);
+                if idle_streak < SETTLE_OBSERVATIONS {
+                    // The first observations only count: the bridge may
+                    // still close admission in the next interval.
+                } else if let Some(state) = controller_state_for_record(&context, &record) {
+                    if state.phase != TurnPhase::Starting {
+                        return;
+                    }
+                    // The revision observed before the settle lets a turn
+                    // that began in the same interval win over this
+                    // observation.
+                    if settle_starting(&context, &record, Some(state.revision)).unwrap_or(false) {
+                        return;
+                    }
+                }
+            }
+            // A turn, a reservation or a replaced worker owns the phase for
+            // now; its own projection ends the wait.
+            _ => idle_streak = 0,
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(SETTLE_POLL);
+    }
+}

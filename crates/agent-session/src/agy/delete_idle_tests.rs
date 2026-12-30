@@ -126,12 +126,13 @@ fn an_active_turn_or_a_changed_incarnation_keeps_the_session() {
     assert_refused(&h, "another-launch", "session-incarnation-conflict");
 }
 
-/// Nothing recorded shows that such a session is done, unlike for a clear.
+/// The idle bridge settles the startup phase, but nothing recorded shows
+/// that such a session is done, unlike for a clear.
 #[test]
 fn a_session_that_never_ran_a_turn_is_kept() {
     let h = harness();
     h.start_idle(ID);
-    assert_eq!(h.turn_state(ID)["phase"], "starting");
+    h.wait_phase(ID, "waiting");
     assert_refused(&h, &incarnation(&h), "session-status-unknown");
 }
 
