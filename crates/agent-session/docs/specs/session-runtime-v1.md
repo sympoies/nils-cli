@@ -346,7 +346,7 @@ a fresh pane capture must show the live dialog with no composer below it.
 An ordinary dialog requires a permission question. Numbered dialogs require
 Yes/No choices, a selected numbered choice and an escape-to-cancel footer.
 For Claude Code 2.1.354's unnumbered tool dialog, the only rows after the
-question are `No`, then `Yes` (exactly one prefixed with `❯ `), then either
+question are `No`, then `Yes` (exactly one prefixed with `❯` and a space), then either
 `tab to amend · esc to cancel` or `esc to cancel` as a whole row. Blank lines
 and an optional trailing session title rule are ignored.
 
