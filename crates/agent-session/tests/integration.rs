@@ -108,6 +108,15 @@ mod tmp_sweep;
 #[path = "integration/work_context_admission.rs"]
 mod work_context_admission;
 
+// The serve fixture clears PATH before running private tmux wrappers.
+fn real_tmux_path() -> std::path::PathBuf {
+    let tmux = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("tmux"))
+        .find(|path| path.is_file())
+        .expect("tmux executable");
+    std::path::absolute(tmux).expect("absolute tmux path")
+}
+
 /// Provider binaries an integration run resolves when a test pins none. The path
 /// cannot exist, so no test reaches an installed provider CLI through `PATH`.
 const UNPINNED_PROVIDER_BIN: &str = "/nonexistent/agent-session-unpinned-test-agent";

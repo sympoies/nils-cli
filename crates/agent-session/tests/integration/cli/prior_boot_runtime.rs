@@ -766,15 +766,11 @@ fn recovered_private_tmux_runtime_survives_daemon_exit() {
     }
     let _server = PrivateServer(socket.clone());
     let tmux = tmp.path().join("private-tmux");
-    let real_tmux = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|dir| dir.join("tmux"))
-        .find(|path| path.is_file())
-        .expect("tmux executable");
     write_executable(
         &tmux,
         &format!(
             "#!/bin/sh\nexec {} -S {} \"$@\"\n",
-            shell_words::quote(&real_tmux.to_string_lossy()),
+            shell_words::quote(&crate::real_tmux_path().to_string_lossy()),
             shell_words::quote(&socket.to_string_lossy())
         ),
     );

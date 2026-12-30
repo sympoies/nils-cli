@@ -9,7 +9,8 @@ fn explicit_resume(agent: &str, http: bool, exits: bool) {
     super::super::cli::write_executable(
         &f.tmux,
         &format!(
-            "#!/bin/sh\nunset TMUX\nexec tmux -f /dev/null -S {} \"$@\"\n",
+            "#!/bin/sh\nunset TMUX\nexec {} -f /dev/null -S {} \"$@\"\n",
+            shell_words::quote(&crate::real_tmux_path().to_string_lossy()),
             shell_words::quote(&socket.to_string_lossy())
         ),
     );
