@@ -10,9 +10,15 @@ an identical tree. Both routes require a fresh blocking
 on the tag before builds start and again before each GitHub Release publication
 attempt. Ordinary PR or scoped queue checks do not authorize a release.
 
-The crates.io and Homebrew jobs repeat the audit on each attempt and warn on
-failure. At that point the GitHub Release is public. Blocking distribution
-would leave the version partly published, and the tagged exceptions cannot change.
+Before publishing to crates.io or dispatching a Homebrew update, each job
+must install `cargo-deny` and pass the full audit on the tagged commit on every
+attempt. A new advisory, an expired exception or an unreadable result stops
+that job. The version can remain on GitHub Releases but be missing from
+crates.io or Homebrew.
+
+For a policy violation, fix the dependency or exception on `main` and cut a
+new tag. If only the audit tool or its network failed, rerun just the affected
+job after service recovers.
 
 ## What runs
 
@@ -133,9 +139,9 @@ same run attempt and commit, and builds start only if that job succeeded.
 After such a release has published, never use **Re-run failed jobs** and never
 re-run the cancelled partition. Both also restart every dependent job, including
 `build` and `release`, and replace the published archives and checksums. If a
-later job such as `publish_crates` failed, re-run only that job. Automation must
-follow the same rule: it must not rerun a run whose release is already published,
-even if the run conclusion is `failure`.
+later job such as `publish_crates` has a retryable failure, re-run only that job.
+Automation must never rerun the entire workflow after publication, even if the
+run conclusion is `failure`.
 
 ## Self-hosted macOS runner (opt-in)
 
@@ -415,10 +421,11 @@ After the GitHub Release,
 a hosted job publishes workspace crates in the audited order when the latest
 crates.io publication is at least seven days old. Set the repository variable
 `CRATES_IO_PUBLISH_INTERVAL_DAYS` to change the interval. A partial publication
-can be retried; existing versions are skipped. The job summary reports skips and
-retryable failures without failing the release. Rerun the **Publish crates.io
-packages** job after resolving a failure. The registry token must be authorized
-to publish existing crates and create crates that are not yet on crates.io.
+can be retried because existing versions are skipped. The job summary reports
+skips and failures without failing the release. For a retryable registry error,
+rerun only **Publish crates.io packages** after recovery. The registry token
+must be authorized to publish existing crates and create crates that are not
+yet on crates.io.
 For an out-of-cycle publication, use the manual [`publish-crates.yml`](../../.github/workflows/publish-crates.yml) flow.
 
 After a release, upgrade hosts that run reviewers to the new forge-cli version

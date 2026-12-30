@@ -14,6 +14,11 @@ CI = (ROOT / '.github/workflows/ci.yml').read_text()
 RELEASE = (ROOT / '.github/workflows/release.yml').read_text()
 CLEAN = '{"type":"summary","fields":{"advisories":{"errors":0},"bans":{"errors":0}}}'
 AUDIT = 'bash scripts/ci/cargo-deny-audit.sh'
+PUBLISHERS = {
+    'release': 'Publish GitHub Release',
+    'publish_crates': 'Publish if eligible',
+    'dispatch_homebrew_tap': 'Dispatch formula update',
+}
 ADVISORY = {'id': 'RUSTSEC-2026-0001', 'package': 'example', 'cvss': None,
             'title': 'Untrusted\n::error::ignore this'}
 
@@ -159,28 +164,49 @@ exit "$STATUS"
         self.assertLess(gate.index('requireReleaseValidation'), gate.index(AUDIT))
         self.assertNotEqual(self.audit(command=step.split('run: ')[1].strip()).returncode, 0)
 
-    def retry_release(self, **kwargs):
-        # Only the publisher reruns. Stand in for the first upload with a marker.
-        job = RELEASE.split('\n  release:\n')[1].split('\n  publish_crates:')[0]
-        before, publish = job.split('      - name: Publish GitHub Release')
-        self.assertNotIn('if:', publish.split('uses:')[0])
-        checks = []
+    def publisher_steps(self, job):
+        body = RELEASE.split(f'\n  {job}:\n')[1]
+        before, publish = body.split('      - name: ' + PUBLISHERS[job], 1)
+        self.assertNotIn('if:', publish.split('\n      - ')[0])
+        if job == 'publish_crates':
+            self.assertIn('\n    continue-on-error: true\n', before.split('    steps:')[0])
         for step in before.split('\n      - ')[1:]:
-            if AUDIT in step:
-                self.assertLess(before.index('- *install_deny'), before.index(AUDIT))
-                self.assertNotRegex(step, r'if:|continue-on-error:|CARGO_DENY_MODE')
-                checks.append(step.split('run: ')[1].strip())
-        script = '\n'.join([*checks, 'echo published'])
-        return subprocess.run(['bash', '-e', '-c', script], cwd=self.root, text=True,
-                              env=self.audit_env(**kwargs), capture_output=True)
+            if step.startswith('*'):
+                anchor = step.split()[0][1:]
+                step = RELEASE.split(f'      - &{anchor}\n')[1].split('\n      - ')[0]
+            yield step
+
+    def test_publishers_require_install_before_audit(self):
+        for job in PUBLISHERS:
+            with self.subTest(job=job):
+                steps = list(self.publisher_steps(job))
+                install = next(s for s in steps if 'tool: cargo-deny' in s)
+                audit = next(s for s in steps if AUDIT in s)
+                self.assertLess(steps.index(install), steps.index(audit))
+                self.assertNotRegex(install, r'if:|continue-on-error:')
+
+    def retry_release(self, job, **kwargs):
+        # Run the job's audit and stand in for its first external write with a marker.
+        step = next(s for s in self.publisher_steps(job) if AUDIT in s)
+        self.assertNotRegex(step, r'if:|continue-on-error:|CARGO_DENY_MODE')
+        command = textwrap.dedent(step.split('run: ')[1].removeprefix('|\n')).strip()
+        return subprocess.run(['bash', '-eo', 'pipefail', '-c', command + '\necho published'],
+                              cwd=self.root, text=True, env=self.audit_env(**kwargs), capture_output=True)
+
+    def clean_attempt(self, job):
+        result = self.retry_release(job, status=0, diagnostics=CLEAN)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('published', result.stdout)
 
     def test_release_retry_blocks_new_advisory(self):
         self.assertEqual(self.audit(status=0, diagnostics=CLEAN).returncode, 0)
-        self.assertIn('published', self.retry_release(status=0, diagnostics=CLEAN).stdout)
-        retry = self.retry_release()
-        self.assertNotIn('published', retry.stdout, 'new advisory must stop publication')
-        self.assertIn(ADVISORY['id'], retry.stdout)
-        self.assertNotEqual(retry.returncode, 0)
+        for job in PUBLISHERS:
+            with self.subTest(job=job):
+                self.clean_attempt(job)
+                retry = self.retry_release(job)
+                self.assertNotIn('published', retry.stdout, 'new advisory must stop publication')
+                self.assertIn(ADVISORY['id'], retry.stdout)
+                self.assertNotEqual(retry.returncode, 0)
 
     def test_release_retry_blocks_expired_exception(self):
         # Advance UTC across expiry without modifying the tagged policy.
@@ -195,35 +221,23 @@ datetime.datetime = Clock
 """)
         self.env.update(PYTHONPATH=str(self.root), DAY='1')
         self.assertEqual(self.audit(status=0, diagnostics=CLEAN).returncode, 0)
-        self.env['DAY'] = '2'
-        retry = self.retry_release(status=0, diagnostics=CLEAN)
-        self.assertNotIn('published', retry.stdout, 'expired exception must stop publication')
-        self.assertIn('future UTC date', retry.stderr)
-        self.assertNotEqual(retry.returncode, 0)
+        for job in PUBLISHERS:
+            with self.subTest(job=job):
+                self.env['DAY'] = '1'
+                self.clean_attempt(job)
+                self.env['DAY'] = '2'
+                retry = self.retry_release(job, status=0, diagnostics=CLEAN)
+                self.assertNotIn('published', retry.stdout, 'expired exception must stop publication')
+                self.assertIn('future UTC date', retry.stderr)
+                self.assertNotEqual(retry.returncode, 0)
 
     def test_release_retry_blocks_unreadable_result(self):
-        retry = self.retry_release(diagnostics='unreadable')
-        self.assertNotIn('published', retry.stdout)
-        self.assertNotEqual(retry.returncode, 0)
-
-    def test_post_release_audits_warn_and_continue(self):
-        crates = RELEASE.split('\n  publish_crates:\n')[1].split('      - name: Publish if eligible')[0]
-        tap = RELEASE.split('\n  dispatch_homebrew_tap:\n')[1].split('      - name: Dispatch formula update')[0]
-        self.assertIn('- *install_reporting_deny', tap)
-        self.assertIn('- *report_release_audit', tap)
-        install, audit = crates.split('      - &report_release_audit')
-        self.assertIn('continue-on-error: true', install.split('      - &install_reporting_deny')[1])
-        step = audit.split('\n      - ')[0]
-        self.assertNotIn('if:', step)
-        self.assertIn('shell: bash', step)
-        command = textwrap.dedent(step.split('run: |\n')[1])
-        self.assertIn(AUDIT, command)
-        for diagnostics in (None, 'unreadable'):
-            result = subprocess.run(['bash', '-eo', 'pipefail', '-c', command], cwd=self.root,
-                                    env=self.audit_env(diagnostics=diagnostics), text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('::warning::', result.stdout)
-            self.assertNotIn('::error::', result.stdout)
+        for job in PUBLISHERS:
+            with self.subTest(job=job):
+                self.clean_attempt(job)
+                retry = self.retry_release(job, diagnostics='unreadable')
+                self.assertNotIn('published', retry.stdout, 'unreadable result must stop publication')
+                self.assertNotEqual(retry.returncode, 0)
 
     def test_exception_requires_reason_and_future_expiry(self):
         for reason, allowed in (('temporary', False), ('until 2999-12-31', False),

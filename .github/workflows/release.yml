@@ -420,7 +420,8 @@ jobs:
 
       # A publisher-only rerun reuses validation_gate, even after an exception expires.
       - *install_deny
-      - name: Require a fresh dependency audit before publication
+      - &audit_release
+        name: Require a fresh dependency audit before publication
         run: bash scripts/ci/cargo-deny-audit.sh
 
       - name: Publish GitHub Release
@@ -440,6 +441,8 @@ jobs:
             const { verifyReleaseNotes } = require('./.github/scripts/verify-release-notes.cjs');
             await verifyReleaseNotes({ github, context, releaseId: Number(process.env.RELEASE_ID) });
 
+  # Each downstream attempt must pass its own audit, even if this leaves
+  # a GitHub Release without crates.io packages or a Homebrew update.
   publish_crates:
     concurrency:
       group: crates-io-publication
@@ -448,11 +451,10 @@ jobs:
     needs: release
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
+    # A failed step stops this job without failing the overall release.
     continue-on-error: true
     permissions:
       contents: read
-    # The release is public and its tagged policy is immutable. Report new
-    # failures without leaving the package registries out of sync.
     steps:
       - name: Checkout release
         uses: actions/checkout@v7
@@ -460,19 +462,8 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - *authorize_release
-      - &install_reporting_deny
-        name: Install cargo-deny for reporting
-        continue-on-error: true
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny
-      - &report_release_audit
-        name: Report dependency audit failures after publication
-        shell: bash
-        run: |
-          if ! bash scripts/ci/cargo-deny-audit.sh | sed 's/^::error::/::warning::/'; then
-            echo "::warning::Dependency audit failed after GitHub publication. Continuing distribution."
-          fi
+      - *install_deny
+      - *audit_release
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
@@ -482,9 +473,14 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           PUBLISH_INTERVAL_DAYS: ${{ vars.CRATES_IO_PUBLISH_INTERVAL_DAYS || '7' }}
         run: python3 scripts/release-crates-publish.py --days "$PUBLISH_INTERVAL_DAYS" --version "$GITHUB_REF_NAME" --publish
-      - name: Summarize setup failure
+      - name: Summarize crates.io failure
         if: failure()
-        run: echo 'crates.io publication failed; rerun the Publish crates.io packages job.' >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          {
+            echo 'Check the failed step before retrying crates.io publication.'
+            echo 'For a dependency policy violation, fix main and cut a new tag.'
+            echo 'If only the audit tool or network failed, rerun this job after recovery.'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   fold_release_devlog:
     name: Fold release devlog
@@ -516,8 +512,8 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - *authorize_release
-      - *install_reporting_deny
-      - *report_release_audit
+      - *install_deny
+      - *audit_release
       - name: Dispatch formula update
         uses: actions/github-script@v9
         env:
