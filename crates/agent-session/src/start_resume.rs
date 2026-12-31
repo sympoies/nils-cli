@@ -2,6 +2,7 @@
 use super::*;
 
 mod codex;
+pub(crate) mod deleted_codex;
 mod history;
 use history::resolve_history;
 pub(crate) use history::{import_source, missing_history, root_error};

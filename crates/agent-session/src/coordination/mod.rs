@@ -11,6 +11,7 @@ pub(crate) mod console_resume_move;
 pub(crate) mod console_start;
 pub mod context;
 pub(crate) mod delegation;
+pub(crate) mod deleted_codex;
 mod forwarding;
 mod heartbeat_state;
 mod lock_holder;
@@ -132,6 +133,8 @@ pub(crate) struct Registry {
     fingerprint_epoch: u64,
     fingerprint_key: String,
     brokers: BTreeMap<String, BrokerRecord>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    deleted_codex: BTreeMap<String, deleted_codex::Entry>,
     delegations: BTreeMap<String, delegation::Record>,
     delegation_audit: Vec<delegation::Audit>,
     claims: Vec<context::WorkContextRecord>,
@@ -1298,6 +1301,7 @@ fn lock_registry_within(
     if maintenance == RegistryMaintenance::Full {
         renewed |= mailbox::maintain_retention(&mut registry, now);
         renewed |= prune_stale_stopped_brokers(context, &mut registry, now);
+        renewed |= deleted_codex::expire(&mut registry, now);
     }
     if maintenance == RegistryMaintenance::Full {
         let operation_snapshots: Vec<_> = registry
@@ -1450,7 +1454,7 @@ fn expire_claims_with_runtime_resolver(
 }
 
 pub(crate) fn clean_expired(registry: &mut Registry, now: i64) -> bool {
-    let mut changed = false;
+    let mut changed = deleted_codex::expire(registry, now);
     for operation in &mut registry.operations {
         if operation.state == "active" && operation.expires_at_epoch <= now {
             operation.state = "completing".to_string();

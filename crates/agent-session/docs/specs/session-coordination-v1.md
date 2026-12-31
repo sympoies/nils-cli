@@ -100,6 +100,34 @@ Writes use atomic replace and fsync ordering suitable for crash recovery.
 The private store may contain bodies and capability digests. Public projections
 are separately constructed and never serialize those fields.
 
+### Deleted Codex receipt storage
+
+The private evidence format is `agent-session.deleted-codex-resume.v1`.
+Deletion does not issue these receipts yet. Deleted-source admission remains
+closed. A staged file alone grants no authority.
+
+- The writer atomically stores at most 64 KiB of canonical JSON in
+  `<state-dir>/deleted-codex-resume/<receipt-id>.json`. The directory is
+  owner-only. Reads require a private, single-link regular file and reject
+  symbolic links. The receipt records the deletion and expiry times, boot
+  digest, provider and conversation, source identity and generation, applied
+  account and revision, canonical provider root and working directory, tmux
+  name, current and prior runtime identities, and the relative rollout path,
+  byte count and SHA-256. No session document or transcript is embedded.
+- The private registry holds at most 4,096 entries keyed by SHA-256 of
+  `codex:<conversation-uuid>`. Each entry independently binds the receipt ID,
+  SHA-256 of the exact file bytes, incarnation and expiry. Verification also
+  requires the matching stopped broker with revoked capability, matching
+  runtime evidence and settled operations. The registry is the local trust
+  boundary. A user able to rewrite both stores can also replace this proof.
+- The evidence is scoped to one admission in the same store and boot. It
+  expires at most 24 hours after verified deletion. Future deletion times,
+  missing boot identity and the exact expiry instant all fail verification.
+  Verification never consumes or repairs evidence. Registry maintenance
+  expires entries. The hourly service sweep examines at most 64 directory
+  entries per pass and removes only expired, well-formed receipts whose IDs
+  match their filenames, including unpublished stages.
+
 ## Coordination modes and automatic presence
 
 Every managed session has one additive `coordination_mode`:
