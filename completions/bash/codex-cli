@@ -1041,7 +1041,7 @@ _codex__cli() {
             return 0
             ;;
         codex__cli__auth__login)
-            opts="-h --format --json --api-key --device-code --help"
+            opts="-h --format --json --api-key --device-code --discard-unsaved --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1234,7 +1234,7 @@ _codex__cli() {
             return 0
             ;;
         codex__cli__auth__use)
-            opts="-h --format --json --help"
+            opts="-h --format --json --discard-unsaved --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

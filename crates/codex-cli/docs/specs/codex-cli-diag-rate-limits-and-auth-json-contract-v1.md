@@ -109,6 +109,10 @@ Stable (safe for strict parsing):
   - `auth login`: `method` (`chatgpt-browser|chatgpt-device-code|api-key`),
     `provider` (`chatgpt|openai-api`), `completed`
   - `auth use`: `target`, `matched_secret`, `applied`, `auth_file`
+  - `auth use` and `auth login` also include `result.archived_files` when they archived an unsaved login. It lists the
+    paths of the new files. `auth login` can list two, one for the configured active file and one for the
+    upstream file. The array is omitted when nothing new was written, also when an identical login was already archived.
+    The same paths go to stderr, one line each, so they are also known when the upstream login fails.
   - `auth save`: `auth_file`, `target_file`, `saved`, `overwritten`
     (`true` when an existing target file is replaced)
   - `auth remove`: `target_file`, `removed`
@@ -405,6 +409,24 @@ and returns the live result with the usual output format and exit status.
     "method": "chatgpt-device-code",
     "provider": "chatgpt",
     "completed": true
+  }
+}
+```
+
+### auth use and auth login (failure: login not protected)
+
+If the active login cannot be read or archived, both commands exit `1` and keep it. `auth login` reports the same code when it
+cannot acquire a credential lock, and does not start the upstream program. For `auth use` a lock failure remains `apply-failed`.
+Never retry automatically with `--discard-unsaved`: it gives up the refresh token.
+
+```json
+{
+  "schema_version": "codex-cli.auth.v1",
+  "command": "auth use",
+  "ok": false,
+  "error": {
+    "code": "login-protection-failed",
+    "message": "codex-use: kept the current login: failed to archive the unsaved login in /home/user/.config/codex_secrets/recovery: Permission denied (os error 13). Fix the cause and run the command again, or pass --discard-unsaved to replace the login without a copy"
   }
 }
 ```

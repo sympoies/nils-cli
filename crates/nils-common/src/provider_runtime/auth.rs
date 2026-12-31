@@ -55,6 +55,11 @@ pub(super) fn real_refresh_tokens(value: &Value) -> impl Iterator<Item = &str> {
         .filter(|token| is_real_refresh_token(&json::strip_newlines(token)))
 }
 
+/// Whether `stored` holds every real refresh token of `value`.
+pub fn holds_refresh_tokens_of(stored: &Value, value: &Value) -> bool {
+    real_refresh_tokens(value).all(|token| real_refresh_tokens(stored).any(|other| other == token))
+}
+
 /// Whether the auth file carries a real refresh token. An unreadable or
 /// invalid file reports false.
 pub fn auth_file_has_real_refresh_token(path: &Path) -> bool {

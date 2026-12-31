@@ -1076,14 +1076,23 @@ fn check_nested_sync_refusal(action: &str) {
         ],
     );
     assert_eq!(output.code, 0);
-    assert!(output.stderr.is_empty());
     assert!(!stdout(&output).contains("synthetic-"));
     let payload: Value = serde_json::from_str(&stdout(&output)).unwrap();
     assert_eq!(payload["command"], format!("auth {action}"));
     assert_eq!(payload["ok"], true);
     if action == "use" {
         assert_eq!(payload["result"]["applied"], true);
+        // The refused token exists nowhere else, so it is archived.
+        let archive = payload["result"]["archived_files"][0].as_str().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "codex: archived the unsaved login {} to {archive}\n",
+                active.display()
+            )
+        );
     } else {
+        assert!(output.stderr.is_empty());
         assert_eq!(payload["result"]["skipped"], 2);
     }
     assert!(fs::read(&stored).unwrap() == original.as_bytes());
