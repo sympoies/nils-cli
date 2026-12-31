@@ -509,7 +509,7 @@ fn executable_capabilities_share_one_cardinality_and_deadline_budget() {
     let mut policy = String::from(
         "schema_version = \"agent-hook.policy.v1\"\nbundle_id = \"runtime-kit\"\nversion = \"2026.07.20.1\"\n",
     );
-    for index in 0..70 {
+    for index in 0..21 {
         policy.push_str(&format!(
             "\n[[rules]]\nid = \"runtime.child-{index}\"\nproducts = [\"codex\"]\nevents = [\"SessionStart\"]\npriority = {index}\nmode = \"enforce\"\nfailure_posture = \"closed\"\noverride_class = \"locked\"\ncapability = {{ id = \"runtime-kit.handler.v1\", handler_id = \"session-start-healthcheck\" }}\n"
         ));
@@ -536,11 +536,7 @@ fn executable_capabilities_share_one_cardinality_and_deadline_budget() {
         output.stdout_json()["error"]["code"],
         "dispatch-child-budget-exceeded"
     );
-    let starts = fs::read_to_string(&log).unwrap_or_default().lines().count();
-    assert!(
-        starts <= 17,
-        "started {starts} children after the dispatch budget"
-    );
+    assert!(!log.exists(), "over-budget dispatch started a handler");
 }
 
 #[test]
@@ -903,7 +899,7 @@ fn full_handler_set_tolerates_one_slow_probe_with_process_overhead() {
     let mut policy = String::from(
         "schema_version = \"agent-hook.policy.v1\"\nbundle_id = \"runtime-kit\"\nversion = \"2026.07.20.1\"\n",
     );
-    for index in 0..17 {
+    for index in 0..20 {
         policy.push_str(&format!(
             "\n[[rules]]\nid = \"runtime.realistic-{index}\"\nproducts = [\"codex\"]\nevents = [\"SessionStart\"]\npriority = {index}\nmode = \"enforce\"\nfailure_posture = \"closed\"\noverride_class = \"locked\"\ncapability = {{ id = \"runtime-kit.handler.v1\", handler_id = \"session-start-healthcheck\" }}\n"
         ));
@@ -932,7 +928,7 @@ fn full_handler_set_tolerates_one_slow_probe_with_process_overhead() {
     );
     assert_eq!(output.code, 0, "stderr={}", output.stderr_text());
     let starts = fs::read_to_string(&log).unwrap_or_default().lines().count();
-    assert_eq!(starts, 17, "every selected handler must complete");
+    assert_eq!(starts, 20, "every selected handler must complete");
 }
 
 #[test]

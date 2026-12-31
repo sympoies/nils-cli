@@ -386,7 +386,7 @@ and `user-prompt-agent-docs`.
 Handler resolution selects the compiled `.py` or `.sh` suffix and rejects
 symlinks, non-regular files, and owner or permission drift. Each invocation
 receives the original bounded provider JSON. Each regular executable capability
-reserves one of 17 invocations and uses the remaining 512 KiB aggregate output
+reserves one of 20 invocations and uses the remaining 512 KiB aggregate output
 budget, even when it shares a process. Runtime-kit handler stdout also has a
 256 KiB per-handler limit. The policy cannot specify a path, interpreter, argv,
 environment assignment, shell fragment, timeout, or digest.

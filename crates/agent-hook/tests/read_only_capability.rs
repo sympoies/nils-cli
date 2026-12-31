@@ -268,8 +268,8 @@ fn fallback_policy_rejects_unsafe_or_missing_project_dev_pairs() {
 }
 
 #[test]
-fn seventeen_enforced_read_only_rules_fit_the_dispatch_child_budget() {
-    let rules = (0..17)
+fn twenty_enforced_read_only_rules_fit_the_dispatch_child_budget() {
+    let rules = (0..20)
         .map(|index| {
             POLICY
                 .replace("runtime.read-only", &format!("runtime.read-only-{index}"))
@@ -297,19 +297,20 @@ fn seventeen_enforced_read_only_rules_fit_the_dispatch_child_budget() {
         Some(&payload),
     );
 
-    assert_eq!(output.code, 1, "stderr={}", output.stderr_text());
-    assert_eq!(output.stdout_json()["data"]["action"], "block");
-    assert_eq!(
-        output.stdout_json()["data"]["reasons"]
-            .as_array()
-            .map(Vec::len),
-        Some(17)
-    );
+    let decision = output.stdout_json();
+    assert_eq!(output.code, 1, "output={decision}");
+    assert_eq!(decision["data"]["action"], "block");
+    let reasons = decision["data"]["reasons"].as_array().expect("reasons");
+    assert_eq!(reasons.len(), 20);
+    for (index, reason) in reasons.iter().enumerate() {
+        assert_eq!(reason["rule_id"], format!("runtime.read-only-{index}"));
+        assert_eq!(reason["code"], "read-only-command-unsupported");
+    }
 }
 
 #[test]
-fn eighteen_enforced_read_only_rules_exceed_the_dispatch_child_budget() {
-    let rules = (0..18)
+fn twenty_one_enforced_read_only_rules_exceed_the_dispatch_child_budget() {
+    let rules = (0..21)
         .map(|index| {
             POLICY
                 .replace("runtime.read-only", &format!("runtime.read-only-{index}"))
@@ -341,6 +342,10 @@ fn eighteen_enforced_read_only_rules_exceed_the_dispatch_child_budget() {
     assert_eq!(
         output.stdout_json()["error"]["code"],
         "dispatch-child-budget-exceeded"
+    );
+    assert_eq!(
+        output.stdout_json()["error"]["message"],
+        "dispatch executable capability count exceeds 20"
     );
 }
 
