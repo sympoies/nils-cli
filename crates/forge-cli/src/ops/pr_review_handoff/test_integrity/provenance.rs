@@ -15,8 +15,8 @@ mod image_batch;
 pub(crate) mod inventory;
 mod ordinary;
 pub(super) mod residual;
-pub(super) use declaration::parse;
-use declaration::{Declaration, valid_path};
+use declaration::Declaration;
+pub(super) use declaration::{parse, valid_path};
 pub(super) use ordinary::comparison as ordinary_comparison;
 
 const PREFIX: &str = "provenance-import-v1\n";

@@ -256,8 +256,15 @@ fn incomplete_go_images_refuse_comparison() {
     assert!(serde_json::from_str::<Value>(&binding).unwrap()["merge_base"].is_null());
     let findings = inspected.findings;
     assert_eq!(inspected.after["api_test.go"].cases[0].key, "TestNew");
-    assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].kind, "deleted-test:TestOld");
+    assert!(findings.is_empty(), "{findings:?}");
+    let changed = diff.replace(
+        "TestNew(t *testing.T) {}",
+        "TestNew(t *testing.T) { t.Skip() }",
+    );
+    let runner = ComparisonRunner::new(&changed, [metadata.clone(), metadata]);
+    let (_, _, inspected) = comparison(&runner, &context(), 7, HEAD).unwrap();
+    assert_eq!(inspected.findings[0].kind, "deleted-test:TestOld");
+    assert_eq!(inspected.findings[1].kind, "new-skip");
 }
 
 #[test]

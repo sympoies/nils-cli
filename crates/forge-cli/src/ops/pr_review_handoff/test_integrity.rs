@@ -8,6 +8,7 @@ use crate::ops::review_state::sha256_digest;
 use crate::provider::ProviderContext;
 use serde::Deserialize;
 
+mod consolidation;
 mod declaration_file;
 mod detector_version;
 pub(crate) mod diff;
@@ -133,6 +134,7 @@ fn comparison<R: BackendRunner>(
     } else {
         provenance::ordinary_comparison(runner, ctx, number, &subject)?
     };
+    consolidation::verify(runner, ctx, &subject, &inspection)?;
     unchanged(runner, ctx, number, &subject)?;
     Ok((subject, patch, inspection))
 }
@@ -183,8 +185,10 @@ pub(super) fn preview<R: BackendRunner>(
     );
     let reproduce = test_only_evidence(&subject.body).is_some();
     let combined = combined_declarations(&subject);
-    let warnings = row_warnings(findings, &declared_rows(&combined));
-    let payload = serde_json::json!({"warnings": warnings, "number": number, "head_sha": head, "base_sha": subject.base, "findings": findings, "digest": digest, "confirmation": confirmation, "provenance_import": provenance::summary(&patch)});
+    let rows = declared_rows(&combined);
+    let warnings = row_warnings(findings, &rows);
+    let coverage = consolidation::coverage(&rows, findings);
+    let payload = serde_json::json!({"consolidations": coverage, "warnings": warnings, "number": number, "head_sha": head, "base_sha": subject.base, "findings": findings, "digest": digest, "confirmation": confirmation, "provenance_import": provenance::summary(&patch)});
     Ok(crate::envelope::emit_success(
         super::schema(),
         payload,
@@ -205,6 +209,9 @@ pub(super) fn preview<R: BackendRunner>(
                         finding["kind"].as_str().unwrap()
                     )
                 );
+            }
+            for row in coverage {
+                println!("{row}");
             }
             println!("{}", p["confirmation"].as_str().unwrap());
             if reproduce {
@@ -227,9 +234,9 @@ pub(super) fn validate_for_check<R: BackendRunner>(
     body: &str,
 ) -> Result<Option<Comparison>, ForgeError> {
     if validate_declarations(body).is_ok()
-        && !declarations(body)
-            .lines()
-            .any(|line| line.trim().starts_with("Declaration file:"))
+        && !declarations(body).lines().any(|line| {
+            line.trim().starts_with("Declaration file:") || line.contains(" | consolidated-tests:")
+        })
     {
         return Ok(None);
     }
@@ -270,6 +277,9 @@ pub(super) fn ensure<R: BackendRunner>(
     validate_subject(&subject, findings)?;
     let declarations = combined_declarations(&subject);
     let rows = declared_rows(&declarations);
+    for row in consolidation::coverage(&rows, findings) {
+        eprintln!("{row}");
+    }
     let reproduce = test_only_evidence(&subject.body).is_some();
     if findings.is_empty() && provenance::summary(&patch).is_none() && !reproduce {
         warn(&row_warnings(findings, &rows));
@@ -277,11 +287,7 @@ pub(super) fn ensure<R: BackendRunner>(
     }
     let missing: Vec<_> = findings
         .iter()
-        .filter(|f| {
-            !rows
-                .iter()
-                .any(|(path, kind)| *path == f.path && *kind == f.kind)
-        })
+        .filter(|f| !rows.iter().any(|row| row.covers(f)))
         .collect();
     if !missing.is_empty() {
         let files = expected_declaration(findings);
@@ -525,37 +531,34 @@ fn validate_with(body: &str, expected: Option<String>) -> Result<(), ForgeError>
     ))
 }
 
-fn declared_rows(declarations: &str) -> Vec<(&str, &str)> {
+fn declared_rows(declarations: &str) -> Vec<consolidation::Row<'_>> {
     declarations
         .lines()
-        .filter_map(|line| {
-            let row = line.trim().strip_prefix("- ")?;
-            let (path, rest) = row.split_once(" | ")?;
-            let (kind, reason) = rest.split_once(" | ")?;
-            (reason.trim().len() >= 12)
-                .then_some((path.strip_prefix("allow ").unwrap_or(path), kind))
-        })
+        .filter_map(consolidation::Row::parse)
         .collect()
 }
 
 /// Declared rows that cover no finding are stale. A file-level `deleted-test`
 /// row for a file whose removed tests are reported per test is the retired form.
-fn row_warnings(findings: &[diff::Finding], rows: &[(&str, &str)]) -> Vec<String> {
+fn row_warnings(findings: &[diff::Finding], rows: &[consolidation::Row<'_>]) -> Vec<String> {
     let per_test = |path: &str| {
         findings
             .iter()
             .any(|f| f.path == path && f.kind.starts_with("deleted-test:"))
     };
     let (mut retired, mut stale) = (Vec::new(), Vec::new());
-    for (path, kind) in rows {
-        if findings.iter().any(|f| f.path == *path && f.kind == *kind) {
-            continue;
-        }
-        let row = format!("- {path} | {kind}");
-        if *kind == "deleted-test" && per_test(path) {
-            retired.push(row);
-        } else {
-            stale.push(row);
+    for declaration in rows {
+        let path = declaration.path;
+        for kind in declaration.kinds() {
+            if findings.iter().any(|f| f.path == path && f.kind == kind) {
+                continue;
+            }
+            let row = format!("- {path} | {kind}");
+            if kind == "deleted-test" && per_test(path) {
+                retired.push(row);
+            } else {
+                stale.push(row);
+            }
         }
     }
     let mut notes = Vec::new();
