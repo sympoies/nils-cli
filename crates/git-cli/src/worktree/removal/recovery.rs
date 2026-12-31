@@ -42,9 +42,12 @@ enum Recovery {
     Restored(usize),
     /// Restored, but omitted paths are missing and cannot be rewritten.
     Partial(usize),
-    /// Recovery could not run or finish; `started` is true when deletion is proven.
+    /// Recovery could not run or finish; `started` is true when deletion is
+    /// proven, and `registered` is true when the target's registration was
+    /// verified intact — the state that makes an in-place hint runnable.
     Failed {
         started: bool,
+        registered: bool,
     },
 }
 
@@ -139,9 +142,12 @@ fn incomplete(target: &Path, plan: &Plan, reason: String) -> CliError {
             "partial",
             count,
         ),
-        Recovery::Failed { started } => (
+        Recovery::Failed {
+            started,
+            registered,
+        } => (
             "worktree removal did not complete and restoration was not possible; tracked content may be missing",
-            manual_route(plan),
+            failed_route(plan, registered),
             if started { "started" } else { "unknown" },
             "failed",
             0,
@@ -157,6 +163,23 @@ fn incomplete(target: &Path, plan: &Plan, reason: String) -> CliError {
             "backup_omissions": plan.omissions,
         }));
     in_phase(error, "remove", mutation)
+}
+
+/// A failed restoration can only name a command runnable in the verified
+/// state: while the target remains registered, an in-place checkout rebuilds
+/// the tracked content from its own verified index and HEAD, and the retry
+/// then finishes the removal. The recreate route is only runnable once the
+/// registration is gone, so it stays reserved for the unverified states.
+fn failed_route(plan: &Plan, registered: bool) -> String {
+    if !registered {
+        return manual_route(plan);
+    }
+    match plan.backup_ref.as_deref() {
+        Some(backup) => format!(
+            "Run git checkout -- . inside the target, then retry the removal; the preserved snapshot {backup} remains available"
+        ),
+        None => "Run git checkout -- . inside the target, then retry the removal".to_owned(),
+    }
 }
 
 fn manual_route(plan: &Plan) -> String {
@@ -179,7 +202,10 @@ fn recover(target: &Path, plan: &Plan) -> Recovery {
     // The administrative directory is deleted last; without it the index and
     // registration no longer exist to restore into.
     if !plan.git_dir.is_dir() {
-        return Recovery::Failed { started: true };
+        return Recovery::Failed {
+            started: true,
+            registered: false,
+        };
     }
     let registered = fs::canonicalize(target).is_ok_and(|real| {
         fs::read(plan.git_dir.join("gitdir"))
@@ -189,13 +215,21 @@ fn recover(target: &Path, plan: &Plan) -> Recovery {
         || identity(target).ok() != Some(plan.target_identity)
         || identity(&plan.git_dir).ok() != Some(plan.git_dir_identity)
     {
-        return Recovery::Failed { started: false };
+        // An identity mismatch leaves the target untrustworthy even when the
+        // registration still verifies, so the in-place route stays reserved.
+        return Recovery::Failed {
+            started: false,
+            registered: false,
+        };
     }
     match restore_missing(target, plan) {
         Ok((0, 0)) => Recovery::NoneNeeded,
         Ok((count, 0)) => Recovery::Restored(count),
         Ok((count, _)) => Recovery::Partial(count),
-        Err(_) => Recovery::Failed { started: true },
+        Err(_) => Recovery::Failed {
+            started: true,
+            registered: true,
+        },
     }
 }
 
@@ -293,7 +327,7 @@ fn bounded(
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
-    let output = lease::removal_probe(&mut command)?;
+    let output = lease::recovery_probe(&mut command)?;
     anyhow::ensure!(
         output.status.success(),
         "recovery Git operation failed: {}",

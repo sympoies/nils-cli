@@ -5725,7 +5725,7 @@ struct LeaseLock(File);
 
 mod removal_lease;
 pub(super) use removal_lease::{
-    RemovalLeaseGuard, fence_removal, removal_probe, removal_registry_lock,
+    RemovalLeaseGuard, fence_removal, recovery_probe, removal_probe, removal_registry_lock,
 };
 
 impl LeaseLock {

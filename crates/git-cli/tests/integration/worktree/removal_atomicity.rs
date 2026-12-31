@@ -234,6 +234,106 @@ fn destructive_failure_restores_clean_tree_and_git_pointer() {
     retried_ok(&fixture);
 }
 
+/// The retry's deletion runs under the maximum accepted probe budget so its
+/// outcome is independent of runner speed, like the large-index regressions
+/// in the parent module.
+const RETRY_PROBE_BUDGET: (&str, &str) = ("NILS_GIT_CLI_REMOVAL_PROBE_TIMEOUT_SECONDS", "600");
+
+/// Reproduces the state reported in #5591 by injection: a
+/// several-thousand-file tree whose deletion outlives the bounded budget on
+/// a loaded, slow file system, and whose restoration's own materialization
+/// then outlives the same shared budget. Afterwards either every tracked
+/// file is back or the worktree is fully removed; the half-removed state is
+/// not acceptable.
+#[test]
+fn destructive_timeout_on_large_tree_restores_every_tracked_file() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    for directory in 0..30 {
+        let parent = target.join(format!("dir-{directory:02}"));
+        fs::create_dir(&parent).unwrap();
+        for index in 0..100 {
+            fs::write(
+                parent.join(format!("file-{index:04}.txt")),
+                format!("content {directory}-{index}\n"),
+            )
+            .unwrap();
+        }
+    }
+    fixture.commit();
+    let before = manifest(target);
+    assert!(
+        before.files.len() > 3_000,
+        "premise: the tree must hold several thousand tracked files"
+    );
+    // A slow file system: the destructive child deletes everything and
+    // outlives the bounded budget, and the restoration's materialization is
+    // slow as well.
+    inject(
+        &fixture,
+        "*\"worktree remove\"*) find \"$last\" -mindepth 1 -delete; sleep 60 ;;\n*\"restore\"*) sleep 20 ;;",
+    );
+    let error = error_of(&fixture);
+    let after = manifest(target);
+    assert_eq!(
+        after.files, before.files,
+        "every tracked file must be back or the worktree fully removed"
+    );
+    assert_eq!(after.index, before.index);
+    assert!(registered(&fixture));
+    assert_eq!(error["code"], "removal-remove-incomplete");
+    assert_eq!(error["details"]["phase"], "remove");
+    assert_eq!(error["details"]["worktree_mutation"], "started");
+    assert_eq!(error["details"]["recovery"], "restored");
+    // The restored tree stays retryable: the same command completes.
+    clear_fault(&fixture);
+    let options = fixture
+        .options(fixture.repo.path())
+        .with_envs(&[RETRY_PROBE_BUDGET]);
+    let retry = run_with(
+        &fixture.harness.git_cli_bin(),
+        &["worktree", "remove", "safe", "--safe", "--format", "json"],
+        &options,
+    );
+    assert_eq!(retry.code, 0, "{}", retry.stdout_text());
+    assert!(!Path::new(&fixture.target).exists());
+}
+
+/// When the restoration cannot finish even under its own budget, the error
+/// must name a safe next command that is actually runnable in the verified
+/// state: the target is still registered, so recreating it elsewhere first is
+/// not. The named in-target command must really rewrite the missing content.
+#[test]
+fn failed_recovery_names_an_in_place_command_that_restores_content() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    fs::write(target.join("gone.txt"), "gone\n").unwrap();
+    fixture.commit();
+    let before = manifest(target);
+    // The destructive child deletes tracked files and fails; the
+    // restoration's materialization fails too, so recovery cannot complete.
+    inject(
+        &fixture,
+        "*\"worktree remove\"*) find \"$last\" -mindepth 1 -maxdepth 1 ! -name .git ! -type d -delete; exit 1 ;;\n*\"restore\"*) echo 'fatal: injected' >&2; exit 128 ;;",
+    );
+    let error = error_of(&fixture);
+    assert_eq!(error["code"], "removal-remove-incomplete");
+    assert_eq!(error["details"]["phase"], "remove");
+    assert_eq!(error["details"]["worktree_mutation"], "started");
+    assert_eq!(error["details"]["recovery"], "failed");
+    assert!(registered(&fixture));
+    let hint = error["hint"].as_str().unwrap_or_default();
+    assert_eq!(
+        (hint.contains("git checkout -- ."), hint.contains("retry")),
+        (true, true),
+        "the hint must name a runnable in-target command: {hint}"
+    );
+    // The named command must work in the verified state.
+    git(target, &["checkout", "--", "."]);
+    assert_eq!(manifest(target).files, before.files);
+    retried_ok(&fixture);
+}
+
 #[test]
 fn deleted_untracked_omission_is_reported_partial_and_never_restored() {
     let fixture = RemovalFixture::new();

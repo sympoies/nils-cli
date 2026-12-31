@@ -135,6 +135,17 @@ child's other effects cannot be verified. `backup_ref` and `backup_omissions`
 accompany the failure, and unproven recovery fails closed with the manual
 `git-cli worktree restore` route.
 
+Recovery materialization runs under the maximum probe budget a removal may
+request (`NILS_GIT_CLI_REMOVAL_PROBE_TIMEOUT_SECONDS` clamps to at most
+`MAX_REMOVAL_PROBE_BUDGET`), not the default: the slow filesystem that
+exhausted the removal bound can exhaust it too, which once left a
+half-removed tree (#5591). The budget is a deadline, not a wait, so a fast
+restoration is unaffected and exceeding it still fails closed. The failed
+recovery hint names a command runnable in the verified state: while the target
+remains registered it names the in-place `git checkout -- .` inside the target
+plus the retry, and the recreate/restore route is reserved for states whose
+registration cannot be verified.
+
 The transaction retains the shared lifecycle lock through snapshot and deletion.
 Launchers and removers must use the same physical checkout namespace:
 `AGENT_RUNTIME_CHECKOUT_LEASE_STATE_HOME`, then
