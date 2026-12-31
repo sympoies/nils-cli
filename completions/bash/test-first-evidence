@@ -31,6 +31,9 @@ _test__first__evidence() {
             test__first__evidence,init)
                 cmd="test__first__evidence__init"
                 ;;
+            test__first__evidence,record-delta)
+                cmd="test__first__evidence__record__delta"
+                ;;
             test__first__evidence,record-failing)
                 cmd="test__first__evidence__record__failing"
                 ;;
@@ -65,7 +68,7 @@ _test__first__evidence() {
 
     case "${cmd}" in
         test__first__evidence)
-            opts="-h -V --help --version init record-failing record-impact record-waiver record-final resolve-final record-gap bind-baseline retro-bind bind-delivery check verify show completion"
+            opts="-h -V --help --version init record-failing record-delta record-impact record-waiver record-final resolve-final record-gap bind-baseline retro-bind bind-delivery check verify show completion"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -239,6 +242,55 @@ _test__first__evidence() {
                     return 0
                     ;;
                 --note)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --retained-behavior)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --changed-behavior)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --removed-behavior)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --added-behavior)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --invariant)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        test__first__evidence__record__delta)
+            opts="-h --out --format --production-path --retained-behavior --changed-behavior --removed-behavior --added-behavior --invariant --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --out)
+                    COMPREPLY=()
+                    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+                        compopt -o plusdirs
+                    fi
+                    return 0
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --production-path)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

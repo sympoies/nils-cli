@@ -1,5 +1,6 @@
 mod cli;
 mod failing_evidence;
+mod record_delta;
 mod retro_binding;
 mod verification;
 pub use retro_binding::RetroBinding;
@@ -90,6 +91,7 @@ fn dispatch(cli: Cli) -> i32 {
     match cli.command {
         Command::Init(args) => run_init(args),
         Command::RecordFailing(args) => failing_evidence::run_record_failing(args),
+        Command::RecordDelta(args) => record_delta::run(args),
         Command::RecordImpact(args) => run_record_impact(args),
         Command::RecordWaiver(args) => run_record_waiver(args),
         Command::RecordFinal(args) => final_validation::run_record_final(args),
