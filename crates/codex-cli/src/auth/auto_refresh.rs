@@ -198,6 +198,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
                     };
                     auth::refresh::local(
                         target.clone(),
+                        Some(&timestamp_path),
                         mode,
                         None,
                         locks,
