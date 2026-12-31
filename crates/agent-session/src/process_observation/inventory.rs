@@ -31,7 +31,16 @@ impl Member {
     }
 
     pub(super) fn describe(&self) -> String {
-        format!("pid {}, command {}", self.pid, self.command)
+        // Keep separators and the detached label outside the quoted name.
+        if self
+            .command
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+        {
+            format!("pid {}, command {}", self.pid, self.command)
+        } else {
+            format!("pid {}, command {:?}", self.pid, self.command)
+        }
     }
 }
 
@@ -50,8 +59,12 @@ fn member(process: LinuxProcessIdentity) -> Member {
     // comm and argv[0] are writable process titles. Never use them for display.
     let command = fs::read_link(format!("/proc/{}/exe", process.pid))
         .ok()
-        .map(|path| {
-            delete_recovery::command_name(path.to_string_lossy().trim_end_matches(" (deleted)"))
+        .and_then(|path| {
+            // Trimming the path first could promote a parent directory to the name.
+            let leaf = path.file_name()?.to_string_lossy();
+            Some(delete_recovery::command_name(
+                leaf.strip_suffix(" (deleted)").unwrap_or(&leaf),
+            ))
         })
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "unknown command".into());
@@ -63,7 +76,22 @@ fn member(process: LinuxProcessIdentity) -> Member {
     }
 }
 
+// cgroup.procs uses the caller's PID namespace. An inherited procfs mount
+// can use another namespace even when the numeric PID is present in both.
+fn same_pid_view(stat: &str) -> bool {
+    let pid = unsafe { libc::getpid() };
+    let group = unsafe { libc::getpgrp() };
+    let session = unsafe { libc::getsid(0) };
+    pid > 0
+        && group > 0
+        && session > 0
+        && linux_procfs_identity_matches_caller(stat, pid, group, session)
+}
+
 pub(super) fn process(pid: libc::pid_t, start_time: u64) -> Option<Member> {
+    if !same_pid_view(&fs::read_to_string("/proc/self/stat").ok()?) {
+        return None;
+    }
     let before = live(pid)?;
     if before.start_time != start_time {
         return None;
@@ -73,6 +101,20 @@ pub(super) fn process(pid: libc::pid_t, start_time: u64) -> Option<Member> {
 }
 
 pub(crate) fn scan(group: &TmuxControlGroupIdentity, root: &Path) -> Inventory {
+    let Ok(stat) = fs::read_to_string("/proc/self/stat") else {
+        return Inventory::default();
+    };
+    scan_with_stat(group, root, &stat)
+}
+
+pub(super) fn scan_with_stat(
+    group: &TmuxControlGroupIdentity,
+    root: &Path,
+    stat: &str,
+) -> Inventory {
+    if !same_pid_view(stat) {
+        return Inventory::default();
+    }
     checked_scan(group, root).unwrap_or_default()
 }
 

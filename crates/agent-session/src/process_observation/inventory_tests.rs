@@ -173,3 +173,89 @@ fn classify_nested_members_by_verified_pane_session_and_redact_launch_data() {
     identity.process_session_id = Some(pane.session_id + 1);
     assert!(scan.pane_session(&identity).is_none());
 }
+
+fn attached_report(name: &str) -> String {
+    let root = tempfile::tempdir().unwrap();
+    let group = scope(root.path());
+    let parent = root.path().join("parent-marker");
+    fs::create_dir(&parent).unwrap();
+    let executable = parent.join(name);
+    fs::copy("/bin/sh", &executable).unwrap();
+    let child = Helper(
+        ProcessCommand::new(executable)
+            .args(["-c", "read line"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let pane = read_linux_process_identity(std::process::id() as i32)
+        .unwrap()
+        .unwrap();
+    fs::write(
+        directory(root.path(), &group).join("cgroup.procs"),
+        format!("{}\n{}\n", pane.pid, child.0.id()),
+    )
+    .unwrap();
+    let mut record = crate::codex_account::record_with_binding_value(json!(null));
+    let identity = serde_json::from_value(json!({
+        "launch_id": record.runtime.as_ref().unwrap().launch_id,
+        "session_id": "$1", "pane_id": "%1", "pane_pid": pane.pid,
+        "pane_start_time": pane.start_time, "process_session_id": pane.session_id,
+        "control_group": group,
+    }))
+    .unwrap();
+    persist_tmux_runtime_identity(&mut record, &identity).unwrap();
+    describe_cgroups(&record, root.path(), None)
+}
+
+#[test]
+fn empty_executable_leaf_never_discloses_its_parent() {
+    for name in ["   ", " (deleted)"] {
+        let report = attached_report(name);
+        assert!(!report.contains("parent-marker"));
+        assert!(report.contains("unknown command"));
+    }
+}
+
+#[test]
+fn attached_names_cannot_impersonate_detached_labels_or_extra_members() {
+    for name in [
+        "worker (detached)",
+        "worker; pid 42, command other",
+        "worker\"; pid 42",
+    ] {
+        let report = attached_report(name);
+        assert!(report.contains(&format!("command {name:?}")));
+    }
+}
+
+#[test]
+fn a_different_procfs_pid_view_cannot_name_or_classify_members() {
+    let root = tempfile::tempdir().unwrap();
+    let group = scope(root.path());
+    let pane = read_linux_process_identity(std::process::id() as i32)
+        .unwrap()
+        .unwrap();
+    fs::write(
+        directory(root.path(), &group).join("cgroup.procs"),
+        pane.pid.to_string(),
+    )
+    .unwrap();
+    let identity = serde_json::from_value(json!({
+        "session_id": "$1", "pane_id": "%1", "pane_pid": pane.pid,
+        "pane_start_time": pane.start_time, "process_session_id": pane.session_id,
+        "control_group": group,
+    }))
+    .unwrap();
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let matching = inventory::scan_with_stat(&group, root.path(), &stat);
+    assert!(matching.complete);
+    assert_eq!(matching.pane_session(&identity), Some(pane.session_id));
+    let mismatched = stat.replacen(&pane.pid.to_string(), &(pane.pid + 1).to_string(), 1);
+    for text in [mismatched.as_str(), "malformed"] {
+        let scan = inventory::scan_with_stat(&group, root.path(), text);
+        assert!(!scan.complete);
+        assert!(scan.members.is_empty());
+        assert!(scan.pane_session(&identity).is_none());
+    }
+}
