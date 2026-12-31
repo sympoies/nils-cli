@@ -251,24 +251,23 @@ pub(crate) fn startup(context: &CliContext, record: &SessionRecord, _root: &Path
     if matches!(state, TmuxTerminationState::FreezePending { .. }) {
         return Ok(());
     }
-    if let Err(error) = recovery(context, record) {
-        #[cfg(target_os = "linux")]
-        if state.thaw_on_recovery()
-            && let Some(identity) =
-                crate::persisted_tmux_runtime_identity(record).map_err(|_| uncertain())?
-            && let Some(group) = &identity.control_group
-        {
-            crate::recover_persisted_linux_control_group_at_root(
-                group,
-                &identity.control_group_members,
-                TmuxTerminationState::FreezePending {
-                    thaw_on_recovery: true,
-                },
-                _root,
-            )
-            .map_err(|_| uncertain())?;
-        }
-        return Err(error);
+    let result = recovery(context, record);
+    #[cfg(target_os = "linux")]
+    if result.is_err()
+        && state.thaw_on_recovery()
+        && let Some(identity) =
+            crate::persisted_tmux_runtime_identity(record).map_err(|_| uncertain())?
+        && let Some(group) = &identity.control_group
+    {
+        crate::recover_persisted_linux_control_group_at_root(
+            group,
+            &identity.control_group_members,
+            TmuxTerminationState::FreezePending {
+                thaw_on_recovery: true,
+            },
+            _root,
+        )
+        .map_err(|_| uncertain())?;
     }
-    Ok(())
+    result
 }
