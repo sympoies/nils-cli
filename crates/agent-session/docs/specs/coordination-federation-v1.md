@@ -36,6 +36,30 @@ allowance or bypasses discovery for a new send. The edge binds its outbound serv
 machine and chooses destinations from its configured machine inventory. Configure an allowance in the
 owning relay implementation; no additional daemon setting is required.
 
+### Local daemon request failures
+
+When the session CLI cannot complete a mailbox request to its own daemon, it
+returns `remote-messaging-unavailable` (exit 1). The additive
+`error.details.reason` field identifies the step that failed.
+
+| Reason | Meaning |
+| --- | --- |
+| `endpoint-missing` | The daemon endpoint file was absent. |
+| `endpoint-unreadable` | The CLI could not read the file or it failed the private file checks. |
+| `endpoint-invalid` | The endpoint JSON or loopback URL was invalid. |
+| `client-build` | The CLI could not construct its HTTP client. |
+| `request-timeout` | The request timed out before the response headers arrived. |
+| `request-connect` | The CLI could not connect to the daemon. |
+| `request-send` | The request failed for another reason before a response arrived. |
+| `response-read` | The CLI could not read the complete response body. |
+| `response-too-large` | The response body exceeded 1 MiB. |
+| `response-invalid-json` | The body was not valid JSON. |
+| `response-invalid-error` | An unsuccessful response lacked a usable error code. |
+
+These values contain no request or response data and do not change retries or
+stored delivery reasons. A valid daemon refusal keeps its own details and exit
+status, even when its code is `remote-messaging-unavailable`.
+
 ### Stopped-source transfer
 
 [`message transfer`](coordination-mailbox-v1.md#transfer-across-machines) uses
