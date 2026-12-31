@@ -12,6 +12,7 @@ mod source_lock;
 use source_lock::lock_source;
 
 pub(crate) struct ProviderResumeImportArgs {
+    pub(crate) lifecycle: lifecycle::writer::start::Creation,
     pub(crate) history_account: Option<history_archive::ResumeAccount>,
     pub(crate) ordinary_start: Option<Box<cli::StartArgs>>,
     pub(crate) launch_env: launch_env::LaunchEnv,
@@ -37,6 +38,8 @@ pub(crate) struct ProviderResumeImportArgs {
 
 #[derive(Debug)]
 pub struct StartView {
+    pub(crate) replayed: bool,
+    pub(crate) pending_launch: Option<crate::lifecycle::writer::start::PendingLaunch>,
     pub(crate) stop_gaps: StopGaps,
     pub(crate) format: OutputFormat,
     pub result: SessionView,
@@ -53,6 +56,8 @@ impl StartView {
             format,
             result,
             prompt_delivery_observation,
+            replayed: false,
+            pending_launch: None,
             stop_gaps: StopGaps::new(),
         }
     }
@@ -736,6 +741,29 @@ fn run_check(context: &CliContext, args: &cli::StartArgs) -> i32 {
     }
 }
 
+pub(crate) fn check_claude_start_settings(
+    context: &CliContext,
+    args: &cli::StartArgs,
+) -> Result<(), CliError> {
+    let cwd = if args.resume.is_some() {
+        // A relative settings file belongs to the admitted conversation.
+        // Drop source locks before the writer contacts the authority.
+        account_broker::adopt_serve_brokers(&context.state_dir);
+        admit(
+            context,
+            &Request::from_args(args),
+            &resolve_tmux_bin(args.tmux_bin.as_deref()),
+            args.initial_resume_account_explicit.unwrap_or(true),
+            args.agent_bin.as_deref(),
+        )?
+        .cwd
+    } else {
+        resolve_cwd(args.cwd.as_deref())?
+    };
+    startup::claude_settings::prepare(&cwd, &args.agent_args, None)?;
+    Ok(())
+}
+
 pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<StartView, CliError> {
     if args.agent == AgentKind::Agy {
         return agy::resume::start(context, args);
@@ -830,6 +858,7 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         .take()
         .ok_or_else(|| refusal("resume-source-unknown"))?;
     let import = ProviderResumeImportArgs {
+        lifecycle: Default::default(),
         launch_env: launch_env::from_flags(&args.launch_env)?,
         agent: args.agent,
         title_mode: if args.title_mode == "pinned" {
@@ -863,7 +892,7 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         import.title.as_deref(),
     )?;
     let mut view = lifecycle::attempt_created(context, &journal_id, "start", || {
-        start_provider_resume_session(context, import)
+        start_provider_resume_session(context, None, import)
     })?;
     view.stop_gaps = admitted.stop_gaps;
     Ok(view)

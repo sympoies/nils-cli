@@ -250,6 +250,7 @@ async fn exercise_in_turn_checkpoint(needs_input: bool) {
                 "beta",
                 &maintenance_tmux,
                 crate::maintenance::MaintenanceActionRequest {
+                    request_id: None,
                     schema_version: crate::maintenance::MaintenanceContract::V1,
                     operation: crate::maintenance::MaintenanceOperation::Inspect,
                     action: crate::maintenance::MaintenanceActionId::Inspect,
@@ -265,6 +266,7 @@ async fn exercise_in_turn_checkpoint(needs_input: bool) {
                 "beta",
                 &maintenance_tmux,
                 crate::maintenance::MaintenanceActionRequest {
+                    request_id: None,
                     schema_version: crate::maintenance::MaintenanceContract::V1,
                     operation: crate::maintenance::MaintenanceOperation::Attach,
                     action: crate::maintenance::MaintenanceActionId::RetryAttach,
@@ -280,6 +282,7 @@ async fn exercise_in_turn_checkpoint(needs_input: bool) {
                 "beta",
                 &maintenance_tmux,
                 crate::maintenance::MaintenanceActionRequest {
+                    request_id: None,
                     schema_version: crate::maintenance::MaintenanceContract::V1,
                     operation: crate::maintenance::MaintenanceOperation::Delete,
                     action: crate::maintenance::MaintenanceActionId::RetryDelete,
@@ -381,7 +384,9 @@ async fn exercise_in_turn_checkpoint(needs_input: bool) {
             .expect("same projected active turn")
     );
     response
-        .send(Err(codex_app_server::prompt_submit::not_confirmed("provider rejected stale turn")))
+        .send(Err(codex_app_server::prompt_submit::not_confirmed(
+            "provider rejected stale turn",
+        )))
         .expect("reject steer");
     drain.await.expect("unknown steer drain");
     assert_eq!(notification_fixture(tmp.path())["state"], "attempt_unknown");

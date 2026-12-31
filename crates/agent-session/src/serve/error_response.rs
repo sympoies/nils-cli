@@ -34,6 +34,12 @@ pub(super) fn operator_auth_error(state: &ServeState, headers: &HeaderMap) -> Op
 
 pub(crate) fn status_for(error: &CliError) -> StatusCode {
     match error.code() {
+        "lifecycle-evidence-needed" => StatusCode::SERVICE_UNAVAILABLE,
+        "lifecycle-changed"
+        | "lifecycle-denied"
+        | "lifecycle-reconcile"
+        | "lineage-revision-conflict" => StatusCode::CONFLICT,
+        "lineage-set-parent-forbidden" => StatusCode::FORBIDDEN,
         "session-not-found"
         | "draft-not-found"
         | "message-not-found"

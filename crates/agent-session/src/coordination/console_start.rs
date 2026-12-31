@@ -80,6 +80,14 @@ fn invalid() -> CliError {
     )
 }
 
+pub(crate) fn check_operation_id(value: &str) -> Result<(), CliError> {
+    if operation::valid_id(value) {
+        Ok(())
+    } else {
+        Err(invalid_operation_id())
+    }
+}
+
 fn invalid_operation_id() -> CliError {
     CliError::usage(
         INVALID_CODE,
@@ -258,6 +266,9 @@ fn checked_request(body: &Value) -> Option<(Option<&str>, ChildLineage, &Map<Str
         Some(value) => child.role = lineage::role_from_request(Some(value.as_str()?)).ok()?,
     }
     let session = request.get("session")?.as_object()?;
+    if session.contains_key("request_id") {
+        return None;
+    }
     session
         .get("replaces")
         .map(crate::admission::replacement_id)
@@ -507,7 +518,10 @@ fn relay_create(
     operation_id: &str,
     attested_id: Option<&str>,
 ) -> Result<Value, CliError> {
+    // Only the validated outer operation may identify this launch. This
+    // is the common relay for session, service and attested starts.
     let mut request = json!({ "session": child });
+    request["session"]["request_id"] = json!(operation_id);
     request
         .as_object_mut()
         .expect("request object")

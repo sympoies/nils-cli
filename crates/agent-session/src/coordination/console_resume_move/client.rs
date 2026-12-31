@@ -65,7 +65,7 @@ pub(crate) fn run_start(context: &CliContext, args: &StartArgs) -> Result<Value,
         .operation_id
         .clone()
         .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-    let body = json!({
+    let mut body = json!({
         "schema_version": START_SCHEMA,
         "operation_id": operation,
         "machine": args.machine,
@@ -74,8 +74,14 @@ pub(crate) fn run_start(context: &CliContext, args: &StartArgs) -> Result<Value,
             "move_id": args.move_id, "agent": args.agent.as_str(), "resume": args.resume,
             "account": args.account, "cwd": args.cwd.as_ref().and_then(|path| path.to_str())
         }
-    })
-    .to_string();
+    });
+    if let Some(work) = &args.lifecycle.work_id {
+        body["session"]["work_id"] = json!(work);
+    }
+    if let Some(managed) = args.lifecycle.lifecycle_managed {
+        body["session"]["lifecycle_managed"] = json!(managed);
+    }
+    let body = body.to_string();
     let request = StartRequest::parse(body.as_bytes()).map_err(|_| unsupported())?;
     url.path_segments_mut()
         .map_err(|_| unavailable())?

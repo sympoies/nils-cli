@@ -389,16 +389,37 @@ pub(crate) fn forward_refusal(error: &Value) -> Option<CliError> {
     Some(capacity_error(max, active, unknown))
 }
 
+pub(super) struct RecordRequest<'a> {
+    pub(super) context: &'a CliContext,
+    pub(super) agent: AgentKind,
+    pub(super) mode: &'a str,
+    pub(super) coordination_mode: cli::CoordinationMode,
+    pub(super) title: Option<&'a str>,
+    pub(super) title_state: Option<SessionTitleState>,
+    pub(super) explicit_id: Option<&'a str>,
+    pub(super) cwd: &'a Path,
+    pub(super) prompt: Option<&'a str>,
+    pub(super) log_file_name: Option<&'a str>,
+    pub(super) provider_resume: Option<ProviderResume>,
+    pub(super) agent_args: Vec<String>,
+    pub(super) agent_bin: Option<String>,
+}
+
 pub(super) fn create_record_with_lineage(
     request: RecordRequest<'_>,
     initial_lineage: Option<InitialLineage>,
     move_lineage: Option<session_record::ResumeMoveLineage>,
     replaces: Option<&str>,
     tmux_bin: Option<&Path>,
+    reservation: Option<Box<lifecycle::writer::start::Reservation>>,
 ) -> Result<CreatedRecord, CliError> {
+    let reservation = reservation.unwrap_or_default();
     let now = ZonedDateTime::now();
     let timestamp = now.strftime("%Y%m%d-%H%M%S").to_string();
-    let iso = now.timestamp().to_string();
+    let iso = reservation
+        .identity()
+        .map(|(_, created, _)| created.to_owned())
+        .unwrap_or_else(|| now.timestamp().to_string());
     let title_supplied = request.title.is_some();
     let title = request.title.map(str::to_string);
     let (title, title_state) = match request.title_state {
@@ -410,7 +431,7 @@ pub(super) fn create_record_with_lineage(
     let title_slug = title.as_deref().map(slugify);
     let id = resolve_session_id(
         request.context,
-        request.explicit_id,
+        reservation.identity().map(|v| v.0).or(request.explicit_id),
         request.agent,
         &timestamp,
         title_slug.as_deref(),
@@ -418,6 +439,11 @@ pub(super) fn create_record_with_lineage(
     let state_root = private_session_state_root(request.context)?;
     let (admission, old) = reserve_slot(request.context, tmux_bin, None, replaces)?;
     let lifecycle_lock = acquire_new_session_record_lock(request.context, &state_root, &id)?;
+    let lineage_guard = reservation
+        .managed
+        .map(|_| lifecycle::writer::policy::mutation_lock(request.context))
+        .transpose()?;
+    reservation.reserve(request.context, initial_lineage.as_ref())?;
     let tmux_session = format!("hs-{}-{id}", request.agent.as_str());
     let session_dir = session_dir(request.context, &id);
     if session_dir.exists() {
@@ -428,7 +454,10 @@ pub(super) fn create_record_with_lineage(
         ));
     }
     let session_storage = private_session_dir(request.context, &state_root, &session_dir)?;
-    let launch_id = uuid::Uuid::new_v4().to_string();
+    let launch_id = reservation
+        .identity()
+        .map(|v| v.2.to_owned())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     if let Some(old) = old
         && let Err(error) = old.publish(request.context, &id, &launch_id, &session_storage)
     {
@@ -508,6 +537,11 @@ pub(super) fn create_record_with_lineage(
         role: None,
         resume_sidecar_extra: BTreeMap::new(),
     };
+    if let Some(marker) = reservation.managed {
+        record
+            .extra
+            .insert("lifecycle_managed".into(), json!(marker));
+    }
     if let Some(lineage) = move_lineage {
         record.store_resume_move(lineage);
     }
@@ -572,7 +606,10 @@ pub(super) fn create_record_with_lineage(
         session_storage.cleanup_if_current();
         return Err(error);
     }
+    reservation.reserved(request.context)?;
+    drop(lineage_guard);
     Ok(CreatedRecord {
+        reservation,
         record,
         prompt_file,
         session_storage,
@@ -582,11 +619,22 @@ pub(super) fn create_record_with_lineage(
 
 /// Native observation for a single reservation. An uncapped host can
 /// satisfy the requested slot without a liveness scan.
-pub(crate) fn writer_slots(context: &CliContext) -> Result<(u64, Option<u64>), CliError> {
+pub(crate) fn writer_slots(
+    context: &CliContext,
+    tmux: Option<&Path>,
+    replaces: Option<&str>,
+) -> Result<(u64, Option<u64>), CliError> {
     let Some(max) = settings(context)?.max_active_sessions else {
         return Ok((1, None));
     };
-    let (active, _) = occupancy(context, None, None, None)?;
+    let mut slots = Vec::new();
+    let (active, _) = scan_occupancy(context, tmux, None, None, replaces.map(|_| &mut slots))?;
+    if active as u64 == max
+        && let Some(id) = replaces
+        && replacement::eligible(context, id, slots)?.is_some()
+    {
+        return Ok((1, Some(max)));
+    }
     Ok((max.saturating_sub(active as u64), Some(max)))
 }
 

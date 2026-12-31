@@ -4,8 +4,8 @@ use std::path::Path;
 
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct OperationArgs {
-    /// Canonical UUIDv7 for a Console start; replay never creates another session.
-    #[arg(long, value_name = "UUID", requires = "via_console")]
+    /// Canonical UUIDv7 for a start. Supply the same value when retrying.
+    #[arg(long, value_name = "UUID")]
     pub operation_id: Option<String>,
     /// Inspect a prior Console start operation without creating a session.
     #[arg(long, requires_all = ["via_console", "operation_id"], conflicts_with_all = ["prompt", "prompt_file", "prompt_stdin", "launch_env", "session_mode"])]
@@ -48,6 +48,12 @@ fn build_args(
         );
     }
     let mut session = json!({ "agent": args.agent.as_str() });
+    if let Some(work) = &args.lifecycle.work_id {
+        session["work_id"] = json!(work);
+    }
+    if let Some(managed) = args.lifecycle.lifecycle_managed {
+        session["lifecycle_managed"] = json!(managed);
+    }
     session.as_object_mut().expect("session object").extend(
         serde_json::to_value(&args.notice)
             .expect("notice fields")

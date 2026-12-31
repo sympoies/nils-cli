@@ -102,6 +102,7 @@ pub(super) async fn create_handler_inner(
     if let Some(resp) = deny_unauthorized(&state, &headers) {
         return resp;
     }
+    body.lifecycle.serve = true;
     let replaces = match body
         .replaces
         .as_ref()
@@ -277,6 +278,7 @@ pub(super) async fn create_handler_inner(
             ));
         }
         let args = ProviderResumeImportArgs {
+            lifecycle: body.lifecycle,
             history_account: None,
             ordinary_start: None,
             replaces,
@@ -314,7 +316,7 @@ pub(super) async fn create_handler_inner(
         return match tokio::task::spawn_blocking(move || {
             let _mutation = mutation;
             let _journal_owner = crate::lifecycle::ServeGuard::enter("create");
-            start_provider_resume_session(&context, args)
+            start_provider_resume_session(&context, None, args)
         })
         .await
         {
@@ -392,7 +394,12 @@ pub(super) async fn create_handler_inner(
     };
     let prompt = body.prompt;
     let deferred_prompt = selected_account.as_ref().and_then(|_| prompt.clone());
+    body.lifecycle.deferred_prompt_digest = deferred_prompt
+        .as_deref()
+        .map(|text| crate::coordination::digest_bytes(text.as_bytes()));
+    body.lifecycle.account = claude_account.as_ref().map(|a| a.account.clone());
     let args = cli::StartArgs {
+        lifecycle: body.lifecycle,
         replaces,
         agy_account,
         model: None,
@@ -488,7 +495,7 @@ pub(super) async fn create_handler_inner(
     .await
     {
         Ok(Ok(mut view)) => {
-            if selected_account.is_some() {
+            if !view.replayed && selected_account.is_some() {
                 let Some(launch_id) = view
                     .result
                     .session_incarnation
@@ -515,6 +522,7 @@ pub(super) async fn create_handler_inner(
                     Err(response) => return response,
                 };
                 view.result.codex_account = binding;
+                let mut acknowledged = true;
                 if let Some(prompt) = deferred_prompt {
                     let Some(handle) = wait_for_codex_control_within(
                         &state,
@@ -530,7 +538,7 @@ pub(super) async fn create_handler_inner(
                             "structured prompt control is not ready for this session",
                         );
                     };
-                    if let Err(response) = submit_structured_prompt_locked(
+                    match submit_structured_prompt_locked(
                         &state,
                         &view.result.id,
                         &launch_id,
@@ -543,7 +551,20 @@ pub(super) async fn create_handler_inner(
                     )
                     .await
                     {
-                        return response;
+                        Ok(acceptance) => acknowledged = acceptance.history_turn_id.is_some(),
+                        Err(response) => return response,
+                    }
+                }
+                if let Some(pending) = view.pending_launch.take() {
+                    let context = state.context.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        pending.confirm(&context, acknowledged)
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => return envelope_err(error.into()),
+                        Err(_) => return join_err(),
                     }
                 }
             }

@@ -17,6 +17,7 @@ pub(crate) fn command_name(command: &Command) -> Option<&'static str> {
         Command::AuthAlert(args) => Some(cli::auth_alert::name(args)),
         Command::ContextUsage(_) => Some("context-usage"),
         Command::Rules(_) => Some("rules"),
+        Command::LifecyclePolicy(_) => Some("lifecycle-policy"),
         Command::LifecycleDecide(_) => Some(cli::lifecycle_decide::COMMAND),
         Command::ResumeMove(args) => Some(args.name()),
         Command::AutoResume(_) => Some("auto-resume"),
@@ -107,8 +108,23 @@ pub(crate) fn parse_error(args: &[OsString], err: &clap::Error) -> (Option<&'sta
         }
         return (None, crate::render_clap_message(err));
     }
+    let creation_or_parent = args
+        .iter()
+        .skip(1)
+        .any(|arg| matches!(arg.as_encoded_bytes(), b"start" | b"run" | b"set-parent"));
     let message = match leaf {
         Some("context-usage") => "Expected context-usage <ID> [--format text|json]".into(),
+        _ if creation_or_parent
+            && args.iter().any(|arg| {
+                matches!(
+                    arg.as_encoded_bytes().split(|b| *b == b'=').next(),
+                    Some(b"--operation-id" | b"--work-id" | b"--request-id")
+                )
+            }) =>
+        {
+            "Invalid lifecycle arguments. Use --option=VALUE for values starting with a hyphen."
+                .into()
+        }
         Some(cli::lifecycle_decide::COMMAND) => {
             "Expected lifecycle-decide --batch-stdin --format json".into()
         }
@@ -212,6 +228,7 @@ pub(crate) fn command_format(command: &Command) -> OutputFormat {
         Command::Archive(args) => args.format(),
         Command::AuthAlert(args) => cli::auth_alert::format(args),
         Command::Rules(args) => args.format,
+        Command::LifecyclePolicy(args) => args.format,
         Command::LifecycleDecide(_) => OutputFormat::Json,
         Command::Workspace(args) => crate::origin::format(args),
         Command::Readiness(args) => args.format,

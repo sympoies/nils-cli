@@ -231,6 +231,38 @@ A session that resumes another keeps its parent, its opener and its role.
 
 ## Changing the parent
 
+When [lifecycle enforcement](lifecycle-decisions-v1.md#native-writes) is
+enabled, append `--request-id KEY` to each invocation. Retry with exactly
+the same key and revision. A transfer uses the child's session ID as its
+`work_id`, even if its issues change. A clear uses `ClearParent` and has no
+successor. Neither changes the opener, role, origin or work.
+
+Authenticated HTTP clients use `POST /sessions/{id}/lineage/parent/v1`.
+Send a JSON object with all six fields, including an explicit `parent`.
+Set it to null to clear or supply a [session reference](#session-references).
+The target's creation timestamp and launch ID must match exactly. Include
+its positive runtime generation and the current unsigned parent revision.
+The server resolves the successor's runtime locally. A remote reference
+without trusted runtime evidence cannot authorize a transfer.
+
+```json
+{
+  "request_id": "move:42",
+  "expected_created_at": "2026-01-01T00:00:00Z",
+  "expected_session_incarnation": "launch-1",
+  "expected_runtime_generation": 1,
+  "if_revision": 0,
+  "parent": null
+}
+```
+
+The success envelope contains `data.session_id` and `data.lineage`. Malformed
+requests return 400, failed authentication or permission returns 401 or 403,
+a conflict or uncertain effect returns 409 and unavailable evidence
+returns 503. The native mutation lock serializes changes with child creation and
+parent removal. Placement, role, depth, cycle, permission and revision checks
+run again before persistence.
+
 `parent` is the only lineage fact that changes. A successor that takes over a
 session, for example a new dispatcher taking its predecessor's open children,
 becomes its parent; `opener` keeps who started the session.
