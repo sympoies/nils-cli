@@ -61,13 +61,14 @@ fn private_endpoint_checks_precede_client_construction() {
 #[test]
 fn connection_refused_and_request_timeout_are_distinct() {
     let (_root, context) = fixture();
-    // Reserve the port without listening, then listen without answering.
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    write_endpoint(&context, socket.local_addr().unwrap(), "local").unwrap();
+    // Nothing listens on a connected client's own port, and the open connection
+    // reserves it. macOS ignores attempts on a port that is only bound.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    write_endpoint(&context, peer.local_addr().unwrap(), "local").unwrap();
     assert_unavailable(delivery(&context, daemon_client), "request-connect");
 
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    // The listener accepts connections but never answers.
     write_endpoint(&context, listener.local_addr().unwrap(), "local").unwrap();
     let error = delivery(&context, || {
         Ok(client_builder()
