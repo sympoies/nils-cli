@@ -225,6 +225,9 @@ impl ProviderPromptDiscoveryRegistry {
                         return ProviderLastPromptRefresh::Invalidated;
                     };
                     if tracker.is_none() {
+                        let stamp = task_state.as_deref().map(|state| {
+                            crate::provider_prompt::NoticeEvidenceStamp::read(state, &task_record)
+                        });
                         let binding = task_state
                             .as_deref()
                             .and_then(|state| {
@@ -255,14 +258,18 @@ impl ProviderPromptDiscoveryRegistry {
                             task_state.clone(),
                             crate::session_agent_profile(&task_record).map(str::to_owned),
                         );
+                        if let Some(open) = tracker.as_mut() {
+                            open.set_evidence_stamp(stamp);
+                        }
+                    } else {
+                        rebind_late_launch(
+                            &mut tracker,
+                            task_state.as_deref(),
+                            &task_record,
+                            &task_source,
+                            &task_opener,
+                        );
                     }
-                    rebind_late_launch(
-                        &mut tracker,
-                        task_state.as_deref(),
-                        &task_record,
-                        &task_source,
-                        &task_opener,
-                    );
                     let Some(tracker) = tracker.as_mut() else {
                         return ProviderLastPromptRefresh::Invalidated;
                     };
@@ -320,6 +327,7 @@ fn rebind_late_launch(
     let Some(provider) = record.provider_resume.as_ref() else {
         return;
     };
+    let existing_card = open.card().cloned();
     let card = if awaiting_card {
         crate::conversation::clear_card::receipt_of_session(
             state,
@@ -328,27 +336,24 @@ fn rebind_late_launch(
             &provider.session_id,
         )
     } else {
-        None
+        existing_card
     };
-    let incomplete = tracker
-        .as_ref()
-        .is_some_and(ProviderLastPromptTracker::is_incomplete_lookup);
-    let pending_pair = tracker
-        .as_ref()
-        .is_some_and(ProviderLastPromptTracker::has_pending_pair);
-    let unbound_header = tracker
-        .as_ref()
-        .is_some_and(ProviderLastPromptTracker::has_unbound_header_prompt);
+    let card_appeared = awaiting_card && card.is_some();
+    let incomplete = open.is_incomplete_lookup();
+    let pending_pair = open.has_pending_pair();
+    let unbound_header = open.has_unbound_header_prompt();
+    let current_stamp = crate::provider_prompt::NoticeEvidenceStamp::read(state, record);
+    let evidence_changed = open.evidence_stamp() != Some(&current_stamp);
     let launch_ready = incomplete
         || pending_pair
-        || unbound_header
-        || (awaiting_launch
+        || (unbound_header && evidence_changed)
+        || (open.awaiting_launch_binding()
             && state
                 .join("sessions")
                 .join(&record.id)
                 .join("launch-notice.json")
                 .is_file());
-    if !launch_ready && card.is_none() {
+    if !launch_ready && !card_appeared {
         return;
     }
     let binding = crate::notice::launch::binding_for_source(
@@ -361,9 +366,9 @@ fn rebind_late_launch(
     );
     if !incomplete
         && !pending_pair
-        && !unbound_header
+        && !(unbound_header && evidence_changed)
         && matches!(binding, crate::notice::launch::Lookup::Missing)
-        && card.is_none()
+        && !card_appeared
     {
         return;
     }
@@ -377,4 +382,7 @@ fn rebind_late_launch(
         Some(state.to_path_buf()),
         crate::session_agent_profile(record).map(str::to_owned),
     );
+    if let Some(open) = tracker.as_mut() {
+        open.set_evidence_stamp(Some(current_stamp));
+    }
 }

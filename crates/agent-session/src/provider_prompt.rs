@@ -20,6 +20,9 @@ mod claude_source;
 mod query_sources;
 pub(crate) mod receipt_transcript;
 pub(crate) use query_sources::QuerySources;
+mod notice_evidence;
+pub(crate) use notice_evidence::NoticeEvidenceStamp;
+use notice_evidence::{mask_bound_launch, mask_bound_notices, mask_incomplete_headers};
 mod notice_observation;
 pub(crate) use notice_observation::notice_observed_after;
 mod preview;
@@ -323,7 +326,8 @@ pub(crate) struct ProviderLastPromptTracker {
     last_prompt: Option<LastPrompt>,
     awaiting_launch_binding: bool,
     incomplete_lookup: bool,
-    has_card: bool,
+    card: Option<crate::conversation::clear_card::Receipt>,
+    evidence_stamp: Option<NoticeEvidenceStamp>,
 }
 
 impl ProviderPromptTail {
@@ -591,19 +595,29 @@ impl ProviderPromptTail {
         }
         if let Some(state_dir) = self.state_dir.as_deref()
             && line.contains("agent-notice:v1")
-            && let Ok((session, notices)) =
-                crate::provider_history::history_images::native_notices::Bindings::load_for_source(
-                    state_dir,
-                    self.source.provider.as_str(),
-                    &self.source.session_id,
-                    self.agent_profile.as_deref(),
-                    &self.source.path,
-                    Instant::now() + Duration::from_secs(2),
-                )
-            && (notices.is_bound_line(&session, line_start, line.as_bytes(), &value)
-                || notices.incomplete())
         {
-            return;
+            match crate::provider_history::history_images::native_notices::Bindings::load_for_source(
+                state_dir,
+                self.source.provider.as_str(),
+                &self.source.session_id,
+                self.agent_profile.as_deref(),
+                &self.source.path,
+                Instant::now() + Duration::from_secs(2),
+            ) {
+                Ok((session, notices)) => {
+                    if notices.is_bound_line(&session, line_start, line.as_bytes(), &value) {
+                        return;
+                    }
+                    if notices.incomplete() {
+                        self.incomplete_lookup = true;
+                        return;
+                    }
+                }
+                Err(_) => {
+                    self.incomplete_lookup = true;
+                    return;
+                }
+            }
         }
         let projected = self
             .messages
@@ -803,7 +817,6 @@ impl ProviderLastPromptTracker {
             agent_profile.as_deref(),
         );
         let incomplete = incomplete || notices_incomplete;
-        let has_card = card.is_some();
         tail.goal = goal;
         tail.messages = messages;
         tail.launch_notice = binding.map(|binding| binding.text.clone());
@@ -823,7 +836,8 @@ impl ProviderLastPromptTracker {
             last_prompt,
             awaiting_launch_binding: false,
             incomplete_lookup: incomplete,
-            has_card,
+            card,
+            evidence_stamp: None,
         })
     }
 
@@ -846,7 +860,23 @@ impl ProviderLastPromptTracker {
     }
 
     pub(crate) fn has_card(&self) -> bool {
-        self.has_card
+        self.card.is_some()
+    }
+
+    pub(crate) fn card(&self) -> Option<&crate::conversation::clear_card::Receipt> {
+        self.card.as_ref()
+    }
+
+    pub(crate) fn evidence_stamp(&self) -> Option<&NoticeEvidenceStamp> {
+        self.evidence_stamp.as_ref()
+    }
+
+    pub(crate) fn set_evidence_stamp(&mut self, stamp: Option<NoticeEvidenceStamp>) {
+        self.evidence_stamp = stamp;
+    }
+
+    pub(crate) fn awaiting_launch_binding(&self) -> bool {
+        self.awaiting_launch_binding
     }
 
     pub(crate) fn is_incomplete_lookup(&self) -> bool {
@@ -892,6 +922,9 @@ impl ProviderLastPromptTracker {
             if caught_up {
                 break;
             }
+        }
+        if self.tail.incomplete_lookup {
+            self.incomplete_lookup = true;
         }
         if caught_up {
             ProviderLastPromptRefresh::Current(self.last_prompt.clone())
@@ -1632,98 +1665,6 @@ pub(crate) fn read_last_prompt_skipping_launch(
     .map(LastPrompt::from)
 }
 
-fn mask_bound_launch(buffer: &mut [u8], start: u64, binding: &crate::notice::launch::BoundRow) {
-    if let Some(relative) = binding
-        .offset
-        .checked_sub(start)
-        .and_then(|n| usize::try_from(n).ok())
-        && relative < buffer.len()
-        && let Some(end) = buffer[relative..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map(|n| relative + n + 1)
-        && let Ok(value) = serde_json::from_slice::<Value>(&buffer[relative..end])
-        && crate::notice::launch::bound_row(binding, binding.offset, &buffer[relative..end], &value)
-    {
-        buffer[relative..end - 1].fill(b' ');
-    }
-    // Mask the paired Codex user_message event strictly by offset and digest.
-    if let Some((paired_offset, _)) = binding.paired_event.as_ref()
-        && let Some(relative) = paired_offset
-            .checked_sub(start)
-            .and_then(|n| usize::try_from(n).ok())
-        && relative < buffer.len()
-        && let Some(end) = buffer[relative..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map(|n| relative + n + 1)
-        && crate::notice::launch::bound_paired_event(
-            binding.paired_event.as_ref(),
-            *paired_offset,
-            &buffer[relative..end],
-        )
-    {
-        buffer[relative..end - 1].fill(b' ');
-    }
-    // Claude echoes the launch text in `last-prompt` and queue rows.
-    let marker = b"agent-notice:v1";
-    let mut line_start = 0;
-    while line_start < buffer.len() {
-        let line_end = buffer[line_start..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(buffer.len(), |n| line_start + n);
-        let line = &buffer[line_start..line_end];
-        if line.windows(marker.len()).any(|window| window == marker)
-            && serde_json::from_slice::<Value>(line)
-                .is_ok_and(|value| crate::notice::launch::echoes_notice(&value, &binding.text))
-        {
-            buffer[line_start..line_end].fill(b' ');
-        }
-        line_start = line_end + 1;
-    }
-}
-
-fn mask_incomplete_headers(buffer: &mut [u8]) {
-    let marker = b"agent-notice:v1";
-    let mut line_start = 0;
-    while line_start < buffer.len() {
-        let line_end = buffer[line_start..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(buffer.len(), |n| line_start + n);
-        let line = &buffer[line_start..line_end];
-        if line.windows(marker.len()).any(|window| window == marker) {
-            buffer[line_start..line_end].fill(b' ');
-        }
-        line_start = line_end + 1;
-    }
-}
-
-fn mask_bound_notices(
-    buffer: &mut [u8],
-    start: u64,
-    session: &crate::provider_history::HistorySession,
-    notices: &crate::provider_history::history_images::native_notices::Bindings,
-) {
-    let mut line_start = 0;
-    while line_start < buffer.len() {
-        let line_end = buffer[line_start..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(buffer.len(), |n| line_start + n);
-        let line_with_nl_end = (line_end + 1).min(buffer.len());
-        let line = &buffer[line_start..line_with_nl_end];
-        let offset = start + line_start as u64;
-        if let Ok(value) = serde_json::from_slice::<Value>(&buffer[line_start..line_end])
-            && notices.is_bound_line(session, offset, line, &value)
-        {
-            buffer[line_start..line_end].fill(b' ');
-        }
-        line_start = line_end + 1;
-    }
-}
-
 fn read_preview(
     source: &ProviderPromptSource,
     max_bytes: usize,
@@ -1757,21 +1698,25 @@ fn read_preview_with_binding(
         mask_bound_launch(&mut buffer, start, binding);
     }
     let mut notices_incomplete = false;
-    if let Some(state) = state_dir
-        && let Ok((session, notices)) =
-            crate::provider_history::history_images::native_notices::Bindings::load_for_source(
-                state,
-                source.provider.as_str(),
-                &source.session_id,
-                agent_profile,
-                &source.path,
-                Instant::now() + Duration::from_secs(2),
-            )
-    {
-        notices_incomplete = notices.incomplete();
-        mask_bound_notices(&mut buffer, start, &session, &notices);
-        if let Some(launch) = notices.launch_binding() {
-            mask_bound_launch(&mut buffer, start, launch);
+    if let Some(state) = state_dir {
+        match crate::provider_history::history_images::native_notices::Bindings::load_for_source(
+            state,
+            source.provider.as_str(),
+            &source.session_id,
+            agent_profile,
+            &source.path,
+            Instant::now() + Duration::from_secs(2),
+        ) {
+            Ok((session, notices)) => {
+                notices_incomplete = notices.incomplete();
+                mask_bound_notices(&mut buffer, start, &session, &notices);
+                if let Some(launch) = notices.launch_binding() {
+                    mask_bound_launch(&mut buffer, start, launch);
+                }
+            }
+            Err(_) => {
+                notices_incomplete = true;
+            }
         }
     }
     if incomplete || notices_incomplete {

@@ -863,3 +863,374 @@ async fn r1_claude_native_notice_excluded_in_serve_projection_until_typed_copy()
     .unwrap();
     wait_prompt(NOTICE).await;
 }
+
+#[tokio::test]
+async fn s1_incomplete_lookup_on_live_append_recovers_typed_header_text_when_complete() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    const TYPED: &str =
+        "<!-- agent-notice:v1 kind=mailbox.wake source=agent-session -->\n\nTyped during incomplete lookup";
+    let temp = tempfile::tempdir().expect("temp dir");
+    let state_dir = temp.path().join("state");
+    let sessions_dir = state_dir.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    let transcript = temp.path().join("rollout-s1.jsonl");
+    let thread_id = "s1-codex-thread";
+
+    let mut record = provider_discovery_record("s1-codex", "hs-s1-codex", "launch-s1", 1);
+    record.agent = "codex".into();
+    record.provider_resume = Some(crate::ProviderResume {
+        provider: "codex".into(),
+        session_id: thread_id.into(),
+        captured_at: "2026-09-01T00:00:00Z".into(),
+        capture_method: "codex-user-prompt-submit-hook".into(),
+        resume_args: vec!["resume".into(), thread_id.into()],
+        extra: Default::default(),
+    });
+
+    let meta = json!({"type":"session_meta","timestamp":"2026-09-01T00:00:00Z",
+        "payload":{"id":thread_id,"cwd":"/work/example","source":"cli","timestamp":"2026-09-01T00:00:00Z"}}).to_string();
+    let human = json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":"real human"}],
+        "internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}).to_string();
+    std::fs::write(&transcript, format!("{meta}\n{human}\n")).unwrap();
+
+    let registry = Arc::new(
+        ProviderPromptDiscoveryRegistry::with_resolver_and_tracker_opener(
+            {
+                let transcript = transcript.clone();
+                move |_| {
+                    Some(ProviderPromptSource::test_path(
+                        ProviderKind::Codex,
+                        thread_id.to_string(),
+                        transcript.clone(),
+                    ))
+                }
+            },
+            ProviderLastPromptTracker::open_source_unvalidated,
+        ),
+    );
+    let wait_prompt = |expected: &'static str| {
+        let registry = registry.clone();
+        let record = record.clone();
+        let state_dir = state_dir.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let projection = registry
+                        .last_prompt_projection(&record, Some(&state_dir))
+                        .await
+                        .unwrap();
+                    if projection.state == LastPromptState::Current
+                        && projection.prompt.as_ref().map(|p| p.text.as_str()) == Some(expected)
+                    {
+                        break projection;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+        }
+    };
+
+    wait_prompt("real human").await.expect("initial prompt");
+
+    // Make sessions/ unreadable so Bindings::load_for_source returns notices.incomplete() == true.
+    std::fs::set_permissions(&sessions_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let typed_row = json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":TYPED}],
+        "internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}).to_string();
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        writeln!(f, "{typed_row}").unwrap();
+    }
+    let during_incomplete = registry
+        .last_prompt_projection(&record, Some(&state_dir))
+        .await
+        .unwrap();
+    // Restore permissions before asserting so TempDir cleanup always succeeds.
+    std::fs::set_permissions(&sessions_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_ne!(
+        during_incomplete.prompt.as_ref().map(|p| p.text.as_str()),
+        Some(TYPED),
+        "header row must stay masked while lookup is incomplete"
+    );
+
+    // Once lookup can complete again, the tracker must reopen and recover the typed header text.
+    wait_prompt(TYPED)
+        .await
+        .expect("typed header text must become last_prompt once lookup completes");
+}
+
+#[tokio::test]
+async fn s2_load_error_on_receipt_bound_notice_never_becomes_last_prompt() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    const NOTICE: &str =
+        "<!-- agent-notice:v1 kind=runtime.resume source=agent-session -->\n\nSynthetic notice S2\n";
+    let temp = tempfile::tempdir().expect("temp dir");
+    let state_dir = temp.path().join("state");
+    let transcript = temp.path().join("claude-s2.jsonl");
+    let provider_id = "11111111-1111-4111-8111-111111111112";
+    let row_uuid = "22222222-2222-4222-8222-222222222223";
+    let op = "33333333-3333-4333-8333-333333333334";
+    let history_id = crate::provider_history::stable_history_id("claude", None, provider_id);
+
+    let mut record = provider_discovery_record("s2-claude", "hs-s2-claude", "launch-s2", 1);
+    record.provider_resume.as_mut().unwrap().session_id = provider_id.into();
+    let human = json!({"type":"user","sessionId":provider_id,"uuid":"44444444-4444-4444-8444-444444444445",
+        "cwd":"/work/example","promptSource":"typed","version":"2.1.296",
+        "message":{"role":"user","content":"real human"}}).to_string();
+    let notice = json!({"type":"user","sessionId":provider_id,"uuid":row_uuid,
+        "cwd":"/work/example","promptSource":"typed","isSidechain":false,"version":"2.1.296",
+        "timestamp":"2026-09-01T00:00:00Z",
+        "message":{"role":"user","content":[{"type":"text","text":NOTICE}]}}).to_string();
+    let prefix = format!("{human}\n");
+    let offset = prefix.len() as u64;
+    std::fs::write(&transcript, format!("{prefix}{notice}\n")).unwrap();
+
+    let sha = |s: &str| crate::send::claude_notice::sha256(s.as_bytes());
+    let claim = json!({
+        "schema_version": "agent-session.claude-notice-ledger.v1",
+        "kind": "claim",
+        "op": op,
+        "binding": {
+            "launch": {"session_id": record.id, "incarnation": "launch-s2", "generation": 1, "profile": null},
+            "provider": "claude",
+            "provider_session_id": provider_id,
+            "provider_version": "2.1.296",
+            "module_sha256": "a".repeat(64)
+        },
+        "history_id": history_id,
+        "envelope_bytes": NOTICE.len(),
+        "envelope_sha256": sha(NOTICE),
+        "original_budget_ms": 15000,
+        "baseline": {"device": 0, "inode": 0, "eof": offset, "continuity_sha256": sha(&prefix)}
+    });
+    let claim_s = claim.to_string();
+    let term = json!({
+        "schema_version": "agent-session.claude-notice-ledger.v1",
+        "kind": "terminal",
+        "op": op,
+        "claim_sha256": sha(&claim_s),
+        "state": "submitted",
+        "native_uuid": row_uuid,
+        "row_offset": offset,
+        "row_payload_sha256": sha(&notice),
+        "envelope_sha256": sha(NOTICE),
+        "timestamp": "2026-09-01T00:00:00Z",
+        "confirmation_elapsed_ms": 10
+    });
+    let ledger_dir = state_dir.join("history/claude-notices");
+    std::fs::create_dir_all(&ledger_dir).unwrap();
+    std::fs::set_permissions(&ledger_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let ledger = ledger_dir.join("ledger.jsonl");
+    std::fs::write(&ledger, format!("{claim_s}\n{term}\n")).unwrap();
+    // Mode 0o644 causes store::Reader::open (and Bindings::load_for_source) to return Err.
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let registry = Arc::new(
+        ProviderPromptDiscoveryRegistry::with_resolver_and_tracker_opener(
+            {
+                let transcript = transcript.clone();
+                move |_| {
+                    Some(ProviderPromptSource::test_path(
+                        ProviderKind::Claude,
+                        provider_id.to_string(),
+                        transcript.clone(),
+                    ))
+                }
+            },
+            ProviderLastPromptTracker::open_source_unvalidated,
+        ),
+    );
+
+    // Cold read under load error must never surface the notice row as last_prompt.
+    for _ in 0..8 {
+        let projection = registry
+            .last_prompt_projection(&record, Some(&state_dir))
+            .await
+            .unwrap();
+        assert_ne!(
+            projection.prompt.as_ref().map(|p| p.text.as_str()),
+            Some(NOTICE),
+            "cold read load error must not expose receipt-bound notice as last_prompt"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Restore valid ledger permissions and wait for Current("real human").
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o600)).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let projection = registry
+                .last_prompt_projection(&record, Some(&state_dir))
+                .await
+                .unwrap();
+            if projection.state == LastPromptState::Current
+                && projection.prompt.as_ref().map(|p| p.text.as_str()) == Some("real human")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("recovers to real human once ledger is readable");
+
+    // Live append under load error must also never expose a header-prefixed notice row.
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let notice2 = json!({"type":"user","sessionId":provider_id,"uuid":"66666666-6666-4666-8666-666666666666",
+        "cwd":"/work/example","promptSource":"typed","isSidechain":false,"version":"2.1.296",
+        "timestamp":"2026-09-01T00:00:01Z",
+        "message":{"role":"user","content":[{"type":"text","text":NOTICE}]}}).to_string();
+    writeln!(
+        std::fs::OpenOptions::new().append(true).open(&transcript).unwrap(),
+        "{notice2}"
+    )
+    .unwrap();
+    for _ in 0..5 {
+        let projection = registry
+            .last_prompt_projection(&record, Some(&state_dir))
+            .await
+            .unwrap();
+        assert_ne!(
+            projection.prompt.as_ref().map(|p| p.text.as_str()),
+            Some(NOTICE),
+            "live append load error must not expose notice as last_prompt"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[tokio::test]
+async fn s3_typed_header_prompt_does_not_reopen_without_new_evidence_and_preserves_clear_card() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const CARD: &str = "Synthetic reset card for S3\n\nSecond paragraph.\n";
+    const TYPED: &str =
+        "<!-- agent-notice:v1 kind=mailbox.wake source=agent-session -->\n\nPerson typed header text";
+    let temp = tempfile::tempdir().expect("temp dir");
+    let state_dir = temp.path().join("state");
+    let transcript = temp.path().join("claude-s3.jsonl");
+    let record = provider_discovery_record("s3-claude", "hs-s3-claude", "launch-s3", 1);
+    let provider_id = record.provider_resume.as_ref().unwrap().session_id.clone();
+
+    let card_dir = state_dir.join("sessions").join(&record.id).join("clear-cards");
+    crate::ensure_private_dir(&card_dir).unwrap();
+    crate::write_private_file(
+        &card_dir.join(format!("{provider_id}.json")),
+        json!({
+            "schema_version": "agent-session.clear-card.v1",
+            "clear_id": "clear-s3",
+            "provider": "claude",
+            "provider_session_id": provider_id,
+            "bytes": CARD.len(),
+            "sha256": crate::send::claude_notice::sha256(CARD.as_bytes())
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+
+    let card_row = json!({"type":"user","sessionId":provider_id,"isSidechain":false,
+        "promptSource":"typed","uuid":"card-s3","message":{"role":"user","content":CARD}});
+    let typed_row = json!({"type":"user","sessionId":provider_id,"isSidechain":false,
+        "promptSource":"typed","uuid":"typed-s3","message":{"role":"user","content":TYPED}});
+    std::fs::write(&transcript, format!("{card_row}\n{typed_row}\n")).unwrap();
+
+    let open_count = Arc::new(AtomicUsize::new(0));
+    let opened_with_card = Arc::new(StdMutex::new(Vec::<bool>::new()));
+    let registry = Arc::new(
+        ProviderPromptDiscoveryRegistry::with_resolver_and_tracker_opener(
+            {
+                let transcript = transcript.clone();
+                let provider_id = provider_id.clone();
+                move |_| {
+                    Some(ProviderPromptSource::test_path(
+                        ProviderKind::Claude,
+                        provider_id.clone(),
+                        transcript.clone(),
+                    ))
+                }
+            },
+            {
+                let open_count = open_count.clone();
+                let opened_with_card = opened_with_card.clone();
+                move |source, binding, card, state_dir, profile| {
+                    open_count.fetch_add(1, Ordering::SeqCst);
+                    opened_with_card.lock().unwrap().push(card.is_some());
+                    ProviderLastPromptTracker::open_source_unvalidated(
+                        source, binding, card, state_dir, profile,
+                    )
+                }
+            },
+        ),
+    );
+
+    // Wait for initial cold recovery to settle on TYPED.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let projection = registry
+                .last_prompt_projection(&record, Some(&state_dir))
+                .await
+                .unwrap();
+            if projection.state == LastPromptState::Current
+                && projection.prompt.as_ref().map(|p| p.text.as_str()) == Some(TYPED)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("initial typed header prompt");
+
+    let opens_after_initial = open_count.load(Ordering::SeqCst);
+    assert_eq!(opens_after_initial, 1, "initial cold open should happen once");
+
+    // Several subsequent calls with no new evidence must not reopen the tracker.
+    for _ in 0..5 {
+        let projection = registry
+            .last_prompt_projection(&record, Some(&state_dir))
+            .await
+            .unwrap();
+        assert_eq!(projection.state, LastPromptState::Current);
+        assert_eq!(
+            projection.prompt.as_ref().map(|p| p.text.as_str()),
+            Some(TYPED)
+        );
+    }
+    assert_eq!(
+        open_count.load(Ordering::SeqCst),
+        opens_after_initial,
+        "opener count must not grow when no new evidence arrived"
+    );
+
+    // When new evidence arrives (e.g., ledger created), reopening must pass the existing card through.
+    let ledger_dir = state_dir.join("history/claude-notices");
+    crate::ensure_private_dir(&ledger_dir).unwrap();
+    crate::write_private_file(&ledger_dir.join("ledger.jsonl"), b"").unwrap();
+    let after = registry
+        .last_prompt_projection(&record, Some(&state_dir))
+        .await
+        .unwrap();
+    assert_eq!(after.state, LastPromptState::Current);
+    assert_eq!(after.prompt.as_ref().map(|p| p.text.as_str()), Some(TYPED));
+    assert_eq!(
+        open_count.load(Ordering::SeqCst),
+        opens_after_initial + 1,
+        "new evidence should trigger exactly one reopen"
+    );
+    assert!(
+        opened_with_card.lock().unwrap().iter().all(|has_card| *has_card),
+        "reopened tracker must preserve existing clear card: {:?}",
+        *opened_with_card.lock().unwrap()
+    );
+}
