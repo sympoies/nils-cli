@@ -499,35 +499,6 @@ pub(super) fn verify_status(
     Ok(status)
 }
 
-/// The bridge runs on one thread. Publication and the in-memory swap have
-/// no await point between them. Each request snapshots the pair after reading.
-pub(super) struct LiveStatus {
-    pub(super) boundary: Option<super::boundary::Boundary>,
-    pub(super) current: std::cell::RefCell<BridgeStatus>,
-    pub(super) gap: std::cell::Cell<bool>,
-}
-
-/// Only this bridge may replace its reaped child. Unlike startup inspection,
-/// a missing publication or one from an earlier launch is never sufficient.
-pub(super) fn replacement_target(
-    record: &SessionRecord,
-    status: &BridgeStatus,
-    served: &str,
-) -> bool {
-    super::is_ours(record)
-        && Binding::from_record(record).is_ok_and(|binding| binding == status.binding)
-        && conversation(record).is_ok_and(|id| id == Some(served))
-        && recorded_processes(record).is_ok_and(|pair| {
-            pair.is_some_and(|pair| {
-                pair.launch_id == status.binding.launch_id && pair.processes == status.processes
-            })
-        })
-        && capture_process(record, status.processes.bridge.pid)
-            .is_ok_and(|bridge| bridge == status.processes.bridge)
-        && process_identity(status.processes.child.pid)
-            .is_ok_and(|child| child.as_ref() != Some(&status.processes.child))
-}
-
 pub(super) struct Listener {
     listener: UnixListener,
     path: PathBuf,
@@ -560,7 +531,7 @@ impl Listener {
         &self,
         context: &CliContext,
         id: &str,
-        status: &LiveStatus,
+        status: &BridgeStatus,
         control: &Control,
     ) -> Result<(), CliError> {
         let mut inflight = FuturesUnordered::new();
@@ -593,7 +564,7 @@ impl Drop for Listener {
 async fn answer(
     context: &CliContext,
     id: &str,
-    status: &LiveStatus,
+    status: &BridgeStatus,
     stream: UnixStream,
     expected_uid: libc::uid_t,
     control: &Control,
@@ -604,7 +575,7 @@ async fn answer(
 async fn answer_inner(
     context: &CliContext,
     id: &str,
-    status: &LiveStatus,
+    status: &BridgeStatus,
     stream: UnixStream,
     expected_uid: libc::uid_t,
     control: &Control,
@@ -652,8 +623,6 @@ async fn answer_inner(
         binding,
         conversation_id,
     }) = &request;
-    let gap = status.gap.get();
-    let status = &status.current.borrow().clone();
     let valid = crate::load_session_record(context, id).is_ok_and(|current| {
         super::is_ours(&current)
             && Binding::from_record(&current).is_ok_and(|current| current == status.binding)
@@ -664,14 +633,7 @@ async fn answer_inner(
                     // a confirmed clear; the cell is what the bridge serves (#4934).
                     && current.is_none_or(|id| id == control.conversation.get())
             })
-            && if gap {
-                matches!(request, Request::Interrupt { .. })
-                    && replacement_target(&current, status, &control.conversation.get())
-            } else {
-                processes_match(&current, &status.processes)
-                    && (current.provider_resume.is_none()
-                        || published_for(&current, &status.binding, &status.processes))
-            }
+            && processes_match(&current, &status.processes)
     });
     // Keep the bridge alive until this socket has carried a pre-write
     // refusal. Dropping the sender also releases the waiter on disconnect.

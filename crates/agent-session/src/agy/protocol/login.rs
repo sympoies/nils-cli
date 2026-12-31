@@ -16,18 +16,16 @@ use crate::agy::{account, config, old_worker::OldWorker};
 use crate::{CliContext, CliError};
 
 pub(in crate::agy) struct Login<'a> {
-    pub(super) context: &'a CliContext,
-    pub(super) home: &'a Path,
+    context: &'a CliContext,
+    home: &'a Path,
     cwd: &'a str,
-    pub(super) model: Option<&'a str>,
+    model: Option<&'a str>,
     loaded: Timestamp,
     /// The agy front process, whose children include the worker.
     front: Option<libc::pid_t>,
     /// A closed worker that is not proved to have ended. Without its
     /// processes that proof stays impossible.
     old: Option<Option<OldWorker>>,
-    // Late work or a cancelled read makes an automatic continuation unsafe.
-    pub(super) replacement_blocked: bool,
 }
 
 /// Tool calls that a worker still reported while it was being closed.
@@ -71,7 +69,6 @@ impl<'a> Login<'a> {
                 loaded,
                 front: None,
                 old: None,
-                replacement_blocked: false,
             })),
             None if !named => Ok(None),
             _ => Err(expired()),
@@ -83,19 +80,16 @@ impl<'a> Login<'a> {
         self
     }
 
-    pub(super) fn rebind(&mut self, front: libc::pid_t, expiry: Timestamp) {
-        self.front = Some(front);
-        self.loaded = expiry;
-        self.old = None;
-        self.replacement_blocked = false;
-    }
-
     fn usable_expiry(&self) -> Option<Timestamp> {
         account::access_expiry(self.home).filter(|expiry| usable(*expiry))
     }
 
     pub(super) fn newer_expiry(&self) -> Option<Timestamp> {
         self.usable_expiry().filter(|expiry| *expiry > self.loaded)
+    }
+
+    pub(super) fn capture_worker(&self) -> Option<OldWorker> {
+        self.front.and_then(OldWorker::capture)
     }
 
     /// Check the binding before external input. A replaced worker reports its
@@ -114,7 +108,7 @@ impl<'a> Login<'a> {
             return Ok(None);
         }
         self.reload(
-            self.front.and_then(OldWorker::capture),
+            self.capture_worker(),
             current,
             input,
             frames,
@@ -125,7 +119,6 @@ impl<'a> Login<'a> {
         )
         .await
         .map(Some)
-        .map_err(|(error, _)| error)
     }
 
     /// Load the worker that replaces one whose login expired while it still
@@ -154,10 +147,7 @@ impl<'a> Login<'a> {
         let Some(newer) = newer else {
             return Ok(LateTools::new());
         };
-        let old = self
-            .front
-            .and_then(OldWorker::capture)
-            .ok_or_else(unsettled)?;
+        let old = self.capture_worker().ok_or_else(unsettled)?;
         let late = self
             .exchange(
                 newer,
@@ -188,7 +178,6 @@ impl<'a> Login<'a> {
 
     /// Replace a worker that reported no open work. Late tool calls show that
     /// it still had some, so it must first be proved to have ended.
-    /// On failure, recovery needs the pre-close capture even after front exit.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn reload(
         &mut self,
@@ -200,8 +189,8 @@ impl<'a> Login<'a> {
         policy: &Policy,
         capture: &Capture,
         clear_state: &mut ClearState,
-    ) -> Result<LateTools, (CliError, Option<OldWorker>)> {
-        let result = self
+    ) -> Result<LateTools, CliError> {
+        let late = self
             .exchange(
                 current,
                 input,
@@ -211,11 +200,7 @@ impl<'a> Login<'a> {
                 capture,
                 clear_state,
             )
-            .await;
-        let late = match result {
-            Ok(late) => late,
-            Err(error) => return Err((error, old)),
-        };
+            .await?;
         if !late.is_empty() {
             self.old = Some(old);
         }
@@ -238,7 +223,6 @@ impl<'a> Login<'a> {
         // A new worker can discover workspace customizations added by
         // earlier turns. Repeat launch admission before closing the old one.
         config::verify(self.context, Path::new(self.cwd), self.home)?;
-        self.replacement_blocked = false;
         let late = tokio::time::timeout(crate::agy::RELOAD_TIMEOUT, async {
             // Only an abandoned clear can account for a partial frame here.
             // Finish it within the reload budget before closing the worker.
@@ -250,7 +234,6 @@ impl<'a> Login<'a> {
                 clear_state.handle_late_answer(&message, &[conversation]);
             }
             let late = close(
-                &mut self.replacement_blocked,
                 input,
                 &mut frames.output,
                 conversation,
@@ -273,12 +256,7 @@ impl<'a> Login<'a> {
             Ok::<_, CliError>(late)
         })
         .await
-        .map_err(|_| {
-            // Cancellation can drop a temporary reader after it consumed
-            // part of a frame. Later EOF on the outer reader proves nothing.
-            self.replacement_blocked = true;
-            provider_unavailable()
-        })??;
+        .map_err(|_| provider_unavailable())??;
         self.loaded = current;
         Ok(late)
     }
@@ -287,7 +265,6 @@ impl<'a> Login<'a> {
 /// Close the worker. Until its response, tool updates are its own work. After
 /// that, they are the history that session/load replays.
 async fn close(
-    late_work: &mut bool,
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
     conversation: &str,
@@ -307,7 +284,6 @@ async fn close(
         }
         if message.get("method").is_some() {
             late.extend(tool_update(&message, conversation)?);
-            *late_work = !late.is_empty();
             if late.len() > OPEN_TOOL_LIMIT {
                 return Err(invalid_frame());
             }

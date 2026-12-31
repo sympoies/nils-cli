@@ -1,17 +1,14 @@
 use std::os::fd::AsRawFd;
 use std::time::Duration;
 
-use tokio::io::AsyncBufReadExt;
+use tokio::io::{AsyncBufRead, AsyncWrite};
 
-use super::{Capture, DrainState, Login, login::expired, observe_frame};
+use super::{Capture, ClearState, FrameReader, Login, Policy, observe_frame};
+use crate::CliError;
 use crate::activity::agy_turn::ContinuationRefusal;
 use crate::agy::clear::ClearRefusal;
 use crate::agy::send::SendRefusal;
 use crate::agy::turn::{Command, Outcome, Turns};
-use crate::agy::{
-    CONTROL_TIMEOUT, RELOAD_TIMEOUT, control, old_worker::OldWorker, provider::Provider,
-};
-use crate::{CliError, SessionRecord};
 
 const CONTINUE: &str = "Continue the interrupted task from the recorded conversation history. Do not repeat completed work or completed tool calls.";
 
@@ -37,194 +34,174 @@ fn renewal_wait() -> Duration {
 
 /// A synchronous process scan can leave bytes in the pipe before Tokio
 /// has refreshed readiness. Leave the read itself to the same frame reader.
-fn pipe_quiet(output: &tokio::process::ChildStdout) -> Result<bool, CliError> {
+pub(in crate::agy) fn output_quiet(
+    output: &tokio::io::BufReader<tokio::process::ChildStdout>,
+) -> Result<bool, CliError> {
+    if !output.buffer().is_empty() {
+        return Ok(false);
+    }
     let mut fd = libc::pollfd {
-        fd: output.as_raw_fd(),
+        fd: output.get_ref().as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
     // SAFETY: one initialized descriptor, borrowed for this nonblocking poll.
     match unsafe { libc::poll(&mut fd, 1, 0) } {
-        -1 => Err(expired()),
+        -1 => Err(super::provider_unavailable()),
         0 => Ok(true),
         _ => Ok(false),
+    }
+}
+
+/// Synchronize the fixture's second write with either readiness check.
+#[cfg(test)]
+fn split_write(before_close: bool) {
+    use std::{fs, path::Path};
+    if std::env::var_os("NILS_AGENT_SESSION_TEST_AGY_CAPTURE_STATE").is_some()
+        && Path::new("write-before-close").exists() == before_close
+        && !Path::new("capture-done-marker").exists()
+    {
+        fs::write("capture-go", b"go\n").unwrap();
+        assert_eq!(fs::read_to_string("capture-done").unwrap(), "0\n");
+        fs::write("capture-done-marker", []).unwrap();
     }
 }
 
 /// Input remains busy (and interruptible) while the bridge waits for the
 /// renewal and the single writer reloads.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::agy) async fn recover(
-    provider: &mut Provider,
-    live: &control::LiveStatus,
-    record: &SessionRecord,
+pub(super) async fn resume<R: AsyncBufRead + Unpin>(
+    input: &mut (impl AsyncWrite + Unpin),
+    frames: &mut FrameReader<R>,
     conversation: &str,
+    mode: &str,
     turns: &mut Turns<'_>,
+    policy: &Policy,
     capture: &Capture,
-    login: &mut Login<'_>,
-    state: &mut DrainState,
+    login: Option<&mut Login<'_>>,
+    clear_state: &mut ClearState,
+    output_quiet: fn(&R) -> Result<bool, CliError>,
 ) -> Result<(), CliError> {
-    let deadline = tokio::time::Instant::now() + renewal_wait();
+    // The control task can have already queued an interrupt for the original
+    // prompt. It cannot enqueue more work while this synchronous check runs.
     if turns.take_queued_command().is_some_and(cancel_recovery) {
         turns.finish_recovery();
         return Ok(());
     }
-    let front = live.current.borrow().processes.child.pid;
-    let mut old = OldWorker::capture(front);
-    let clear_state = &mut state.clear_state;
-    let Provider {
-        input,
-        frames,
-        policy,
-        child,
-    } = provider;
-    let (expiry, before_close) = loop {
-        if !live.gap.get() {
-            clear_state.send_pending_closes(input, turns).await;
-        }
-        if !turns.recovering() || (live.gap.get() && old.is_none()) {
-            return Err(expired());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            turns.note_refusal(ContinuationRefusal::NoNewerLogin);
-            if live.gap.get() {
-                return Err(expired());
+    let Some(login) = login else {
+        turns.finish_recovery();
+        return Ok(());
+    };
+    // The renewal authority can renew only after the failure it replaces.
+    // Wait a bounded time for the pulled login instead of checking once.
+    let deadline = tokio::time::Instant::now() + renewal_wait();
+    let (expiry, old) = loop {
+        clear_state.send_pending_closes(input, turns).await;
+        #[cfg(test)]
+        split_write(false);
+        // Late work can be partly assembled, buffered behind the terminal
+        // frame, or waiting in the pipe. Recheck after the worker scan.
+        if frames.size == 0
+            && let Some(expiry) = login.newer_expiry()
+            && output_quiet(&frames.output)?
+        {
+            let old = login.capture_worker();
+            #[cfg(test)]
+            split_write(true);
+            if tokio::time::Instant::now() < deadline && output_quiet(&frames.output)? {
+                break (expiry, old);
             }
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            turns.note_refusal(ContinuationRefusal::NoNewerLogin);
             turns.finish_recovery();
             return Ok(());
         }
-        // A late frame can be in the assembler, buffered with the end of
-        // the turn, or still in the pipe. Check again after the last listing.
-        if frames.size == 0
-            && frames.output.buffer().is_empty()
-            && let Some(expiry) = login.newer_expiry()
-        {
-            if live.gap.get() {
-                break (expiry, None);
-            }
-            if pipe_quiet(frames.output.get_ref())? {
-                let before_close = OldWorker::capture(front);
-                if tokio::time::Instant::now() < deadline && pipe_quiet(frames.output.get_ref())? {
-                    break (expiry, before_close);
-                }
-                OldWorker::include(&mut old, before_close);
-            }
-        }
         tokio::select! {
             biased;
+            // An interrupt ends the wait at once. A send stays refused and
+            // the wait continues.
             Some(command) = turns.next_command() => {
                 if cancel_recovery(command) {
                     turns.finish_recovery();
-                    if live.gap.get() {
-                        // Poll the listener to flush the acknowledged interrupt.
-                        tokio::task::yield_now().await;
-                        return Err(expired());
-                    }
                     return Ok(());
                 }
             }
-            frame = frames.receive(None), if !live.gap.get() => {
-                let frame = match frame {
-                    Ok(frame) => frame,
-                    Err(error) if error.code() == "agy-acp-provider-unavailable" => {
-                        confirm_exit(child, frames).await?;
-                        live.gap.set(true);
-                        continue;
+            // Late work of the failed worker, or the end of the provider's
+            // output, ends the wait at once.
+            frame = frames.receive(None) => {
+                let observed = match frame {
+                    Ok(frame) => {
+                        if clear_state.abandons(&frame.message, &[conversation]) {
+                            // A refused clear's late session/new answer, or an
+                            // update for a conversation that attempt would have
+                            // created: the shared handler records what the frame
+                            // names and the wait keeps waiting for the renewal
+                            // (#4934).
+                            clear_state.handle_late_answer(&frame.message, &[conversation]);
+                            tokio::task::yield_now().await;
+                            continue;
+                        }
+                        observe_frame(input, frame, None, conversation, mode, turns, policy, capture)
+                            .await
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => Err(error),
                 };
-                if clear_state.abandons(&frame.message, &[conversation]) {
-                    clear_state.handle_late_answer(&frame.message, &[conversation]);
-                    tokio::task::yield_now().await;
-                    continue;
+                if let Err(error) = observed {
+                    turns.close();
+                    return Err(error);
                 }
-                observe_frame(input, frame, None, conversation, super::MODE, turns, policy, capture).await?;
                 if !turns.recovering() {
                     turns.finish_recovery();
                     return Ok(());
                 }
             }
-            _ = child.wait(), if !live.gap.get() => {
-                confirm_exit(child, frames).await?;
-                live.gap.set(true);
-            }
-            _ = tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + RENEWAL_POLL)) => {
-                if !live.gap.get() && old.is_some() && tokio::time::Instant::now() < deadline {
-                    OldWorker::include(&mut old, OldWorker::capture(front));
-                }
-            }
+            _ = tokio::time::sleep(remaining.min(RENEWAL_POLL)) => {}
         }
     };
-    let mut interrupted = false;
-    if !live.gap.get() {
-        let result = {
-            let setup = login.reload(
-                before_close,
-                expiry,
-                input,
-                frames,
-                conversation,
-                policy,
-                capture,
-                clear_state,
-            );
-            tokio::pin!(setup);
-            loop {
-                tokio::select! {
-                    biased;
-                    Some(command) = turns.next_command() => interrupted |= cancel_recovery(command),
-                    result = &mut setup => break result,
-                }
-            }
-        };
-        match result {
-            Ok(late) => {
-                clear_state.send_pending_closes(input, turns).await;
-                turns.worker_reloaded(late);
-            }
-            Err((error, before_close))
-                if error.code() == "agy-acp-provider-unavailable"
-                    && !login.replacement_blocked
-                    && !interrupted =>
-            {
-                OldWorker::include(&mut old, before_close);
-                confirm_exit(child, frames).await?;
-                live.gap.set(true);
-            }
-            Err((error, _)) if error.code() == "agy-acp-provider-unavailable" => {
-                return Err(expired());
-            }
-            Err((error, _)) => return Err(error),
-        }
+    if !turns.recovering() {
+        turns.finish_recovery();
+        return Ok(());
     }
 
-    let replacing = live.gap.get();
-    if replacing {
-        let old = old.ok_or_else(expired)?;
-        let setup = tokio::time::timeout(
-            RELOAD_TIMEOUT,
-            replace(provider, live, record, conversation, capture, login, old),
+    let mut interrupted = false;
+    let late = {
+        let setup = login.reload(
+            old,
+            expiry,
+            input,
+            frames,
+            conversation,
+            policy,
+            capture,
+            clear_state,
         );
         tokio::pin!(setup);
         loop {
             tokio::select! {
                 biased;
-                Some(command) = turns.next_command() => {
-                    if cancel_recovery(command) {
-                        tokio::task::yield_now().await;
-                        return Err(expired());
-                    }
-                }
+                // Once setup starts, let it settle even if the operator
+                // suppresses the follow-up. No session/cancel goes to setup.
+                Some(command) = turns.next_command() => interrupted |= cancel_recovery(command),
                 result = &mut setup => {
-                    result.map_err(|_| expired())?.map_err(|_| expired())?;
-                    break;
+                    match result {
+                        Ok(late) => break late,
+                        Err(error) => {
+                            turns.close();
+                            return Err(error);
+                        }
+                    }
                 }
             }
         }
-        *clear_state = Default::default();
-        turns.worker_reloaded(Default::default());
-    }
+    };
+
+    clear_state.send_pending_closes(input, turns).await;
+    turns.worker_reloaded(late);
     if !interrupted {
+        // Let the socket handle an interrupt that was ready alongside the
+        // final setup response before the new prompt takes the active slot.
         tokio::task::yield_now().await;
         interrupted = turns.take_queued_command().is_some_and(cancel_recovery);
     }
@@ -232,94 +209,7 @@ pub(in crate::agy) async fn recover(
         turns.finish_recovery();
         return Ok(());
     }
-    state.replacement_prompt = replacing;
-    turns
-        .prompt(&mut provider.input, conversation, CONTINUE)
-        .await
-        .map_err(|error| if replacing { expired() } else { error })
-}
-
-/// Neither a broken pipe nor an exhausted setup deadline proves exit. Any
-/// unread or truncated frame could still report work by the failed worker.
-async fn confirm_exit(
-    child: &mut tokio::process::Child,
-    frames: &mut super::FrameReader<tokio::io::BufReader<tokio::process::ChildStdout>>,
-) -> Result<(), CliError> {
-    tokio::time::timeout(CONTROL_TIMEOUT, async {
-        child.wait().await.map_err(|_| expired())?;
-        if frames.size != 0
-            || !frames
-                .output
-                .fill_buf()
-                .await
-                .map_err(|_| expired())?
-                .is_empty()
-        {
-            return Err(expired());
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|_| expired())?
-}
-
-async fn replace(
-    provider: &mut Provider,
-    live: &control::LiveStatus,
-    record: &SessionRecord,
-    conversation: &str,
-    capture: &Capture,
-    login: &mut Login<'_>,
-    old: OldWorker,
-) -> Result<(), CliError> {
-    let context = login.context;
-    // Stop and delete hold this same lock. Never hold it across ACP setup.
-    // The child inherits the pane's group and runtime scope even if the
-    // bridge dies before the new identity reaches the record.
-    {
-        let _lock = loop {
-            if let Some(lock) = crate::try_acquire_session_record_lock(context, &record.id)? {
-                break lock;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        };
-        let mut current = crate::load_session_record(context, &record.id)?;
-        let mut status = live.current.borrow_mut();
-        if !control::replacement_target(&current, &status, conversation)
-            || current.agent_bin != record.agent_bin
-            || crate::runtime_extra_string(&current, crate::agy::HOME_KEY)
-                != crate::runtime_extra_string(record, crate::agy::HOME_KEY)
-            || crate::runtime_extra_string(&current, crate::agy::MODEL_KEY) != login.model
-            || crate::persisted_tmux_termination_state(&current)
-                .map_err(|_| expired())?
-                .is_some()
-        {
-            return Err(expired());
-        }
-        let expiry = login.newer_expiry().ok_or_else(expired)?;
-        if !old.gone() || !live.boundary.as_ref().is_some_and(|b| b.clear(&current)) {
-            return Err(expired());
-        }
-        *provider = Provider::launch(context, record, login.home, true)?;
-        let mut next = status.clone();
-        next.processes.child = provider.identity(&current)?;
-        control::publish(&mut current, &next)?;
-        crate::write_session_document(context, &current)?;
-        login.rebind(next.processes.child.pid, expiry);
-        *status = next;
-        live.gap.set(false);
-    }
-    super::resume(
-        &mut provider.input,
-        &mut provider.frames.output,
-        &provider.policy,
-        &record.cwd,
-        conversation,
-        login.model,
-        capture,
-    )
-    .await?;
-    Ok(())
+    turns.prompt(input, conversation, CONTINUE).await
 }
 
 fn cancel_recovery(command: Command) -> bool {

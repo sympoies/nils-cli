@@ -814,13 +814,6 @@ impl<'a> Turns<'a> {
         self.tracker.login_expired
     }
 
-    pub(super) fn continuing(&self) -> bool {
-        self.tracker
-            .active
-            .as_ref()
-            .is_some_and(|turn| turn.continuation)
-    }
-
     pub(super) fn recovering(&self) -> bool {
         self.tracker.recovering
             && self
