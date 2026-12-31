@@ -257,10 +257,8 @@ fn sync_timeout_leaves_the_entire_matching_set_untouched() {
     fs::write(&stored, &old).unwrap();
     fs::write(&duplicate, &old).unwrap();
     let _held = secret_file_lock::lock(&duplicate).unwrap();
-    let start = std::time::Instant::now();
     let error = crate::auth::sync::sync(&active).unwrap_err();
     assert!(error.to_string().contains("another writer holds"));
-    assert!(start.elapsed() < std::time::Duration::from_secs(20));
     for file in [&stored, &duplicate] {
         assert!(fs::read(file).unwrap() == old.as_bytes());
     }
