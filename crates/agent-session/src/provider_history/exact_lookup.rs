@@ -106,7 +106,7 @@ impl HistoryCatalog {
             session,
             deadline,
             &self.history_reads.live_notices,
-        )?;
+        );
         let page = history_images::read_messages_incremental_with_notices(
             session,
             &mut file,
@@ -116,7 +116,6 @@ impl HistoryCatalog {
             resolved.discarding_oversized_line,
             &notices,
         )?;
-        notices.check()?;
         let continuity_hash = incremental_continuity_hash(&mut file, page.next_offset)?;
         let generation = incremental_file_generation(&file, file_len)?;
         let prefix_integrity = extend_or_compute_prefix_integrity(

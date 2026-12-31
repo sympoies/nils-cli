@@ -57,14 +57,13 @@ pub(super) struct PreviewMessages {
     card_consumed: bool,
 }
 
-/// The receipt-bound first prompt of a clear. Each transcript row type carries it at most
-/// once (Codex writes a response item and an event), so a later typed copy is a prompt.
+/// A plain clear card may own only the first prompt and its adjacent Codex event.
 #[derive(Debug)]
 struct CardGate {
     bytes: usize,
     sha256: String,
     text: Option<String>,
-    matched: Vec<String>,
+    pair_next: bool,
     /// A different prompt came first, so no later row can be the card.
     closed: bool,
 }
@@ -85,11 +84,28 @@ impl PreviewMessages {
                 bytes: card.bytes,
                 sha256: card.sha256.clone(),
                 text: None,
-                matched: Vec::new(),
+                pair_next: false,
                 closed: false,
             }),
             ..Self::default()
         }
+    }
+
+    /// Close the receipt for future prompts, retaining only the text for Claude echoes.
+    pub(super) fn bound_card(&mut self, text: String, submitted_at: Option<String>) {
+        if let Some(card) = &mut self.card {
+            card.closed = true;
+            card.text = Some(text.clone());
+        }
+        self.last_message = Some(LastMessage {
+            role: "notice",
+            text,
+            submitted_at,
+            row_class: Some(RowClass::Notice),
+            shell_command: None,
+            compaction: None,
+            truncated: false,
+        });
     }
 
     /// Whether the row just observed was the card or one of Claude's echoes of it.
@@ -111,12 +127,13 @@ impl PreviewMessages {
         let Some(card) = self.card.as_mut() else {
             return false;
         };
-        let kind = value
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if card.closed || card.matched.iter().any(|seen| seen == kind) {
-            return false;
+        if card.closed {
+            return std::mem::take(&mut card.pair_next)
+                && value["type"] == "event_msg"
+                && value["payload"]["type"] == "user_message"
+                && value["payload"]["message"].as_str().is_some_and(|message| {
+                    crate::notice::launch::receipt_text(message, card.bytes, &card.sha256).is_some()
+                });
         }
         let prompt = match provider {
             ProviderKind::Codex => parse_codex_prompt_value(value),
@@ -128,23 +145,12 @@ impl PreviewMessages {
         let Some(text) = card.matches(&prompt).map(str::to_string) else {
             let head = prompt.prompt.trim_start();
             let machine = provider == ProviderKind::Claude
-                && (crate::coordination::is_mailbox_reminder_prompt(&prompt.prompt)
-                    || head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX)
-                    || is_machine_prompt(head));
-            card.closed |= card.text.is_none() && !machine;
+                && (head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX) || is_machine_prompt(head));
+            card.closed = !machine;
             return false;
         };
-        card.matched.push(kind.to_string());
-        card.text = Some(text.clone());
-        let mut message = LastMessage::from_prompt(
-            "notice",
-            ParsedPrompt {
-                prompt: text,
-                ..prompt
-            },
-        );
-        message.row_class = Some(RowClass::Notice);
-        self.last_message = Some(message);
+        card.pair_next = provider == ProviderKind::Codex && value["type"] == "response_item";
+        self.bound_card(text, prompt.submitted_at);
         true
     }
 
@@ -177,10 +183,7 @@ impl PreviewMessages {
                 let prompt = queued.or_else(|| parse_claude_user_prompt_value(value, session));
                 if let Some(prompt) = prompt {
                     let head = prompt.prompt.trim_start();
-                    if crate::coordination::is_mailbox_reminder_prompt(&prompt.prompt)
-                        || head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX)
-                        || is_machine_prompt(head)
-                    {
+                    if head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX) || is_machine_prompt(head) {
                         return None;
                     }
                     if human {

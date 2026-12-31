@@ -87,21 +87,38 @@ pub(crate) fn receipt(
     provider: &str,
     provider_session_id: &str,
     deadline: std::time::Instant,
-) -> Option<Receipt> {
-    let name = file_name(provider_session_id)?;
+) -> crate::notice::launch::Lookup<Receipt> {
+    use crate::notice::launch::Lookup;
+    let Some(name) = file_name(provider_session_id) else {
+        return Lookup::Missing;
+    };
+    let entries = match std::fs::read_dir(state.join("sessions")) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Lookup::Missing,
+        Err(_) => return Lookup::Incomplete,
+    };
     let mut found = None;
-    for (index, entry) in std::fs::read_dir(state.join("sessions")).ok()?.enumerate() {
+    for (index, entry) in entries.enumerate() {
         if index >= MAX_SESSION_DIRS || std::time::Instant::now() >= deadline {
-            return None;
+            return Lookup::Incomplete;
         }
-        let path = entry.ok()?.path().join(DIR).join(&name);
-        let Some(receipt) = read(&path, provider, provider_session_id) else {
+        let Ok(entry) = entry else {
+            return Lookup::Incomplete;
+        };
+        let path = entry.path().join(DIR).join(&name);
+        if matches!(path.try_exists(), Ok(false)) {
             continue;
+        }
+        let Some(receipt) = read(&path, provider, provider_session_id) else {
+            return Lookup::Incomplete;
         };
         if found.is_some() {
-            return None;
+            return Lookup::Missing;
         }
         found = Some(receipt);
     }
-    found
+    match found {
+        Some(receipt) => Lookup::Found(receipt),
+        None => Lookup::Missing,
+    }
 }

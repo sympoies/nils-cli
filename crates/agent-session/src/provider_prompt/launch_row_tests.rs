@@ -21,11 +21,11 @@ fn wrap(notice: &str) -> String {
 
 /// A Claude transcript whose first user row is the receipt-bound launch row,
 /// followed by an assistant reply, plus the binding the launch receipt yields.
-fn launched(path: &Path) -> (u64, String, String) {
+fn launched(path: &Path) -> crate::notice::launch::BoundRow {
     launched_notice(path, NOTICE)
 }
 
-fn launched_notice(path: &Path, notice: &str) -> (u64, String, String) {
+fn launched_notice(path: &Path, notice: &str) -> crate::notice::launch::BoundRow {
     let launch = json!({"type":"user", "sessionId":"synthetic", "isSidechain":false,
         "uuid":"launch", "message":{"role":"user", "content":wrap(notice)}});
     fs::write(path, "").unwrap();
@@ -41,22 +41,31 @@ fn launched_notice(path: &Path, notice: &str) -> (u64, String, String) {
         "message":{"role":"assistant", "content":[{"type":"text", "text":"ok"}]}}),
     );
     let line = format!("{launch}\n");
-    (
+    crate::notice::launch::BoundRow {
         offset,
-        notice.to_string(),
-        crate::send::claude_notice::sha256(native_notice::payload(line.as_bytes())),
-    )
+        text: notice.to_string(),
+        row_sha256: crate::send::claude_notice::sha256(native_notice::payload(line.as_bytes())),
+        paired_event: None,
+        paired_pending: false,
+    }
 }
 
-fn open(path: &Path, binding: &(u64, String, String)) -> ProviderLastPromptTracker {
+fn open(path: &Path, binding: &crate::notice::launch::BoundRow) -> ProviderLastPromptTracker {
     let source = ProviderPromptSource {
         provider: ProviderKind::Claude,
         session_id: "synthetic".to_string(),
         path: path.to_path_buf(),
     };
-    let mut tracker =
-        ProviderLastPromptTracker::open_source_with_validation(source, false, Some(binding), None)
-            .unwrap();
+    let mut tracker = ProviderLastPromptTracker::open_source_with_validation(
+        source,
+        false,
+        Some(binding),
+        None,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
     tracker.tail.claude_fallback_delay = Duration::ZERO;
     tracker
 }
@@ -120,7 +129,7 @@ fn pasted_header_under_a_wrong_hash_binding_still_shows() {
     let path = tmp.path().join("synthetic.jsonl");
     let mut binding = launched(&path);
     // A receipt for a different row: the same text elsewhere is a user paste.
-    binding.2 = "0".repeat(64);
+    binding.row_sha256 = "0".repeat(64);
     append(
         &path,
         json!({"type":"last-prompt", "sessionId":"synthetic", "lastPrompt":wrapped()}),
@@ -145,9 +154,10 @@ fn pasted_header_without_a_binding_still_shows() {
             session_id: "synthetic".to_string(),
             path: path.clone(),
         };
-        let mut tracker =
-            ProviderLastPromptTracker::open_source_with_validation(source, false, None, None)
-                .unwrap();
+        let mut tracker = ProviderLastPromptTracker::open_source_with_validation(
+            source, false, None, None, false, None, None,
+        )
+        .unwrap();
         tracker.tail.claude_fallback_delay = Duration::ZERO;
         assert_eq!(current(&mut tracker), Some(echo));
     }
