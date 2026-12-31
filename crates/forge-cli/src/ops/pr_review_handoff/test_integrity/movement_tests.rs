@@ -21,6 +21,11 @@ fn automatic_matches_preserve_the_entire_body() {
             "def test_new():\n    assert x == 'old'",
         ),
         (
+            "tests/test_typed.py",
+            "def test_old(value: int) -> None:\n    assert value == 42",
+            "def test_new(value: int) -> None:\n    assert value == 42",
+        ),
+        (
             "src/lib.rs",
             "#[test] fn old() { assert_eq!(x, 42); }",
             "#[test] fn new() { assert_eq!(x, 42); }",

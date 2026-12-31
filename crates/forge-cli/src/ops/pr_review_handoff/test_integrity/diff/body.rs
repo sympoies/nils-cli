@@ -80,8 +80,7 @@ impl<'a> Source<'a> {
             let part = &self.masked[i][if line == i { case.column } else { 0 }..];
             if self.language == Language::Python {
                 if i == line {
-                    let (_, tail) = part.split_once(':')?;
-                    if !tail.trim().is_empty() {
+                    if !python_suite(part)?.trim().is_empty() {
                         end = Some((i, part.len()));
                         break;
                     }
@@ -272,6 +271,21 @@ impl<'a> Source<'a> {
                 })
         })
     }
+}
+
+// Only a top-level colon starts the suite. An annotation inside the
+// parameter list must not make a multiline body look like an inline test.
+fn python_suite(header: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (at, byte) in header.bytes().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
+            b':' if depth == 0 => return Some(&header[at + 1..]),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Carry a disabling annotation through its enclosing class or module.
