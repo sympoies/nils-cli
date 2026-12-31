@@ -9,6 +9,7 @@ use crate::json;
 use crate::paths;
 use nils_common::env as shared_env;
 use nils_common::fs;
+use nils_common::provider_runtime::persistence::{CredentialLocks, SyncRefusal, sync_refusal};
 use nils_common::provider_runtime::remote::{self, RemoteExport, RemoteSelector};
 
 const COMMAND_PULL: &str = "auth remote pull";
@@ -257,7 +258,7 @@ pub fn pull_access_only_to_active(
         return Ok(Err(RemotePullFailure {
             code: err.code(),
             message: format!(
-                "codex-remote-pull: failed to write active auth {}: {}",
+                "codex-remote-pull: failed to write active auth {}: {:#}",
                 auth_file.display(),
                 err.source()
             ),
@@ -314,67 +315,104 @@ pub fn export(name: &str, access_only: bool, refresh: bool, allow_tty: bool) -> 
         }
     };
 
-    if refresh {
-        let rc = auth::refresh::run_silent(std::slice::from_ref(&secret_name))?;
-        if rc != 0 {
-            eprintln!("codex-remote-export: refresh failed for {secret_name}");
-            return Ok(rc);
+    let locks = if refresh {
+        auth::writer::account(&target, None, true)
+    } else {
+        auth::writer::acquire(&[&target])
+    };
+    let locks = match locks {
+        Ok(locks) => locks,
+        Err(err) => {
+            eprintln!("codex-remote-export: {err:#}");
+            return Ok(1);
         }
-        if let Err(err) = sync_matching_active_from_secret(&target) {
-            eprintln!(
-                "codex-remote-export: failed to sync refreshed secret into matching active auth: {err}"
-            );
-            return Ok(6);
-        }
-    }
-
+    };
     if !target.is_file() {
         eprintln!("codex-remote-export: {} not found", target.display());
         return Ok(1);
     }
-
-    let value = match json::read_json(&target) {
-        Ok(value) => sanitize_access_only(value),
-        Err(_) => {
-            eprintln!("codex-remote-export: failed to read {}", target.display());
-            return Ok(2);
+    if refresh {
+        // The cache is keyed by basename. If the matching active login
+        // shares this timestamp, let the mirror write it only on acceptance.
+        let active_stamp = paths::resolve_auth_file()
+            .filter(|path| locks.contains(path))
+            .and_then(|path| paths::resolve_secret_timestamp_path(&path));
+        let timestamp = paths::resolve_secret_timestamp_path(&target)
+            .filter(|stamp| Some(stamp) != active_stamp.as_ref());
+        let rc = auth::refresh::local(
+            target.clone(),
+            timestamp.as_deref(),
+            auth::refresh::RefreshOutputMode::Silent,
+            None,
+            &locks,
+            None,
+        )?;
+        if rc != 0 {
+            eprintln!("codex-remote-export: refresh failed for {secret_name}");
+            return Ok(rc);
         }
-    };
+    }
 
-    println!("{}", serde_json::to_string(&value)?);
+    // Mirror and export the same snapshot, even if stdout later blocks.
+    let Ok(contents) = std::fs::read(&target) else {
+        eprintln!("codex-remote-export: failed to read {}", target.display());
+        return Ok(2);
+    };
+    let Ok(value) = serde_json::from_slice(&contents) else {
+        eprintln!("codex-remote-export: failed to read {}", target.display());
+        return Ok(2);
+    };
+    if refresh && let Err(err) = sync_matching_active_from_secret(&contents, &value, &locks) {
+        eprintln!(
+            "codex-remote-export: failed to sync refreshed secret into matching active auth: {err}"
+        );
+        return Ok(6);
+    }
+    let payload = serde_json::to_string(&sanitize_access_only(value))?;
+    drop(locks);
+    println!("{payload}");
     Ok(0)
 }
 
-fn sync_matching_active_from_secret(secret_file: &Path) -> Result<bool> {
+fn sync_matching_active_from_secret(
+    contents: &[u8],
+    secret: &Value,
+    locks: &CredentialLocks,
+) -> Result<bool> {
     let Some(auth_file) = paths::resolve_auth_file() else {
         return Ok(false);
     };
-    if !auth_file.is_file() || !secret_file.is_file() {
+    if !locks.contains(&auth_file) {
         return Ok(false);
     }
-
-    let Some(secret_key) = auth::identity_key_from_auth_file(secret_file)
-        .ok()
-        .flatten()
-    else {
+    let Some(key) = crate::runtime::auth::identity_key_from_auth_json(secret) else {
         return Ok(false);
     };
-    let Some(active_key) = auth::identity_key_from_auth_file(&auth_file).ok().flatten() else {
+    let Ok(current) = std::fs::read(&auth_file) else {
         return Ok(false);
     };
-    if active_key != secret_key {
+    let Ok(active) = serde_json::from_slice(&current) else {
+        return Ok(false);
+    };
+    if crate::runtime::auth::identity_key_from_auth_json(&active).as_ref() != Some(&key) {
         return Ok(false);
     }
-
-    let active_hash = fs::sha256_file(&auth_file)?;
-    let secret_hash = fs::sha256_file(secret_file)?;
-    if active_hash == secret_hash {
+    if current == contents {
         write_active_timestamp_from_auth(&auth_file)?;
         return Ok(false);
     }
-
-    let contents = std::fs::read(secret_file)?;
-    fs::write_atomic(&auth_file, &contents, fs::SECRET_FILE_MODE)?;
+    if let Some(reason) = sync_refusal(secret, &active) {
+        // The shared codes describe active-to-secret sync. Name the actual
+        // direction of this copy in the export diagnostic.
+        let reason = match reason {
+            SyncRefusal::ActiveOlderThanSecret => "secret-older-than-active",
+            SyncRefusal::ActiveLacksRefreshToken => "secret-missing-refresh-token",
+            other => other.code(),
+        };
+        eprintln!("codex-remote-export: kept active login unchanged ({reason})");
+        return Ok(false);
+    }
+    fs::write_atomic(&auth_file, contents, fs::SECRET_FILE_MODE)?;
     write_active_timestamp_from_auth(&auth_file)?;
     Ok(true)
 }
@@ -526,6 +564,14 @@ fn write_active_auth(
     auth_file: &Path,
     value: &Value,
 ) -> std::result::Result<(), ActiveAuthWriteError> {
+    // SSH has finished. Discover the current login only now and recheck it
+    // under the same ordered guards used by local writers.
+    if let Some(parent) = auth_file.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| ActiveAuthWriteError::AuthFile(err.into()))?;
+    }
+    let _locks =
+        auth::writer::account(auth_file, None, false).map_err(ActiveAuthWriteError::AuthFile)?;
     let output =
         serde_json::to_vec(value).map_err(|err| ActiveAuthWriteError::AuthFile(err.into()))?;
     fs::write_atomic(auth_file, &output, fs::SECRET_FILE_MODE)
@@ -715,6 +761,13 @@ mod tests {
         );
     }
 
+    fn sync_fixture(secret: &std::path::Path, active: &std::path::Path) -> bool {
+        let locks = crate::auth::writer::acquire(&[secret, active]).unwrap();
+        let contents = std::fs::read(secret).unwrap();
+        let value = serde_json::from_slice(&contents).unwrap();
+        sync_matching_active_from_secret(&contents, &value, &locks).expect("sync")
+    }
+
     #[test]
     fn remote_sync_matching_active_from_secret_updates_same_identity() {
         let lock = GlobalStateLock::new();
@@ -740,7 +793,7 @@ mod tests {
             cache_dir.to_string_lossy().as_ref(),
         );
 
-        assert!(sync_matching_active_from_secret(&secret_file).expect("sync"));
+        assert!(sync_fixture(&secret_file, &auth_file));
 
         assert_eq!(
             std::fs::read_to_string(&auth_file).expect("read active"),
@@ -770,7 +823,7 @@ mod tests {
             auth_file.to_string_lossy().as_ref(),
         );
 
-        assert!(!sync_matching_active_from_secret(&secret_file).expect("sync"));
+        assert!(!sync_fixture(&secret_file, &auth_file));
         assert_eq!(
             std::fs::read_to_string(&auth_file).expect("read active"),
             active

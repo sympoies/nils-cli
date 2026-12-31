@@ -109,11 +109,20 @@ fn run_with_mode(
         Ok(locks) => locks,
         Err(err) => return failure(output_mode, "lock-failed", format!("{err:#}"), 1),
     };
-    local(target_file, output_mode, rejected, &locks, None)
+    let timestamp = paths::resolve_secret_timestamp_path(&target_file);
+    local(
+        target_file,
+        timestamp.as_deref(),
+        output_mode,
+        rejected,
+        &locks,
+        None,
+    )
 }
 
 pub(super) fn local(
     target_file: PathBuf,
+    timestamp: Option<&Path>,
     output_mode: RefreshOutputMode,
     rejected: Option<&str>,
     locks: &CredentialLocks,
@@ -311,8 +320,8 @@ pub(super) fn local(
             5,
         );
     }
-    if let Some(timestamp_path) = paths::resolve_secret_timestamp_path(&target_file)
-        && let Err(err) = fs::write_timestamp(&timestamp_path, Some(&now_iso))
+    if let Some(timestamp_path) = timestamp
+        && let Err(err) = fs::write_timestamp(timestamp_path, Some(&now_iso))
     {
         return failure(
             output_mode,

@@ -692,6 +692,15 @@ metadata in the JSON envelope. Pull exports the remote authority's current
 payload by default; callers must pass `--refresh` to ask the authority to
 refresh before exporting.
 
+After SSH and any fallback finish, pull takes the [credential locks](../../../nils-common/README.md#credential-locks),
+rechecks the active login and holds the locks through replacement and timestamp update. A lock error exits `1` with
+`active-auth-write-failed`, `details.phase` set to `auth-file` and `details.auth_written` set to `false`.
+Save an unsaved active login before pulling. Pull replaces it even without a matching stored copy.
+
+The authority refuses terminal output before refresh. It captures the access-only payload under the same locks as the
+refresh and matching active sync, then releases them before writing stdout. If refresh ordering prevents that sync,
+stderr reports the reason and the payload still succeeds. The active login and timestamp stay unchanged.
+
 ```json
 {
   "schema_version": "codex-cli.auth.v1",

@@ -343,3 +343,5 @@ fn refresh_json_reports_nested_sync_refusal() {
         assert!(refused[0]["file"].as_str().unwrap().ends_with("/a.json"));
     }
 }
+
+mod remote;
