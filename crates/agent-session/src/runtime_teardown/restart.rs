@@ -5,6 +5,10 @@ use super::*;
 #[cfg(not(target_os = "linux"))]
 pub(crate) use crate::stop_session_runtime_locked as stop_locked;
 
+// A tmux hangup can leave the attached provider finishing its own shutdown.
+#[cfg(target_os = "linux")]
+const RESTART_TERMINATION_VERIFY_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[cfg(target_os = "linux")]
 pub(crate) fn stop_locked(
     context: &CliContext,
@@ -18,7 +22,7 @@ pub(crate) fn stop_locked(
         let mut options = TmuxOptions::regular(
             (
                 PANE_INPUT_COMMAND_TIMEOUT,
-                DELETE_TERMINATION_VERIFY_TIMEOUT,
+                RESTART_TERMINATION_VERIFY_TIMEOUT,
             ),
             true,
         );
