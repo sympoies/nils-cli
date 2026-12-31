@@ -650,15 +650,16 @@ diagnostic for a quiet projection:
 
 Quiet is a possibly-idle scheduling hint, not completion or input authority.
 Native notification candidates must recheck the exact bound conversation's
-idle status, without reading turns, before input admission. Busy or unavailable
-providers stay queued; terminal recipients with unknown phase keep their existing refusal.
+idle status (`idle`, or `systemError` for a quiet turn with no open tool call
+or pending attention), without reading turns, and verify an empty composer
+before input admission. Busy, active, drafted or unavailable providers stay
+queued; terminal recipients with unknown phase keep their existing refusal.
 This includes a resumed Codex runtime in `starting` with a retained last turn.
-When the native probe verifies the bound conversation idle, an unchanged,
+When the native probe verifies the bound conversation `idle`, an unchanged,
 healthy startup with no open turn, attention, or pending evidence becomes
 authoritative `waiting`. The preceding last turn is preserved; no completion
 event is invented. New activity during the probe prevents this transition.
 There is no time-based startup fallback.
-Guarded terminal wake integration remains owned by #2432.
 
 Controller admission and active-lease renewal omit the quiet presentation
 heuristic, so long tools are not denied or expired because of missing progress.

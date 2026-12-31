@@ -11,7 +11,18 @@ pub(crate) fn probe_idle_conversation(
     record: &SessionRecord,
     candidate: Option<&str>,
 ) -> Result<String, CliError> {
-    probe_idle_conversation_until(context, record, candidate, None)
+    probe_idle_conversation_with_policy(context, record, candidate, None, false)
+}
+
+/// Quiet mailbox wake probe: matches `guarded::Client::idle_thread` by also
+/// accepting `systemError` (a loaded thread that is not running and has no
+/// pending request after an error event, until its next turn starts).
+pub(crate) fn probe_idle_conversation_for_notification(
+    context: &CliContext,
+    record: &SessionRecord,
+    candidate: Option<&str>,
+) -> Result<String, CliError> {
+    probe_idle_conversation_with_policy(context, record, candidate, None, true)
 }
 
 pub(crate) fn probe_idle_conversation_until(
@@ -19,6 +30,16 @@ pub(crate) fn probe_idle_conversation_until(
     record: &SessionRecord,
     candidate: Option<&str>,
     deadline: Option<Instant>,
+) -> Result<String, CliError> {
+    probe_idle_conversation_with_policy(context, record, candidate, deadline, false)
+}
+
+fn probe_idle_conversation_with_policy(
+    context: &CliContext,
+    record: &SessionRecord,
+    candidate: Option<&str>,
+    deadline: Option<Instant>,
+    allow_system_error: bool,
 ) -> Result<String, CliError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -78,11 +99,13 @@ pub(crate) fn probe_idle_conversation_until(
         let result =
             receive_response_with_timeout(&mut websocket, 3, None, None, CONTROL_RESPONSE_TIMEOUT)
                 .await?;
+        let status = result
+            .pointer("/thread/status/type")
+            .and_then(Value::as_str);
+        let status_idle = matches!(status, Some("idle"))
+            || (allow_system_error && matches!(status, Some("systemError")));
         if result.pointer("/thread/id").and_then(Value::as_str) != Some(thread_id.as_str())
-            || result
-                .pointer("/thread/status/type")
-                .and_then(Value::as_str)
-                != Some("idle")
+            || !status_idle
         {
             return Err("live provider conversation is not verified idle".to_string());
         }

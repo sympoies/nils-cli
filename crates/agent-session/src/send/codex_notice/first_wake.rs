@@ -31,10 +31,12 @@ pub(super) fn observe(
         .pointer("/thread/path")
         .and_then(Value::as_str)
         .filter(|_| {
-            snapshot
-                .pointer("/thread/status/type")
-                .and_then(Value::as_str)
-                == Some("idle")
+            matches!(
+                snapshot
+                    .pointer("/thread/status/type")
+                    .and_then(Value::as_str),
+                Some("idle" | "systemError")
+            )
         })
         .map(Path::new)
         .ok_or_else(missing)?;

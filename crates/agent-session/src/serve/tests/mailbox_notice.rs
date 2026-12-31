@@ -447,3 +447,221 @@ async fn mailbox_notice_accepted_without_unique_row_proof_stays_unconfirmed() {
         }
     }
 }
+
+#[tokio::test]
+async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states() {
+    use futures_util::{SinkExt, StreamExt};
+
+    #[derive(Clone, Copy)]
+    enum Case {
+        Idle,
+        SystemError,
+        ActiveTool,
+        OpenToolInActivity,
+        BusyPane,
+        HumanDraft,
+        UnavailableProbe,
+    }
+
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
+
+    for (label, case, expect_admitted) in [
+        ("idle", Case::Idle, true),
+        ("system-error", Case::SystemError, true),
+        ("active-tool", Case::ActiveTool, false),
+        ("open-tool-in-activity", Case::OpenToolInActivity, false),
+        ("busy-pane", Case::BusyPane, false),
+        ("human-draft", Case::HumanDraft, false),
+        ("unavailable-probe", Case::UnavailableProbe, false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set(
+            &lock,
+            "CODEX_HOME",
+            tmp.path().join("codex-home").to_str().unwrap(),
+        );
+        let (state, launch, sender, _) = setup(tmp.path());
+        let (_socket_dir, socket) =
+            nils_test_support::short_socket_path(format!("quiet-{label}.sock"));
+        let mut record = fixture::bind(&state.context, "beta", tmp.path(), "thread-capacity");
+        record.runtime.as_mut().unwrap().extra.insert(
+            codex_app_server::SOCKET_KEY.into(),
+            json!(crate::display_path(&socket)),
+        );
+        crate::write_session_record(&state.context, &record).unwrap();
+
+        // Turn started, progress observed, then silence past the 300s threshold.
+        for (id, kind) in [("quiet-start", "turn_started"), ("quiet-prog", "progress")] {
+            let event = serde_json::from_value(json!({
+                "schema_version": crate::activity::TURN_EVENT_VERSION,
+                "event_id": id,
+                "runtime_id": launch,
+                "provider": "codex",
+                "provider_session_id": "thread-capacity",
+                "provider_turn_id": "quiet-turn",
+                "kind": kind,
+                "confidence": "authoritative"
+            }))
+            .unwrap();
+            crate::activity::ingest_event(&state.context, "beta", event).unwrap();
+        }
+        let activity_path = tmp.path().join("sessions/beta/activity.json");
+        let mut activity: Value =
+            serde_json::from_slice(&fs::read(&activity_path).unwrap()).unwrap();
+        activity["state"]["phase_changed_at"] = json!("2000-01-01T00:00:00Z");
+        activity["state"]["current_turn"]["started_at"] = json!("2000-01-01T00:00:00Z");
+        activity["state"]["current_turn"]["last_progress_at"] = json!("2000-01-01T00:00:00Z");
+        if matches!(case, Case::OpenToolInActivity) {
+            activity["open_tool_calls"] = json!([{
+                "turn_id": activity["state"]["current_turn"]["provider_turn_id"],
+                "call_id": "tool-1",
+                "started_at": "2000-01-01T00:00:00Z",
+                "input_digest": "synthetic"
+            }]);
+        }
+        fs::write(&activity_path, serde_json::to_vec_pretty(&activity).unwrap()).unwrap();
+
+        match case {
+            Case::HumanDraft => fs::write(tmp.path().join("composer"), "unfinished draft").unwrap(),
+            Case::BusyPane => {
+                // Remove composer file so capture-pane fails / pane is not at empty prompt.
+                fs::remove_file(tmp.path().join("composer")).unwrap();
+            }
+            _ => {}
+        }
+
+        mail(&state, &sender).await;
+        let (handle, mut commands) = codex_app_server::control_channel();
+        state.codex_controls.lock().unwrap().insert(
+            "beta".into(),
+            CodexControlEntry {
+                launch_id: launch.clone(),
+                handle,
+            },
+        );
+
+        let probe_status = match case {
+            Case::Idle | Case::BusyPane | Case::HumanDraft | Case::OpenToolInActivity => {
+                Some("idle")
+            }
+            Case::SystemError => Some("systemError"),
+            Case::ActiveTool => Some("active"),
+            Case::UnavailableProbe => None,
+        };
+        let probe_task = probe_status.map(|status| {
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            tokio::spawn(async move {
+                // Handle up to 2 probe connections (precheck + fenced_eligible).
+                for _ in 0..2 {
+                    let Ok(Ok((stream, _))) =
+                        tokio::time::timeout(Duration::from_secs(2), listener.accept()).await
+                    else {
+                        break;
+                    };
+                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    while let Some(Ok(message)) = ws.next().await {
+                        let request: Value =
+                            serde_json::from_str(message.to_text().unwrap()).unwrap();
+                        let method = request["method"].as_str().unwrap();
+                        if method == "initialized" {
+                            continue;
+                        }
+                        let result = match method {
+                            "initialize" => json!({}),
+                            "thread/loaded/list" => {
+                                json!({"data":["thread-capacity"],"nextCursor":null})
+                            }
+                            "thread/read" => {
+                                json!({"thread":{"id":"thread-capacity","status":{"type":status}}})
+                            }
+                            _ => panic!("unexpected probe method: {method}"),
+                        };
+                        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+                            json!({"id":request["id"],"result":result})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                        if method == "thread/read" {
+                            break;
+                        }
+                    }
+                }
+            })
+        });
+
+        let path = fixture::path(tmp.path(), "beta");
+        if expect_admitted {
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+            let responder = tokio::spawn(async move {
+                let command = tokio::select! {
+                    cmd = commands.recv() => cmd,
+                    _ = done_rx => None,
+                };
+                match command {
+                    Some(codex_app_server::ControlCommand::Prompt {
+                        message,
+                        client_message_id,
+                        response,
+                        ..
+                    }) => {
+                        fixture::append(
+                            &path,
+                            &message,
+                            client_message_id.as_deref().unwrap(),
+                            "quiet-continued-turn",
+                        );
+                        response.send(Ok("quiet-continued-turn".into())).unwrap();
+                        Some(message)
+                    }
+                    Some(_) => panic!("expected Prompt command for quiet wake"),
+                    None => None,
+                }
+            });
+            drain_coordination_notifications(state.clone()).await;
+            let _ = done_tx.send(());
+            let message = tokio::time::timeout(Duration::from_secs(5), responder)
+                .await
+                .unwrap_or_else(|_| panic!("case={label} responder timed out"))
+                .unwrap();
+            assert!(
+                message.is_some(),
+                "case={label} expected admitted wake prompt, got receipt={}",
+                notification_fixture(tmp.path())
+            );
+            assert_notice(message.as_deref().unwrap());
+            assert_eq!(
+                notification_fixture(tmp.path())["notified_generation"],
+                3,
+                "case={label}"
+            );
+        } else {
+            drain_coordination_notifications(state.clone()).await;
+            assert!(
+                commands.try_recv().is_err(),
+                "refused case={label} must send no prompt"
+            );
+            let receipt = notification_fixture(tmp.path());
+            assert_eq!(receipt["state"], "queued", "case={label}: {receipt}");
+            assert_eq!(
+                receipt["attempted_generation"], 0,
+                "case={label}: {receipt}"
+            );
+            if matches!(case, Case::HumanDraft) {
+                assert_eq!(receipt["last_reason"], "recipient-composer-not-empty");
+            }
+            if matches!(case, Case::BusyPane) {
+                assert_eq!(receipt["last_reason"], "recipient-composer-unobservable");
+            }
+        }
+        assert!(
+            !tmp.path().join("terminal-write").exists(),
+            "case={label} must never send raw terminal keys"
+        );
+        if let Some(task) = probe_task {
+            task.abort();
+        }
+    }
+}
