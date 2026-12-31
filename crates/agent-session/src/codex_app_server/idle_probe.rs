@@ -11,7 +11,18 @@ pub(crate) fn probe_idle_conversation(
     record: &SessionRecord,
     candidate: Option<&str>,
 ) -> Result<String, CliError> {
-    probe_idle_conversation_until(context, record, candidate, None)
+    probe_idle_conversation_with_policy(context, record, candidate, None, false)
+}
+
+/// A quiet notification may recover from a thread error only when the
+/// same connection also confirms that the latest turn is terminal.
+pub(crate) fn probe_idle_conversation_for_notification(
+    context: &CliContext,
+    record: &SessionRecord,
+    thread_id: &str,
+    deadline: Option<Instant>,
+) -> Result<String, CliError> {
+    probe_idle_conversation_with_policy(context, record, Some(thread_id), deadline, true)
 }
 
 pub(crate) fn probe_idle_conversation_until(
@@ -19,6 +30,16 @@ pub(crate) fn probe_idle_conversation_until(
     record: &SessionRecord,
     candidate: Option<&str>,
     deadline: Option<Instant>,
+) -> Result<String, CliError> {
+    probe_idle_conversation_with_policy(context, record, candidate, deadline, false)
+}
+
+fn probe_idle_conversation_with_policy(
+    context: &CliContext,
+    record: &SessionRecord,
+    candidate: Option<&str>,
+    deadline: Option<Instant>,
+    allow_system_error: bool,
 ) -> Result<String, CliError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -78,13 +99,33 @@ pub(crate) fn probe_idle_conversation_until(
         let result =
             receive_response_with_timeout(&mut websocket, 3, None, None, CONTROL_RESPONSE_TIMEOUT)
                 .await?;
-        if result.pointer("/thread/id").and_then(Value::as_str) != Some(thread_id.as_str())
-            || result
-                .pointer("/thread/status/type")
-                .and_then(Value::as_str)
-                != Some("idle")
+        if result.pointer("/thread/id").and_then(Value::as_str) != Some(thread_id.as_str()) {
+            return Err("live provider conversation identity changed".to_string());
+        }
+        match result
+            .pointer("/thread/status/type")
+            .and_then(Value::as_str)
         {
-            return Err("live provider conversation is not verified idle".to_string());
+            Some("idle") => {}
+            Some("systemError") if allow_system_error => {
+                // A rejected steer can set systemError without ending the active turn.
+                send_json(&mut websocket, latest_turn_request(4, &thread_id)).await?;
+                let turns = receive_response_with_timeout(
+                    &mut websocket,
+                    4,
+                    None,
+                    None,
+                    CONTROL_RESPONSE_TIMEOUT,
+                )
+                .await?;
+                if !matches!(
+                    latest_turn_state(&turns),
+                    Some(LatestTurnState::Idle(Some(_)))
+                ) {
+                    return Err("latest provider turn is not verified terminal".to_string());
+                }
+            }
+            _ => return Err("live provider conversation is not verified idle".to_string()),
         }
         Ok(thread_id)
     };

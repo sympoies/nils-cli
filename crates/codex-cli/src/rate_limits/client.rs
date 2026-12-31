@@ -91,9 +91,12 @@ pub fn fetch_usage(request: &UsageRequest) -> Result<UsageResponse, UsageFetchEr
     let mut response = send_request(request, &tokens.access_token, tokens.account_id.as_deref())?;
 
     if response.status == 401 && request.refresh_on_401 {
-        let refreshed_tokens =
-            refresh_target(&request.target_file, request.suppress_auth_refresh_output)
-                .or_else(|| read_tokens(&request.target_file).ok());
+        let refreshed_tokens = refresh_target(
+            &request.target_file,
+            request.suppress_auth_refresh_output,
+            &tokens.access_token,
+        )
+        .or_else(|| read_tokens(&request.target_file).ok());
         if let Some(refreshed) = refreshed_tokens {
             tokens = refreshed;
             response = send_request(request, &tokens.access_token, tokens.account_id.as_deref())?;
@@ -156,9 +159,12 @@ fn fetch_reset_credit_count(request: &UsageRequest) -> Result<i64, UsageFetchErr
     )?;
 
     if response.status == 401 && request.refresh_on_401 {
-        let refreshed_tokens =
-            refresh_target(&request.target_file, request.suppress_auth_refresh_output)
-                .or_else(|| read_tokens(&request.target_file).ok());
+        let refreshed_tokens = refresh_target(
+            &request.target_file,
+            request.suppress_auth_refresh_output,
+            &tokens.access_token,
+        )
+        .or_else(|| read_tokens(&request.target_file).ok());
         if let Some(tokens) = refreshed_tokens {
             response = send_reset_credit_details_request(
                 request,
@@ -191,9 +197,12 @@ pub fn consume_reset_credit(
         send_reset_request(request, &tokens.access_token, tokens.account_id.as_deref())?;
 
     if response.status == 401 && request.refresh_on_401 {
-        let refreshed_tokens =
-            refresh_target(&request.target_file, request.suppress_auth_refresh_output)
-                .or_else(|| read_tokens(&request.target_file).ok());
+        let refreshed_tokens = refresh_target(
+            &request.target_file,
+            request.suppress_auth_refresh_output,
+            &tokens.access_token,
+        )
+        .or_else(|| read_tokens(&request.target_file).ok());
         if let Some(tokens) = refreshed_tokens {
             response =
                 send_reset_request(request, &tokens.access_token, tokens.account_id.as_deref())?;
@@ -359,15 +368,15 @@ fn send_reset_request(
     Ok(HttpResponse { status, body })
 }
 
-fn refresh_target(target_file: &Path, suppress_output: bool) -> Option<RequestTokens> {
+fn refresh_target(
+    target_file: &Path,
+    suppress_output: bool,
+    rejected: &str,
+) -> Option<RequestTokens> {
     if let Some(auth_file) = paths::resolve_auth_file()
         && auth_file == target_file
     {
-        let _ = if suppress_output {
-            crate::auth::refresh::run_silent(&[])
-        } else {
-            crate::auth::refresh::run(&[])
-        };
+        let _ = crate::auth::refresh::after_unauthorized(&[], suppress_output, rejected);
         return read_tokens(target_file).ok();
     }
 
@@ -382,11 +391,7 @@ fn refresh_target(target_file: &Path, suppress_output: bool) -> Option<RequestTo
                 return Some(tokens);
             }
             let args = [file_name.to_string()];
-            let _ = if suppress_output {
-                crate::auth::refresh::run_silent(&args)
-            } else {
-                crate::auth::refresh::run(&args)
-            };
+            let _ = crate::auth::refresh::after_unauthorized(&args, suppress_output, rejected);
             return read_tokens(target_file).ok();
         }
     }

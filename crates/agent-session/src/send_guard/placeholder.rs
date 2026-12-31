@@ -337,6 +337,7 @@ pub(crate) fn submit_after_empty(
         return Ok(send_submit::SubmitReport {
             outcome: send_submit::SubmitOutcome::Unverified,
             enter_presses: report.enter_presses,
+            open_dialog: None,
         });
     }
     let mut known = known.into_inner();

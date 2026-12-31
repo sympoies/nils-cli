@@ -19,6 +19,9 @@ import { mailboxDaemon } from './mailbox-daemon.mjs';
 const index = process.argv.indexOf('--agent-session-bin');
 assert(index >= 0 && process.argv[index + 1], 'requires --agent-session-bin exact binary');
 const binary = process.argv[index + 1];
+// Installed-artifact acceptance and full validation use the real client timeout.
+const shortRelay = process.argv.includes('--short-relay-fixture');
+const relaySeconds = shortRelay ? 2 : 15;
 const root = mkdtempSync(join(tmpdir(), 'nils-remote-mailbox-'));
 const hash = value => createHash('sha256').update(value).digest('hex');
 const now = () => Math.floor(Date.now()/1000);
@@ -44,11 +47,11 @@ async function waitFor(fn, label, milliseconds=90000) {
   while(Date.now()<deadline){const value=await fn();if(value)return value;await delay(100);}
   throw new Error(`timed out: ${label}`);
 }
-async function start(host,federation=true,agentBinary=binary) {
+async function start(host,federation=true,agentBinary=binary,argv0=agentBinary) {
   const { args, env } = mailboxDaemon(root, host, { relayUrl: federation ? edge.url : undefined });
   const endpoint=join(host.root,'coordination','daemon-endpoint.json');
   rmSync(endpoint,{force:true});
-  host.child=spawn(agentBinary,args,{env,stdio:['pipe','ignore','pipe']});
+  host.child=spawn(agentBinary,args,{argv0,env,stdio:['pipe','ignore','pipe']});
   children.add(host.child);host.child.stdin.end(host.operator);
   let stderr='';host.child.stderr.on('data',data=>{if(stderr.length<4096)stderr+=data.toString();});
   host.url=await waitFor(()=>{if(host.child.exitCode!==null)throw new Error(`daemon failed: ${stderr}`);if(existsSync(endpoint))return JSON.parse(readFileSync(endpoint,'utf8')).url;},'daemon endpoint');
@@ -102,7 +105,12 @@ try {
     const chunks=[];for await(const chunk of req)chunks.push(chunk);
     const message=JSON.parse(Buffer.concat(chunks));
     assert.deepEqual(message.from,address(source));
-    if(message.body==='timeout-first'){await delay(16000);res.destroy();return;}
+    if(message.body==='timeout-first'){
+      // The queue must see a client timeout, never a faster server-side reset.
+      if(shortRelay)return;
+      await delay(16000);res.destroy();
+      return;
+    }
     if(denyRelay){res.writeHead(denyRelay==='rate-limited'?429:403);res.end(JSON.stringify({error:{code:denyRelay}}));return;}
     if(hold){res.writeHead(503);res.end(JSON.stringify({error:{code:'remote-messaging-unavailable'}}));return;}
     if(blockRelay){relayBlocked=true;await new Promise(resolve=>relayReleases.push(resolve));relayBlocked=false;}
@@ -115,7 +123,9 @@ try {
     res.writeHead(response.status,{'Content-Type':'application/json'});res.end(bytes);
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));edge={server,url:`http://127.0.0.1:${server.address().port}`};
-  await Promise.all(hosts.map(h=>start(h)));
+  // Only the source daemon for the stalled request gets the short budget.
+  await Promise.all(hosts.map((h,i)=>shortRelay && i===0
+    ? start(h,true,binary,'agent-session-test-short-relay') : start(h)));
   const heartbeat=setInterval(()=>hosts.forEach(h=>writeHeartbeat(join(h.root,'sessions',h.session,'coordination','heartbeat'),`${h.incarnation}:${now()}\n`)),1000);heartbeat.unref();
   const [alpha,beta,gamma]=hosts;
   assert.equal(JSON.parse(readFileSync(join(alpha.root,'coordination','registry.json'),'utf8')).schema_version,'agent-session.coordination-registry.v1');
@@ -132,7 +142,14 @@ try {
   await waitForDelivery(alpha,following.message_id,v=>v.state==='delivered','later queued entry bypasses repeated timeout',120000);
   const timedState=await status(alpha,timed.message_id);assert(timedState.attempts>0);
   const timedJournal=JSON.parse(readFileSync(join(alpha.root,'coordination','federation-journal.json'),'utf8')).remote_outbox.find(i=>i.envelope.message_id===timed.message_id);
-  assert(timedJournal.next_attempt_epoch>timedSentEpoch+15,'retry deadline begins after request completion');
+  assert(timedJournal.next_attempt_epoch>timedSentEpoch+relaySeconds,'retry deadline begins after request completion');
+  // The retry delay alone is five seconds. Even a two-second request must
+  // advance the retry deadline beyond a delay measured from request start.
+  assert(Number.isInteger(timedJournal.last_attempt_at_epoch));
+  assert(timedJournal.next_attempt_epoch >= timedJournal.last_attempt_at_epoch + relaySeconds + 5,
+    'the entire request precedes the five-second retry delay');
+  if(shortRelay)assert(timedJournal.next_attempt_epoch < timedJournal.last_attempt_at_epoch + 15 + 5,
+    'the source daemon used the short relay budget');
   await stop(alpha);
   const journalPath=join(alpha.root,'coordination','federation-journal.json');const journal=JSON.parse(readFileSync(journalPath,'utf8'));journal.remote_outbox.find(i=>i.envelope.message_id===timed.message_id).state='delivery-unknown';privateWrite(journalPath,journal);
   const betaRegistryPath=join(beta.root,'coordination','registry.json');await mutateRegistry(beta,registry=>{registry.messages=registry.messages.filter(m=>m.message_id!==following.message_id);});

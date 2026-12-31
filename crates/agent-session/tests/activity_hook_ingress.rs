@@ -91,7 +91,8 @@ fn auth_loss_real_hook_notifies_owner_once_and_reports_recovery() {
         let parent = json!({"machine":MACHINE, "session_id":BETA, "session_created_at":"2030-01-01T00:00:00Z"});
         record["lineage"] = json!({"schema_version":"agent-session.session-lineage.v2", "machine":MACHINE, "opener":parent, "parent":parent, "starter":{"kind":"session", "via":"cli"}, "budget":null});
         write_private(&record_path, &serde_json::to_vec(&record).unwrap());
-        let server = ServeProcess::spawn(&fixture);
+        let server =
+            ServeProcess::spawn_with_patrol(&fixture, !nils_test_support::full_test_boundaries());
         let payload = json!({"hook_event_name":"StopFailure", "session_id":"provider-session-0001", "error":"authentication_failed", "error_details":PROMPT_CANARY}).to_string();
         let started = Instant::now();
         for _ in 0..3 {
@@ -489,6 +490,10 @@ struct ServeProcess {
 
 impl ServeProcess {
     fn spawn(fixture: &Fixture) -> Self {
+        Self::spawn_with_patrol(fixture, false)
+    }
+
+    fn spawn_with_patrol(fixture: &Fixture, short_patrol: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("reserve loopback address");
         let address = listener.local_addr().expect("loopback address");
         drop(listener);
@@ -516,6 +521,10 @@ impl ServeProcess {
                     .stderr(Stdio::from(stderr));
             },
         );
+        if cfg!(debug_assertions) && short_patrol {
+            use std::os::unix::process::CommandExt;
+            command.arg0("agent-session-test-short-patrol");
+        }
         let mut server = Self {
             child: command.spawn().expect("spawn agent-session serve"),
             stderr_path,

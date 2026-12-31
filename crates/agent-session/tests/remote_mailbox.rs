@@ -32,6 +32,9 @@ fn two_root_http_federation_acceptance() {
         .arg(&fixture)
         .arg("--agent-session-bin")
         .arg(&agent_session_bin);
+    if cfg!(debug_assertions) && !nils_test_support::full_test_boundaries() {
+        command.arg("--short-relay-fixture");
+    }
     nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
     let output = command
         .output()

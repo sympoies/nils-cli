@@ -49,10 +49,12 @@ Optional fields:
 - `truncated`: `true` when `text` was cut at the 1 MiB per-row cap. The cut
   falls on a UTF-8 character boundary at or below 1,048,576 bytes.
 - `incomplete`: `true` on a `final` row whose turn never got an answer. The
-  turn was interrupted, or the session stopped while it ran. `text` is the last
-  text the agent wrote in it, even if that was commentary. The field is absent
-  on every other row. A turn that stopped before the agent wrote any text has
-  no `final` row. Only import and reconcile write this field.
+  turn was interrupted after commentary or during a tool call, or the session
+  stopped while it ran. `text` is the last text the agent wrote in it, even if
+  that was commentary. The field is absent on every other row, including an
+  empty `final` row of an interrupted turn. A turn whose session stopped before
+  the agent wrote any text, with no interrupt record, has no `final` row. Only
+  import and reconcile write this field.
 - `batch`: the id of the import or reconcile run that added the row from a
   transcript. Rows of live capture, also those that waited in the spool, and
   rows from before this field have none. It is not part of the dedup key.
@@ -146,7 +148,14 @@ text-block content, or an `attachment` row of type `queued_command` (its
 - the row, or its attachment, states an `origin.kind` other than `human`, a
   `commandMode` other than `prompt` or a `promptSource` of `system`, or the
   text starts with other machine markup (`<task-notification` and similar);
-- the text is the `[Request interrupted by user` marker.
+- the text starts with `[Request interrupted by user`, even for a first
+  prompt, a new `promptId` or an explicit human source.
+
+Only the exact text `[Request interrupted by user]` or
+`[Request interrupted by user for tool use]` can cancel the active turn.
+The row must have no human `origin` or human `promptSource`. Its `promptId`
+must be absent or equal to the active turn's ID. A new ID cannot cancel a
+turn with a different or missing ID. Repeating the interrupt adds no row.
 
 An excluded row that states another `promptId` still starts a turn, so its
 answer is keyed to that turn. A prompt that is an agent-session notice is a
@@ -165,8 +174,14 @@ answer is the `agent_message` or the `AgentMessage` item with the phase
 
 The `final` row of a turn is the last assistant `text` block that follows the
 turn's last human row and precedes the next turn's, never thinking or tool use.
-Text that a tool call follows is not an answer. For the last turn of a
-transcript the state of the session decides:
+Text that a tool call follows is not an answer. When a Claude transcript carries
+an interrupt marker row or a Codex rollout carries a `turn_aborted` event for
+the active turn, the turn ends with `stop_reason: "cancelled"`. If the agent
+had not written any text yet, import and reconcile restore an empty `final` row
+(`text: ""`, `stop_reason: "cancelled"`, without `incomplete`), keyed by the
+turn id and timestamped from the interrupt record, matching live capture. For
+the last turn of a transcript that has not ended with an answer or interrupt,
+the state of the session decides:
 
 | Session | Last turn |
 | --- | --- |

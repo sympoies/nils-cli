@@ -88,6 +88,8 @@ pub(crate) fn persisted_termination_state(
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TmuxTerminationOptions {
+    #[cfg(target_os = "linux")]
+    pub(super) restart: bool,
     timeouts: (Duration, Duration),
     terminate_process_group: bool,
     recover_split_cgroup: bool,
@@ -98,6 +100,8 @@ impl TmuxTerminationOptions {
         Self {
             timeouts,
             terminate_process_group,
+            #[cfg(target_os = "linux")]
+            restart: false,
             recover_split_cgroup: false,
         }
     }
@@ -109,6 +113,8 @@ impl TmuxTerminationOptions {
         Self {
             timeouts,
             terminate_process_group,
+            #[cfg(target_os = "linux")]
+            restart: false,
             recover_split_cgroup: true,
         }
     }
@@ -142,6 +148,8 @@ fn terminate_tmux_process_boundary(
         timeouts: (kill_timeout, verify_timeout),
         terminate_process_group,
         recover_split_cgroup,
+        #[cfg(target_os = "linux")]
+        restart,
     } = options;
     if crate::recorded_runtime_is_from_prior_boot(record) {
         record.extra.remove(DELETE_TMUX_TERMINATION_STATE_KEY);
@@ -150,10 +158,11 @@ fn terminate_tmux_process_boundary(
     #[cfg(target_os = "linux")]
     if crate::persisted_tmux_termination_state(record)?.is_some()
         && let Some(identity) = crate::persisted_tmux_runtime_identity(record)?
-        && crate::delete_recovery::codex_daemons::shared_scope(&identity)?
+        && ((restart && identity.control_group.is_some())
+            || crate::delete_recovery::codex_daemons::shared_scope(&identity)?)
     {
-        // A retained transaction must never replay a whole-cgroup kill over
-        // provider infrastructure that is now proven shared.
+        // Restart cannot replay a whole-cgroup kill. Other operations
+        // must also protect infrastructure that is now proven shared.
         return Err(SessionTerminationFailure::RuntimeIdentityUnavailable);
     }
     crate::recover_interrupted_tmux_termination_locked(context, record)?;
@@ -180,6 +189,14 @@ fn terminate_tmux_process_boundary(
                     return Err(SessionTerminationFailure::RuntimeIdentityMismatch);
                 }
                 if let Some(persisted) = crate::persisted_tmux_runtime_identity(record)? {
+                    #[cfg(target_os = "linux")]
+                    if restart
+                        && persisted.control_group.is_some()
+                        && (identity.control_group.is_none()
+                            || !persisted.same_process_identity(&identity))
+                    {
+                        return Err(SessionTerminationFailure::RuntimeIdentityMismatch);
+                    }
                     if !persisted.same_runtime_target(&identity) {
                         return Err(SessionTerminationFailure::RuntimeIdentityMismatch);
                     }
@@ -248,8 +265,11 @@ fn terminate_tmux_process_boundary(
         }
         #[cfg(target_os = "linux")]
         if terminate_process_group
-            && crate::delete_recovery::codex_daemons::shared_scope(&identity)?
+            && ((restart && identity.control_group.is_some())
+                || crate::delete_recovery::codex_daemons::shared_scope(&identity)?)
         {
+            // A helper can detach after admission. Target only the exact
+            // pane's tmux session and never create a replayable transaction.
             match crate::tmux_kill_identity_with_timeout(tmux_bin, &identity, kill_timeout)? {
                 TmuxIdentityKillOutcome::IdentityChanged => {
                     identity_changes += 1;

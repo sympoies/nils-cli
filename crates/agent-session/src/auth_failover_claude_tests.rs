@@ -645,3 +645,6 @@ fn quarantine_admits_a_switch_during_a_working_turn() {
     assert_eq!(receipt["claude_account"]["selected_account"], "beta");
     assert_eq!(receipt["admission_reason"], "auth_quarantine");
 }
+
+#[path = "account_preflight_tests.rs"]
+mod preflight_tests;

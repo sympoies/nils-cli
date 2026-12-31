@@ -92,6 +92,7 @@ pub(super) fn deliver(
                 submission: Some(send_submit::SubmitReport {
                     outcome: send_submit::SubmitOutcome::Submitted,
                     enter_presses: 0,
+                    open_dialog: None,
                 }),
                 guards: Some(send_guard::GuardReport { atomic: false }),
                 native: Some(native::Receipt {

@@ -56,6 +56,17 @@ Clients must resolve an unknown outcome before deciding to interrupt again.
   `{ id, outcome: "stuck", enter_presses }`. The text has reached the pane, so
   do not resend it. Inspect or clear the composer first. Retries never press
   Enter while the session is `needs_input` or the pane shows a dialog.
+- When a positively recognized dialog is what the pane shows after the
+  submitting Enter, the report adds `open_dialog` (currently
+  `"selection-menu"` for the Codex `/new` worktree menu), so `unverified`
+  names the dialog that is open.
+- While such a menu is open, a `/send` carrying literal `text` is refused
+  with `409 send-dialog-open` (`{ id, stage: "admission",
+  dialog: "selection-menu", pasted: false, submitted: false,
+  safe_to_retry: true }`) before anything reaches the pane: the menu takes
+  no typed text and Enter would answer the highlighted entry. Keys-only
+  requests stay admitted, including the `enter` that selects and `escape`
+  that backs out.
 - Blocked-input contract. A provider `attention_requested` event can put
   the session in `needs_input` for `approval`, `clarification`,
   `authentication` or `other`. Terminal heuristics do not set this phase.

@@ -30,7 +30,7 @@ impl Member {
         self.session_id != pane_session
     }
 
-    pub(super) fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         // Keep separators and the detached label outside the quoted name.
         if self
             .command

@@ -46,7 +46,7 @@ with open(path + b'.lock', 'a+b') as handle:
             .read_line(&mut ready)
             .unwrap();
         assert_eq!(ready.trim(), "locked");
-        let error = lock_many_with_attempts(&[&active], 1).unwrap_err();
+        let error = lock_many_until(&[&active], now()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(!active.exists());
         drop(holder.stdin.take());
@@ -54,7 +54,7 @@ with open(path + b'.lock', 'a+b') as handle:
         let guard = lock(&active).unwrap();
         fs::write(&active, b"synthetic").unwrap();
         assert_eq!(
-            lock_many_with_attempts(&[&active], 1).unwrap_err().kind(),
+            lock_many_until(&[&active], now()).unwrap_err().kind(),
             io::ErrorKind::TimedOut
         );
         drop(guard);
@@ -72,7 +72,8 @@ fn reversed_and_aliased_paths_take_each_lock_once_in_byte_order() {
     symlink(dir.path(), &alias).unwrap();
     let a = dir.path().join("a.json");
     let b = dir.path().join("b.json");
-    let guards = lock_many(&[&b, &alias.join("a.json"), &a]).unwrap();
+    // Even an expired deadline permits an immediate attempt on each free lock.
+    let guards = lock_many_until(&[&b, &alias.join("a.json"), &a], now()).unwrap();
     assert_eq!(guards.len(), 2);
     let first = dir.path().join("a.json.lock");
     assert_eq!(
@@ -83,7 +84,7 @@ fn reversed_and_aliased_paths_take_each_lock_once_in_byte_order() {
     let _held = lock(&b).unwrap();
     // A later timeout must release the earlier guard.
     assert_eq!(
-        lock_many_with_attempts(&[&b, &a], 1).unwrap_err().kind(),
+        lock_many_until(&[&b, &a], now()).unwrap_err().kind(),
         io::ErrorKind::TimedOut
     );
     drop(lock(&a).unwrap());
@@ -92,7 +93,7 @@ fn reversed_and_aliased_paths_take_each_lock_once_in_byte_order() {
     // Contention precedes the permanent open failure even for reversed input.
     for paths in [[c.as_path(), b.as_path()], [b.as_path(), c.as_path()]] {
         assert_eq!(
-            lock_many_with_attempts(&paths, 1).unwrap_err().kind(),
+            lock_many_until(&paths, now()).unwrap_err().kind(),
             io::ErrorKind::TimedOut
         );
     }
@@ -115,4 +116,39 @@ fn unavailable_lock_directory_never_falls_back_to_the_sibling() {
         io::ErrorKind::NotFound
     );
     assert!(!dir.path().join("auth.json.lock").exists());
+}
+
+thread_local! {
+    pub(super) static CLOCK: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static HOLDERS: std::cell::RefCell<Vec<SecretFileLock>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(super) fn sleep(interval: Duration) {
+    if let Some(now) = CLOCK.get() {
+        // Simulate six seconds elapsing before each holder releases its lock.
+        CLOCK.set(Some(now + Duration::from_secs(6)));
+        HOLDERS.with_borrow_mut(|holders| drop(holders.pop().unwrap()));
+    } else {
+        std::thread::sleep(interval);
+    }
+}
+
+#[test]
+fn late_wake_exhausts_one_budget_for_all_locks() {
+    let state = GlobalStateLock::new();
+    let _env = EnvGuard::remove(&state, "CODEX_AUTH_LOCK_DIR");
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.json");
+    let b = dir.path().join("b.json");
+    HOLDERS.set(vec![lock(&b).unwrap(), lock(&a).unwrap()]);
+    let start = now();
+    CLOCK.set(Some(start));
+    let result = lock_many(&[&a, &b]);
+    assert_eq!(CLOCK.take(), Some(start + Duration::from_secs(12)));
+    assert!(matches!(&result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "another writer holds the secret file lock"
+    );
+    drop(lock(&a).unwrap());
 }
