@@ -103,8 +103,17 @@ are separately constructed and never serialize those fields.
 ### Deleted Codex receipt storage
 
 The private evidence format is `agent-session.deleted-codex-resume.v1`.
-Deletion does not issue these receipts yet. Deleted-source admission remains
-closed. A staged file alone grants no authority.
+Eligible Codex deletions with `--if-stopped` or `--if-idle` take the provider
+conversation lock before the session record lock. The writer rereads the
+source, checks the applied binding and verified exit, and stages a private
+receipt. A staged file alone grants no authority. Deleted-source admission
+remains closed.
+
+The writer holds both locks through revocation, the session directory rename
+and publication. Only after a successful rename and a closed broker check
+can publication replace the registry entry for this conversation. An
+interruption after the rename can leave the source deleted without published
+evidence. Retrying deletion cannot activate an earlier stage.
 
 - The writer atomically stores at most 64 KiB of canonical JSON in
   `<state-dir>/deleted-codex-resume/<receipt-id>.json`. The directory is

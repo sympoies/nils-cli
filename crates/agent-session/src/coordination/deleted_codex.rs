@@ -50,7 +50,6 @@ fn check_broker(registry: &Registry, receipt: &Receipt) -> Result<(), CliError> 
 }
 
 /// The guarded deletion caller must commit the directory rename first.
-#[allow(dead_code)] // Publication is connected in the deletion slice of #5315.
 pub(crate) fn publish(
     context: &CliContext,
     staged: Staged,

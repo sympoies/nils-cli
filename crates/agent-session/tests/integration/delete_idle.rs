@@ -15,12 +15,15 @@ use tokio_tungstenite::tungstenite::Message;
 #[path = "delete_idle_claude.rs"]
 mod claude;
 
+#[path = "delete_recovery.rs"]
+mod recovery;
+
 #[cfg(target_os = "linux")]
 #[path = "delete_idle_split.rs"]
 mod split;
 
 const ID: &str = "guarded-delete";
-const THREAD: &str = "fixture-conversation";
+const THREAD: &str = "00000000-0000-4000-8000-000000000007";
 
 struct Provider {
     status: Arc<Mutex<&'static str>>,
@@ -268,15 +271,12 @@ fn idle_delete_requires_an_incarnation_and_excludes_stopped_mode() {
     );
 }
 
-#[test]
-fn idle_delete_retires_the_verified_runtime_and_record() {
-    let mut fixture = Fixture::new();
-    let _provider = Provider::start(&mut fixture);
+fn retire(fixture: &mut Fixture) -> nils_test_support::cmd::CmdOutput {
     // Exercise the real ownership checks without a Linux cgroup or a real agent.
     fixture.record["runtime"]["agent_profile"] = json!("synthetic-codex");
     fixture.record["runtime"]["agent_profile_graceful_shutdown"] = json!("double-ctrl-c");
-    write_record(&fixture);
-    let runtime = incarnation(&fixture).to_owned();
+    write_record(fixture);
+    let runtime = incarnation(fixture).to_owned();
     let guard = [
         "--if-idle",
         "--expected-incarnation",
@@ -285,7 +285,7 @@ fn idle_delete_retires_the_verified_runtime_and_record() {
     ];
     let cwd = fixture._tmp.path();
     let (state, tmux) = (&fixture.state, &fixture.tmux);
-    let output = thread::scope(|scope| {
+    thread::scope(|scope| {
         let delete = scope.spawn(|| delete_at(cwd, state, tmux, &guard));
         // The fixture owns the pane child. Reap it while the CLI verifies
         // that its process group exited, as a real tmux parent would.
@@ -293,7 +293,14 @@ fn idle_delete_retires_the_verified_runtime_and_record() {
             thread::sleep(Duration::from_millis(10));
         }
         delete.join().unwrap()
-    });
+    })
+}
+
+#[test]
+fn idle_delete_retires_the_verified_runtime_and_record() {
+    let mut fixture = Fixture::new();
+    let _provider = Provider::start(&mut fixture);
+    let output = retire(&mut fixture);
     assert_eq!(
         output.code,
         0,
@@ -305,6 +312,8 @@ fn idle_delete_retires_the_verified_runtime_and_record() {
     assert_eq!(receipt["id"], ID);
     assert_eq!(receipt["killed"], true);
     assert_eq!(receipt["deleted"], true);
+    assert_eq!(receipt["recovery"]["reason"], "binding-unavailable");
+    assert!(!fixture.state.join("deleted-codex-resume").exists());
     assert!(fixture.killed.exists());
     assert!(!fixture.session.exists());
     assert_eq!(fixture.pane.0.wait().unwrap().signal(), Some(libc::SIGINT));

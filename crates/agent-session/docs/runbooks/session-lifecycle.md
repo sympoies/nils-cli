@@ -1036,6 +1036,26 @@ false. A populated scope with no visible members sets
 Check the original process namespace before retrying. This diagnostic
 snapshot does not change the earlier stop verdict or authorize signaling.
 
+### Recovery evidence for guarded Codex deletion
+
+For interactive Codex sessions, `--if-stopped` and `--if-idle` report
+`recovery.status` in the JSON result. A value of `published` means the
+private store recorded verified stop evidence for the original account and
+one exact local rollout. Deleted-source resume remains closed. Ordinary
+`delete` and `--leave-processes` never issue this evidence.
+
+- An ineligible source can still be deleted. The result reports
+  `unavailable` and a `recovery.reason`, such as `binding-unavailable`,
+  `account-transition` or `history-unavailable`.
+- If evidence cannot be saved, `delete-recovery-stage-failed` retains the
+  record. The runtime has stopped, including after idle teardown. Correct
+  the storage problem and retry with `--if-stopped`, the same incarnation
+  and any unread guard used on the original request.
+- Once the session directory has been renamed, deletion is committed.
+  A publication failure reports `deleted: true` and `recovery.reason` of
+  `publication-failed`. An interruption here can also leave a deleted
+  source without usable evidence.
+
 ### Delete only an already-stopped session
 
 Use `--if-stopped` when a caller must remove session state without asking
