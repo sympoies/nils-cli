@@ -717,6 +717,12 @@ protected routes and one test owner. Declare participants and exact
 session grants, install the test designation and configure lifecycle
 authority evidence for managed participants. Exercise enforcement on and off.
 
+- Before testing handover, require a relay build with the same-session
+  resume carry fix. Forward a message to P, resume P with that copy
+  unread and verify a fresh remote S is ready. Stop P and transfer the
+  copy to S. Verify the relay accepts the earlier hop's `controller == from`
+  with the exact prior incarnation and the destination records one copy.
+  Keep the new hop's `recipient_transfers` empty.
 - Use two daemon hosts. Put P and a child on the first, S and another
   child on the second. Run with C on each host in turn. Add a third
   daemon host for C to verify that neither endpoint must be local.
