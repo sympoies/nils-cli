@@ -1,7 +1,7 @@
 //! Exact composer observation, retaining dim styling for native empty hints.
 use super::{
-    CLAUDE_QUEUED_HINT, DIALOG_HINTS, PASTE_PLACEHOLDERS, claude_composer, codex_composer, compact,
-    starts_with_numbered_choice,
+    CLAUDE_QUEUED_HINT, CODEX_MAX_FOOTER_LINES, DIALOG_HINTS, PASTE_PLACEHOLDERS, claude_composer,
+    codex_composer, compact, starts_with_numbered_choice,
 };
 use unicode_width::UnicodeWidthChar;
 
@@ -302,17 +302,20 @@ pub(crate) fn claude_composer_has_dialog(pane: &str) -> bool {
     footer_has_dialog(controls)
 }
 
-/// How many bottom pane lines can still carry a selection menu's own footer
-/// hint (`enter select · esc back`) below wrapped entry text.
-const SELECTION_MENU_HINT_WINDOW: usize = 6;
-
 /// Codex replaces its composer with a selection menu: the highlighted entry
 /// keeps the `›` composer glyph but is a numbered choice (`› 1. …`), exactly
-/// where `codex_composer` stops recognizing a composer, and the menu's own
-/// `enter select` / `esc back` hint sits at the bottom of the pane. Such a
-/// menu takes no typed text and its Enter answers the highlighted entry, so
-/// a caller that must refuse literal input needs this positive recognition
-/// instead of the generic unrecognized classification.
+/// where `codex_composer` stops recognizing a composer. Such a menu takes no
+/// typed text and its Enter answers the highlighted entry, so a caller that
+/// must refuse literal input needs this positive recognition instead of the
+/// generic unrecognized classification.
+///
+/// The menu's own `enter select` / `esc back` hint is drawn as the last
+/// nonblank row below the highlighted entry. The ordinary Codex status
+/// footer is instead drawn below a composer, so a numbered `›` row with a
+/// status footer below it is a composer, whatever its draft says. Without a
+/// status footer the capture is the menu itself — hint present or clipped
+/// inside the entries — or ambiguous; every such case refuses, because a
+/// refused send is safe to retry and a lost prompt is not.
 pub(crate) fn codex_selection_menu_open(pane: &str) -> bool {
     let Some((plain, _)) = styled_text(pane) else {
         return false;
@@ -324,11 +327,45 @@ pub(crate) fn codex_selection_menu_open(pane: &str) -> bool {
     if !starts_with_numbered_choice(&lines[start]['›'.len_utf8()..]) {
         return false;
     }
-    let bottom = lines.len().saturating_sub(SELECTION_MENU_HINT_WINDOW);
-    lines[bottom..].iter().any(|line| {
-        let lower = line.to_lowercase();
-        DIALOG_HINTS.iter().any(|hint| lower.contains(hint))
-    })
+    // `capture-pane -p` pads its output to the pane height, so a top-anchored
+    // menu in a tall pane ends with blank rows; drop them before reading the
+    // hint or the footer or they would sit past the capture's real end.
+    let mut end = lines.len();
+    while end > 0 && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    let below = &lines[start + 1..end];
+    // A hint inside the highlighted row itself, such as a numbered draft that
+    // quotes the hint words, never counts.
+    let hint_is_last = below
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .is_some_and(|index| is_dialog_hint_line(below[index]));
+    if hint_is_last {
+        return true;
+    }
+    // A drawn status footer settles the pane as a composer: the short block
+    // of nonblank rows after the last blank row below the highlighted entry,
+    // none of them a dialog hint.
+    if let Some(blank) = below.iter().rposition(|line| line.trim().is_empty()) {
+        let drawn: Vec<&&str> = below[blank + 1..]
+            .iter()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        if !drawn.is_empty()
+            && drawn.len() <= CODEX_MAX_FOOTER_LINES
+            && !drawn.iter().any(|line| is_dialog_hint_line(line))
+        {
+            return false;
+        }
+    }
+    // Clipped inside the entries, or ambiguous without a status footer.
+    true
+}
+
+fn is_dialog_hint_line(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    DIALOG_HINTS.iter().any(|hint| lower.contains(hint))
 }
 
 /// The same classification, naming the first observation step that failed.

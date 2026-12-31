@@ -613,6 +613,16 @@ mod tests {
 
   GPT-6.1 high · Context 100% left · /tmp/probe
 ";
+    // The same menu clipped inside its entries: the pane ends before the
+    // footer hint is drawn, with the highlight on entry one or entry two.
+    const CODEX_MENU_CLIPPED_ENTRY_ONE: &str = "› 1. Use current Git worktree  Keep using the current working directory\n  2. Create new Git worktree   Create a separa\n";
+    const CODEX_MENU_CLIPPED_ENTRY_TWO: &str = "  1. Use current Git worktree  Keep using the current working directory\n› 2. Create new Git worktree   Create a separa\n";
+    // An ordinary composer whose numbered draft quotes the menu's own hint
+    // words; the status footer below settles it as a composer.
+    const CODEX_NUMBERED_DRAFT_ONE_LINE: &str = "› 1. press enter select to continue\n\n  GPT-6.1 high · Context 100% left · /tmp/probe\n  ← for agents · ? for shortcuts\n";
+    const CODEX_NUMBERED_DRAFT_MULTI_LINE: &str = "› 1. press enter select\n  to continue\n\n  GPT-6.1 high · Context 100% left · /tmp/probe\n";
+    // A narrow pane where the menu's own footer hint wraps across two rows.
+    const CODEX_MENU_WRAPPED_HINT: &str = "› 1. Use current Git worktree  Keep using the\n                              current working directory\n  2. Create new Git worktree   Create a separate\n                              checkout of this repository\n                              in another directory\n  enter select ·\n  esc back\n";
 
     fn probe_of(text: &str) -> Probe {
         probe(text).expect("probe")
@@ -683,18 +693,68 @@ mod tests {
     }
 
     #[test]
+    fn codex_selection_menu_recognizes_a_menu_below_trailing_blank_padding() {
+        // `tmux capture-pane -p` pads its output to the pane height, so a
+        // top-anchored menu in a tall pane ends with many blank rows below
+        // the footer hint.
+        let mut padded = String::from(CODEX_SELECTION_MENU);
+        for _ in 0..20 {
+            padded.push('\n');
+        }
+        assert!(
+            codex_selection_menu_open(&padded),
+            "trailing blank padding must not push the footer hint out of the window"
+        );
+    }
+
+    #[test]
+    fn codex_selection_menu_recognizes_a_capture_clipped_inside_the_entries() {
+        // A capture that ends inside the entries, before the footer hint is
+        // drawn, is still the open menu: refusing is safe, pasting is not.
+        assert!(
+            codex_selection_menu_open(CODEX_MENU_CLIPPED_ENTRY_ONE),
+            "a capture ending inside the entries is still the open menu"
+        );
+        assert!(
+            codex_selection_menu_open(CODEX_MENU_CLIPPED_ENTRY_TWO),
+            "the highlight can sit on any entry"
+        );
+    }
+
+    #[test]
+    fn codex_selection_menu_is_not_a_numbered_draft_above_the_status_footer() {
+        // A hint inside the highlighted row itself never counts: an ordinary
+        // composer whose numbered draft quotes hint words is still a composer.
+        assert!(
+            !codex_selection_menu_open(CODEX_NUMBERED_DRAFT_ONE_LINE),
+            "a one-line numbered draft above the status footer must still send"
+        );
+        assert!(
+            !codex_selection_menu_open(CODEX_NUMBERED_DRAFT_MULTI_LINE),
+            "a multiline numbered draft above the status footer must still send"
+        );
+    }
+
+    #[test]
+    fn codex_selection_menu_recognizes_a_wrapped_hint_below_blank_padding() {
+        let padded = format!("{}\n{}", CODEX_MENU_WRAPPED_HINT, "\n".repeat(20));
+        assert!(
+            codex_selection_menu_open(&padded),
+            "a wrapped footer hint below pane-height padding is still the menu"
+        );
+    }
+
+    #[test]
     fn codex_selection_menu_ignores_composers_and_quoted_menus() {
         assert!(!codex_selection_menu_open(CODEX_SUBMITTED));
         assert!(!codex_selection_menu_open(CODEX_MENU_QUOTED_ABOVE_COMPOSER));
         assert!(!codex_selection_menu_open(
             "› Ask Codex to do anything\n\n  GPT-6.1 high · Context 100% left · /tmp/probe\n"
         ));
-        // A numbered typed line is only a menu with the menu's own footer.
+        // The ordinary status footer below a numbered typed line settles it
+        // as a composer, whatever the draft says.
         assert!(!codex_selection_menu_open(
             "› 1. buy milk\n\n  GPT-6.1 high · Context 100% left · /tmp/probe\n"
-        ));
-        assert!(!codex_selection_menu_open(
-            "› 1. Use current Git worktree  Keep using the current working directory\n  2. Create new Git worktree   Create a separate checkout\n"
         ));
     }
 

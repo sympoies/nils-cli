@@ -39,6 +39,58 @@ fn menu_open_literal_text_is_refused_when_entries_wrap() {
 }
 
 #[test]
+fn menu_open_below_trailing_blank_padding_is_refused_without_delivery() {
+    // A tall pane pads the capture with blank rows below the top-anchored
+    // menu, so the footer hint sits more than six lines above the capture
+    // end; the send must still be refused before any paste or Enter.
+    let padded = format!("{}\n{}", WORKTREE_MENU, "\n".repeat(20));
+    let fixture = menu_fixture(&padded);
+    let output = fixture.send(&[]);
+    let value = fixture.refused(&output, "send-dialog-open");
+    assert_eq!(value["error"]["details"]["stage"], "admission");
+    assert_eq!(value["error"]["details"]["dialog"], "selection-menu");
+    assert_eq!(value["error"]["details"]["pasted"], false);
+    assert_eq!(value["error"]["details"]["submitted"], false);
+    fixture.no_delivery();
+}
+
+#[test]
+fn menu_open_clipped_inside_the_entries_is_refused_without_delivery() {
+    // The pane ends inside the menu entries, before the footer hint is
+    // drawn. The capture is still the open menu: refuse before any write.
+    let fixture = menu_fixture(
+        "› 1. Use current Git worktree  Keep using the current working directory\n  2. Create new Git worktree   Create a separa\n",
+    );
+    let output = fixture.send(&[]);
+    let value = fixture.refused(&output, "send-dialog-open");
+    assert_eq!(value["error"]["details"]["stage"], "admission");
+    assert_eq!(value["error"]["details"]["dialog"], "selection-menu");
+    assert_eq!(value["error"]["details"]["pasted"], false);
+    assert_eq!(value["error"]["details"]["submitted"], false);
+    fixture.no_delivery();
+}
+
+#[test]
+fn a_numbered_draft_quoting_hint_words_above_the_status_footer_still_sends() {
+    // An ordinary composer whose numbered draft quotes the menu's hint words
+    // is a composer: the send must not be refused.
+    let fixture = Fixture::new("codex");
+    let pane = "› 1. press enter select to continue\n\n  GPT-6.1 high · Context 100% left · /tmp/probe\n  ← for agents · ? for shortcuts\n";
+    fs::write(
+        fixture.root().join("captured-layout"),
+        json!({"input": "", "pane": pane}).to_string(),
+    )
+    .unwrap();
+    let output = fixture.send(&[]);
+    assert_eq!(output.code, 0, "{}", output.stderr_text());
+    let calls = fixture.calls();
+    assert!(
+        calls.iter().any(|call| call[0] == "paste-buffer"),
+        "{calls:?}"
+    );
+}
+
+#[test]
 fn menu_text_quoted_above_an_ordinary_composer_is_not_a_menu() {
     let fixture = Fixture::new("codex");
     let pane = "› /new\n\n› 1. Use current Git worktree  Keep using the current working directory\n  2. Create new Git worktree   Create a separate checkout of this repository in\n                              another directory\n  enter select · esc back\n\n› Ask Codex to do anything\n\n  GPT-6.1 high · Context 100% left · /tmp/probe\n";
