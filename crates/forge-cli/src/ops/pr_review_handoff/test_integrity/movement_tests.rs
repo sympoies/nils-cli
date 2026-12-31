@@ -21,6 +21,21 @@ fn automatic_matches_preserve_the_entire_body() {
             "def test_new():\n    assert x == 'old'",
         ),
         (
+            "tests/test_continued.py",
+            "def test_old():\n    assert (\nvalue == 42\n    )",
+            "def test_new():\n    assert (\nvalue == 42\n    )",
+        ),
+        (
+            "tests/test_backslash.py",
+            "def test_old():\n    assert value == \\\n42",
+            "def test_new():\n    assert value == \\\n42",
+        ),
+        (
+            "tests/test_literal.py",
+            "def test_old():\n    assert value == \"\"\"data\n42\n\"\"\"",
+            "def test_new():\n    assert value == \"\"\"data\n42\n\"\"\"",
+        ),
+        (
             "tests/test_typed.py",
             "def test_old(value: int) -> None:\n    assert value == 42",
             "def test_new(value: int) -> None:\n    assert value == 42",
@@ -48,13 +63,34 @@ fn automatic_matches_preserve_the_entire_body() {
     ] {
         assert!(check(&patch(path, old, new), "", false).is_ok());
         let weaker = new.replace("42", "0").replace("'old'", "'other'");
-        let err = check(&patch(path, old, &weaker), "", false).unwrap_err();
+        let result = check(&patch(path, old, &weaker), "", false);
+        assert!(result.is_err(), "{path}: weakened rename was admitted");
+        let err = result.unwrap_err();
         let detail = declaration_tests::detail(err);
         assert!(
             detail.contains("deleted-test:") && detail.contains("assertion-change"),
             "{path}: {detail}"
         );
     }
+}
+
+#[test]
+fn renamed_python_test_must_keep_its_parameter_rows() {
+    let old = "@pytest.mark.parametrize(\n    'x', [1, 2]\n)\ndef test_old(x):\n    assert x > 0";
+    let renamed = old.replace("test_old", "test_new");
+    assert!(check(&patch("tests/test_rows.py", old, &renamed), "", false).is_ok());
+    let unfinished = "def test_old():\n    assert (";
+    let partial = patch(
+        "tests/test_rows.py",
+        unfinished,
+        &unfinished.replace("old", "new"),
+    );
+    assert!(check(&partial, "", false).is_err());
+    let diff = patch("tests/test_rows.py", old, &renamed.replace("[1, 2]", "[1]"));
+    let result = check(&diff, "", false);
+    assert!(result.is_err(), "dropping a parameter row was admitted");
+    let err = result.unwrap_err();
+    assert!(declaration_tests::detail(err).contains("deleted-test:test_old"));
 }
 
 #[test]
@@ -98,6 +134,26 @@ const REMOVED: &str = "#[test] fn one() {}\n#[test] fn two() {}";
 #[test]
 fn consolidation_covers_exact_keys_in_body_and_file() {
     let body = format!("## Test changes\n{ROW}");
+    let helper = patch(
+        "tests/api.rs",
+        "#[test] fn one() {}",
+        "#[cfg(test)] fn helper() { for v in [1, 2] { check(v); } }",
+    );
+    let helper_row = body.replace(":table", ":helper").replace(", `two`", "");
+    // Bind the confirmation independently, even when preview rejects the target.
+    let metadata = subject(HEAD, BASE, &helper_row);
+    let runner = ComparisonRunner::new(&helper, [metadata.clone(), metadata.clone()]);
+    let reviewed = read_subject(&runner, &context(), 7).unwrap();
+    let (binding, _) = provenance::ordinary_comparison(&runner, &context(), 7, &reviewed).unwrap();
+    let report = format!(
+        "Test changes confirmed: {} (forge-cli {})",
+        digest(&reviewed, &binding),
+        env!("CARGO_PKG_VERSION")
+    );
+    let result = admit(metadata.clone(), metadata, &helper, &report);
+    assert!(result.is_err(), "a cfg-only helper was admitted as a table");
+    let err = result.unwrap_err();
+    assert!(declaration_tests::detail(err).contains("consolidated-tests:helper"));
     let diff = patch("tests/api.rs", REMOVED, TABLE);
     assert!(check(&diff, &body, true).is_ok());
     let file = "## Test changes\nDeclaration file: declarations.txt";
@@ -158,6 +214,7 @@ fn consolidation_covers_exact_keys_in_body_and_file() {
 fn a_consolidation_target_must_be_unique_enabled_and_present_at_head() {
     let body = format!("## Test changes\n{ROW}");
     for (old, new) in [
+        ("#![cfg(any())]", format!("#![cfg(any())]\n{TABLE}")),
         ("", String::new()),
         (TABLE, String::new()),
         ("", "#[test] fn table() {}".into()),
@@ -179,6 +236,20 @@ fn a_consolidation_target_must_be_unique_enabled_and_present_at_head() {
         );
         assert!(check(&diff, &body, false).is_err(), "{new}");
     }
+    let scoped = body.replace(":table", ":inner::table");
+    for attr in [
+        "#![cfg(any())]",
+        "#![cfg(not(test))]",
+        "#![\n    cfg(any())\n]",
+    ] {
+        let before = format!("mod inner {{\n{attr}\n}}");
+        let after = format!("mod inner {{\n{attr}\n{TABLE}\n}}\n{TABLE}");
+        let diff = patch("tests/api.rs", &before, &after);
+        assert!(check(&diff, &scoped, false).is_err(), "{attr}");
+        assert!(check(&diff, &body, false).is_ok(), "{attr}");
+    }
+    let enabled = format!("#![cfg(test)]\n{TABLE}");
+    assert!(check(&patch("tests/api.rs", "", &enabled), &body, false).is_ok());
     for invalid in [
         ROW.replace("covers", "removed"),
         ROW.replace("`one`", "one"),

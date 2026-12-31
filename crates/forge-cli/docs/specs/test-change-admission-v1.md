@@ -71,7 +71,11 @@ C#, and C/C++.
 The detector pairs surviving scoped identities before considering moves. A
 unique old and new occurrence in the same language needs no removal row when
 only the declaration name or enclosing location changes. Comparison keeps
-literal values, assertions and execution attributes. Incomplete bodies,
+literal values, assertions and execution attributes. Python comparisons include
+continued statements and multiline decorators. Rust moves and table targets
+require a test registration attribute. A conditional compilation guard alone
+cannot register a test, and an unresolved condition on a crate, enclosing
+module or test prevents automatic matching. Incomplete bodies,
 ambiguous matches and disabled destinations retain their findings. A whole
 test file loses its file-level finding only when all its tests move and no
 unaccounted assertion remains. Other renames use the old test source path for

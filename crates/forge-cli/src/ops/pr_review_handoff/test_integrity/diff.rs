@@ -481,7 +481,9 @@ fn scan<'a>(
                 .chars()
                 .filter(|c| matches!(c, ')' | ']' | '}'))
                 .count() as i32;
-            if depth <= 0 {
+            let continued =
+                language == Language::Python && (!lexical.is_closed() || code.ends_with('\\'));
+            if depth <= 0 && !continued {
                 *assertions
                     .entry(std::mem::take(&mut assertion))
                     .or_default() += 1;
@@ -526,8 +528,8 @@ fn declaration(
 ) -> Option<String> {
     match language {
         Language::Rust => {
-            let (attribute, declaration) = scopes::rust_attributes(code);
-            *test_attribute |= attribute;
+            let (registered, test_only, declaration) = scopes::rust_attributes(code);
+            *test_attribute |= registered || test_only;
             if declaration.is_empty() {
                 return None;
             }
