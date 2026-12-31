@@ -22,20 +22,20 @@ use super::{CONTROL_TIMEOUT, is_ours, runtime_socket};
 
 /// The additive `agy_clear_v1` capability: published by a launch whose bridge
 /// installed the clear operation, keyed by the launch id like the shell one.
-pub(super) const CAPABILITY: &str = "agy_clear_v1";
+pub(crate) const CAPABILITY: &str = "agy_clear_v1";
 
 /// The conversation the bridge serves now. A clear replaces it while the
 /// runtime, pane and provider child stay; every bridge surface reads the live
 /// value, so control validation and published status never lag the switch.
 #[derive(Clone, Debug)]
-pub(super) struct Conversation(Arc<Mutex<String>>);
+pub(crate) struct Conversation(Arc<Mutex<String>>);
 
 impl Conversation {
     pub(super) fn new(id: &str) -> Self {
         Self(Arc::new(Mutex::new(id.to_string())))
     }
 
-    pub(super) fn get(&self) -> String {
+    pub(crate) fn get(&self) -> String {
         // A panicked holder cannot corrupt the id: it is the old or the new
         // conversation, both valid. Losing it would brick the bridge.
         self.0
@@ -57,7 +57,7 @@ impl Conversation {
 /// Unconfirmed may have switched it before its answer was lost.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum ClearRefusal {
+pub(crate) enum ClearRefusal {
     Busy,
     TargetChanged,
     LoginExpired,

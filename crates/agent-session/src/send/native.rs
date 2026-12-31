@@ -9,6 +9,7 @@ pub(crate) struct Receipt {
 }
 
 pub(super) struct Attempt<'a> {
+    pub(super) structured: Option<crate::structured_runtime::Runtime>,
     pub(super) started: Instant,
     pub(super) acknowledged: &'a mut dyn FnMut(&SessionRecord, &str),
     pub(super) terminal_command: bool,

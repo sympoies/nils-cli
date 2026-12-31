@@ -184,6 +184,16 @@ fn used(record: &SessionRecord) -> CliError {
     )
 }
 
+fn reusable(context: &CliContext, record: &SessionRecord, hash: &str) -> bool {
+    crate::structured_runtime::for_record(record).is_some()
+        && matches!(
+            load_digest(context, record, hash).map(|claim| claim.evidence),
+            Some(Evidence::NotSubmitted {
+                composer: Composer::Absent
+            })
+        )
+}
+
 pub(crate) fn check(
     context: &CliContext,
     record: &SessionRecord,
@@ -192,9 +202,10 @@ pub(crate) fn check(
     let Some(key) = key else {
         return Ok(());
     };
-    match path(context, record, &key_digest(key)?).try_exists() {
-        Ok(true) => Err(used(record)),
-        Ok(false) => Ok(()),
+    let hash = key_digest(key)?;
+    match path(context, record, &hash).try_exists() {
+        Ok(true) if !reusable(context, record, &hash) => Err(used(record)),
+        Ok(_) => Ok(()),
         Err(err) => Err(persistence_error(err)),
     }
 }
@@ -226,23 +237,29 @@ pub(super) fn claim(
         identity_sha256: identity(record).unwrap_or_default(),
         evidence: Evidence::Unknown,
     };
-    let mut file = OpenOptions::new()
+    match OpenOptions::new()
         .create_new(true)
         .write(true)
         .mode(0o600)
         .open(&path)
-        .map_err(|err| {
-            if err.kind() == io::ErrorKind::AlreadyExists {
-                used(record)
-            } else {
-                persistence_error(err)
+    {
+        Ok(mut file) => {
+            // A partial or failed claim remains consumed.
+            file.write_all(&serialize(&claim)?)
+                .map_err(persistence_error)?;
+            file.sync_all().map_err(persistence_error)?;
+            sync_parent(&path)?;
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            // Recheck the exact claim under the session record lock. Replace
+            // the refusal with durable Unknown before another write is possible.
+            if !reusable(context, record, &claim.key_sha256) {
+                return Err(used(record));
             }
-        })?;
-    // A partial or failed claim remains consumed.
-    file.write_all(&serialize(&claim)?)
-        .map_err(persistence_error)?;
-    file.sync_all().map_err(persistence_error)?;
-    sync_parent(&path)?;
+            persist(&path, &claim)?;
+        }
+        Err(err) => return Err(persistence_error(err)),
+    }
     Ok(Attempt(Some(Writer {
         path,
         claim,

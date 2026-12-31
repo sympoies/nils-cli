@@ -124,7 +124,7 @@ pub(crate) fn attempt(
             context,
             candidate,
             match error.code() {
-                code @ ("agy-no-provider-work" | super::QUOTA_EXHAUSTED) => code,
+                code @ ("agy-no-provider-work" | crate::agy::QUOTA_EXHAUSTED) => code,
                 _ => "submission-outcome-unknown",
             },
             error.details().and_then(|d| d["resets_at"].as_str()),

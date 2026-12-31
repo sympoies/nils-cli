@@ -128,9 +128,13 @@ pub(crate) fn terminate_tmux_session_inner(
     options: TmuxTerminationOptions,
 ) -> Result<(), SessionTerminationFailure> {
     terminate_tmux_process_boundary(context, record, tmux_bin, initial_identity, options)?;
-    crate::agy::verify_stopped(record)?;
-    crate::agy::cleanup_runtime_socket(context, record)
-        .map_err(|_| SessionTerminationFailure::VerificationFailed)
+    if let Some(runtime) = crate::structured_runtime::for_record(record) {
+        runtime.verify_stopped(record)?;
+        runtime
+            .cleanup(context, record)
+            .map_err(|_| SessionTerminationFailure::VerificationFailed)?;
+    }
+    Ok(())
 }
 
 fn terminate_tmux_process_boundary(

@@ -63,7 +63,7 @@ pub(super) fn wake_status(
     message: &StoredMessage,
 ) -> Option<Value> {
     let record = crate::load_session_record(context, &message.recipient_session_id).ok()?;
-    if !crate::agy::is_ours(&record)
+    if crate::structured_runtime::for_record(&record).is_none()
         || record.runtime.as_ref()?.launch_id != message.recipient_incarnation
         || message.notification_suppressed
     {

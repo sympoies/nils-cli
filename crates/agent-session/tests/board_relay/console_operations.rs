@@ -1194,3 +1194,55 @@ fn console_agy_model_alone_requires_destination_confirmation() {
         "fixture-neon"
     );
 }
+
+#[test]
+fn console_start_mode_refusals_are_definitive() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let serve = fixture.serve(&[], Some(&aggregator));
+    for (index, (code, exit)) in [
+        ("session-mode-unsupported", 65),
+        ("session-mode-config-invalid", 65),
+        ("session-mode-resume-unsupported", 65),
+        ("session-mode-not-selectable", 64),
+        ("invalid-session-mode", 64),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = operation_for(index as u64 + 1);
+        let mut error = json!({"code":code,"message":"mode refused"});
+        if code == "session-mode-unsupported" {
+            error["details"] = json!({"session_mode":"structured","reason_code":"structured-not-available","unrelated":"discard"});
+        }
+        aggregator.reply_json(400, &json!({"ok":false,"error":error}));
+        let output = fixture.start_via_console(
+            &[
+                "--agent",
+                "claude",
+                "--operation-id",
+                &id,
+                "--format",
+                "json",
+            ],
+            true,
+        );
+        let (status, result) = route(&serve, json!({"operation_id":id,"reconcile":true}));
+        let failure = error_of(&output);
+        assert_eq!(output.code, exit);
+        assert_eq!(failure["code"], code);
+        assert_eq!(
+            failure["details"]["reason_code"],
+            error["details"]["reason_code"]
+        );
+        assert_eq!(
+            failure["details"]["session_mode"],
+            error["details"]["session_mode"]
+        );
+        assert!(failure["details"].get("unrelated").is_none());
+        assert_eq!(status, 201, "{result}");
+        assert_eq!(result["reconciliation"]["state"], "not_created");
+        assert_eq!(result["reconciliation"]["safe_to_retry"], true);
+        assert_eq!(aggregator.seen().len(), index + 1);
+    }
+}

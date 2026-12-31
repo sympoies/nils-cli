@@ -649,7 +649,9 @@ fn delete_leaving_processes(
     validate_record_id(&record, &resolved.expected_id, &resolved.record_path)?;
     ensure_session_deletion_supported(&record)?;
     ensure_session_lifecycle_mutation_allowed(context, &record)?;
-    crate::agy::require_verified_teardown(&record)?;
+    if let Some(runtime) = crate::structured_runtime::for_record(&record) {
+        runtime.require_verified_teardown(&record)?;
+    }
     let tmux = resolve_tmux_bin(args.tmux_bin.as_deref());
     let error =
         |reason| session_termination_error(&record, reason, SessionTerminationOperation::Delete);
@@ -801,15 +803,20 @@ fn commit_session_delete(
         .map_err(|error| contention::close_error(error, close_reason))?;
     // Built while the record's state is readable; appended to the closed
     // ledger only after the removal commits, and never failing it.
-    crate::agy::verify_stopped(&record).map_err(|reason| {
-        session_termination_error(&record, reason, SessionTerminationOperation::Delete)
-    })?;
+    let runtime = crate::structured_runtime::for_record(&record);
+    if let Some(runtime) = runtime {
+        runtime.verify_stopped(&record).map_err(|reason| {
+            session_termination_error(&record, reason, SessionTerminationOperation::Delete)
+        })?;
+    }
     lifecycle::writer::close::removing(context, &record)?;
     let closed = board::closed_record(context, &record, close_reason);
     coordination::revoke(context, &record)
         .map_err(|error| contention::close_error(error, close_reason))?;
     codex_app_server::cleanup_runtime_files(context, &record)?;
-    crate::agy::cleanup_runtime_socket(context, &record)?;
+    if let Some(runtime) = runtime {
+        runtime.cleanup(context, &record)?;
+    }
     // Every form of a delete ends here, and the clear receipts are still readable.
     cli::archive::deleted::note(context, &record);
     let cleanup_pending = commit_session_directory_delete(context, &record.id, &session_dir)?;

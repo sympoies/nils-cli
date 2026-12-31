@@ -8,6 +8,9 @@ use pretty_assertions::{assert_eq, assert_ne};
 
 use super::*;
 
+#[path = "golden_tests.rs"]
+mod golden_tests;
+
 pub(crate) struct Tmux(pub(crate) PathBuf);
 
 impl Drop for Tmux {

@@ -16,6 +16,7 @@ mod native_composer;
 mod tmux_model;
 
 mod cleanup_budget;
+mod retained_claims;
 
 struct Budget {
     _scope: crate::send::test_budget::Scope,
