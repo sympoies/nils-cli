@@ -114,6 +114,7 @@ impl<'a> Login<'a> {
             return Ok(None);
         }
         self.reload(
+            self.front.and_then(OldWorker::capture),
             current,
             input,
             frames,
@@ -191,6 +192,7 @@ impl<'a> Login<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn reload(
         &mut self,
+        old: Option<OldWorker>,
         current: Timestamp,
         input: &mut (impl AsyncWrite + Unpin),
         frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
@@ -199,7 +201,6 @@ impl<'a> Login<'a> {
         capture: &Capture,
         clear_state: &mut ClearState,
     ) -> Result<LateTools, (CliError, Option<OldWorker>)> {
-        let old = self.front.and_then(OldWorker::capture);
         let result = self
             .exchange(
                 current,

@@ -93,10 +93,34 @@ impl Snapshot {
                 identities.extend(process_identity(pid).ok()?);
             }
         }
+        #[cfg(test)]
+        let fork = listing_barrier();
+        let after = listing()?;
+        #[cfg(test)]
+        if let Some((pid, parent)) = fork {
+            assert!(!before.iter().any(|&(seen, _)| seen == pid));
+            assert!(after.contains(&(pid, parent)));
+            std::fs::write("second-listing-confirmed", []).unwrap();
+        }
         Some(Self {
             before,
             identities,
-            after: listing()?,
+            after,
+        })
+    }
+
+    /// Every path starts at the front. If either listing extends a recorded
+    /// path, its next PID must also have a retained, parent-verified identity.
+    /// This checks the trees we will actually recheck, including missing
+    /// identities and roots that vanished while the snapshot was taken.
+    fn accounted_for(&self, front: libc::pid_t, trees: &[Tree]) -> bool {
+        let recorded: std::collections::BTreeSet<_> = trees
+            .iter()
+            .flat_map(|tree| std::iter::once(&tree.root).chain(&tree.below))
+            .map(|process| process.pid)
+            .collect();
+        self.before.iter().chain(&self.after).all(|(pid, parent)| {
+            (*parent != front && !recorded.contains(parent)) || recorded.contains(pid)
         })
     }
 
@@ -169,11 +193,7 @@ impl OldWorker {
                 .collect::<Option<Vec<_>>>()
                 .filter(|trees| !trees.is_empty())
                 .map(|trees| Self {
-                    // A root can vanish between listings. Its descendants
-                    // then have no tree here, even if we read their identities.
-                    complete: attempt == 0
-                        && trees.iter().map(|tree| 1 + tree.below.len()).sum::<usize>()
-                            == snapshot.identities.len(),
+                    complete: attempt == 0 && snapshot.accounted_for(front, &trees),
                     trees,
                 })
         })
@@ -182,17 +202,25 @@ impl OldWorker {
     /// After a front exit there is no close acknowledgement. Keep the
     /// identities already seen, including children that were reparented.
     /// Never signal them on this path. A survivor vetoes automatic recovery.
-    pub(super) fn include(&mut self, next: Self) {
-        self.complete &= next.complete;
+    pub(super) fn include(old: &mut Option<Self>, next: Option<Self>) {
+        let (Some(previous), Some(next)) = (old.as_mut(), next) else {
+            *old = None;
+            return;
+        };
+        previous.complete &= next.complete;
         for tree in next.trees {
-            if let Some(previous) = self.trees.iter_mut().find(|item| item.root == tree.root) {
+            if let Some(existing) = previous
+                .trees
+                .iter_mut()
+                .find(|item| item.root == tree.root)
+            {
                 for process in tree.below {
-                    if !previous.below.contains(&process) {
-                        previous.below.push(process);
+                    if !existing.below.contains(&process) {
+                        existing.below.push(process);
                     }
                 }
             } else {
-                self.trees.push(tree);
+                previous.trees.push(tree);
             }
         }
     }
@@ -249,4 +277,40 @@ fn end(commands: &[TmuxProcessIdentity]) {
         commands.into_iter().for_each(kill);
         started.iter().flatten().for_each(kill);
     }
+}
+
+/// The fixture acknowledges a fork or ACP write between real listings.
+#[cfg(test)]
+fn listing_barrier() -> Option<(libc::pid_t, libc::pid_t)> {
+    use std::{fs, path::Path};
+    if std::env::var_os("NILS_AGENT_SESSION_TEST_AGY_CAPTURE_STATE").is_none()
+        || Path::new("capture-done-marker").exists()
+    {
+        return None;
+    }
+    if (!Path::new("split-update").exists() || Path::new("write-before-close").exists())
+        && !Path::new("entry-captured").exists()
+    {
+        fs::write("entry-captured", []).unwrap();
+        return None;
+    }
+    fs::write("capture-go", b"go\n").unwrap();
+    let pid: libc::pid_t = fs::read_to_string("capture-done")
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    fs::write("capture-done-marker", []).unwrap();
+    if pid == 0 {
+        return None;
+    }
+    let parent = if Path::new("deep-escape").exists() {
+        "worker-pid"
+    } else {
+        "front-pid"
+    };
+    Some((
+        pid,
+        fs::read_to_string(parent).unwrap().trim().parse().unwrap(),
+    ))
 }

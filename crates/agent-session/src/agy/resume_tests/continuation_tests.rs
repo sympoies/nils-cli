@@ -42,6 +42,7 @@ tool() {
 end_failed_turn() {
   response '"stopReason":"end_turn"'
   : > expiry-answer
+  if [ -e direct-escape ]; then between_listings; fi
   if { [ -e exit-in-wait ] && [ ! -e exited ]; } || [ -e renew-in-wait ]; then
     # The response to this unknown method proves the bridge has reached
     # the wait and had its chance to capture the original worker.
@@ -50,18 +51,7 @@ end_failed_turn() {
     case "$barrier" in *'"id":777'*) ;; *) exit 19 ;; esac
     if [ -e renew-in-wait ]; then
       if [ -e escape-on-close ]; then
-        # Stay in the pane until close, then leave before the front exits.
-        /usr/bin/perl -MPOSIX -e '
-          $SIG{HUP} = "IGNORE";
-          until (-e "escape-entered") {
-            exit unless -e "escape-on-close";
-            select undef, undef, undef, 0.01;
-          }
-          POSIX::setsid() == $$ or die;
-          open my $ready, ">", "escape-release" or die;
-          select undef, undef, undef, 0.05 while -e "escape-on-close";
-        ' > /dev/null &
-        echo "$!" > survivor-pid
+        start_escape
       else
         kill "$worker"
         wait "$worker" 2>/dev/null || :
@@ -76,6 +66,27 @@ end_failed_turn() {
     exit_front
   fi
 }
+start_escape() {
+  # Stay in the pane until close, then leave before the front exits.
+  /usr/bin/perl -MPOSIX -e '
+    $SIG{HUP} = "IGNORE";
+    until (-e "escape-entered") {
+      exit unless -e "escape-on-close";
+      select undef, undef, undef, 0.01;
+    }
+    POSIX::setsid() == $$ or die;
+    open my $ready, ">", "escape-release" or die;
+    select undef, undef, undef, 0.05 while -e "escape-on-close";
+  ' > /dev/null &
+  echo "$!" > survivor-pid
+}
+
+between_listings() {
+  IFS= read -r go < capture-go || exit 22
+  start_escape
+  echo "$!" > capture-done
+}
+
 exit_front() {
   if [ -n "$worker" ]; then
     kill "$worker"
@@ -126,6 +137,12 @@ start_idle_worker() {
   if [ -e survivor ]; then
     sh -c 'trap "" HUP; sleep 60 & echo "$!" > survivor-pid; wait' > /dev/null &
     worker=$!
+    return
+  fi
+  if [ -e deep-escape ] && [ ! -e expiry-answer ]; then
+    ( between_listings; wait ) > /dev/null &
+    worker=$!
+    echo "$worker" > worker-pid
     return
   fi
   sleep 600 > /dev/null &
@@ -300,8 +317,15 @@ while IFS= read -r line; do
         fi
       fi
       if [ "$prompt" -eq 1 ] && [ -e half-update ]; then
-        # The next frame of the old worker arrives in two parts.
-        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n{"jsonrpc":"2.0",' "$id"
+        if [ -e split-update ]; then
+          response '"stopReason":"end_turn"'
+          IFS= read -r go < capture-go || exit 22
+          printf '{"jsonrpc":"2.0",'
+          echo 0 > capture-done
+        else
+          # The end of the turn and the prefix share one write.
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n{"jsonrpc":"2.0",' "$id"
+        fi
         : > expiry-answer
         (
           while [ ! -e half-release ]; do sleep 0.025; done
@@ -321,6 +345,7 @@ fn login(path: &std::path::Path, expiry: &str) {
 }
 
 fn start(switches: &[&str], newer_expiry: Option<&str>) -> Harness {
+    run_capture_bridge();
     let h = harness_with(PEER);
     login(
         &h.home()
@@ -333,8 +358,51 @@ fn start(switches: &[&str], newer_expiry: Option<&str>) -> Harness {
     if switches.contains(&"expire-again") {
         login(&h.root.join("next-login"), "2100-01-01T00:00:00Z");
     }
+    let _bridge = switches
+        .iter()
+        .any(|s| matches!(*s, "direct-escape" | "deep-escape" | "split-update"))
+        .then(|| capture_bridge(&h));
     h.start_with(ID, switches);
     h
+}
+
+/// Run the real bridge in this test executable so the listing barrier is
+/// compiled only for tests. The provider and ACP pipes are unchanged.
+fn capture_bridge(h: &Harness) -> EnvGuard {
+    let runner = h.home().join("capture-bridge");
+    let test = std::thread::current();
+    let script = format!(
+        r#"#!/bin/sh
+export NILS_AGENT_SESSION_TEST_AGY_CAPTURE_STATE="$2"
+exec {} --exact {} --nocapture
+"#,
+        shell_words::quote(std::env::current_exe().unwrap().to_str().unwrap()),
+        shell_words::quote(test.name().unwrap()),
+    );
+    crate::agy::tests::executable(&runner, &script);
+    assert!(
+        std::process::Command::new("mkfifo")
+            .current_dir(&h.root)
+            .args(["capture-go", "capture-done"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    EnvGuard::set(
+        &h.lock,
+        "AGENT_SESSION_TEST_RUNTIME_HELPER",
+        runner.to_str().unwrap(),
+    )
+}
+
+fn run_capture_bridge() {
+    if let Some(state) = std::env::var_os("NILS_AGENT_SESSION_TEST_AGY_CAPTURE_STATE") {
+        let context = crate::CliContext {
+            state_dir: state.into(),
+            host: None,
+        };
+        std::process::exit(crate::agy::run_bridge(&context, ID));
+    }
 }
 
 fn prompts(h: &Harness) -> Vec<Value> {
@@ -857,6 +925,28 @@ fn renewal_at_recovery_entry_waits_for_a_buffered_partial_update() {
     // The same write ends the turn and starts a tool update. Make the
     // renewal visible on the very first check after worker capture.
     let h = start(&["half-update"], Some("2099-01-01T00:00:00Z"));
+    assert_pending_update(h);
+}
+
+#[test]
+fn renewal_at_recovery_entry_waits_for_a_readable_pipe_prefix() {
+    let h = start(
+        &["half-update", "split-update"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    assert_pending_update(h);
+}
+
+#[test]
+fn renewal_before_close_waits_for_a_readable_pipe_prefix() {
+    let h = start(
+        &["half-update", "split-update", "write-before-close"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    assert_pending_update(h);
+}
+
+fn assert_pending_update(h: Harness) {
     failure_observed(&h);
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(
@@ -1757,6 +1847,29 @@ fn provider_exit_reload_capture_must_exclude_escaped_child() {
         &["renew-in-wait", "escape-on-close", "exit-on-close"],
         Some("2099-01-01T00:00:00Z"),
     );
+    assert_escaped_child_blocks_replacement(h);
+}
+
+#[test]
+fn provider_exit_second_listing_direct_child() {
+    second_listing_escape("direct-escape");
+}
+
+#[test]
+fn provider_exit_second_listing_deep_descendant() {
+    second_listing_escape("deep-escape");
+}
+
+fn second_listing_escape(kind: &str) {
+    let h = start(
+        &[kind, "escape-on-close", "exit-on-close"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    h.wait_file("second-listing-confirmed");
+    assert_escaped_child_blocks_replacement(h);
+}
+
+fn assert_escaped_child_blocks_replacement(h: Harness) {
     h.wait_file("escape-release");
     wait_for_stop_or_continuation(&h, &record(&h));
     let pid = fs::read_to_string(h.root.join("survivor-pid")).unwrap();

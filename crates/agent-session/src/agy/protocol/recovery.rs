@@ -1,3 +1,4 @@
+use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use tokio::io::AsyncBufReadExt;
@@ -34,6 +35,22 @@ fn renewal_wait() -> Duration {
         .unwrap_or(RENEWAL_WAIT)
 }
 
+/// A synchronous process scan can leave bytes in the pipe before Tokio
+/// has refreshed readiness. Leave the read itself to the same frame reader.
+fn pipe_quiet(output: &tokio::process::ChildStdout) -> Result<bool, CliError> {
+    let mut fd = libc::pollfd {
+        fd: output.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one initialized descriptor, borrowed for this nonblocking poll.
+    match unsafe { libc::poll(&mut fd, 1, 0) } {
+        -1 => Err(expired()),
+        0 => Ok(true),
+        _ => Ok(false),
+    }
+}
+
 /// Input remains busy (and interruptible) while the bridge waits for the
 /// renewal and the single writer reloads.
 #[allow(clippy::too_many_arguments)]
@@ -61,15 +78,14 @@ pub(in crate::agy) async fn recover(
         policy,
         child,
     } = provider;
-    let expiry = loop {
+    let (expiry, before_close) = loop {
         if !live.gap.get() {
             clear_state.send_pending_closes(input, turns).await;
         }
         if !turns.recovering() || (live.gap.get() && old.is_none()) {
             return Err(expired());
         }
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
+        if tokio::time::Instant::now() >= deadline {
             turns.note_refusal(ContinuationRefusal::NoNewerLogin);
             if live.gap.get() {
                 return Err(expired());
@@ -77,13 +93,22 @@ pub(in crate::agy) async fn recover(
             turns.finish_recovery();
             return Ok(());
         }
-        // The read that ended the turn can already have buffered the start
-        // of a late update. Let receive classify it before sending close.
-        if frames.bytes.is_empty()
+        // A late frame can be in the assembler, buffered with the end of
+        // the turn, or still in the pipe. Check again after the last listing.
+        if frames.size == 0
             && frames.output.buffer().is_empty()
             && let Some(expiry) = login.newer_expiry()
         {
-            break expiry;
+            if live.gap.get() {
+                break (expiry, None);
+            }
+            if pipe_quiet(frames.output.get_ref())? {
+                let before_close = OldWorker::capture(front);
+                if tokio::time::Instant::now() < deadline && pipe_quiet(frames.output.get_ref())? {
+                    break (expiry, before_close);
+                }
+                OldWorker::include(&mut old, before_close);
+            }
         }
         tokio::select! {
             biased;
@@ -123,14 +148,9 @@ pub(in crate::agy) async fn recover(
                 confirm_exit(child, frames).await?;
                 live.gap.set(true);
             }
-            _ = tokio::time::sleep(remaining.min(RENEWAL_POLL)) => {
-                if !live.gap.get()
-                    && let Some(tree) = &mut old
-                {
-                    match OldWorker::capture(front) {
-                        Some(next) => tree.include(next),
-                        None => old = None,
-                    }
+            _ = tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + RENEWAL_POLL)) => {
+                if !live.gap.get() && old.is_some() && tokio::time::Instant::now() < deadline {
+                    OldWorker::include(&mut old, OldWorker::capture(front));
                 }
             }
         }
@@ -139,6 +159,7 @@ pub(in crate::agy) async fn recover(
     if !live.gap.get() {
         let result = {
             let setup = login.reload(
+                before_close,
                 expiry,
                 input,
                 frames,
@@ -166,9 +187,7 @@ pub(in crate::agy) async fn recover(
                     && !login.replacement_blocked
                     && !interrupted =>
             {
-                old.as_mut()
-                    .ok_or_else(expired)?
-                    .include(before_close.ok_or_else(expired)?);
+                OldWorker::include(&mut old, before_close);
                 confirm_exit(child, frames).await?;
                 live.gap.set(true);
             }

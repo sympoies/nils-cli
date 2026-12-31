@@ -332,8 +332,9 @@ expiry, also while a recovery is pending, leads to the same state. The state
 is not idle: shell reservations and interrupts are refused as unavailable.
 
 The bridge reads provider output during the renewal wait. Before sending
-close, it finishes any frame already buffered with the end of the failed
-turn, even if the login is already renewed. A late tool update ends the
+close, it checks both buffered output and the provider pipe, including
+output that arrived during the last process scan. A started frame must
+finish within the renewal wait or recovery is refused. A late tool update ends the
 wait. If the ACP front process exits during the wait or the
 close/load exchange, the bridge can replace it once for the failed prompt.
 The original renewal deadline stays in force. A worker exit alone does not
@@ -342,10 +343,12 @@ prove that the front process exited.
 Before starting the first provider, the bridge records the PID and start
 time of each live member of the pane's process session, process group and
 any recorded Linux scope. It captures the worker tree at the start of
-recovery, during the renewal wait and immediately before close. If the
-reload exchange fails, the bridge keeps that last capture together with
-every earlier observation. A missing or incomplete capture blocks
-replacement, even if a later capture succeeds.
+recovery, during the renewal wait and immediately before close. Every
+descendant visible in either listing of a capture must have a recorded
+identity and a verified parent chain. A failed attempt or incomplete
+capture rules out replacement for this recovery, even if a retry succeeds.
+The bridge retains the last capture with every earlier observation when
+readable output defers close or the reload exchange fails.
 
 After reaping the front, under the session record lock, the bridge requires
 proof that every observed worker and descendant has exited, even if it left
