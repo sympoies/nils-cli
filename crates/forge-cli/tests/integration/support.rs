@@ -68,6 +68,7 @@ labels:
 pub struct StubEnv {
     pub tempdir: TempDir,
     pub envs: Vec<(String, String)>,
+    short_delivery_poll: bool,
 }
 
 impl StubEnv {
@@ -76,7 +77,13 @@ impl StubEnv {
         Self {
             tempdir,
             envs: Vec::new(),
+            short_delivery_poll: false,
         }
+    }
+
+    pub fn with_delivery_poll_budget(mut self) -> Self {
+        self.short_delivery_poll = !nils_test_support::full_test_boundaries();
+        self
     }
 
     /// Write an executable shell stub under the tempdir. The script body is
@@ -157,6 +164,10 @@ fn forge_cli_command(
     extra_env: &[(&str, &str)],
 ) -> (Command, nils_test_support::hermetic::HermeticHome) {
     let mut cmd = Command::new(forge_cli_bin());
+    if cfg!(debug_assertions) && stub.short_delivery_poll {
+        use std::os::unix::process::CommandExt;
+        cmd.arg0("forge-cli-test-short-poll");
+    }
     // Hermetic base: a cleared environment and per-run homes, so the developer's
     // home, cache, and git config never reach the binary. The overrides below win.
     let home = nils_test_support::hermetic::isolate(&mut cmd);
