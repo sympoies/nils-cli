@@ -396,6 +396,26 @@ test-first-evidence check --out "$AGENT_HOME/out/projects/acme__app/test-first" 
   --phase pre-edit --project-path . --path src/lib.rs --format json
 ```
 
+`init` writes the first contract delta and production paths. When a changed,
+added, or removed behavior, a retained behavior, an invariant, or another
+production path is found later, `record-delta` appends it to the existing
+record with the same redaction, path normalization, and sorting as `init`. An
+entry that is already recorded is not duplicated, and every other field of the
+record stays unchanged. A missing record, a blank entry, and a call without any
+entry are refused without writing:
+
+```bash
+test-first-evidence record-delta \
+  --out "$AGENT_HOME/out/projects/acme__app/test-first" \
+  --changed-behavior "parser rejects trailing commas" \
+  --production-path src/parser.rs
+```
+
+All record writers hold a lock on `test-first-evidence.json.lock` while
+reading and replacing the record. Leave the lock file in place. If a command
+returns `record-busy`, retry it after the other writer finishes. Writers
+replace the record atomically after the temporary file is complete.
+
 Final validation identity is `command + scope`. Re-recording the same identity
 with the opposite status appends a monotonically numbered attempt, so failed
 evidence and artifacts remain durable while only the latest attempt determines
