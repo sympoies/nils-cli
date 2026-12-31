@@ -146,3 +146,52 @@ async fn delete_tombstone_cleanup_failure_does_not_block_listener_availability()
         .unwrap();
     drop(connected);
 }
+
+#[tokio::test(start_paused = true)]
+async fn maintenance_removes_expired_deleted_codex_receipt_without_registry() {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    let lock = GlobalStateLock::new();
+    let temp = tempfile::tempdir().unwrap();
+    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let home = temp.path().join("home");
+    let _home = EnvGuard::set(&lock, "AGENT_HOME", home.to_str().unwrap());
+    let context = CliContext {
+        state_dir: temp.path().to_owned(),
+        host: None,
+    };
+    let swept = expired_orphan(&home, temp.path(), "sweep-marker");
+    let root = temp.path().join("deleted-codex-resume");
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let id = "11111111-1111-4111-8111-111111111111";
+    let path = root.join(format!("{id}.json"));
+    let digest = "a".repeat(64);
+    let bytes = format!(
+        concat!(
+            r#"{{"schema_version":"agent-session.deleted-codex-resume.v1","receipt_id":"{0}","#,
+            r#""deleted_at_epoch":1,"expires_at_epoch":86401,"boot_digest":"{1}","provider":"codex","#,
+            r#""conversation_id":"22222222-2222-4222-8222-222222222222","source_id":"source","#,
+            r#""incarnation":"launch","generation":1,"account":"original","revision":1,"#,
+            r#""provider_root":"/provider","cwd":"/work","tmux_session":"fixture","#,
+            r#""current":{{"launch_id":"launch","session_id":"$1","pane_id":"%1","pane_pid":20,"process_group_id":20}},"#,
+            r#""prior":[],"rollout_path":"sessions/rollout.jsonl","rollout_bytes":1,"rollout_sha256":"{1}"}}"#
+        ),
+        id, digest
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap()
+        .write_all(bytes.as_bytes())
+        .unwrap();
+    let task = tokio::spawn(tmp_maintenance(
+        context,
+        PathBuf::from("/nonexistent/fixture-tmux"),
+    ));
+    wait_removed(&swept).await;
+    assert!(!path.exists());
+    task.abort();
+    let _ = task.await;
+}
