@@ -5,7 +5,7 @@ const { requireValidatedCommit } = require('./full-validation-gate.cjs');
 const SHA = /^[0-9a-f]{40}$/;
 const FULL_JOBS = Object.freeze([
   'test', 'test_macos', 'coverage', 'test_containment',
-  'cargo-deny (advisories + bans)', 'gate',
+  'cargo-deny (advisories + bans)', 'gate', 'macos_check',
 ]);
 const MARKED_JOBS = new Set(['test', 'test_macos', 'coverage']);
 const PARTITION = /^full_validation \/ test_macos_partition(_retry(\d*))? \(([12])\/2\)$/;

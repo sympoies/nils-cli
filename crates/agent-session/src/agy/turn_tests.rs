@@ -317,9 +317,9 @@ impl Harness {
         }
     }
 
-    /// A send receipt can precede the terminal response. The previous turn's
-    /// waiting state may still be visible until the sender releases the lock.
-    pub(super) fn wait_next_result(&self, id: &str, previous: &Value) -> Value {
+    /// A send receipt can precede turn projection. Startup or the previous
+    /// turn can still show waiting. Pass Value::Null for the first turn.
+    pub(crate) fn wait_next_result(&self, id: &str, previous: &Value) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let state = self.turn_state(id);
@@ -355,7 +355,14 @@ impl Harness {
     }
 
     pub(super) fn wait_file(&self, name: &str) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        self.wait_file_with_timeout(name, Duration::from_secs(10));
+    }
+
+    /// Like [`Self::wait_file`] with an explicit bound. Reserved for setups
+    /// whose cost is not the contract under test, so a slow host does not
+    /// fail them at the shared 10 s limit.
+    pub(super) fn wait_file_with_timeout(&self, name: &str, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
         while !self.root.join(name).exists() {
             assert!(Instant::now() < deadline, "{name} never appeared");
             std::thread::sleep(Duration::from_millis(25));
@@ -541,18 +548,35 @@ fn concurrent_interrupt_is_busy_and_an_ignored_cancel_is_outcome_unknown() {
 /// race reproduces on every platform. The harness must stop the provider-side
 /// processes before the scoped tempdir drops.
 #[test]
-#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 fn a_live_provider_writer_is_stopped_before_the_scoped_tempdir_is_removed() {
     let provider = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
 if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
 [ "$*" = "acp --stdio" ] || exit 10
-# Create files in bursts with a short pause between bursts: this pace still
-# wins the remove_dir_all race, but the creation rate stays low enough not to
-# starve tests running in parallel on the host. If the platform's sleep
-# rejects fractional seconds the fallback keeps the tight loop, which loses
-# the same race.
-( trap '' HUP; i=0; while :; do j=0; while [ "$j" -lt 50 ]; do j=$((j + 1)); i=$((i + 1)); : > "leak-writer-$i"; done; sleep 0.002 2>/dev/null || :; done ) >/dev/null 2>&1 &
+# Create the teardown backlog before the first sleep. Otherwise 99 sleep
+# launches must finish before the harness can see leak-writer-5000. The
+# writer is hard-capped at 20,000 files and exits on the first failed write,
+# so a leaked writer cannot exhaust the host filesystem. The done marker
+# records a self-exit (cap reached or write failure) so the test can tell a
+# stopped writer from one that finished before teardown.
+(
+    trap '' HUP
+    trap ': > leak-writer-done' EXIT
+    i=0
+    batch=5000
+    limit=20000
+    while [ "$i" -lt "$limit" ]; do
+        end=$((i + batch))
+        [ "$end" -gt "$limit" ] && end=$limit
+        while [ "$i" -lt "$end" ]; do
+            i=$((i + 1))
+            : > "leak-writer-$i" || exit 1
+        done
+        # Keep writing during teardown without flooding the shared filesystem.
+        batch=50
+        sleep 0.002 2>/dev/null || :
+    done
+) >/dev/null 2>&1 &
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 IFS= read -r line || exit 11
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
@@ -569,8 +593,17 @@ while IFS= read -r line; do :; done
     // running unless the harness stops it before the tempdir drops. Wait for
     // enough entries that the teardown unlink pass outlasts several writer
     // burst cycles, so a writer that survives the teardown always loses the
-    // race with remove_dir_all.
-    h.wait_file("leak-writer-5000");
+    // race with remove_dir_all. The 5,000 shell file creations are setup, not
+    // the contract under test, and can outlast the shared 10 s wait on a
+    // loaded host; give this one setup a longer bounded wait instead.
+    h.wait_file_with_timeout("leak-writer-5000", Duration::from_secs(60));
+    // The writer has a hard cap: if it already finished (cap reached or a
+    // write failed) before teardown starts, dropping the harness proves
+    // nothing about the harness stop, so fail instead of passing by accident.
+    assert!(
+        !h.root.join("leak-writer-20000").exists() && !h.root.join("leak-writer-done").exists(),
+        "leak writer finished before teardown: the test cannot prove the harness stops a live writer"
+    );
     let root = h.root.clone();
     // A writer that outlives the harness makes the scoped tempdir drop panic;
     // surface that as a plain assertion so the failure names the contract.
@@ -655,7 +688,8 @@ fn launch_runs_an_unattended_command_and_worktree_write() {
     h.touch("finish");
     let candidate = queue_wake(&h, ID);
     assert_eq!(wake(&h, ID, &candidate), super::wake::Outcome::Submitted);
-    let finished = h.wait_phase(ID, "waiting");
+    let finished = h.wait_next_result(ID, &Value::Null);
+    assert_eq!(finished["phase"], "waiting");
     let replies = super::wake_tests::replies(&h);
     assert_eq!(replies.len(), 2);
     for reply in replies {
@@ -687,4 +721,192 @@ fn launch_runs_an_unattended_command_and_worktree_write() {
         "credits-enabled agy must not receive a prompt"
     );
     assert_eq!(super::wake_tests::prompts(&h).len(), 1);
+}
+
+/// The scripted provider, with one addition: when `exit-after-finish` is
+/// present, the provider ends right after the terminal response, so the
+/// bridge's provider-exit branch ends the loop while the turn record is
+/// still queued for projection. The provider pid is captured before the
+/// waiter subshell spawns: inside a dash subshell `$PPID` names the main
+/// shell's parent (the bridge), so killing it would end the bridge itself
+/// instead of the provider.
+fn exit_after_finish_provider() -> String {
+    PROVIDER.replacen(
+        r#"      (
+        while [ ! -f finish ]; do sleep 0.05; done
+        printf '%s\n' '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"end_turn"}}'
+        if [ -f late-update ]; then"#,
+        r#"      provider_pid=$$
+      (
+        while [ ! -f finish ]; do sleep 0.05; done
+        printf '%s\n' '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"end_turn"}}'
+        if [ -f exit-after-finish ]; then
+          sleep 0.2
+          kill "$provider_pid"
+        fi
+        if [ -f late-update ]; then"#,
+        1,
+    )
+}
+
+/// Exclusive flock on the session's `.activity.lock`, held for the guard's
+/// life: while it lives, `ingest` cannot complete, so a queued observation
+/// stays unrecorded. The file is held only for its flock.
+struct ActivityLock {
+    _file: std::fs::File,
+}
+
+impl ActivityLock {
+    fn acquire(h: &Harness, id: &str) -> Self {
+        use std::os::fd::AsRawFd;
+        let path = crate::session_dir(&h.context, id).join(".activity.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
+        Self { _file: file }
+    }
+}
+
+#[test]
+fn a_provider_exit_after_a_turn_result_still_records_the_turn() {
+    let h = harness_with(&exit_after_finish_provider());
+    h.start_with("agy-turn", &["exit-after-finish"]);
+    h.wait_file("prompt-seen");
+    h.wait_phase("agy-turn", "working");
+    let record = crate::load_session_record(&h.context, "agy-turn").unwrap();
+    let lock = ActivityLock::acquire(&h, "agy-turn");
+    h.touch("finish");
+    // The provider exits right after the terminal response. The bridge must
+    // wait for the queued record to land before it exits; on the unfixed
+    // bridge the process exits while the record is still blocked on the lock.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        assert!(
+            super::control::verify_stopped(&record).is_err(),
+            "bridge exited while the queued turn record was still blocked"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    drop(lock);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while super::control::verify_stopped(&record).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "bridge never stopped after the lock was released"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let state = h.turn_state("agy-turn");
+    assert_eq!(state["phase"], "waiting");
+    assert_eq!(state["last_turn"]["outcome"], "completed");
+    assert!(state["current_turn"].is_null());
+}
+
+#[test]
+fn a_drain_limit_that_elapses_still_exits_without_the_record() {
+    let h = harness_with(&exit_after_finish_provider());
+    // Shorten the drain limit so the timeout is reached without waiting
+    // the production budget. The bridge reads this at drain time.
+    let _drain_limit = EnvGuard::set(
+        &h.lock,
+        "NILS_AGENT_SESSION_TEST_AGY_PROJECTION_DRAIN_MS",
+        "500",
+    );
+    h.start_with("agy-turn", &["exit-after-finish"]);
+    h.wait_file("prompt-seen");
+    h.wait_phase("agy-turn", "working");
+    let record = crate::load_session_record(&h.context, "agy-turn").unwrap();
+    let lock = ActivityLock::acquire(&h, "agy-turn");
+    h.touch("finish");
+    // The provider exits right after the terminal response and the lock
+    // stays held, so the queued record cannot land. The bridge must wait
+    // for its drain limit, report the loss on its stderr, and still exit
+    // instead of waiting out the projector's retry deadline.
+    let started = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while super::control::verify_stopped(&record).is_err() {
+        assert!(Instant::now() < deadline, "bridge outlived its drain limit");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(400),
+        "bridge exited before its drain limit: {waited:?}"
+    );
+    drop(lock);
+    let stderr = bridge_stderr_reports_unwritten_records(&h, "agy-turn");
+    assert!(
+        stderr.contains("queued turn records were not written"),
+        "bridge stderr: {stderr}"
+    );
+    assert_stored_turn_is_open(&h);
+}
+
+// After exit, the status view can project a failed turn even when the
+// bridge never wrote the result. Check what the bridge actually stored.
+fn assert_stored_turn_is_open(h: &Harness) {
+    let path = crate::session_dir(&h.context, "agy-turn").join("activity.json");
+    let document: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let state = &document["state"];
+    assert_eq!(state["phase"], "working");
+    assert!(state["current_turn"].is_object());
+    assert!(state["last_turn"].is_null());
+}
+
+/// The bridge pane's stderr, polled until it holds the unwritten-records
+/// report: the pane's tail collector flushes after the bridge exits.
+fn bridge_stderr_reports_unwritten_records(h: &Harness, id: &str) -> String {
+    let path = crate::session_dir(&h.context, id).join(".startup-stderr.log");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        if text.contains("queued turn records were not written") || Instant::now() >= deadline {
+            return text;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn a_worker_retry_exhaustion_reports_the_unwritten_records_on_stderr() {
+    let h = harness_with(&exit_after_finish_provider());
+    // Shorten the projector's per-report retry deadline so holding the
+    // activity lock through worker expiry takes seconds, not 30 s. The
+    // turn-start observation lands before the lock is held.
+    let _deadline = EnvGuard::set(
+        &h.lock,
+        "NILS_AGENT_SESSION_TEST_AGY_PROJECTION_DEADLINE_MS",
+        "2000",
+    );
+    h.start_with("agy-turn", &["exit-after-finish"]);
+    h.wait_file("prompt-seen");
+    h.wait_phase("agy-turn", "working");
+    let record = crate::load_session_record(&h.context, "agy-turn").unwrap();
+    let lock = ActivityLock::acquire(&h, "agy-turn");
+    h.touch("finish");
+    // The provider exits right after the terminal response, but the lock
+    // stays held past the worker's retry deadline: the record cannot land
+    // and the worker gives up, dropping the rest of the queue. The bridge
+    // must report that on its stderr instead of exiting as if the queue
+    // had drained.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while super::control::verify_stopped(&record).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "bridge outlived the worker retry deadline"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    drop(lock);
+    let stderr = bridge_stderr_reports_unwritten_records(&h, "agy-turn");
+    assert!(
+        stderr.contains("queued turn records were not written"),
+        "bridge stderr: {stderr}"
+    );
+    assert_stored_turn_is_open(&h);
 }

@@ -613,16 +613,30 @@ pub(crate) fn repository_for_checkout_with_timeout(
     timeout: Duration,
 ) -> Option<String> {
     let remote = git_stdout_with_timeout(root, &["remote", "get-url", "origin"], timeout)?;
-    let remote = remote.trim().trim_end_matches(".git");
-    let path = remote
-        .rsplit_once(':')
-        .filter(|(prefix, _)| !prefix.contains('/'))
-        .map_or(remote, |(_, path)| path)
-        .trim_end_matches('/');
-    let mut parts = path.rsplit('/');
-    let repository = parts.next()?;
-    let owner = parts.next()?;
-    canonical_repository(format!("{owner}/{repository}")).ok()
+    // Network paths are provider-neutral. Never infer a missing group from a suffix.
+    let remote = remote.trim();
+    let path = if let Some(parsed) = nils_common::git::parse_git_remote_url(remote) {
+        parsed.path
+    } else if let Some(url) = remote.strip_prefix("git://") {
+        let (host, path) = url.split_once('/')?;
+        if host.is_empty() {
+            return None;
+        }
+        path.trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_string()
+    } else if remote.starts_with("file://") || !remote.contains(':') {
+        // Local origins have no namespace. Keep parent/name without projecting private directories.
+        let mut parts = remote
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .rsplit('/');
+        let name = parts.next()?;
+        format!("{}/{name}", parts.next()?)
+    } else {
+        return None;
+    };
+    canonical_repository(path).ok()
 }
 
 fn git_stdout_with_timeout(root: &Path, args: &[&str], timeout: Duration) -> Option<String> {
@@ -727,13 +741,12 @@ fn not_in_repository() -> CliError {
 
 pub(crate) fn canonical_repository(value: String) -> Result<String, CliError> {
     let value = value.trim().to_ascii_lowercase();
-    let mut parts = value.split('/');
-    let owner = parts.next().unwrap_or_default();
-    let repo = parts.next().unwrap_or_default();
-    if parts.next().is_some() || !valid_slug_component(owner) || !valid_slug_component(repo) {
-        return Err(invalid_context("repository must be canonical owner/name"));
+    if value.len() > 512 || !value.contains('/') || !value.split('/').all(valid_slug_component) {
+        return Err(invalid_context(
+            "repository must be a group/project path of at most 512 characters",
+        ));
     }
-    Ok(format!("{owner}/{repo}"))
+    Ok(value)
 }
 
 fn canonical_worktree(value: String) -> Result<String, CliError> {
@@ -984,6 +997,49 @@ mod tests {
     fn unknown_work_modes_are_rejected() {
         for tier in ["L4", "Direct", "program/other", "plan"] {
             assert!(input_with_tier(tier).validate_and_canonicalize().is_err());
+        }
+    }
+
+    #[test]
+    fn gitlab_checkout_transports_keep_the_full_physical_scope() {
+        let short = scope(ScopeKind::Repository, ".");
+        let full = Scope {
+            repository: "group/example/repo".into(),
+            ..short.clone()
+        };
+        assert!(!scope_covers(&short, &full));
+        for remote in [
+            "https://forge.example.test/group/example/repo.git",
+            "git@forge.example.test:group/example/repo.git",
+            "ssh://git@forge.example.test:2222/group/example/repo.git",
+            "git://forge.example.test/group/example/repo.git",
+        ] {
+            let fixture = nils_test_support::fixture::Fixture::new();
+            let root = fixture.temp_dir();
+            let cwd = root.to_str().unwrap();
+            for args in [vec!["init", "-q"], vec!["remote", "add", "origin", remote]] {
+                assert!(
+                    fixture
+                        .git_command(root)
+                        .args(args)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            assert_eq!(
+                repository_for_checkout(root).as_deref(),
+                Some("group/example/repo")
+            );
+            let error =
+                validate_physical_targets(cwd, std::slice::from_ref(&short), &[]).unwrap_err();
+            assert_eq!(error.into_inner().code, "uncovered-mutation-scope");
+            let binding = CheckoutBinding {
+                repository: full.repository.clone(),
+                path: cwd.to_string(),
+            };
+            let targets = canonicalize_targets(vec![full.clone()]).unwrap();
+            assert!(validate_physical_targets(cwd, &targets, &[binding]).is_ok());
         }
     }
 

@@ -1,7 +1,7 @@
 use super::*;
 use pretty_assertions::{assert_eq, assert_ne};
 
-const BACKGROUND_DIALOG: &str = "Background work is running
+pub(super) const BACKGROUND_DIALOG: &str = "Background work is running
 The following will stop when you exit:
   shell: synthetic job
   monitor: synthetic watch

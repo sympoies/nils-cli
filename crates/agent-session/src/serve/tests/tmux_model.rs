@@ -291,6 +291,12 @@ impl Terminal {
                 }
                 0
             }
+            "send-keys" if self.on("codex-draft") => {
+                if self.on("append-on-home") && self.nth_back(1) == "C-a" {
+                    self.append("composer", " ");
+                }
+                self.wake_keys()
+            }
             "send-keys" => self.guard_keys(),
             _ => 0,
         }
@@ -394,6 +400,26 @@ impl Terminal {
             return 0;
         }
         let text = self.text("composer");
+        if self.on("codex-draft") {
+            // Codex CLI 0.180.0, 69x11, capture-pane -p -e -N -T. The
+            // replacement row retains the hint's width even after Home.
+            let row = if text.is_empty() {
+                "\x1b[2mAsk Codex to do anything\x1b[0m".to_owned()
+            } else {
+                format!("{text:24}")
+            };
+            let rule = "─".repeat(69);
+            self.line(format!(
+                "\n\n\n\n\n\n{rule}\n\x1b[1m\x1b[39m›\x1b[0m {row}\n{rule}\n  status\n"
+            ));
+            if self.has("display-message") {
+                self.line(format!(
+                    "{} 7",
+                    self.number("cursor-x", Self::end_of(&text))
+                ));
+            }
+            return 0;
+        }
         if text.is_empty() && self.on("ghost") {
             self.line(self.text("ghost"));
             return 0;
@@ -534,6 +560,18 @@ impl Terminal {
         match self.arg(0) {
             "has-session" | "delete-buffer" => 0,
             "display-message" => {
+                if self.on("switch-on-attachment-check")
+                    && self
+                        .args
+                        .last()
+                        .is_some_and(|arg| arg == "#{session_attached}")
+                {
+                    fs::rename(
+                        self.root.join("switch-on-attachment-check"),
+                        self.root.join("sessions/beta/provider-conversation.json"),
+                    )
+                    .unwrap();
+                }
                 self.line(if self.on("attached-client") { "1" } else { "0" });
                 0
             }

@@ -56,7 +56,7 @@ impl Outcome {
 }
 
 pub(crate) fn for_record(context: &CliContext, record: &SessionRecord) -> Option<Outcome> {
-    super::super::projection(context, record).2
+    super::super::projection(context, record, None).2
 }
 
 pub(in crate::auth_incident) fn from_incidents(

@@ -182,22 +182,74 @@ fn mail_racing_a_clear_is_deferred_then_announced_once() {
     let temp = tempfile::tempdir().unwrap();
     let context = ctx(&temp.path().join("state"));
     let guard = Guard::acquire(&context, SESSION, INCARNATION, now_epoch() + 600).unwrap();
+    let (sent_tx, sent_rx) = std::sync::mpsc::channel::<usize>();
+    let (next_tx, next_rx) = std::sync::mpsc::channel::<()>();
     let sender = {
         let context = context.clone();
-        std::thread::spawn(move || {
+        std::thread::spawn(move || -> Result<(), String> {
             for index in 0..5 {
-                let mut locked = lock_registry(&context).unwrap();
+                let mut locked = lock_registry(&context).map_err(|err| {
+                    format!("sender failed to lock registry for m{index}: {err:?}")
+                })?;
                 receive(&mut locked.registry, &format!("m{index}"), now_epoch());
-                locked.save().unwrap();
+                locked
+                    .save()
+                    .map_err(|err| format!("sender failed to save m{index}: {err:?}"))?;
+                drop(locked);
+                if sent_tx.send(index).is_err() {
+                    return Ok(());
+                }
+                if next_rx.recv().is_err() {
+                    return Ok(());
+                }
             }
+            Ok(())
         })
     };
     let mut announced = 0;
-    while !sender.is_finished() {
-        let mut locked = lock_registry(&context).unwrap();
-        announced += deliverable_candidates(&mut locked.registry, now_epoch() + 1).len();
+    let mut turns = 0;
+    let mut main_error = None;
+    for expected in 0..5 {
+        match sent_rx.recv() {
+            Ok(index) => {
+                assert_eq!(index, expected);
+                turns += 1;
+            }
+            Err(_) => {
+                main_error = Some(format!(
+                    "sender ended before delivering message m{expected}"
+                ));
+                break;
+            }
+        }
+        match lock_registry(&context) {
+            Ok(mut locked) => {
+                announced += deliverable_candidates(&mut locked.registry, now_epoch() + 1).len();
+                drop(locked);
+            }
+            Err(err) => {
+                main_error = Some(format!(
+                    "main failed to lock registry after m{expected}: {err:?}"
+                ));
+                break;
+            }
+        }
+        if next_tx.send(()).is_err() {
+            main_error = Some(format!("sender ended before acknowledging turn {expected}"));
+            break;
+        }
     }
-    sender.join().unwrap();
+    drop(next_tx);
+    drop(sent_rx);
+    match sender.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => panic!("sender thread failed: {err}"),
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+    if let Some(err) = main_error {
+        panic!("{err}");
+    }
+    assert_eq!(turns, 5);
     assert_eq!(
         announced, 0,
         "no wake may start a turn while the clear waits"
@@ -294,4 +346,29 @@ fn an_expired_deferral_is_dropped_by_the_next_clear() {
         read_side_file(&coordination_root(&context).unwrap()).len(),
         1
     );
+}
+
+#[test]
+fn wake_regression_discovers_one_generation_after_stale_mirror_release() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = ctx(&temp.path().join("state"));
+    let now = now_epoch();
+    let guard = Guard::acquire(&context, SESSION, INCARNATION, now + 600).unwrap();
+    let mut locked = lock_registry(&context).unwrap();
+    receive(&mut locked.registry, "m1", now - 2);
+    receive(&mut locked.registry, "m2", now - 1);
+    locked.save().unwrap();
+    // Prevent the release from refreshing the mirror.
+    drop(guard);
+    drop(locked);
+    assert_eq!(
+        stored_registry(&context)["wake_deferrals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let pending = super::super::notification::pending(&context).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].generation, 2);
 }

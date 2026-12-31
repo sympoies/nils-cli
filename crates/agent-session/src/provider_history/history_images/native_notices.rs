@@ -110,6 +110,7 @@ impl Bindings {
                 row_class: Some(crate::provider_prompt::row_classes::RowClass::Notice),
                 compaction: None,
                 shell_command: None,
+                author: None,
                 role: "notice".into(),
                 text: binding.1.clone(),
                 timestamp: value
@@ -117,6 +118,8 @@ impl Bindings {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 images: Vec::new(),
+                audio: Vec::new(),
+                audio_row: None,
                 parts: include_parts.then(Vec::new),
                 human_prompt: false,
             }));
@@ -174,10 +177,13 @@ impl Bindings {
             row_class: Some(crate::provider_prompt::row_classes::RowClass::Notice),
             compaction: None,
             shell_command: None,
+            author: None,
             role: "notice".into(),
             text: row.text,
             timestamp: row.timestamp,
             images: Vec::new(),
+            audio: Vec::new(),
+            audio_row: None,
             parts: include_parts.then(Vec::new),
             human_prompt: false,
         }))

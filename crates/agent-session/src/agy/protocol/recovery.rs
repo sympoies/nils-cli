@@ -59,6 +59,7 @@ pub(super) async fn resume(
     // Wait a bounded time for the pulled login instead of checking once.
     let deadline = tokio::time::Instant::now() + renewal_wait();
     let expiry = loop {
+        clear_state.send_pending_closes(input, turns).await;
         // A partly received frame can still show late work.
         if frames.bytes.is_empty()
             && let Some(expiry) = login.newer_expiry()
@@ -152,6 +153,7 @@ pub(super) async fn resume(
         }
     };
 
+    clear_state.send_pending_closes(input, turns).await;
     turns.worker_reloaded(late);
     if !interrupted {
         // Let the socket handle an interrupt that was ready alongside the

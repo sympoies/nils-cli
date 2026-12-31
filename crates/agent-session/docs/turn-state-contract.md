@@ -1,5 +1,30 @@
 # Agent-session turn state contract
 
+## Section map
+
+| To find | Read |
+| --- | --- |
+| Schema versions and how consumers treat unknown fields | [Compatibility](#compatibility) |
+| Usage-limit failures and queued Codex account switches | [Usage exhaustion](#usage-exhaustion) |
+| Authentication incidents, owner notifications and Codex token refresh limits | [Provider authentication incidents](#provider-authentication-incidents) |
+| `auth_incident`, its notification receipts and `auth_detection_health` | [Authentication JSON fields](#authentication-json-fields) |
+| `clear`, provider `/resume` and `/new`, `rebind` and clear receipts | [Conversation transitions](#conversation-transitions) |
+| `activity event` input, Claude Stop reasons and `failure_reason` values | [Normalized turn event](#normalized-turn-event) |
+| agy turn outcomes, login expiry and interrupt | [agy bridge turn evidence](#agy-bridge-turn-evidence) |
+| Codex `activity notify` input | [Codex notification bridge](#codex-notification-bridge) |
+| What the conversation archive receives | [Conversation archive](#conversation-archive) |
+| Missed Codex start hooks and `codex_progress_quiet` | [Codex completion recovery and quiet projection](#codex-completion-recovery-and-quiet-projection) |
+| `turn_state` output: phases, fields and diagnostic reasons | [Turn state](#turn-state) |
+| `claude agents --json` sampling and the Codex interrupt marker | [Claude structured state source](#claude-structured-state-source) |
+| Which source may set or clear attention, and when a Claude Stop or Interrupt completes a turn | [Attention correlation authority](#attention-correlation-authority) |
+| What each event does to the phase | [Deterministic transition rules](#deterministic-transition-rules) |
+| Matching approvals to tool calls, the limits, and `idle_prompt` with a new prompt ID | [Approval and tool-call correlation](#approval-and-tool-call-correlation) |
+| Operator repair of a turn whose completion never arrived | [Missing authoritative completion reconciliation](#missing-authoritative-completion-reconciliation) |
+| How a client displays durable evidence | [Client presentation projection](#client-presentation-projection) |
+| Activity files, locking, replay window and mixed versions | [Persistence and concurrency](#persistence-and-concurrency) |
+| Data the schemas forbid and sampler bounds | [Privacy and provider adapter boundary](#privacy-and-provider-adapter-boundary) |
+| `activity setup` and `activity doctor` | [Setup and diagnostics](#setup-and-diagnostics) |
+
 ## Compatibility
 
 `agent-session.turn-event.v1` is the local ingestion contract and
@@ -186,6 +211,40 @@ observation and otherwise contains exactly one of `structured`,
 unrecognized health value or an incident that fails typed deserialization.
 `runtime_replaced` results remain in private history because their original
 runtime is omitted from the current projection.
+
+`structured` describes the native detection source for this launch. For Claude,
+an accepted provider hook in the runtime-bound activity snapshot is enough,
+including a primary `SessionStart` that settles startup. A native incident for
+the current launch and generation also counts.
+
+For turn failures, the validated activity view must confirm the failure. If a
+later event has replaced it, the view must retain a current semantic event
+and the bounded journal must show that this launch accepted the failure.
+External refresh incidents are independent of turn activity.
+
+A previous turn carried across restart, a configured provider version or a
+pane capture alone cannot establish the source. A successful capture, a
+capture error or an unavailable tmux
+inventory cannot downgrade confirmed native evidence. A terminal match still
+has source `terminal_pattern` and confidence `inferred`, even on a row with
+`structured` detection. Use the incident source and confidence for recovery
+decisions. Health alone says nothing about credential validity.
+
+Degraded list and board rows include `auth_detection_detail`, an object with
+fixed `reason` and `remedy` strings. It is absent for `structured` and before
+observation. Queue and store errors take precedence over native evidence.
+
+| Health | Reason | Remedy |
+| --- | --- | --- |
+| `degraded_terminal_fallback` (pane captured) | `native_source_unconfirmed` | `check_hooks_and_restart_if_missing` |
+| `degraded_source_unavailable` (capture failed or timed out, or inventory unavailable) | `native_source_unconfirmed` | `check_hooks_and_restart_if_missing` |
+| `degraded_queue_capacity` | `incident_queue_full` | `resolve_pending_incidents_and_notifications` |
+| `degraded_store_unavailable` | `incident_store_unavailable` | `restore_incident_store_access` |
+
+For an unconfirmed Claude source, allow startup or a normal turn to report
+activity. If the runtime lacks the managed hooks, restore the hook configuration
+including `StopFailure`, restart the session and check `agent-session list
+--format json` again.
 
 ## Conversation transitions
 
@@ -569,6 +628,8 @@ active turn only and reports `interrupted`, `completed` or `failed` from the
 matching terminal response, or `no_active_turn` when idle. See the typed
 refusals in the [agy provider design](specs/agy-provider-design.md).
 
+### Codex notification bridge
+
 For the existing Codex tmux/TUI integration, the provider appends one bounded
 JSON argument to this owned command:
 
@@ -700,6 +761,25 @@ Provider request ids and the active runtime id remain protected in local
 activity storage. At most 64 attention correlations are retained in the
 snapshot; additional requests contribute only to a bounded overflow summary
 and keep `needs_input` conservatively latched until a new turn or completion.
+
+Activity status and live board rows may include
+`current_turn.in_flight_tool`. Its only field, `started_at`, is the RFC 3339
+time the reducer first accepted the oldest outstanding call. Claude Code
+pairs `PreToolUse` with the same turn, tool-use ID and main or subagent scope
+on `PostToolUse`, `PostToolUseFailure` or denial. Managed Codex uses
+[command execution items](provider-turn-signal-evidence.md#command-execution-items).
+Approval requests alone and Claude clarification hooks do not establish a start.
+
+As overlapping calls finish, the next oldest keeps its original timestamp.
+Retries, other progress and quiet reads cannot refresh it. The activity
+snapshot retains the last 64 distinct finished identities (turn, call and
+main or subagent scope), including reconciled denials and results received
+before their starts. A matching start is ignored. A turn or runtime change
+clears this history. Evicting the oldest identity leaves open calls intact,
+but a replay after eviction can appear as a new call. A lost result may
+leave it visible until the turn or runtime ends. Consumers choose an age limit.
+The field is absent without reliable evidence, including when call tracking
+is incomplete. Absence does not prove idle or grant permission to send input.
 
 `current_turn.last_progress_at` is optional additive v1 metadata. It advances
 monotonically only when accepted provider-hook evidence proves progress for the
@@ -1107,6 +1187,11 @@ Limits:
   ([#3686](https://github.com/sympoies/nils-cli/issues/3686)).
 - Two open calls with the same tool and input are ambiguous by construction;
   the approval is not bound and a result for either call does not clear it.
+- A fresh, same-revision Claude busy observation after a single exact approval
+  projects `working` for display while retaining attention and send guards.
+  On continued main-thread tool progress, a primary transcript error result
+  matching the session, prompt and bound call clears that call and approval.
+  See [permission evidence](specs/session-runtime-v1.md#claude-permission-evidence-5218).
 - A result clears the approval when the tool runs after approval, including
   when the tool itself then fails.
 - A dropped hook delivery is invisible. If the `PreToolUse` of the call that

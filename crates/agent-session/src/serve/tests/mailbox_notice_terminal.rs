@@ -308,6 +308,10 @@ async fn queued_claude_wake_remains_retryable_after_clear(stale: bool) {
     let retry_at = std::time::UNIX_EPOCH + Duration::from_secs(receipt["next_attempt_at_epoch"].as_u64().unwrap());
     tokio::time::sleep(retry_at.duration_since(std::time::SystemTime::now()).unwrap_or_default()).await;
     assert!(crate::coordination::pending_notifications(&fixture.state.context).unwrap().iter().any(|candidate| candidate.generation == fixture.candidate.generation), "retry candidate is not due; notification receipt: {receipt}");
+    deliver_native_retry(&fixture, dir, socket, binding, nonce).await;
+}
+
+async fn deliver_native_retry(fixture: &WakeFixture, dir: PathBuf, socket: PathBuf, binding: Value, nonce: String) {
     let transcript = fixture.temp.path().join("profile-config/projects/project-27/provider-beta.jsonl");
     let receiver = std::thread::spawn(move || {
         use std::io::{Read, Write};

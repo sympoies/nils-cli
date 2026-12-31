@@ -131,7 +131,7 @@ fn current_schema<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, 
     Ok(version)
 }
 
-/// One public provider reference: `[provider:]owner/repo#N`.
+/// One provider issue reference, including the full GitLab group path.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WorkRef {
     pub provider: String,
@@ -144,7 +144,7 @@ impl WorkRef {
         let invalid = || {
             CliError::usage(
                 WORK_REF_INVALID,
-                "a work reference must be owner/repo#N, optionally prefixed by github: or gitlab:",
+                "expected [github:]owner/repo#N or gitlab:group[/subgroup...]/project#N",
                 Some(json!({ "reference": bounded(value) })),
             )
         };
@@ -169,7 +169,7 @@ impl WorkRef {
         .map_err(|_| invalid())
     }
 
-    /// The reference as `[gitlab:]owner/repo#N`, the grammar `parse` accepts;
+    /// Render the complete path in the grammar accepted by `parse`.
     /// GitHub, the default provider, has no prefix.
     pub(crate) fn display(&self) -> String {
         let prefix = if self.provider == "github" {
@@ -191,7 +191,10 @@ impl WorkRef {
             return Err(work_invalid("work reference number must be positive"));
         }
         let repository = crate::coordination::context::canonical_repository(self.repository)
-            .map_err(|_| work_invalid("work reference repository must be owner/name"))?;
+            .map_err(|_| work_invalid("invalid work reference repository path"))?;
+        if provider == "github" && repository.matches('/').count() != 1 {
+            return Err(work_invalid("GitHub repository must be owner/name"));
+        }
         Ok(Self {
             provider,
             repository,
@@ -1155,6 +1158,51 @@ mod tests {
             revision: 3,
             extra: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn gitlab_nested_references_keep_provider_specific_depth_and_limits() {
+        for value in [
+            "github:group/sub/widget#7",
+            "group/sub/widget#7",
+            "gitlab:group//widget#7",
+            "gitlab:group/sub!/widget#7",
+            "gitlab:group/sub/widget#0",
+            &format!("gitlab:group/{}/widget#7", "x".repeat(101)),
+        ] {
+            assert_eq!(
+                WorkRef::parse(value).unwrap_err().into_inner().code,
+                WORK_REF_INVALID
+            );
+        }
+        let reference = WorkRef::parse("GitLab:Group/Sub/Widget#7");
+        assert!(reference.is_ok(), "{reference:?}");
+        let reference = reference.unwrap();
+        assert_eq!(reference.display(), "gitlab:group/sub/widget#7");
+        let body = json!({"program": reference, "issues": [reference]});
+        let work = work_from_create_body(&body).unwrap().unwrap();
+        assert_eq!(work.program, Some(reference.clone()));
+        assert_eq!(
+            WorkRequest::from_request_json(&body).unwrap().issues,
+            Some(vec![reference])
+        );
+    }
+
+    #[test]
+    fn gitlab_path_limit_includes_separators_and_excludes_the_provider_and_number() {
+        let path = format!("{}project", format!("{}/", "x".repeat(100)).repeat(5));
+        assert_eq!(path.len(), 512);
+        let parsed = WorkRef::parse(&format!("gitlab:{path}#7"));
+        assert!(parsed.is_ok(), "{parsed:?}");
+        assert_eq!(parsed.unwrap().repository, path);
+        let too_long = format!("{path}x");
+        let error = WorkRef::parse(&format!("gitlab:{too_long}#7")).unwrap_err();
+        assert_eq!(error.into_inner().code, WORK_REF_INVALID);
+        let body = json!({"issues": [{"provider": "gitlab", "repository": too_long, "number": 7}]});
+        assert_eq!(
+            work_from_create_body(&body).unwrap_err().into_inner().code,
+            WORK_REF_INVALID
+        );
     }
 
     #[test]

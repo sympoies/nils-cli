@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use nils_common::provider_runtime::agy::LoginKind;
+use nils_common::provider_runtime::agy::{LoginKind, LoginMode};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -49,19 +49,66 @@ fn refuse(code: &'static str, message: &'static str) -> CliError {
     CliError::data(code, message, None)
 }
 
+/// The configured account root, refusing only when unset. [`home_for`] and
+/// the `agy_create_account` capability share this check, so they cannot
+/// disagree about whether a root is configured.
+pub(super) fn configured_root() -> Result<PathBuf, CliError> {
+    crate::non_empty_env(ROOT_ENV)
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            refuse(
+                "agy-account-root-unset",
+                "AGENT_SESSION_AGY_ACCOUNT_ROOT is not configured",
+            )
+        })
+}
+
+/// The shared absolute-path check. [`home_in`] applies it after the nickname
+/// check, and the `agy_create_account` capability applies it directly, so
+/// they cannot disagree about whether a root is usable.
+fn refuse_relative(root: &Path) -> Result<(), CliError> {
+    if root.is_absolute() {
+        Ok(())
+    } else {
+        Err(refuse(
+            "agy-account-root-invalid",
+            "AGENT_SESSION_AGY_ACCOUNT_ROOT must be an absolute path",
+        ))
+    }
+}
+
+/// Whether a fresh agy create may bind an account: the root is configured
+/// and absolute. This reads only the environment; it never lists nicknames
+/// or reads logins.
+pub(crate) fn root_configured() -> bool {
+    configured_root().is_ok_and(|root| refuse_relative(&root).is_ok())
+}
+
+/// Match a pinned launch home without probing any other login. A nickname
+/// only identifies a home directly under this host's configured account root.
+pub(super) fn nickname_for_home(home: &Path) -> Result<Option<&str>, CliError> {
+    let mismatch = || crate::start_resume::refusal("resume-account-mismatch");
+    if super::provider_home()?.canonicalize().ok().as_deref() == Some(home) {
+        return Ok(None);
+    }
+    let root = crate::non_empty_env(ROOT_ENV)
+        .map(PathBuf::from)
+        .ok_or_else(mismatch)?;
+    if !root.is_absolute()
+        || Some(root.canonicalize().map_err(|_| mismatch())?.as_path()) != home.parent()
+    {
+        return Err(mismatch());
+    }
+    home.file_name()
+        .and_then(|name| name.to_str())
+        .map(Some)
+        .ok_or_else(mismatch)
+}
+
 /// The isolated HOME for `nickname` under the configured root.
 pub(super) fn home_for(nickname: &str) -> Result<PathBuf, CliError> {
-    let root = crate::non_empty_env(ROOT_ENV).ok_or_else(|| {
-        refuse(
-            "agy-account-root-unset",
-            "AGENT_SESSION_AGY_ACCOUNT_ROOT is not configured",
-        )
-    })?;
-    home_in(
-        Path::new(&root),
-        nickname,
-        nils_common::fs::home_dir().as_deref(),
-    )
+    let root = configured_root()?;
+    home_in(&root, nickname, nils_common::fs::home_dir().as_deref())
 }
 
 pub(super) fn home_in(
@@ -83,12 +130,7 @@ pub(super) fn home_in(
             "agy account nickname is not an exact saved nickname",
         ));
     }
-    if !root.is_absolute() {
-        return Err(refuse(
-            "agy-account-root-invalid",
-            "AGENT_SESSION_AGY_ACCOUNT_ROOT must be an absolute path",
-        ));
-    }
+    refuse_relative(root)?;
     let home = root.join(nickname);
     let is_real_dir = fs::symlink_metadata(&home).is_ok_and(|m| m.is_dir());
     let real = home.canonicalize().map_err(|_| unusable())?;
@@ -114,7 +156,9 @@ pub(super) fn access_expiry(home: &Path) -> Option<Timestamp> {
         refresh_token: Option<serde::de::IgnoredAny>,
         expiry: &'a str,
     }
-    let selected = LoginKind::selected(home).ok()?.file(home);
+    let selected = LoginKind::selected(home, LoginMode::FileStorage)
+        .ok()?
+        .file(home);
     let bytes = crate::coordination::read_private_file(&selected, 64 * 1024).ok()?;
     let Login { token } = serde_json::from_slice(&bytes).ok()?;
     if token.refresh_token.is_some() || token.access_token.is_empty() {
@@ -124,7 +168,12 @@ pub(super) fn access_expiry(home: &Path) -> Option<Timestamp> {
 }
 
 /// Probe the installed access-only login, never the authority's saved profile.
-pub(super) fn verify_usage(binary: &Path, cwd: &Path, home: &Path) -> Result<(), CliError> {
+pub(super) fn verify_usage(
+    binary: &Path,
+    cwd: &Path,
+    home: &Path,
+    model: Option<&str>,
+) -> Result<(), CliError> {
     let unverified = || {
         refuse(
             "agy-account-usage-unverified",
@@ -143,9 +192,19 @@ pub(super) fn verify_usage(binary: &Path, cwd: &Path, home: &Path) -> Result<(),
         return Err(unverified());
     }
     let raw: Value = serde_json::from_slice(&output.stdout).map_err(|_| unverified())?;
-    let (windows, unknown) = nils_common::rate_limits::agy::windows(&raw);
+    let (mut windows, unknown) = nils_common::rate_limits::agy::windows(&raw);
     if !raw["error"].is_null() || windows.is_empty() || unknown != 0 {
         return Err(unverified());
+    }
+    // Only narrow a completely parsed, grouped reply. Structured windows
+    // without group labels still require capacity in every window.
+    if let Some(group) = model.and_then(quota_group)
+        && windows.iter().all(|window| window.model.is_some())
+    {
+        windows.retain(|window| window.model.as_deref() == Some(group));
+        if windows.is_empty() {
+            return Err(unverified());
+        }
     }
     if windows.iter().any(|window| window.remaining_percent == 0) {
         return Err(refuse(
@@ -154,6 +213,14 @@ pub(super) fn verify_usage(binary: &Path, cwd: &Path, home: &Path) -> Result<(),
         ));
     }
     Ok(())
+}
+
+fn quota_group(model: &str) -> Option<&'static str> {
+    match model.split_once('-')?.0 {
+        "gemini" => Some("Gemini Models"),
+        "claude" | "gpt" => Some("Claude and GPT models"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -329,6 +396,13 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_root_with_a_malformed_nickname_reports_the_nickname() {
+        let lock = nils_test_support::GlobalStateLock::new();
+        let _relative = nils_test_support::EnvGuard::set(&lock, ROOT_ENV, "relative");
+        assert_eq!(code(home_for("../bound")), "agy-account-invalid");
+    }
+
+    #[test]
     fn a_usage_read_slower_than_the_other_probes_still_admits_the_account() {
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("agy");
@@ -342,7 +416,7 @@ printf '%s\n' '{"windows":[{"label":"Weekly","used_percent":20,"remaining_percen
         )
         .unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        let admitted = verify_usage(&binary, dir.path(), dir.path());
+        let admitted = verify_usage(&binary, dir.path(), dir.path(), None);
         assert_eq!(admitted.map_err(|error| error.code().to_owned()), Ok(()));
     }
 }

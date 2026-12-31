@@ -36,6 +36,13 @@ or `actionable: false`; missing or null actionability fails as
 doc, test, or config change and the provider flow should create a resolvable
 line/file thread.
 
+For a blocking delivery finding, include `input_or_state` and `wrong_result`
+as separate nonblank strings. For example, an empty queue is the state and a
+worker panic on dequeue is the wrong result. Keep the reproduction details in
+`evidence`. Normalization and merge preserve both fields. On an enrolled PR,
+`forge-cli pr review-loop observe` refuses an open blocker missing either
+field. See [tier budgets and approval authority](../../crates/forge-cli/docs/specs/forge-review-state-v1.md#tier-budgets-and-approval-authority).
+
 Severity aliases normalize to `critical`, `high`, `medium`, `low`, and `info`.
 Confidence must be `0.0..=1.0`. Unknown fields are rejected so fixture drift is
 visible during validation. The closed specialist values are `api-contract`,
@@ -63,6 +70,23 @@ review-specialists bundle --input findings.jsonl --out-dir target/review-special
 `scope` shells out to local `git` and emits changed files, diff-line counts,
 stack signals, test framework signals, suggested specialists, forced
 specialists, small-diff skip metadata, and red-team trigger metadata.
+
+In a checkout with remotes, `scope` reads the default commit advertised by the
+remote named by the base's remote-tracking ref, or by the sole configured remote
+for a local base. With multiple remotes, use a remote-tracking base such as
+`upstream/main` to identify the target repository. The advertised commit must be
+available locally. An ambiguous remote, unreadable tip or invalid
+`.forge-review-risk.toml` stops the command. An isolated fixture without a
+remote and a repository whose default tree lacks policy use the total-line trigger.
+
+With policy, `production_lines` excludes documentation, tests and generated
+files. A rename counts once if either endpoint is production. If Git cannot
+report a line count for a production change, scope returns
+`scope-evidence-incomplete`. Above 200 production
+lines, `red_team.suggested` is true. A high-risk endpoint on the same
+comparison makes it required. An explicit red-team request always requires
+the specialist. The merge of findings independently requires red team for
+any critical finding.
 
 `validate`, `merge`, and `bundle` default to advisory mode. Advisory mode keeps
 the compatibility behavior: it deduplicates by explicit `fingerprint` when

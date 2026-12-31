@@ -1,5 +1,15 @@
 use super::*;
 
+pub(super) fn terminal_input(dir: &Path, id: &str) -> (CliContext, SessionRecord) {
+    let context = CliContext {
+        state_dir: dir.to_owned(),
+        host: None,
+    };
+    seed_session_with_runtime(dir, id, "codex", &format!("hs-codex-{id}"));
+    let record = load_session_record(&context, id).unwrap();
+    (context, record)
+}
+
 pub(in crate::serve) fn state(
     state_dir: &Path,
     token: Option<&str>,
@@ -51,6 +61,7 @@ pub(super) fn state_with_dependencies(
         provider_history::star_root(state_dir),
     ));
     Arc::new(ServeState {
+        refusals: Default::default(),
         context: CliContext {
             state_dir: state_dir.to_path_buf(),
             host: None,
@@ -111,3 +122,6 @@ pub(super) fn attach_input<'a>(context: &'a CliContext, tmux: &'a Path) -> Attac
         cache: Arc::default(),
     }
 }
+
+#[path = "remote_exclusion.rs"]
+mod remote_exclusion;

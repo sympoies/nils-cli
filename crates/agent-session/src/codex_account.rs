@@ -22,7 +22,7 @@ mod queued_switch;
 mod reconnect;
 mod restart;
 pub(crate) use queued_switch::next_apply_has_authoritative_idle;
-pub(crate) use reconnect::resume_source_account;
+pub(crate) use reconnect::resume_source_binding;
 pub(crate) use restart::{authorize_restart_exit_locked, prepare_resume_runtime};
 
 pub(crate) const BROKER_SCHEMA_VERSION: &str = "agent-session.codex-auth-broker.v1";
@@ -331,6 +331,14 @@ pub(crate) fn selected_account(record: &SessionRecord) -> Option<String> {
     match decode_binding(record) {
         DecodedBinding::Valid(binding) => Some(binding.selected_account),
         DecodedBinding::Absent | DecodedBinding::Invalid => None,
+    }
+}
+
+pub(crate) fn account_for_archive(record: &SessionRecord) -> Result<Option<String>, CliError> {
+    match decode_binding(record) {
+        DecodedBinding::Absent => Ok(None),
+        DecodedBinding::Valid(binding) => Ok(Some(binding.selected_account)),
+        DecodedBinding::Invalid => Err(invalid_binding_error(record)),
     }
 }
 

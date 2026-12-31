@@ -23,6 +23,7 @@ impl Admission<'_> {
         }
         let target = format!("{}:0.0", self.record.tmux_session);
         let pane = capture_styled(self.tmux_bin, &target, self.timeout("submit").ok()?)?;
+        self.check_fork(&pane, "submit").ok()?;
         send_submit::claude_paste_placeholder(&pane)
     }
 
@@ -61,6 +62,22 @@ impl Admission<'_> {
         observed: bool,
         label: Option<&str>,
     ) -> CliError {
+        // Once the target changes, a matching line on the new screen cannot
+        // prove ownership. Do not start cleanup, even if focus changes back.
+        if self.record.agent == "claude"
+            && matches!(
+                error.code(),
+                "send-identity-mismatch"
+                    | "send-identity-unobservable"
+                    | "conversation-switch-unfollowed"
+            )
+        {
+            let mut error = self.report_cleared_input(error, text, observed, (None, false));
+            if let Some(details) = error.details_mut() {
+                details["paste_removed"] = json!(false);
+            }
+            return error;
+        }
         let mut removed = false;
         let mut result = self.clear_pasted(text, observed, &mut removed);
         if self.record.agent == "claude"
@@ -105,6 +122,13 @@ impl Admission<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubmitKind {
+    Direct,
+    StructuredText,
+    Image,
+}
+
 /// Observe throughout one empty-admitted send; normal Console delivery still
 /// receives its authoritative provider acknowledgement after the lock releases.
 pub(crate) fn submit_after_empty(
@@ -113,9 +137,10 @@ pub(crate) fn submit_after_empty(
     text: &str,
     tmux: &Path,
     deadline: Instant,
-    structured_text: bool,
+    kind: SubmitKind,
     mut enter: impl FnMut() -> Result<(), CliError>,
 ) -> Result<send_submit::SubmitReport, CliError> {
+    let structured_text = kind == SubmitKind::StructuredText;
     let navigation = Navigation {
         context,
         record,
@@ -231,6 +256,7 @@ pub(crate) fn submit_after_empty(
                     None,
                 )
             })?;
+            super::check_fork(record, &pane, "submit")?;
             if let Some(current) = send_submit::claude_paste_placeholder(&pane) {
                 if !navigation.identity() {
                     return Err(CliError::runtime(
@@ -271,16 +297,37 @@ pub(crate) fn submit_after_empty(
                     "paste placeholder changed or has adjacent input",
                     None,
                 ));
-            } else if let Ok(input) = send_submit::direct_composer_observation("claude", &pane)
-                && !input.is_empty()
-                && !send_submit::composer_holds("claude", &input, text)
-            {
+            } else if match send_submit::direct_composer_observation("claude", &pane) {
+                Ok(input) => {
+                    !input.is_empty() && !send_submit::composer_holds("claude", &input, text)
+                }
+                Err(send_submit::Unobserved::RegionNotSingleRow) if kind == SubmitKind::Direct => {
+                    // A visible edit vetoes Enter. Only tmux can distinguish a
+                    // soft wrap from an extra newline at the same position.
+                    if super::readable_conflict(&pane, text) {
+                        true
+                    } else {
+                        let joined = super::capture_joined(tmux, &target, navigation.remaining());
+                        if let Some(pane) = &joined {
+                            super::check_fork(record, pane, "submit")?;
+                        }
+                        joined
+                            .as_deref()
+                            .and_then(send_submit::claude_rendered_input)
+                            .is_none_or(|(input, _)| {
+                                !send_submit::composer_holds("claude", &input, text)
+                            })
+                    }
+                }
+                Err(_) => false,
+            } {
                 return Err(CliError::runtime(
                     "send-composer-mismatch",
                     "composer contains different input",
                     None,
                 ));
             }
+            attempted = true;
             enter().map(|()| false)
         },
     );
@@ -328,9 +375,11 @@ pub(crate) fn submit_after_empty(
     };
     let known =
         known.or_else(|| observe(record, tmux, Instant::now() + Duration::from_millis(2500)));
-    if let Some(label) = known {
-        let mut error = report_failure(context, record, tmux, text, failure, Some(&label));
-        if structured_text && !attempted {
+    // Plain text was admitted against an empty composer too. Once Enter
+    // was attempted, a matching line could be a new draft.
+    if known.is_some() || (kind == SubmitKind::Direct && !attempted) {
+        let mut error = report_failure(context, record, tmux, text, failure, known.as_deref());
+        if kind != SubmitKind::Image && !attempted {
             mark_cleared_before_enter(&mut error);
         }
         return Err(error);
@@ -408,7 +457,10 @@ impl Navigation<'_> {
         let target = format!("{}:0.0", self.record.tmux_session);
         let mut cmd = Command::new(self.tmux);
         cmd.args(["send-keys", "-t", &target, "-N", "1"]).args(keys);
-        let sent = || crate::run_status_with_timeout(cmd, "tmux send-keys", self.remaining());
+        let sent = || {
+            super::check_claude_conversation(self.context, self.record, "cleanup")?;
+            crate::run_status_with_timeout(cmd, "tmux send-keys", self.remaining())
+        };
         if clear {
             return super::response::watch(
                 self.context,
@@ -437,7 +489,9 @@ impl Navigation<'_> {
                 observation::pane_and_cursor(self.tmux, &target, self.remaining())?;
             reads += 1;
             (self.note)(&pane);
-            if send_submit::claude_paste_placeholder(&pane).as_deref() != Some(label) {
+            if crate::conversation::unfollowed::fork_composer(&pane)
+                || send_submit::claude_paste_placeholder(&pane).as_deref() != Some(label)
+            {
                 return None;
             }
             if expected.map_or_else(
@@ -462,6 +516,9 @@ impl Navigation<'_> {
         if capture_styled(self.tmux, &target, self.remaining())
             .and_then(|pane| {
                 (self.note)(&pane);
+                if crate::conversation::unfollowed::fork_composer(&pane) {
+                    return None;
+                }
                 send_submit::claude_paste_placeholder(&pane)
             })
             .as_deref()
@@ -579,5 +636,7 @@ pub(crate) fn report_failure(
         verify_composer: true,
         deadline: Instant::now() + Duration::from_millis(2500),
     };
-    admission.report_owned_input(error, text, true, label)
+    // Without an observed marker we have no earlier ownership proof.
+    // A matching prefix alone must never authorize deletion of mixed input.
+    admission.report_owned_input(error, text, label.is_some(), label)
 }

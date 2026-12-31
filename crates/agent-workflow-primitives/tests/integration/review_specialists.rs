@@ -283,7 +283,7 @@ fn review_specialists_delivery_merges_distinct_lenses_by_root_cause() {
     fs::write(
         &input,
         concat!(
-            r#"{"severity":"high","confidence":0.9,"path":"src/lib.rs","line":10,"category":"correctness","summary":"First lens","evidence":"evidence","recommendation":"fix","specialist":"testing","fingerprint":"correctness:review-loop:typed-state","root_cause_fingerprint":"correctness:review-loop:shared-root","actionable":true}"#,
+            r#"{"severity":"high","confidence":0.9,"path":"src/lib.rs","line":10,"category":"correctness","summary":"First lens","input_or_state":"empty queue","wrong_result":"worker panics","evidence":"evidence","recommendation":"fix","specialist":"testing","fingerprint":"correctness:review-loop:typed-state","root_cause_fingerprint":"correctness:review-loop:shared-root","actionable":true}"#,
             "\n",
             r#"{"severity":"medium","confidence":0.8,"path":"src/lib.rs","line":12,"category":"correctness","summary":"Second lens","evidence":"evidence","recommendation":"fix","specialist":"maintainability","fingerprint":"correctness:review-loop:maintainable-state","root_cause_fingerprint":"correctness:review-loop:shared-root","actionable":false}"#,
             "\n",
@@ -303,6 +303,14 @@ fn review_specialists_delivery_merges_distinct_lenses_by_root_cause() {
     assert_eq!(output.code, 0, "stderr={}", output.stderr_text());
     let value = output.stdout_json();
     assert_eq!(value["data"]["schema"], "review-specialists.merged.v2");
+    assert_eq!(
+        value["data"]["findings"][0]["primary"]["input_or_state"],
+        "empty queue"
+    );
+    assert_eq!(
+        value["data"]["findings"][0]["primary"]["wrong_result"],
+        "worker panics"
+    );
     assert_eq!(value["data"]["counts"]["merged"], 1);
     assert_eq!(
         value["data"]["findings"][0]["lifecycle_fingerprint"],
@@ -1217,6 +1225,166 @@ fn review_specialists_scope_classifies_git_diff() {
             .expect("specialists")
             .contains(&Value::String("testing".to_string()))
     );
+}
+
+#[test]
+fn review_specialists_scope_requires_production_breadth_and_a_protected_path() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let repo = tmp.path();
+    init_git_fixture(repo);
+    let config = repo.join(agent_workflow_primitives::review_risk::POLICY_PATH);
+    fs::write(
+        &config,
+        "docs = ['*.md']\ntests = ['tests/**']\ngenerated = ['dist/**']\nmedium = ['src/**']\n",
+    )
+    .unwrap();
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-m", "review policy"]);
+    git(repo, &["remote", "add", "origin", "."]);
+    let scope = || {
+        let output = run(
+            "review-specialists",
+            repo,
+            &["scope", "--base", "HEAD", "--format", "json"],
+        );
+        assert_eq!(output.code, 0, "{}", output.stderr_text());
+        output.stdout_json()["data"].clone()
+    };
+    let lines = "work\n";
+    fs::write(repo.join("guide.md"), lines.repeat(300)).unwrap();
+    fs::write(repo.join("tests/large.rs"), lines.repeat(300)).unwrap();
+    fs::create_dir_all(repo.join("dist")).unwrap();
+    fs::write(repo.join("dist/bundle"), lines.repeat(350)).unwrap();
+    fs::write(repo.join("src/work.rs"), lines.repeat(200)).unwrap();
+    git(repo, &["add", "."]);
+    let at_limit = scope();
+    assert_eq!(
+        at_limit["red_team"]["required"], false,
+        "docs and tests cannot force red team at 200 production lines"
+    );
+    assert_eq!(at_limit["production_lines"], 200);
+    assert_eq!(at_limit["red_team"]["suggested"], false);
+    fs::write(repo.join("src/work.rs"), lines.repeat(201)).unwrap();
+    let broad = scope();
+    assert_eq!(broad["red_team"]["suggested"], true);
+    assert_eq!(broad["red_team"]["required"], false);
+    fs::write(repo.join("unlisted"), "new input").unwrap();
+    git(repo, &["add", "unlisted"]);
+    assert_eq!(scope()["red_team"]["required"], true);
+    git(repo, &["restore", "--staged", "unlisted"]);
+    fs::remove_file(repo.join("unlisted")).unwrap();
+    fs::create_dir_all(repo.join(".github")).unwrap();
+    fs::write(repo.join(".github/gate"), "").unwrap();
+    git(repo, &["add", ".github/gate"]);
+    assert_eq!(scope()["red_team"]["required"], true);
+    git(repo, &["commit", "-m", "gate", "--only", ".github/gate"]);
+    git(repo, &["mv", ".github/gate", "guide-new.md"]);
+    assert_eq!(scope()["red_team"]["required"], true);
+    let committed = fs::read(&config).unwrap();
+    fs::write(&config, "docs = ['**']\n").unwrap();
+    assert_eq!(scope()["red_team"]["required"], true);
+    fs::write(config, committed).unwrap();
+    let removed = lines.repeat(215);
+    fs::write(repo.join("src/work.rs"), &removed).unwrap();
+    git(repo, &["add", "src/work.rs"]);
+    git(repo, &["commit", "-m", "production"]);
+    fs::remove_file(repo.join("src/work.rs")).unwrap();
+    assert_eq!(scope()["production_lines"], removed.lines().count());
+}
+
+#[test]
+fn review_specialists_scope_uses_target_remote_policy() {
+    use agent_workflow_primitives::review_risk::POLICY_PATH;
+
+    let target = tempfile::TempDir::new().unwrap();
+    let fork = tempfile::TempDir::new().unwrap();
+    let repo = target.path();
+    init_git_fixture(repo);
+    git(repo, &["branch", "-M", "main"]);
+    fs::write(repo.join(POLICY_PATH), "docs = ['docs/**']\n").unwrap();
+    git(repo, &["add", POLICY_PATH]);
+    git(repo, &["commit", "-m", "target review policy"]);
+
+    init_git_fixture(fork.path());
+    fs::write(fork.path().join(POLICY_PATH), "docs = ['**']\n").unwrap();
+    git(fork.path(), &["add", POLICY_PATH]);
+    git(fork.path(), &["commit", "-m", "fork review policy"]);
+
+    git(repo, &["remote", "add", "origin", &path_arg(fork.path())]);
+    git(repo, &["fetch", "origin"]);
+    git(repo, &["remote", "add", "upstream", "."]);
+    git(repo, &["fetch", "upstream"]);
+    fs::write(repo.join("src/work.rs"), "production\n".repeat(201)).unwrap();
+    git(repo, &["add", "src/work.rs"]);
+
+    let scope = |base| {
+        run(
+            "review-specialists",
+            repo,
+            &["scope", "--base", base, "--format", "json"],
+        )
+    };
+    let output = scope("upstream/main");
+    assert_eq!(output.code, 0, "{}", output.stderr_text());
+    let data = &output.stdout_json()["data"];
+    assert_eq!(data["production_lines"], 201);
+    assert_eq!(data["red_team"]["required"], true);
+    let full_ref = scope("refs/remotes/upstream/main").stdout_json();
+    assert_eq!(full_ref["data"]["production_lines"], 201);
+    assert_eq!(full_ref["data"]["red_team"]["required"], true);
+    assert_eq!(
+        scope("HEAD").stdout_json()["error"]["code"],
+        "scope-evidence-incomplete"
+    );
+}
+
+#[test]
+fn review_specialists_scope_counts_production_under_diff_attributes() {
+    use agent_workflow_primitives::review_risk::POLICY_PATH;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo = tmp.path();
+    init_git_fixture(repo);
+    fs::write(repo.join(POLICY_PATH), "docs = ['docs/**']\n").unwrap();
+    git(repo, &["add", POLICY_PATH]);
+    git(repo, &["commit", "-m", "review policy"]);
+    git(repo, &["remote", "add", "origin", "."]);
+
+    fs::write(repo.join(".gitattributes"), "*.rs -diff\n").unwrap();
+    fs::write(repo.join("src/work.rs"), "production\n".repeat(201)).unwrap();
+    git(repo, &["add", ".gitattributes", "src/work.rs"]);
+    let output = run(
+        "review-specialists",
+        repo,
+        &["scope", "--base", "HEAD", "--format", "json"],
+    );
+    let value = output.stdout_json();
+    if output.code == 0 {
+        assert_eq!(value["data"]["production_lines"], 202);
+        assert_eq!(value["data"]["red_team"]["required"], true);
+    } else {
+        assert_eq!(value["error"]["code"], "scope-evidence-incomplete");
+    }
+}
+
+#[test]
+fn review_specialists_scope_preserves_the_total_line_rule_without_policy() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    init_git_fixture(tmp.path());
+    fs::write(
+        tmp.path().join("tests/api_test.rs"),
+        "changed\n".repeat(250),
+    )
+    .unwrap();
+    let output = run(
+        "review-specialists",
+        tmp.path(),
+        &["scope", "--base", "HEAD", "--format", "json"],
+    );
+    assert_eq!(output.code, 0, "{}", output.stderr_text());
+    let data = &output.stdout_json()["data"];
+    assert_eq!(data["red_team"]["required"], true);
+    assert!(data.get("production_lines").is_none());
 }
 
 fn init_git_fixture(path: &Path) {

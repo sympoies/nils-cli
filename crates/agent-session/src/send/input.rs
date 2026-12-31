@@ -11,6 +11,7 @@ pub(crate) fn send_input_unlocked(
     paste: (PasteMode, Option<&super::input_origin::Origin>),
 ) -> Result<(), CliError> {
     crate::conversation::ensure_input_available(context, record)?;
+    send_guard::require_runtime_identity(context, record, tmux_bin)?;
     send_conversation_input_unlocked(context, record, text, keys, tmux_bin, manual_input, paste)
 }
 

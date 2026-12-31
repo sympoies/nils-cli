@@ -30,6 +30,7 @@ impl super::Admission<'_> {
                 None,
                 &[key],
             )?;
+            self.check_conversation("submit")?;
             dispatching();
             crate::send_tmux_key(self.tmux_bin, &target, key)
         };
@@ -107,9 +108,14 @@ struct Event {
 }
 
 fn identity(record: &SessionRecord) -> Option<String> {
-    let runtime = record.runtime.as_ref().filter(|r| r.kind == "tmux")?;
+    // A supported Codex app server still has a tmux TUI reading terminal keys.
+    let runtime = record.runtime.as_ref()?;
+    if runtime.kind != "tmux" && !crate::codex_app_server::runtime_is_supported(record) {
+        return None;
+    }
     Some(digest(
         &serde_json::to_vec(&(
+            &runtime.kind,
             &runtime.launch_id,
             runtime.generation,
             &record.agent,
@@ -129,11 +135,14 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn pane(tmux_bin: &Path, record: &SessionRecord) -> Option<(String, bool)> {
+fn pane(tmux_bin: &Path, record: &SessionRecord) -> Option<String> {
     let target = format!("{}:0.0", record.tmux_session);
-    let pane = capture_styled(tmux_bin, &target, crate::PANE_OBSERVATION_COMMAND_TIMEOUT)?;
-    let input = send_submit::exact_composer_input(&record.agent, &pane)?;
-    Some((digest(pane.as_bytes()), input.is_empty()))
+    capture_styled(tmux_bin, &target, crate::PANE_OBSERVATION_COMMAND_TIMEOUT)
+}
+
+fn pending_digest(record: &SessionRecord, pane: &str) -> Option<String> {
+    let input = send_submit::exact_composer_input(&record.agent, pane)?;
+    (!input.is_empty()).then(|| digest(pane.as_bytes()))
 }
 
 fn idle(context: &CliContext, record: &SessionRecord, state: &activity::TurnState) -> bool {
@@ -174,13 +183,22 @@ pub(crate) fn watch<T>(
         return action();
     };
     let path = session_dir(context, &record.id).join(OBSERVATION);
-    let observed = bound().and_then(|seconds| {
-        let state = activity::controller_state_for_record(context, record);
-        let evidence = state
-            .as_ref()
-            .filter(|s| idle(context, record, s))
-            .and_then(|_| Some((identity(record)?, pane(tmux_bin, record)?)));
-        if let Some((identity, (pane, false))) = evidence {
+    let evidence = bound().ok().and_then(|seconds| {
+        let state = activity::controller_state_for_record(context, record)?;
+        if !idle(context, record, &state) {
+            return None;
+        }
+        Some((seconds, identity(record)?, pane(tmux_bin, record)?))
+    });
+    // A fork keeps the main hook identity. Check the raw capture even when
+    // its composer cannot be parsed for passive response tracking.
+    if let Some((seconds, identity, pane)) = evidence {
+        let stage = match operation {
+            Operation::Submit => "submit",
+            Operation::Clear => "cleanup",
+        };
+        super::check_fork(record, &pane, stage)?;
+        if let Some(pane) = pending_digest(record, &pane) {
             let previous = drafts::read_json::<Observation>(&path, 4096)
                 .ok()
                 .filter(|p| p.identity == identity && p.pane == pane);
@@ -196,16 +214,13 @@ pub(crate) fn watch<T>(
                 operation,
                 observed_at: previous.and_then(|p| p.observed_at),
             };
-            drafts::persist(&path, &observation)
-        } else {
-            let _ = fs::remove_file(&path);
-            Ok(())
+            if drafts::persist(&path, &observation).is_ok() {
+                return action();
+            }
         }
-    });
-    if observed.is_err() {
-        // Passive metadata cannot replace the admitted action or its result.
-        let _ = fs::remove_file(&path);
     }
+    // Missing passive metadata cannot replace the admitted action or its result.
+    let _ = fs::remove_file(&path);
     action()
 }
 
@@ -226,7 +241,9 @@ pub(crate) fn project(
     };
     let unchanged = identity(record).as_deref() == Some(&observation.identity)
         && idle(context, record, state)
-        && pane(&observation.tmux_bin, record).is_some_and(|(pane, _)| pane == observation.pane);
+        && pane(&observation.tmux_bin, record)
+            .and_then(|pane| pending_digest(record, &pane))
+            .is_some_and(|pane| pane == observation.pane);
     if !unchanged {
         let _ = fs::remove_file(path);
         return;

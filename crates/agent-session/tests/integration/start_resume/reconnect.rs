@@ -154,6 +154,44 @@ async fn stopped_after_control_loss_checks_and_starts_with_original_account() {
 }
 
 #[test]
+fn conflicting_application_markers_refuse_even_with_matching_reconnect_proof() {
+    let f = fixture();
+    let mut pending = source(&f);
+    let binding = &mut pending["codex_account_binding"];
+    binding["state"] = json!("pending");
+    binding
+        .as_object_mut()
+        .unwrap()
+        .remove("applied_runtime_id");
+    binding["reconnect_from"] = json!({
+        "account":"original", "revision":1, "launch_id":"source-runtime"
+    });
+    save(&f, &pending);
+    assert_eq!(run(&f, &["--check-resume"]).code, 0);
+    for (field, value) in [
+        ("failure_reason", "failed"),
+        ("applied_runtime_id", "source-runtime"),
+    ] {
+        let mut record = pending.clone();
+        record["codex_account_binding"][field] = json!(value);
+        save(&f, &record);
+        let before = deleted_source::snapshot(&f.state);
+        for args in [
+            &["--check-resume", "--account", "original"][..],
+            &["--account", "original"],
+        ] {
+            let error = &run(&f, args).stdout_json()["error"];
+            assert_eq!(error["code"], "resume-source-unknown", "{field}");
+            assert_eq!(
+                error["details"],
+                json!({"session_created":false,"safe_to_retry":false})
+            );
+            assert_eq!(deleted_source::snapshot(&f.state), before);
+        }
+    }
+}
+
+#[test]
 fn pending_without_applied_proof_requires_existing_session_resume() {
     let f = fixture();
     let mut record = source(&f);

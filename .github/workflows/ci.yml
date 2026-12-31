@@ -38,6 +38,7 @@ jobs:
       contents: read
     outputs:
       base_sha: ${{ steps.detect.outputs.base_sha }}
+      deny_mode: ${{ steps.detect.outputs.deny_mode }}
       docs_only: ${{ steps.detect.outputs.docs_only }}
       queue_docs_only: ${{ steps.detect.outputs.queue_docs_only }}
       head_sha: ${{ steps.detect.outputs.head_sha }}
@@ -89,6 +90,17 @@ jobs:
             base="${PUSH_BEFORE_SHA}"
             head="${EVENT_SHA}"
           fi
+          # Compare the whole candidate with its base. Disabling rename detection
+          # also catches a manifest removed by renaming it out of scope.
+          deny_mode=full
+          if [[ "$base" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && "$base" != "$EVENT_SHA" ]] &&
+             { [[ "$EVENT_NAME" = pull_request ]] || [[ "$MERGE_GROUP_HEAD_SHA" = "$EVENT_SHA" && -n "$MERGE_GROUP_BASE_SHA" ]]; } &&
+             [[ "$(git --no-replace-objects rev-parse HEAD)" = "$EVENT_SHA" ]] &&
+             git --no-replace-objects merge-base --is-ancestor "$base" "$EVENT_SHA" &&
+             git --no-replace-objects diff --quiet --no-renames "$base" "$EVENT_SHA" -- \
+               ':(glob)**/Cargo.lock' ':(glob)**/Cargo.toml' ':(glob)**/deny.toml'; then
+            deny_mode=warn
+          fi
           # Any detection error falls back to "false" so the full Rust jobs run
           # rather than leaving the release-gated checks unresolved.
           docs_only="$(bash scripts/ci/detect-docs-only.sh --base "${base}" 2>/dev/null || true)"
@@ -137,6 +149,7 @@ jobs:
             fi
           fi
           {
+            echo "deny_mode=${deny_mode}"
             echo "base_sha=${base}"
             echo "docs_only=${docs_only}"
             echo "queue_docs_only=${queue_docs_only}"
@@ -176,7 +189,8 @@ jobs:
           echo "release_only=${release_only}"
 
   cargo_deny:
-    if: github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    needs: changes
+    if: always() && github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     name: cargo-deny (advisories + bans)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -192,10 +206,18 @@ jobs:
           tool: cargo-deny
 
       - name: Run cargo-deny (RUSTSEC advisories + duplicate-version bans)
+        env:
+          CARGO_DENY_MODE: ${{ needs.changes.result == 'success' && needs.changes.outputs.deny_mode || 'full' }}
         run: bash scripts/ci/cargo-deny-audit.sh
 
-  test:
-    if: always() && github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+  test_suite:
+    # The suite runs only while the run is live: no always() and no
+    # !cancelled() here. A cancellation stops a running copy and skips a
+    # queued one, releasing the runner; a failed `changes` skips this job
+    # through the default needs condition. The required `test` check is a
+    # separate always() aggregator below, so a skipped suite can never be
+    # reported as a passing required check.
+    if: github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     needs: changes
     outputs:
       validation_scope: ${{ steps.validation.outputs.validation_scope }}
@@ -275,9 +297,9 @@ jobs:
         if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.release_only != 'true'
         run: python3 -m pip install 'jsonschema==4.26.0'
 
-      - name: Install zsh + xvfb + ripgrep + tmux + bubblewrap
+      - name: Install zsh + xvfb + ripgrep + tmux + bubblewrap + strace
         if: needs.changes.outputs.release_only != 'true'
-        run: bash scripts/ci/apt-install-retry.sh zsh xvfb xauth ripgrep tmux bubblewrap
+        run: bash scripts/ci/apt-install-retry.sh zsh xvfb xauth ripgrep tmux bubblewrap strace
 
       - name: Install cargo-nextest
         if: needs.changes.outputs.release_only != 'true'
@@ -417,9 +439,33 @@ jobs:
             });
             core.info('Validated merge-group commit ' + commit);
 
+  # The required check. A job skipped by its `if` reports as Success and
+  # does not block merging, so `test` is never a skip: it runs on every
+  # pull request and merge group, whatever the needs did, and succeeds
+  # only when both `changes` and `test_suite` succeeded. On a run
+  # cancellation `test_suite` is stopped or skipped, so this fails fast
+  # instead of starting the suite on a runner.
+  test:
+    if: ${{ always() && github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+    needs: [changes, test_suite]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Require change detection and test suite
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          TEST_SUITE_RESULT: ${{ needs.test_suite.result }}
+        run: |
+          if [ "${CHANGES_RESULT}" != "success" ] || [ "${TEST_SUITE_RESULT}" != "success" ]; then
+            echo "error: required Linux validation did not succeed (changes=${CHANGES_RESULT}, test_suite=${TEST_SUITE_RESULT})" >&2
+            exit 1
+          fi
+
   # The cgroup containment checks need a systemd user
   # scope and compile their own agent-session targets (~5.5 min). They run
-  # beside `test` instead of in front of it. This required Linux check blocks
+  # beside `test_suite` instead of in front of it. This required Linux check blocks
   # merge; the shared full workflow also requires it before releases.
   test_containment:
     if: github.event_name != 'push' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
@@ -441,7 +487,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          # Restore the `test` job's main cache; only that job saves it.
+          # Restore the `test_suite` job's main cache; only that job saves it.
           shared-key: linux-test
           save-if: false
 
@@ -461,7 +507,7 @@ jobs:
         with:
           tool: cargo-nextest
 
-      # Keep identical to the copy in the test job.
+      # Keep identical to the copy in the test_suite job.
       - name: Provision systemd user scopes
         if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.release_only != 'true'
         run: |
@@ -568,7 +614,7 @@ jobs:
 
   full_validation:
     needs: changes
-    if: always() && ((github.event_name == 'merge_group' && needs.changes.result == 'success') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
+    if: ${{ !cancelled() && ((github.event_name == 'merge_group' && needs.changes.result == 'success') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) }}
     uses: ./.github/workflows/full-validation.yml
     permissions:
       actions: read
@@ -582,7 +628,7 @@ jobs:
       isolation_guard: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
 
   nightly_report:
-    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
     needs: full_validation
     runs-on: ubuntu-latest
     timeout-minutes: 10

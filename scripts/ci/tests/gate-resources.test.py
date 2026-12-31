@@ -58,6 +58,16 @@ def legacy_first_ticket(directory, ticket_path):
         return first
 
 
+def poll_previous_caller(directory, ticket_path, stack):
+    if legacy_first_ticket(directory, ticket_path) != ticket_path:
+        return False
+    slot = stack.enter_context(resources.lock_file(directory / 'gate-0.lock'))
+    if not resources.try_lock(slot):
+        return False
+    resources.write_owner(slot)
+    return True
+
+
 def wait_until(predicate, timeout=5):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -232,6 +242,150 @@ class GateUnits(unittest.TestCase):
                     self.assertEqual(resources.run_gate(['true'], False), 0)
 
     @also_on_a_slow_host
+    def test_old_and_new_writers_keep_arrival_order(self):
+        # Model the previous writer on a current interpreter and the new
+        # writer on an interpreter whose monotonic_ns() starts near zero.
+        now = 93_801_000_000_000
+        for old_first in (True, False):
+            with self.subTest(old_first=old_first), tempfile.TemporaryDirectory() as directory, \
+                 contextlib.ExitStack() as stack:
+                root = Path(directory)
+                holder = stack.enter_context(resources.lock_file(root / 'gate-0.lock'))
+                self.assertTrue(resources.try_lock(holder))
+                old_stamp = now - 1000 if old_first else now + 1000
+                old = root / f'queue-{old_stamp:020d}-old.lock'
+
+                def publish_old():
+                    ticket = stack.enter_context(resources.lock_file(old))
+                    self.assertTrue(resources.try_lock(ticket))
+                    resources.write_owner(ticket)
+
+                if old_first:
+                    publish_old()
+
+                def poll_first(_):
+                    if not old_first:
+                        publish_old()
+                    holder.close()
+                    admitted = poll_previous_caller(root, old, stack)
+                    self.assertEqual(admitted, old_first, 'previous caller admitted out of order')
+                    if admitted:
+                        old.unlink()
+                        stack.close()  # Previous caller finishes before the next poll.
+
+                with patch.object(resources.time, 'clock_gettime_ns', return_value=now), \
+                     patch.object(resources.time, 'monotonic_ns', return_value=4_500_000), \
+                     patch.object(resources.time, 'sleep', side_effect=poll_first) as poll:
+                    lease = resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS)
+                    lease.close()
+                    poll.assert_called_once()
+                    if not old_first:
+                        self.assertTrue(poll_previous_caller(root, old, stack))
+
+    def test_queue_age_uses_gate_clock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stamp = 112_000_000_000_000_000
+            ticket = root / f'queue-{stamp:020d}-aged.lock'
+            with resources.lock_file(ticket) as queued:
+                resources.try_lock(queued)
+                with patch.object(resources.time, 'clock_gettime_ns',
+                                  return_value=stamp + 120 * 10**9):
+                    self.assertIn('age=120s', resources.GateSemaphore(root, 1).holders())
+
+    @also_on_a_slow_host
+    def test_wall_clock_steps_do_not_change_order_or_age(self):
+        # Stamps and age come from the shared gate clock, so stepping the
+        # wall clock between publications changes neither.
+        start = 112_000_000_000_000_000
+        base_wall = 1_700_000_000_000_000_000
+        cases = {
+            'wall clock steps back': base_wall - 3600 * 10**9,
+            'wall clock steps forward': base_wall + 3600 * 10**9,
+        }
+        for label, stepped_wall in cases.items():
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                walls = iter([base_wall, stepped_wall])
+                wall = [stepped_wall]
+                def time_ns():
+                    try:
+                        wall[0] = next(walls)
+                    except StopIteration:
+                        pass
+                    return wall[0]
+                readings = iter([start, start + 120 * 10**9])
+                reading = [start + 120 * 10**9]
+                def clock_gettime_ns(*args):
+                    try:
+                        reading[0] = next(readings)
+                    except StopIteration:
+                        pass
+                    return reading[0]
+                def enqueue_second(_):
+                    outer = next(path for path in root.glob('queue-*.lock'))
+                    def inspect_order(_):
+                        queued = [path for path, _ in resources.GateSemaphore(root, 1).queued()]
+                        self.assertEqual(len(queued), 2)
+                        second = next(path for path in queued if path != outer)
+                        self.assertEqual(queued, [outer, second],
+                                         'later caller overtook the earlier ticket')
+                        self.assertIn('age=120s', resources.GateSemaphore(root, 1).holders())
+                        raise InterruptedError('cancel wall-step fixture')
+                    with patch.object(resources.time, 'sleep', side_effect=inspect_order):
+                        with self.assertRaisesRegex(InterruptedError, 'cancel wall-step fixture'):
+                            resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
+                    raise InterruptedError('cancel wall-step fixture')
+                with patch.object(resources.time, 'time_ns', side_effect=time_ns), \
+                     patch.object(resources.time, 'clock_gettime_ns', side_effect=clock_gettime_ns), \
+                     patch.object(resources.time, 'sleep', side_effect=enqueue_second):
+                    with self.assertRaisesRegex(InterruptedError, 'cancel wall-step fixture'):
+                        resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
+
+    @also_on_a_slow_host
+    def test_equal_gate_clock_readings_keep_arrival_order(self):
+        # Equal clock readings must not fall back to random UUID order: the
+        # later ticket takes the largest queued stamp plus one.
+        start = 112_000_000_000_000_000
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def enqueue_second(_):
+                outer = next(path for path in root.glob('queue-*.lock'))
+                def inspect_order(_):
+                    queued = [path for path, _ in resources.GateSemaphore(root, 1).queued()]
+                    self.assertEqual(len(queued), 2)
+                    second = next(path for path in queued if path != outer)
+                    self.assertEqual(queued, [outer, second],
+                                     'later caller overtook the earlier ticket')
+                    self.assertEqual(int(second.name.split('-')[1]),
+                                     int(outer.name.split('-')[1]) + 1)
+                    raise InterruptedError('cancel equal-reading fixture')
+                with patch.object(resources.time, 'sleep', side_effect=inspect_order):
+                    with self.assertRaisesRegex(InterruptedError, 'cancel equal-reading fixture'):
+                        resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
+                raise InterruptedError('cancel equal-reading fixture')
+            with patch.object(resources.time, 'clock_gettime_ns', return_value=start), \
+                 patch.object(resources.time, 'sleep', side_effect=enqueue_second):
+                with self.assertRaisesRegex(InterruptedError, 'cancel equal-reading fixture'):
+                    resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
+
+    @also_on_a_slow_host
+    def test_new_writer_stamp_ignores_monotonic_ns(self):
+        # A near-zero monotonic_ns() origin (Python 3.9 on macOS) must not
+        # leak into a new writer's stamp.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def inspect_stamp(_):
+                ticket = next(path for path in root.glob('queue-*.lock'))
+                self.assertGreater(int(ticket.name.split('-')[1]), 10**9)
+                self.assertNotEqual(int(ticket.name.split('-')[1]), 4500000)
+                raise InterruptedError('cancel monotonic-origin fixture')
+            with patch.object(resources.time, 'monotonic_ns', return_value=4500000), \
+                 patch.object(resources.time, 'sleep', side_effect=inspect_stamp):
+                with self.assertRaisesRegex(InterruptedError, 'cancel monotonic-origin fixture'):
+                    resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False)
+
+    @also_on_a_slow_host
     def test_queued_priority_age_fifo_and_memory_protection(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -279,6 +433,38 @@ class GateUnits(unittest.TestCase):
             finally:
                 holder.close()
 
+    def test_waiter_sees_holder_progress_without_affecting_admission(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            root = Path(directory)
+            holder = stack.enter_context(contextlib.closing(
+                resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS)))
+            waiter = resources.GateSemaphore(root, 1)
+            with self.cancelled_wait('progress unknown'):
+                waiter.acquire(SLOW_HOST_SECONDS)
+            for invalid in (b'broken data', b'nextest 8 7 1', b'\xff'):
+                holder.progress.write_bytes(invalid)
+                with self.cancelled_wait('progress unknown'):
+                    waiter.acquire(SLOW_HOST_SECONDS)
+            holder.progress.write_text('lane clippy\n')
+            with self.cancelled_wait('lane=clippy'):
+                waiter.acquire(SLOW_HOST_SECONDS)
+            with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()',
+                                   '--exact', 'suite::example'], stdin=subprocess.PIPE) as child:
+                try:
+                    holder.progress.write_text(f'nextest 17 20 {os.getpid()}\n')
+                    os.utime(holder.progress, (100, 100))
+                    with patch.object(resources.time, 'time', return_value=142):
+                        message = waiter.holders()
+                    self.assertIn('lane=nextest 17/20 running=suite::example changed=42s ago',
+                                  message)
+                    self.assertIn(f'worktree={Path.cwd().name}', message)
+                    self.assertNotIn(str(Path.cwd().parent), message)
+                    self.assertIsNone(child.poll())
+                finally:
+                    child.stdin.close()
+            holder.close()
+            self.assertFalse(holder.progress.exists())
+
     @also_on_a_slow_host
     def test_previous_normal_consumer_defers_to_live_urgent_after_holder_exits(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
@@ -293,17 +479,10 @@ class GateUnits(unittest.TestCase):
             holder = resources.lock_file(root / 'gate-0.lock')
             resources.try_lock(holder)
             resources.write_owner(holder)
-            old_slot = []
             def previous_consumer_runs_first(_):
                 holder.close()
-                # Schedule the frozen previous decision immediately after the
-                # holder exits, before the new urgent consumer gets another turn.
-                if legacy_first_ticket(root, normal[0]) == normal[0]:
-                    slot = resources.lock_file(root / 'gate-0.lock')
-                    old_slot.append(slot)
-                    self.assertTrue(resources.try_lock(slot))
-                    resources.write_owner(slot)
-                self.assertFalse(old_slot, 'previous normal consumer admitted ahead of live urgent')
+                self.assertFalse(poll_previous_caller(root, normal[0], stack),
+                                 'previous normal consumer admitted ahead of live urgent')
             try:
                 with patch.object(resources.time, 'sleep', side_effect=previous_consumer_runs_first):
                     lease = resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, priority='urgent')
@@ -311,8 +490,6 @@ class GateUnits(unittest.TestCase):
                 self.assertEqual(legacy_first_ticket(root, normal[0]), normal[0])
             finally:
                 holder.close()
-                for slot in old_slot:
-                    slot.close()
 
     @also_on_a_slow_host
     def test_previous_scanner_preserves_urgent_and_legacy_fifo_and_queue_age(self):
@@ -324,10 +501,6 @@ class GateUnits(unittest.TestCase):
                 ticket = stack.enter_context(resources.lock_file(path))
                 resources.try_lock(ticket)
                 normal.append(path)
-            clock = [2_000_000_000]
-            def monotonic_ns():
-                clock[0] += 100_000
-                return clock[0]
             def enqueue_second(_):
                 first = next(path for path in root.glob('queue-*.lock') if path not in normal)
                 def inspect_order(_):
@@ -345,8 +518,7 @@ class GateUnits(unittest.TestCase):
                     with self.assertRaisesRegex(InterruptedError, 'cancel FIFO fixture'):
                         resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False, priority='urgent')
                 raise InterruptedError('cancel FIFO fixture')
-            with patch.object(resources.time, 'monotonic_ns', side_effect=monotonic_ns), \
-                 patch.object(resources.time, 'sleep', side_effect=enqueue_second):
+            with patch.object(resources.time, 'sleep', side_effect=enqueue_second):
                 with self.assertRaisesRegex(InterruptedError, 'cancel FIFO fixture'):
                     resources.GateSemaphore(root, 1).acquire(SLOW_HOST_SECONDS, lambda: False, priority='urgent')
             self.assertEqual(list(sorted(root.glob('queue-*.lock'))), normal)

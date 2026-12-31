@@ -18,5 +18,7 @@ supervisors = [
   "sha256:69878db039eb91daaefb24b0bcf9355522b2b96754c2320b88c501e2d3053980",
   # steward ed2dcb1a, 2026-12-19 (bridge until attested stewards, #3853)
   "sha256:342a9baaeb9cd150a13835cd677534a35e2180c2d493de33f3df4f9af05c9b6b",
+  # delivery steward 1 (2026-12-29)
+  "sha256:56dcb0598f4888e3a7289d3a7d89ab4d6504baef7d055f6455cb276e25ed9c00",
 ]
 stale_after = "2h"

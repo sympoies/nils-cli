@@ -52,6 +52,16 @@ pub(crate) fn verify_claude_before_enter(
             Some(serde_json::json!({"observation": send_submit::Unobserved::CaptureFailed})),
         ));
     }
+    if panes
+        .clone()
+        .any(crate::conversation::unfollowed::fork_composer)
+    {
+        return Err(CliError::runtime(
+            "conversation-switch-unfollowed",
+            "Return to the main Claude conversation before sending",
+            None,
+        ));
+    }
     if panes.clone().any(claude_composer_has_dialog) {
         return Err(mismatch());
     }

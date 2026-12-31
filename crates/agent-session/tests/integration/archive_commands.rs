@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -38,8 +38,15 @@ impl Host {
         fs::create_dir_all(host.path("state/sessions")).unwrap();
         let tmux = host.path("tmux");
         let script = format!(
-            "#!/bin/sh\n[ \"$1\" = list-windows ] && cat '{}'\nexit 0\n",
-            host.path("live").display()
+            r#"#!/bin/sh
+case "$1" in
+  list-windows) cat '{root}/live' ;;
+  show-environment)
+    printf 'AGENT_SESSION_ID=%s\nAGENT_SESSION_STATE_DIR=%s/state\nAGENT_SESSION_RUNTIME_ID=%s-launch\n' "$3" '{root}' "$3" ;;
+esac
+exit 0
+"#,
+            root = host.tmp.path().display()
         );
         fs::write(&tmux, script).unwrap();
         fs::set_permissions(&tmux, fs::Permissions::from_mode(0o755)).unwrap();
@@ -581,6 +588,75 @@ fn conflicting_owners_are_not_resolved_by_guessing() {
     refused(&mixed);
 }
 
+fn local_claude_dir(host: &Host) -> PathBuf {
+    let parent = host.path("state/local-claude");
+    let dir = parent.join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir_all(&dir).unwrap();
+    for path in [&parent, &dir] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn local_claude_history_archive_import_after_record_removal() {
+    let host = Host::new();
+    host.deleted("claude-gone", Some("builder"), "prov-claude-1", None);
+    let project = local_claude_dir(&host).join("projects/work");
+    fs::create_dir_all(&project).unwrap();
+    fs::copy(
+        fixture("claude-main.jsonl"),
+        project.join("prov-claude-1.jsonl"),
+    )
+    .unwrap();
+    let foreign_uid = fs::metadata(&project)
+        .unwrap()
+        .uid()
+        .wrapping_add(1)
+        .to_string();
+    let foreign = succeeded(&host.run_with(
+        &["import", "--since", "2026-12-01", "--dry-run"],
+        &[("NILS_AGENT_SESSION_TEST_EFFECTIVE_UID", &foreign_uid)],
+    ));
+    assert_eq!(foreign["written"], 0);
+    assert_eq!(host.import(&[])["written"], 5);
+    assert!(
+        host.rows()
+            .iter()
+            .all(|(role, row)| role == "builder" && row["session_id"] == "claude-gone")
+    );
+}
+
+#[test]
+fn local_claude_history_previews_for_running_session() {
+    let host = Host::new();
+    let id = uuid::Uuid::new_v4().to_string();
+    let dir = local_claude_dir(&host);
+    let mut record = host.record("local", "claude", None, &id);
+    record["runtime"]["local_claude_config_dir"] = json!(dir);
+    host.write_record(&record);
+    host.live(&["local"]);
+    let project = dir.join("projects/work");
+    fs::create_dir_all(&project).unwrap();
+    let prompt = json!({"type":"user","sessionId":id,"cwd":"/fixture/work",
+        "message":{"role":"user","content":"fixture question"}});
+    let answer = json!({"type":"assistant","sessionId":id,
+        "message":{"role":"assistant","content":[{"type":"text","text":"fixture reply"}]}});
+    fs::write(
+        project.join(format!("{id}.jsonl")),
+        format!("{prompt}\n{answer}\n"),
+    )
+    .unwrap();
+    let result = succeeded(&run_resolved(
+        "agent-session",
+        &["previews", "local", "--format", "json"],
+        &host.options(),
+    ));
+    assert!(result.get("history_error").is_none());
+    assert_eq!(result["start"][0]["text"], "fixture question");
+    assert_eq!(result["latest"][1]["text"], "fixture reply");
+}
+
 #[test]
 fn a_deleted_session_still_owns_its_last_conversation() {
     let host = Host::new();
@@ -759,4 +835,33 @@ fn import_counts_answers_without_a_prompt() {
 
     host.archived_roles("roles = [\"aide\"]");
     assert_eq!(host.import(&[])["answers_without_prompt"], 0);
+}
+
+#[test]
+fn local_claude_collision_blocks_shared_cli_previews() {
+    let host = Host::new();
+    let id = uuid::Uuid::new_v4().to_string();
+    host.record("shared", "claude", None, &id);
+    host.live(&["shared"]);
+    let write = |root: PathBuf, text: &str| {
+        let project = root.join("projects/work");
+        fs::create_dir_all(&project).unwrap();
+        let row = json!({"type":"user","sessionId":id,"cwd":"/fixture/work",
+            "message":{"role":"user","content":text}});
+        fs::write(project.join(format!("{id}.jsonl")), format!("{row}\n")).unwrap();
+    };
+    let previews = || {
+        succeeded(&run_resolved(
+            "agent-session",
+            &["previews", "shared", "--format", "json"],
+            &host.options(),
+        ))
+    };
+    write(host.path("home/.claude"), "shared question");
+    assert_eq!(previews()["start"][0]["text"], "shared question");
+    write(local_claude_dir(&host), "private question");
+    let result = previews();
+    assert_eq!(result["history_error"], "history-not-found");
+    assert_eq!(result["start"], json!([]));
+    assert_eq!(result["latest"], json!([]));
 }

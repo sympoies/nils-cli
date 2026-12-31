@@ -1,7 +1,7 @@
 //! Object-backed worktree preservation; the real index is never the snapshot index.
 use super::{
     CliError, Fence, eligibility::Predicates, git, git_error_reason, in_phase, lease, probe,
-    probe_error_reason, refused,
+    probe_failure, refused,
 };
 mod signing;
 
@@ -80,6 +80,11 @@ fn failure(message: &str) -> CliError {
         .with_hint("Target retained; inspect the reported cause, resolve it, and retry")
 }
 
+fn worker_hint(error: &CliError) -> Option<&str> {
+    error.details.as_deref()?.get("cause")?;
+    error.hint.as_deref()
+}
+
 fn caused_failure(message: &str, cause: CliError) -> CliError {
     let reason = cause
         .details
@@ -87,7 +92,9 @@ fn caused_failure(message: &str, cause: CliError) -> CliError {
         .and_then(|details| details["reason"].as_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let hint = if reason.contains("identity") {
+    let hint = if let Some(hint) = worker_hint(&cause) {
+        hint
+    } else if reason.contains("identity") {
         "Target retained; configure a valid Git author and committer identity, then retry"
     } else if reason.contains("signing") {
         "Target retained; repair the configured Git signing setup, then retry"
@@ -117,10 +124,8 @@ fn indexed(target: &Path, index: &Path, args: &[&str]) -> Result<String, CliErro
     command.args(args).current_dir(target);
     lease::sanitize_git_environment(&mut command);
     command.env("GIT_INDEX_FILE", index);
-    let output = lease::removal_probe(&mut command).map_err(|error| {
-        failure("bounded snapshot operation failed")
-            .with_details(json!({"reason": probe_error_reason(&error)}))
-    })?;
+    let output = lease::removal_probe(&mut command)
+        .map_err(|error| probe_failure(failure("bounded snapshot operation failed"), &error))?;
     if !output.status.success() {
         return Err(failure("snapshot index operation failed")
             .with_details(json!({"reason":git_error_reason(&output)})));

@@ -224,3 +224,26 @@ fn completion_zsh_omits_hidden_auth_remote_export_command() {
         );
     }
 }
+
+#[test]
+fn bash_completes_flags_after_explicit_hidden_export() {
+    let generated = run(&["completion", "bash"]);
+    assert_exit(&generated, 0);
+    let mut script = stdout(&generated);
+    script.push_str(
+        r#"
+COMP_WORDS=(codex-cli auth remote export --allow)
+COMP_CWORD=4
+_codex__cli codex-cli --allow export
+printf '%s\n' "${COMPREPLY[@]}"
+"#,
+    );
+    let result = cmd::run(
+        std::path::Path::new("bash"),
+        &["--noprofile", "--norc"],
+        &[],
+        Some(script.as_bytes()),
+    );
+    assert_exit(&result, 0);
+    assert_eq!(stdout(&result).trim(), "--allow-tty");
+}

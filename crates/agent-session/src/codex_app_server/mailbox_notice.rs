@@ -42,8 +42,18 @@ pub(crate) struct Write {
 
 pub(crate) struct WriteGuard {
     _record: crate::SessionRecordLock,
-    _quiescence: crate::coordination::SessionQuiescenceGuard,
+    _quiescence: Option<crate::coordination::SessionQuiescenceGuard>,
     pub(super) deadline: Instant,
+}
+
+impl WriteGuard {
+    pub(super) fn prompt(record: crate::SessionRecordLock, deadline: Instant) -> Self {
+        Self {
+            _record: record,
+            _quiescence: None,
+            deadline,
+        }
+    }
 }
 
 pub(super) async fn lock(
@@ -120,7 +130,7 @@ pub(super) async fn lock(
         .map_err(|_| refused())?;
         if !eligible
             || quiescence
-                .notification_block(expected_turn.is_some())
+                .codex_notification_block(&context, expected_turn.is_some())
                 .is_some()
             || !quiescence.notice_attempt_matches(&candidate)
         {
@@ -135,7 +145,7 @@ pub(super) async fn lock(
         )?;
         Ok(Some(WriteGuard {
             _record: record_lock,
-            _quiescence: quiescence,
+            _quiescence: Some(quiescence),
             deadline,
         }))
     })
@@ -189,6 +199,7 @@ impl ControlHandle {
             self.sender.send(ControlCommand::Prompt {
                 message: message.to_owned(),
                 image_input: None,
+                admission: None,
                 client_message_id: Some(client.into()),
                 write: Some(Box::new(write)),
                 response,
@@ -209,7 +220,8 @@ impl ControlHandle {
         expected_turn_id: &str,
         client_message_id: Option<&str>,
         write: Option<mailbox_notice::Write>,
-    ) -> Result<String, String> {
+    ) -> Result<String, prompt_submit::PromptSubmissionFailure> {
+        use prompt_submit::PromptSubmissionFailure::{NotConfirmed, NotDispatched};
         let deadline = write
             .as_ref()
             .map(|write| tokio::time::Instant::from_std(write.deadline));
@@ -228,19 +240,17 @@ impl ControlHandle {
             }),
         )
         .await
-        .map_err(|_| "codex turn steering enqueue timed out".to_string())?
-        .map_err(|_| "codex control connection unavailable".to_string())?;
+        .map_err(|_| NotDispatched)?
+        .map_err(|_| NotDispatched)?;
         // A notice shares its original deadline with the receiver's write fence.
         // Unfenced native callers wait for the response or connection close.
         if let Some(deadline) = deadline {
             tokio::time::timeout_at(deadline, receive)
                 .await
-                .map_err(|_| "mailbox notice acknowledgment expired".to_string())?
-                .map_err(|_| "codex control connection closed".to_string())?
+                .map_err(|_| NotConfirmed)?
+                .map_err(|_| NotConfirmed)?
         } else {
-            receive
-                .await
-                .map_err(|_| "codex control connection closed".to_string())?
+            receive.await.map_err(|_| NotConfirmed)?
         }
     }
 }

@@ -4,7 +4,9 @@ mod clear;
 pub(crate) mod clear_card;
 mod native_clear;
 pub(crate) mod unfollowed;
-pub(crate) use clear::{ensure_input_available, input_fenced};
+pub(crate) use clear::{
+    ensure_input_available, fence_resume_input, input_fenced, resume_input_fenced,
+};
 pub(crate) use native_clear::{
     Switch, follow, observe_clear_hook, observe_codex_start, observe_refused_resume,
     observe_resume_hook,
@@ -194,7 +196,16 @@ fn live(
 
 /// Read-only consistency check; a metrics GET cannot repair a pending native transition.
 pub(crate) fn binding_is_current(context: &CliContext, record: &SessionRecord) -> bool {
-    live(context, record).is_ok_and(|live| {
+    observed_binding_matches(context, record).unwrap_or(false)
+}
+
+/// A missing or retired observation leaves the other admission checks in force.
+/// Writers must distinguish a contrary observation from an unreadable one.
+pub(crate) fn observed_binding_matches(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<bool, CliError> {
+    live(context, record).map(|live| {
         live.is_none_or(|observed| {
             crate::session_model::provider_session_matches(record, &observed.session_id)
         })
@@ -1519,6 +1530,10 @@ esac
         let _policy = nils_test_support::EnvGuard::remove(&lock, crate::launch_env::ALLOWLIST_ENV);
         let tmp = tempfile::TempDir::new().unwrap();
         let (context, mut record, tmux) = fixture(&tmp, AgentKind::Claude);
+        record.agent_args = vec![
+            "--settings".into(),
+            r#"{"crossSessionInbound":"hold"}"#.into(),
+        ];
         record.extra.insert(
             "launch_env".into(),
             json!({"AGENT_RUNTIME_SUPPRESS_MEMORY":"1"}),
@@ -1561,6 +1576,7 @@ esac
         assert_eq!(result["changed"], true);
         let current = load_session_record(&context, &record.id).unwrap();
         assert_eq!(current.extra["launch_env"], record.extra["launch_env"]);
+        assert_eq!(current.agent_args, record.agent_args);
         assert_eq!(
             current.provider_resume.unwrap().resume_args,
             vec!["--resume", "new-conversation"]

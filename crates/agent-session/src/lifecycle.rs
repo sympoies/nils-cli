@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::{CliContext, CliError, SessionRecord};
@@ -12,9 +12,22 @@ use serde_json::{Value, json};
 
 pub(crate) mod failed_close;
 pub(crate) mod recovery;
+mod refusals;
+pub(crate) use refusals::Refusals;
 // Activated only by the coordinated writer cutover.
 #[allow(dead_code)]
 pub(crate) mod writer;
+
+pub(crate) fn identifier(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
+}
+
+pub(crate) fn valid_work_id(s: &str) -> bool {
+    identifier(s)
+        || (s.len() <= 256 && s.starts_with("github:") && crate::lineage::WorkRef::parse(s).is_ok())
+}
 
 const SEGMENT_BYTES: u64 = 256 * 1024;
 const RECORD_BYTES: usize = 8192;
@@ -191,12 +204,45 @@ pub(crate) fn record(
     result: Result<(), &CliError>,
     exit: Option<Value>,
 ) {
+    record_with_caller(
+        context,
+        target,
+        id,
+        operation,
+        Caller::Other(caller),
+        result,
+        exit,
+    );
+}
+
+pub(crate) enum Caller<'a> {
+    Other(&'a str),
+    Serve {
+        edge: Option<String>,
+        end: Option<String>,
+    },
+    Unauthenticated,
+}
+
+fn record_with_caller(
+    context: &CliContext,
+    target: Option<&SessionRecord>,
+    id: &str,
+    operation: &str,
+    caller: Caller<'_>,
+    result: Result<(), &CliError>,
+    exit: Option<Value>,
+) {
     let id = target.map(|r| r.id.as_str()).unwrap_or(id);
     if crate::validate_id(id).is_err() {
         return;
     }
     let runtime = target.and_then(|r| r.runtime.as_ref());
-    let caller_session = if caller == "cli" {
+    let kind = match &caller {
+        Caller::Other(kind) => *kind,
+        _ => "serve",
+    };
+    let caller_session = if kind == "cli" {
         crate::non_empty_env("AGENT_SESSION_ID").filter(|id| crate::validate_id(id).is_ok())
     } else {
         None
@@ -213,18 +259,38 @@ pub(crate) fn record(
             outcome
         }
     };
-    let row = json!({
+    let mut row = json!({
         "schema_version": "agent-session.lifecycle.v1",
         "timestamp": jiff::Timestamp::now().to_string(),
         "operation": operation,
-        "caller": {"kind": caller, "session_id": caller_session, "binary_version": env!("CARGO_PKG_VERSION"), "binary_path": std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned())},
+        "caller": {"kind": kind, "session_id": caller_session, "binary_version": env!("CARGO_PKG_VERSION"), "binary_path": std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned())},
         "session_id": id,
         "session_incarnation": runtime.map(|r| &r.launch_id),
         "session_generation": runtime.map(|r| r.generation),
         "result": outcome,
         "exit": exit,
     });
-    if append(context, id, &row).is_err() {
+    let refused = matches!(caller, Caller::Unauthenticated);
+    match caller {
+        Caller::Serve { edge, end } => {
+            row["caller"]["principal"] = json!("machine-operator");
+            if let Some(edge) = edge {
+                row["caller"]["edge_principal"] = json!(edge);
+                if let Some(end) = end {
+                    row["caller"]["end_principal"] = json!(end);
+                }
+            }
+        }
+        Caller::Unauthenticated => row["caller"]["principal"] = json!("unauthenticated"),
+        Caller::Other(_) => {}
+    }
+    let written = if refused {
+        // The dot keeps this fixed directory outside the session ID namespace.
+        Journal::lock_dir(context, ".refusals").and_then(|journal| append_locked(&journal, &row))
+    } else {
+        append(context, id, &row)
+    };
+    if written.is_err() {
         eprintln!("warning: lifecycle-journal-unavailable");
     }
 }
@@ -297,11 +363,9 @@ fn unavailable() -> CliError {
     )
 }
 fn private_dir(path: &Path) -> Result<(), CliError> {
-    match fs::create_dir(path) {
-        Ok(()) => {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-                .map_err(|_| unavailable())?;
-        }
+    // A concurrent creator may validate the directory as soon as it exists.
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(_) => return Err(unavailable()),
     }
@@ -345,10 +409,14 @@ struct Journal {
 impl Journal {
     fn lock(context: &CliContext, id: &str) -> Result<Self, CliError> {
         crate::validate_id(id)?;
+        Self::lock_dir(context, id)
+    }
+
+    fn lock_dir(context: &CliContext, name: &str) -> Result<Self, CliError> {
         fs::create_dir_all(&context.state_dir).map_err(|_| unavailable())?;
         let root = context.state_dir.join("lifecycle");
         private_dir(&root)?;
-        let dir = root.join(id);
+        let dir = root.join(name);
         private_dir(&dir)?;
         let lock = open(&dir.join("journal.lock"), true)?;
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
@@ -524,6 +592,7 @@ pub(crate) fn stopped_activity_snapshot(
 pub(crate) struct ResponseSessionId(pub(crate) String);
 
 pub(crate) async fn response(
+    caller: Caller<'static>,
     context: &CliContext,
     id: &str,
     operation: &str,
@@ -549,7 +618,7 @@ pub(crate) async fn response(
     let refreshed = tokio::task::spawn_blocking(move || {
         let refreshed = apply_serve_auto_resume_default(&context, &operation, &target_id, &error);
         let target = crate::load_session_record(&context, &target_id).ok();
-        record(
+        record_with_caller(
             &context,
             failed_close::journal_target(
                 &operation,
@@ -559,7 +628,7 @@ pub(crate) async fn response(
             ),
             &target_id,
             &operation,
-            "serve",
+            caller,
             error.as_ref().map_or(Ok(()), Err),
             None,
         );
@@ -726,6 +795,49 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_first_creators_always_observe_a_private_journal_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = (0..32)
+            .map(|i| root.path().join(format!("session-{i}")))
+            .collect::<Vec<_>>();
+        let ready = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    // Finish all barrier rounds even if a creator was refused.
+                    let mut failures = Vec::new();
+                    for path in &paths {
+                        ready.wait();
+                        if let Err(error) = private_dir(path) {
+                            failures.push(error.code().to_string());
+                        }
+                    }
+                    assert_eq!(failures, Vec::<String>::new());
+                });
+            }
+        });
+        for path in paths {
+            assert_eq!(fs::metadata(path).unwrap().mode() & 0o777, 0o700);
+        }
+    }
+
+    #[test]
+    fn existing_permissive_journal_directory_is_refused_without_repair() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("lifecycle");
+        fs::create_dir(&path).unwrap();
+        for mode in [0o750, 0o701] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                private_dir(&path).unwrap_err().code(),
+                "lifecycle-journal-unavailable"
+            );
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, mode);
+        }
+    }
+
+    #[test]
     fn failed_close_journals_only_the_safe_reason_for_the_observed_runtime() {
         let dir = tempfile::tempdir().unwrap();
         let context = context(dir.path());
@@ -843,7 +955,15 @@ mod tests {
                 .header("x-fixture", "retained")
                 .body(Body::from(bytes.clone()))
                 .unwrap();
-            let observed = response(&context, id, "resume", None, original).await;
+            let observed = response(
+                Caller::Other("serve"),
+                &context,
+                id,
+                "resume",
+                None,
+                original,
+            )
+            .await;
             assert_eq!(observed.status(), status);
             assert_eq!(observed.headers()["x-fixture"], "retained");
             assert_eq!(
@@ -866,7 +986,15 @@ mod tests {
                 std::io::Error::other("fixture body failure"),
             )])))
             .unwrap();
-        let observed = response(&context, "broken", "resume", None, broken).await;
+        let observed = response(
+            Caller::Other("serve"),
+            &context,
+            "broken",
+            "resume",
+            None,
+            broken,
+        )
+        .await;
         assert_eq!(observed.status(), StatusCode::OK);
         assert!(to_bytes(observed.into_body(), usize::MAX).await.is_err());
     }

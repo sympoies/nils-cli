@@ -3,6 +3,15 @@ use pretty_assertions::{assert_eq, assert_ne};
 
 #[tokio::test]
 async fn coordination_notification_working_codex_uses_safe_in_turn_checkpoint() {
+    exercise_in_turn_checkpoint(false).await;
+}
+
+#[tokio::test]
+async fn coordination_notification_needs_input_codex_uses_safe_in_turn_checkpoint() {
+    exercise_in_turn_checkpoint(true).await;
+}
+
+async fn exercise_in_turn_checkpoint(needs_input: bool) {
     let lock = GlobalStateLock::new();
     let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
     let tmp = tempfile::TempDir::new().expect("tempdir");
@@ -51,6 +60,23 @@ async fn coordination_notification_working_codex_uses_safe_in_turn_checkpoint() 
     }))
     .expect("activity event");
     crate::activity::ingest_event(&state.context, &beta.id, turn).expect("ingest");
+    if needs_input {
+        let attention = serde_json::from_value(json!({
+            "schema_version": activity::TURN_EVENT_VERSION,
+            "event_id": "notification-approval", "runtime_id": launch_id,
+            "provider": "codex", "provider_session_id": provider_id,
+            "provider_turn_id": "notification-active-turn", "confidence": "authoritative",
+            "kind": "attention_requested", "attention_id": "request", "attention_kind": "approval"
+        }))
+        .unwrap();
+        activity::ingest_event(&state.context, &beta.id, attention).unwrap();
+        assert_eq!(
+            activity::state_for_view(&state.context, &beta)
+                .unwrap()
+                .phase,
+            activity::TurnPhase::NeedsInput
+        );
+    }
     let projected_turn_id = crate::activity::state_for_view(&state.context, &beta)
         .and_then(|turn| turn.current_turn)
         .and_then(|turn| turn.provider_turn_id)
@@ -355,7 +381,7 @@ async fn coordination_notification_working_codex_uses_safe_in_turn_checkpoint() 
             .expect("same projected active turn")
     );
     response
-        .send(Err("provider rejected stale turn".to_string()))
+        .send(Err(codex_app_server::prompt_submit::not_confirmed("provider rejected stale turn")))
         .expect("reject steer");
     drain.await.expect("unknown steer drain");
     assert_eq!(notification_fixture(tmp.path())["state"], "attempt_unknown");
@@ -374,7 +400,7 @@ async fn coordination_notification_working_codex_uses_safe_in_turn_checkpoint() 
         joined = duplicate_drain => joined.expect("empty notification drain"),
         command = commands.recv() => match command {
             Some(codex_app_server::ControlCommand::Steer { response, .. }) => {
-                let _ = response.send(Err("duplicate test steer".to_string()));
+                let _ = response.send(Err(codex_app_server::prompt_submit::not_confirmed("duplicate test steer")));
                 panic!("an unresolved steer must not be submitted twice");
             }
             Some(_) => panic!("an unresolved steer emitted another control command"),

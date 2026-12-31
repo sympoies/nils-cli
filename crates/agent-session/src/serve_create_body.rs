@@ -23,6 +23,7 @@ pub(super) struct CreateBody {
     #[serde(default)]
     pub(super) launch_env: crate::launch_env::LaunchEnv,
     pub(super) agent: String,
+    pub(super) model: Option<String>,
     #[serde(default)]
     pub(super) title_mode: crate::display_metadata::TitleMode,
     #[serde(default)]
@@ -36,6 +37,8 @@ pub(super) struct CreateBody {
     pub(super) title: CreateTitleInput,
     pub(super) title_state: Option<SessionTitleStateInput>,
     pub(super) id: Option<String>,
+    #[serde(default, deserialize_with = "supplied_replacement")]
+    pub(super) replaces: Option<Value>,
     pub(super) prompt: Option<String>,
     #[serde(flatten)]
     pub(super) notice: crate::notice::StartNoticeArgs,
@@ -89,6 +92,13 @@ impl<'de> Deserialize<'de> for CheckedCreateBody {
             .map(Self)
             .map_err(serde::de::Error::custom)
     }
+}
+
+// Keep explicit null distinct from omission for a typed handler refusal.
+fn supplied_replacement<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 fn default_origin() -> Value {
@@ -260,6 +270,7 @@ pub(super) async fn session_capabilities(
         "resume_blocked_reason": true,
         "last_prompt": true,
         "telegram_message_id": true,
+        "require_unblocked": true,
         "last_message": true,
         "history": true,
         "archive": true,
@@ -273,6 +284,7 @@ pub(super) async fn session_capabilities(
         "session_retitle_v3_receipts": true,
         "session_account_field": true,
         "agy_create": agy.create(),
+        "agy_create_account": agy.create() && crate::agy::account_root_configured(),
         "agy_version": agy.version,
         "agy_create_refusal": crate::agy::create_refusal(&agy),
         "session_modes": crate::session_mode::advertised(context, crate::agy::mode_reason(&agy)),

@@ -1,8 +1,6 @@
 //! CLI contract tests for `github-app-cli` (offline paths only).
 //!
-//! Network-backed `token` / `installations` success paths require live GitHub
-//! credentials and are exercised manually; here we cover parsing, exit codes,
-//! the JSON error envelope, and completion export.
+//! The loopback token exchange tests live in `token_limits.rs`.
 
 use std::process::Command;
 

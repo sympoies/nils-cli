@@ -1,5 +1,5 @@
 use super::*;
-use crate::codex_app_server::prompt_submit::image_input;
+use crate::codex_app_server::prompt_submit::{PromptSubmissionFailure, image_input};
 use crate::prompt_delivery::{compaction, provider_event};
 use agent_memory::capture::Origin;
 
@@ -68,10 +68,12 @@ async fn structured_prompt_handler(
         state,
         id,
         body.text,
-        body.expected_session_incarnation,
+        StructuredPromptGuards {
+            expected_session_incarnation: body.expected_session_incarnation.as_deref(),
+            ..Default::default()
+        },
         origin,
         false,
-        None,
     )
     .await
 }
@@ -97,6 +99,7 @@ pub(super) fn routes() -> Router<Arc<ServeState>> {
 #[derive(Default)]
 pub(super) struct StructuredPromptGuards<'a> {
     pub(super) expected_session_incarnation: Option<&'a str>,
+    pub(super) require_unblocked: bool,
     pub(super) expected_binding: Option<(&'a str, u64)>,
     pub(super) notification: Option<CoordinationNotificationFence>,
     pub(super) request_id: Option<&'a str>,
@@ -178,6 +181,13 @@ pub(super) async fn submit_structured_prompt_locked(
             if notification_fence.is_none() {
                 crate::conversation::ensure_input_available(&lock_context, &current)?;
             }
+            if guards.require_unblocked {
+                crate::activity::refuse_if_blocked(
+                    &lock_context,
+                    &current,
+                    "resolve the approval or question, then retry with a fresh request ID",
+                )?;
+            }
             let input = if notification_fence.is_none() {
                 image_input::prepare(&lock_context, &current.id, &prompt)?
             } else {
@@ -207,7 +217,10 @@ pub(super) async fn submit_structured_prompt_locked(
                     &fence.candidate.target_session_id,
                     &fence.candidate.target_incarnation,
                 )?;
-                if eligible && let Some(condition) = quiescence.notification_block(false) {
+                if eligible
+                    && let Some(condition) =
+                        quiescence.codex_notification_block(&lock_context, false)
+                {
                     return Err(CliError::unavailable(
                         crate::coordination::NOTIFICATION_NOT_QUIESCENT_CODE,
                         "the recipient is not quiescent for a notification",
@@ -267,17 +280,36 @@ pub(super) async fn submit_structured_prompt_locked(
         .filter(|resume| resume.provider == "codex")
         .map(|resume| resume.session_id.clone());
     let _mutation = tmux_cache::Mutation(state.tmux_cache.clone());
-    let response = match handle
-        .submit_prompt(text, client_message_id.as_deref(), input)
-        .await
-    {
+    let result = if guards.require_unblocked {
+        handle
+            .submit_prompt_with_admission(
+                text,
+                client_message_id.as_deref(),
+                input,
+                Some(record_lock),
+            )
+            .await
+    } else {
+        handle
+            .submit_prompt(text, client_message_id.as_deref(), input)
+            .await
+    };
+    match result {
         Ok(history_turn_id) => Ok(StructuredPromptAcceptance {
             session_incarnation,
             history_turn_id: Some(history_turn_id),
             history_session_id,
         }),
+        Err(PromptSubmissionFailure::NotDispatched) if guards.require_unblocked => {
+            Err(status_json(
+                StatusCode::CONFLICT,
+                "structured-prompt-unavailable",
+                "structured prompt control did not start the write",
+            ))
+        }
         Err(error) => {
-            let exited = matches!(error, crate::codex_app_server::prompt_submit::PromptSubmissionFailure::AcknowledgementUnknown)
+            let exited = !guards.require_unblocked
+                && matches!(error, PromptSubmissionFailure::AcknowledgementUnknown)
                 && recorded_runtime_stopped(state, &record).await;
             if exited {
                 Ok(StructuredPromptAcceptance {
@@ -293,9 +325,7 @@ pub(super) async fn submit_structured_prompt_locked(
                 ))
             }
         }
-    };
-    drop(record_lock);
-    response
+    }
 }
 
 #[derive(Debug)]
@@ -432,24 +462,46 @@ pub(super) async fn finish_claude_ack(
     unknown_status: StatusCode,
     request_id: Option<&str>,
 ) -> Response {
-    match claude_prompt_ack::await_claude_prompt_ack(
-        state,
-        record,
-        &delivery.turn_baseline,
-        delivery.prompt_tail,
-        delivery.queue_before.as_deref(),
-        (
-            &delivery.acknowledgement_text,
-            delivery
-                .stranded_evidence
-                .as_ref()
-                .map(|input| input.attempt_id()),
-            delivery.image_caption,
-        ),
-        acknowledgement_wait,
-    )
-    .await
-    {
+    let shell_key = request_id.filter(|_| delivery.acknowledgement_text.starts_with('!'));
+    let ack = if let Some(key) = shell_key {
+        if prompt_receipts::wait_for_shell_input(
+            &state.context,
+            &record.id,
+            &delivery.session_incarnation,
+            key,
+            acknowledgement_wait,
+        )
+        .await
+        {
+            confirm_claude_stranded(state, record, delivery.stranded_evidence).await;
+            return envelope_ok(json!({
+                "machine": state.machine,
+                "submitted": true,
+                "delivery_proof": prompt_receipts::DeliveryProof::TranscriptMatch,
+                "session_incarnation": delivery.session_incarnation,
+            }));
+        }
+        Ok(claude_prompt_ack::ClaudePromptAck::Unknown)
+    } else {
+        claude_prompt_ack::await_claude_prompt_ack(
+            state,
+            record,
+            &delivery.turn_baseline,
+            delivery.prompt_tail,
+            delivery.queue_before.as_deref(),
+            (
+                &delivery.acknowledgement_text,
+                delivery
+                    .stranded_evidence
+                    .as_ref()
+                    .map(|input| input.attempt_id()),
+                delivery.image_caption,
+            ),
+            acknowledgement_wait,
+        )
+        .await
+    };
+    match ack {
         Ok(claude_prompt_ack::ClaudePromptAck::Turn) => {
             confirm_claude_stranded(state, record, delivery.stranded_evidence).await;
             return envelope_ok(json!({
@@ -550,10 +602,9 @@ pub(super) async fn submit_structured_prompt_handler(
     state: Arc<ServeState>,
     id: String,
     text: String,
-    expected_session_incarnation: Option<String>,
+    guards: StructuredPromptGuards<'_>,
     origin: Origin,
     include_history_turn_id: bool,
-    request_id: Option<String>,
 ) -> Response {
     if text.trim().is_empty() {
         return status_json(
@@ -576,7 +627,7 @@ pub(super) async fn submit_structured_prompt_handler(
             "structured prompt contains an unsupported control character",
         );
     }
-    let expected_session_incarnation = match expected_session_incarnation.as_deref() {
+    let expected_session_incarnation = match guards.expected_session_incarnation {
         Some(value) if value.trim().is_empty() || value.len() > 128 => {
             return status_json(
                 StatusCode::BAD_REQUEST,
@@ -608,14 +659,9 @@ pub(super) async fn submit_structured_prompt_handler(
         );
     };
     if crate::claude_structured_prompt_supported(&record) {
-        // Only this branch pastes the prompt into the pane, so only this branch
-        // carries the blocked-input hazard. The Codex branch below submits over
-        // the app-server control channel and never touches the terminal, which
-        // is why it is not refused here — the daemon's own in-turn coordination
-        // checkpoint deliberately delivers to a `NeedsInput` Codex session over
-        // that same channel. This is an early reject only; the authoritative
-        // check lives inside `deliver_claude_structured_prompt_locked`, under
-        // the record lock that also fences the write.
+        // Pane delivery always checks attention here and again under lock.
+        // Native Codex replies opt in at locked admission so coordination
+        // checkpoints can still reach a session waiting for input.
         if let Err(err) = crate::activity::refuse_if_blocked(
             &state.context,
             &record,
@@ -630,10 +676,7 @@ pub(super) async fn submit_structured_prompt_handler(
             expected_session_incarnation,
             &text,
             CLAUDE_STRUCTURED_PROMPT_ACK_WAIT,
-            (
-                expected_session_incarnation.zip(request_id.as_deref()),
-                origin,
-            ),
+            (expected_session_incarnation.zip(guards.request_id), origin),
         )
         .await;
     }
@@ -663,10 +706,8 @@ pub(super) async fn submit_structured_prompt_handler(
         &record.id,
         &launch_id,
         StructuredPromptGuards {
-            expected_session_incarnation,
             origin: Some(origin),
-            request_id: request_id.as_deref(),
-            ..Default::default()
+            ..guards
         },
         &handle,
         &text,

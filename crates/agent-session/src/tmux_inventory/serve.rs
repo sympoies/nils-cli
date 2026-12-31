@@ -8,11 +8,6 @@ pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_INVENTORY_BYTES: usize = 1024 * 1024;
 pub(crate) const IDENTITY_FORMAT: &str =
     "#{pid}|#{session_id}|#{session_created}|#{pane_id}|#{pane_pid}";
-const INVENTORY_FORMAT: &str = concat!(
-    "#{session_name}|#{window_activity}|",
-    "#{pid}|#{session_id}|#{session_created}|#{pane_id}|#{pane_pid}|",
-    "#{window_index}|#{pane_index}",
-);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct PaneIdentity {
@@ -73,7 +68,10 @@ pub(crate) fn refresh(tmux: &Path) -> Option<Snapshot> {
     let mut command = Command::new(tmux);
     command
         .env("LC_ALL", "C")
-        .args(["list-panes", "-a", "-F", INVENTORY_FORMAT]);
+        .args(["list-panes", "-a", "-F"])
+        .arg(format!(
+            "{TMUX_SESSION_SNAPSHOT_FORMAT}|{IDENTITY_FORMAT}|#{{window_index}}|#{{pane_index}}"
+        ));
     let output = crate::run_output_with_timeout_and_strict_cap(
         command,
         COMMAND_TIMEOUT,
@@ -85,6 +83,7 @@ pub(crate) fn refresh(tmux: &Path) -> Option<Snapshot> {
         return None;
     }
 
+    let mut fork_candidates = BTreeSet::new();
     let mut activities = BTreeMap::new();
     let mut managed = BTreeMap::new();
     let raw = String::from_utf8_lossy(&output.stdout);
@@ -106,7 +105,8 @@ pub(crate) fn refresh(tmux: &Path) -> Option<Snapshot> {
             return None;
         };
         let identity = PaneIdentity::parse([server_pid, session_id, created, pane_id, pane_pid])?;
-        let activity = parse_tmux_window_activity_seconds(activity);
+
+        let activity = snapshot_activity(session, activity, &mut fork_candidates);
         activities
             .entry(session.to_owned())
             .and_modify(|current: &mut Option<i64>| *current = (*current).max(activity))
@@ -119,6 +119,7 @@ pub(crate) fn refresh(tmux: &Path) -> Option<Snapshot> {
     Some(Snapshot {
         inventory: TmuxSessionSnapshots {
             started_at,
+            fork_candidates,
             sessions: activities
                 .into_iter()
                 .map(|(session, activity)| {

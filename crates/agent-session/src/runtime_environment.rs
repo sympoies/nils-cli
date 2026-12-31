@@ -1,6 +1,7 @@
 use super::*;
 
 pub(crate) mod boot_recovery;
+pub(crate) mod bundle;
 mod claude_environment;
 pub(crate) mod provider_facts;
 pub(crate) use claude_environment::output;
@@ -50,11 +51,17 @@ pub(super) fn add_runtime_tmux_environment(
     if record.agent == "claude" {
         if record.mode == "interactive" {
             session_config_dir::local_claude::validate(state_dir, record)?;
+            session_config_dir::local_claude::link_global_instructions(record)?;
         }
         claude_environment::prepare(command, state_dir, record);
     }
     for (key, value) in launch_env::from_record(record)? {
         command.arg("-e").arg(format!("{key}={value}"));
+    }
+    // Claude Code 2.1.354 can hand the pane to an unrelated background
+    // session. Keep the agents --json observer outside this launch environment.
+    if record.agent == "claude" && record.mode == "interactive" {
+        command.arg("-e").arg("CLAUDE_CODE_DISABLE_AGENT_VIEW=1");
     }
     // Per-session TMPDIR (write-location contract, class `tmp`). Only the new
     // tmux session sees it; TMUX_TMPDIR and this process's environment stay put.
@@ -215,6 +222,8 @@ pub(super) fn add_runtime_tmux_environment(
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) const CLAUDE_LAUNCH_KEYS: &[&str] = &provider_facts::CLAUDE_KEYS;
 #[cfg(test)]
 mod claude_config_dir_tests;
 #[cfg(test)]

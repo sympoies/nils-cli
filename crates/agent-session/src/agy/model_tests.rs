@@ -27,10 +27,23 @@ const MODEL: &str = "fixture-neon-medium";
 /// `echo-no-boundary` advertises and echoes a non-boundary prefix;
 /// `echo-unadvertised-family` echoes a boundary prefix the session never
 /// advertises; `echo-missing` answers the set without a model option.
-const PROVIDER: &str = r#"#!/bin/sh
+pub(super) const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
-if [ "$*" = "acp --help" ]; then echo '  --stdio  Run over stdio'; exit 0; fi
+if [ "$*" = "acp --help" ]; then printf '  --stdio  Run over stdio\n  --process-per-session  Separate workers\n'; exit 0; fi
+if [ "$*" = "usage --json" ]; then
+  cat "$HOME/usage.json"
+  exit $?
+fi
+if [ -f require-file-storage ] && { [ "$1" = models ] || [ "$2" = --stdio ]; }; then
+  [ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1 ] && [ -z "${AGY_UNIFIED_LOGIN+x}" ] || exit 1
+fi
 if [ "$*" = "models" ]; then
+  touch "$HOME/listed"
+  if [ -f models-signed-out ]; then
+    echo 'Error: Please sign in to view available models. Launch the CLI without arguments to sign in.' >&2
+    echo 'private diagnostic' >&2
+    exit 1
+  fi
   if [ -f listing-prefix-only ]; then
     printf 'fixture-neon\tFixture Neon\n'
     printf 'fixture-carbon\tFixture Carbon\n'
@@ -55,8 +68,15 @@ if [ "$*" = "models" ]; then
   printf 'fixture-carbon\tFixture Carbon\n'
   exit 0
 fi
-[ "$*" = "acp --stdio" ] || exit 10
+if [ -f "$HOME/usage.json" ]; then
+  [ "$*" = "acp --stdio --process-per-session" ] || exit 10
+else
+  [ "$*" = "acp --stdio" ] || exit 10
+fi
+touch "$HOME/acp-started"
+# Distinct simultaneous sessions must never share a conversation writer lock.
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
+if [ -f "$HOME/conversation" ]; then SID=$(cat "$HOME/conversation"); fi
 IFS= read -r line || exit 11
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
 IFS= read -r line || exit 12
@@ -68,14 +88,24 @@ fi
 IFS= read -r line || exit 13
 case "$line" in
   *'"method":"session/set_config_option"'*'"configId":"model"'*'"value":"fixture-neon-medium"'*) ;;
+  *'"method":"session/set_config_option"'*'"configId":"model"'*'"value":"fixture-carbon"'*) carbon=1 ;;
   *) exit 14 ;;
 esac
 touch model-set
+printf '%s' "$line" > "$HOME/model-request"
+watch_prompts() {
+  while IFS= read -r line; do
+    case "$line" in *'"method":"session/prompt"'*) touch prompt-seen ;; esac
+  done
+}
 if [ -f set-rejected ]; then
   printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"Unknown model ID: fixture-neon-medium"}}'
-  exec cat
+  watch_prompts
+  exit 0
 fi
-if [ -f echo-missing ]; then
+if [ "$carbon" = 1 ]; then
+  printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"fixture-carbon"}]}}'
+elif [ -f echo-missing ]; then
   printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{}}'
 elif [ -f echo-no-boundary ]; then
   printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"fixture-neon-me"}]}}'
@@ -89,11 +119,12 @@ fi
 IFS= read -r line || exit 15
 case "$line" in
   *'"method":"session/set_mode"'*'"modeId":"default"'*) ;;
+  *'"method":"session/prompt"'*) touch prompt-seen; exit 16 ;;
   *) exit 16 ;;
 esac
 printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}'
-exec cat
+watch_prompts
 "#;
 
 #[test]
@@ -192,6 +223,35 @@ fn launch_refuses_a_listing_that_carries_only_a_longer_id() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn managed_model_and_session_children_force_file_storage() {
+    let h = harness_with(PROVIDER);
+    h.touch("require-file-storage");
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
+    let _override = EnvGuard::set(&h.lock, "AGY_UNIFIED_LOGIN", "false");
+    let result = h.start_idle_outcome("agy-model-managed");
+    assert_eq!(result.as_ref().err().map(|e| e.code()), None);
+}
+
+#[test]
+fn signed_out_models_probe_returns_only_the_login_refusal() {
+    let h = harness_with(PROVIDER);
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
+    h.touch("models-signed-out");
+    let error = match h.start_idle_outcome("agy-models-signed-out") {
+        Ok(_) => panic!("signed-out model probe admitted a launch"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), "agy-not-logged-in");
+    assert!(!error.message().contains("private diagnostic"));
+    assert!(
+        !error
+            .message()
+            .contains("Please sign in to view available models")
+    );
+}
+
+#[test]
 fn launch_refuses_a_models_listing_that_exits_non_zero() {
     let h = harness_with(PROVIDER);
     let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", MODEL);
@@ -274,4 +334,38 @@ fn agy_acp_model_tracks_the_selected_id_and_refreshes_from_the_bound_transcript(
     )).unwrap();
     let result = crate::session_model::refresh::refresh(&h.context, id).unwrap();
     assert_eq!(result["session"]["model"], "fixture-carbon");
+}
+
+#[test]
+fn direct_start_selects_the_explicit_model_in_the_default_home() {
+    let h = harness_with(PROVIDER);
+    let id = "explicit-model";
+    h.sessions.lock().unwrap().push(id.to_owned());
+    let output = std::process::Command::new(nils_test_support::bin::resolve("agent-session"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", h.home())
+        .env("AGENT_HOME", h.home().join("agent-home"))
+        .env("XDG_RUNTIME_DIR", h.home())
+        .env(super::MODEL_ENV, "fixture-carbon")
+        .arg("--state-dir")
+        .arg(&h.context.state_dir)
+        .args([
+            "start", "--agent", "agy", "--id", id, "--model", MODEL, "--format", "json",
+        ])
+        .arg("--cwd")
+        .arg(&h.root)
+        .arg("--tmux-bin")
+        .arg(&h.tmux.0)
+        .arg("--agent-bin")
+        .arg(h.home().join("fake-agy"))
+        .output()
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{body}");
+    assert_eq!(body["data"]["startup"]["state"], "ready");
+    assert_eq!(body["data"]["model"], MODEL);
+    let request: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(h.home().join("model-request")).unwrap()).unwrap();
+    assert_eq!(request["params"]["value"], MODEL);
 }

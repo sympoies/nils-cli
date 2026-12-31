@@ -715,10 +715,10 @@ fn launch_refuses_enabled_credits_and_capability_keys_beside_defaults() {
 }
 
 #[test]
-fn launch_withholds_resume_and_provider_overrides() {
+fn launch_refuses_unknown_resume_and_provider_overrides() {
     let f = Scenario::new();
     for (extra, code) in [
-        (["--resume", RESUME_ID], "agy-resume-unsupported"),
+        (["--resume", RESUME_ID], "resume-history-missing"),
         (
             ["--agent-arg", "--add-dir"],
             "agy-launch-overrides-unsupported",
@@ -740,7 +740,7 @@ fn launch_withholds_resume_and_provider_overrides() {
 }
 
 #[test]
-fn launch_refuses_check_resume() {
+fn preflight_refuses_unknown_agy_conversation() {
     let f = Scenario::new();
     let output = f.command(&[
         "start",
@@ -752,7 +752,7 @@ fn launch_refuses_check_resume() {
         "--format",
         "json",
     ]);
-    assert_eq!(error_code(&output), "agy-resume-unsupported");
+    std::assert_eq!(error_code(&output), "resume-history-missing");
     assert!(!f.version_marker().exists());
 }
 
@@ -1042,7 +1042,7 @@ fn an_account_on_an_unsupported_start_is_refused_without_state() {
         (
             "agy",
             ["--check-resume", "--resume", RESUME_ID].as_slice(),
-            "agy-resume-unsupported",
+            "resume-history-missing",
         ),
         ("codex", [].as_slice(), "start-account-unsupported"),
     ] {
@@ -1136,5 +1136,86 @@ fn account_show_reports_the_exact_and_pending_nickname_for_every_provider() {
             shown.get("pending_nickname").is_some_and(Value::is_null),
             "{agent}"
         );
+    }
+}
+
+#[test]
+fn direct_agy_model_takes_precedence_and_probes_the_selected_home() {
+    let f = Scenario::new();
+    let (cwd, _) = git_checkout(&f);
+    let home = install_account_home(&f, "selected");
+    executable(
+        &f.agent,
+        r#"#!/bin/sh
+case "$*" in
+  --version) echo 'agy 1.5.32' ;;
+  "acp --help") printf '  --stdio  Run over stdio\n  --process-per-session  Separate workers\n' ;;
+  "usage --json") printf '%s\n' '{"response":"fixture\tWeekly Limit Remaining\t50%\t"}' ;;
+  models) touch "$HOME/listed"; printf 'ambient\tAmbient\n' ;;
+  *) touch "$HOME/provider-ran"; exit 99 ;;
+esac
+"#,
+    );
+    for named in [false, true] {
+        let mut command = f.process(&[
+            "start",
+            "--agent",
+            "agy",
+            "--agent-bin",
+            f.agent.to_str().unwrap(),
+            "--cwd",
+            cwd.to_str().unwrap(),
+            "--model",
+            "unlisted",
+            "--format",
+            "json",
+        ]);
+        let selected = if named {
+            command.args(["--account", "selected"]);
+            home.clone()
+        } else {
+            f.fixture.temp_dir().join("home")
+        };
+        let output = command
+            .env("AGENT_SESSION_AGY_ACCOUNT_ROOT", home.parent().unwrap())
+            .env("AGENT_SESSION_AGY_MODEL", "ambient")
+            .output()
+            .unwrap();
+        assert_eq!(error_code(&output), "agy-model-unverified");
+        assert!(selected.join("listed").exists());
+        assert!(!selected.join("provider-ran").exists());
+    }
+}
+
+#[test]
+fn direct_agy_model_requires_one_fresh_selector() {
+    let f = Scenario::new();
+    for (extra, code) in [
+        (
+            vec!["--agent", "agy", "--env", "AGENT_SESSION_AGY_MODEL=same"],
+            "launch-env-key-duplicate",
+        ),
+        (
+            vec!["--agent", "agy", "--resume", RESUME_ID],
+            "agy-model-unsupported",
+        ),
+        (vec!["--agent", "codex"], "agy-model-unsupported"),
+        (
+            vec![
+                "--agent",
+                "agy",
+                "--via-console",
+                "--operation-id",
+                "unused",
+                "--reconcile",
+            ],
+            "agy-model-unsupported",
+        ),
+    ] {
+        let mut args = vec!["start", "--model", "same", "--format", "json"];
+        args.extend(extra);
+        let before = state_paths(&f);
+        assert_eq!(error_code(&f.command(&args)), code, "{args:?}");
+        assert_eq!(state_paths(&f), before);
     }
 }

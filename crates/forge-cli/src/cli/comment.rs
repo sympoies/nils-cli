@@ -117,6 +117,9 @@ pub enum PrCommand {
     /// List GFM task-list items in the PR / MR description with their state.
     Tasks(PrTasksArgs),
     /// Merge a ready PR / MR.
+    ///
+    /// GitHub also requires checks named by [checks].required in the target
+    /// branch's root .forge-cli.toml. Failed, pending or missing names block merge.
     Merge(PrMergeArgs),
     /// Close a PR / MR without merging.
     Close {

@@ -5,6 +5,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use agent_memory::transcript_import::is_machine_prompt;
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -44,19 +45,8 @@ const CLAUDE_FALLBACK_DELAY: Duration = Duration::from_millis(750);
 /// Later polls consume only appended bytes through `ProviderPromptTail`.
 pub(crate) const MAX_LAST_PROMPT_RECOVERY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_LAST_PROMPT_INCREMENTAL_POLLS: usize = 16;
-/// Leading markup of Claude queued commands that a task, peer, hook, or local
-/// command produced rather than the user.
-const CLAUDE_MACHINE_PROMPT_PREFIXES: &[&str] = &[
-    "<task-notification",
-    "<cross-session-message",
-    "<agent-message",
-    "<system-reminder",
-    "<bash-",
-    "<local-command-",
-    "<command-",
-];
 /// Claude Code writes this `user` record when a turn is interrupted.
-const CLAUDE_INTERRUPT_MARKER_PREFIX: &str = "[Request interrupted by user";
+pub(crate) const CLAUDE_INTERRUPT_MARKER_PREFIX: &str = "[Request interrupted by user";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProviderKind {
@@ -1021,9 +1011,7 @@ fn parse_claude_history_prompt(line: &str, session_id: &str) -> Option<ParsedPro
     let head = prompt.prompt.trim_start();
     (!crate::coordination::is_mailbox_reminder_prompt(&prompt.prompt)
         && !head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX)
-        && !CLAUDE_MACHINE_PROMPT_PREFIXES
-            .iter()
-            .any(|prefix| head.starts_with(prefix)))
+        && !is_machine_prompt(head))
     .then_some(prompt)
 }
 
@@ -1153,11 +1141,7 @@ pub(crate) fn claude_queued_prompt_text(value: &Value) -> Option<Cow<'_, str>> {
             Cow::Owned(text)
         }
     };
-    let head = prompt.trim_start();
-    (!CLAUDE_MACHINE_PROMPT_PREFIXES
-        .iter()
-        .any(|prefix| head.starts_with(prefix)))
-    .then_some(prompt)
+    (!is_machine_prompt(&prompt)).then_some(prompt)
 }
 
 fn provider_timestamp(value: &Value) -> Option<String> {
@@ -1184,7 +1168,7 @@ fn claude_session_matches(value: &Value, session_id: &str) -> bool {
 /// `promptSource`; only these values denote human input. Records without the tag
 /// (older transcripts, tool traffic) return `false` so callers fall back to the
 /// historical heuristics rather than trusting an ambiguous line.
-fn claude_prompt_is_human_submitted(value: &Value) -> bool {
+pub(crate) fn claude_prompt_is_human_submitted(value: &Value) -> bool {
     matches!(
         value.get("promptSource").and_then(Value::as_str),
         Some("typed" | "queued" | "suggestion_accepted")
@@ -1308,9 +1292,9 @@ fn read_tail_window_with_start(path: &Path, max_bytes: usize) -> io::Result<(Vec
     Ok((buffer, start))
 }
 
-/// Read only the last bounded primary Claude transcript window for actual model
-/// evidence. Never trust a hook's transcript_path or scan unrelated sessions.
-pub(crate) fn latest_claude_model(record: &SessionRecord) -> Option<Option<String>> {
+/// Read the bounded primary Claude transcript. Never trust a hook's
+/// transcript_path or scan unrelated sessions.
+fn claude_tail(record: &SessionRecord) -> Option<(Vec<u8>, u64, String)> {
     let source = resolve_provider_prompt_source(record)?;
     if source.provider != ProviderKind::Claude || !source_still_matches(&source) {
         return None;
@@ -1320,7 +1304,57 @@ pub(crate) fn latest_claude_model(record: &SessionRecord) -> Option<Option<Strin
     if !source_still_matches(&source) {
         return None;
     }
-    latest_claude_model_from_tail(&buffer, start != 0, &source.session_id)
+    Some((buffer, start, source.session_id))
+}
+
+pub(crate) fn latest_claude_model(record: &SessionRecord) -> Option<Option<String>> {
+    let (buffer, start, session) = claude_tail(record)?;
+    latest_claude_model_from_tail(&buffer, start != 0, &session)
+}
+
+/// Claude Code 2.1.354 records a denial with feedback as an error result
+/// even though the call emits no result hook. Only return projected ids.
+pub(crate) fn claude_error_results(record: &SessionRecord, turn: &str) -> Option<Vec<String>> {
+    let (bytes, start, session) = claude_tail(record)?;
+    let runtime = &record.runtime.as_ref()?.launch_id;
+    let project = |field: &str, id: &str| {
+        crate::activity::projected_provider_identifier(runtime, AgentKind::Claude, field, id).ok()
+    };
+    let mut calls = Vec::new();
+    for line in bytes
+        .split_inclusive(|b| *b == b'\n')
+        .skip(usize::from(start != 0))
+    {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if !line.ends_with(b"\n")
+            || row["type"] != "user"
+            || row["sessionId"] != session
+            || row["isSidechain"] != false
+            || row["message"]["role"] != "user"
+            || row["promptId"]
+                .as_str()
+                .and_then(|id| project("turn", id))
+                .as_deref()
+                != Some(turn)
+        {
+            continue;
+        }
+        if let Some(parts) = row["message"]["content"].as_array() {
+            for part in parts {
+                if part["type"] == "tool_result"
+                    && part["is_error"] == true
+                    && let Some(id) = part["tool_use_id"]
+                        .as_str()
+                        .and_then(|id| project("tool-call", id))
+                {
+                    calls.push(id);
+                }
+            }
+        }
+    }
+    Some(calls)
 }
 
 fn latest_claude_model_from_tail(

@@ -167,6 +167,18 @@ esac
                 }),
                 "{err}"
             );
+            if untrusted_local {
+                assert!(err.to_string().contains("local scope"), "{err}");
+                assert!(
+                    err.to_string().contains(if local_kind == "scoped" {
+                        "credential.<redacted>.helper"
+                    } else {
+                        "credential.helper"
+                    }),
+                    "{err}"
+                );
+                assert!(!err.to_string().contains("FIXTURE_LOCAL_HELPER_MARKER"));
+            }
             assert!(!err.to_string().contains(SECRET));
             if !rewrite {
                 assert!(

@@ -36,15 +36,15 @@ the contract below describes implemented behavior.
   remains private. These mutations never send multiline text through terminal keys; unsupported or
   not-yet-ready sessions fail closed.
 
-  If Codex acknowledgement is lost while the recorded exact tmux runtime is confirmed stopped, the
-  route treats the prompt as submitted. It probes the runtime identity recorded for the locked session,
-  not the reusable tmux session name. Missing identity, probe errors, and a runtime that remains live do
-  not confirm submission and retain the unknown outcome.
+  By default, if Codex acknowledgement is lost, the route treats the prompt as submitted
+  when it confirms that the exact recorded tmux runtime has stopped. It probes the runtime
+  identity recorded for the locked session, not the reusable tmux session name. Missing
+  identity, probe errors and a runtime that remains live leave the outcome unknown.
 
   Managed Codex prompts submit supported session-owned image uploads as native
   app-server input. See [image input and limits](history-images-v1.md#native-codex-prompt-attachments).
 
-  On a Claude (pane-delivered) runtime, success means Claude's `UserPromptSubmit` hook started a new turn within the
+  For ordinary Claude prompts, success means Claude's `UserPromptSubmit` hook started a new turn within the
   acknowledgement wait, a newly appended provider queue record matches the complete prompt, or the complete
   whitespace-free prompt gains a pane queue sighting relative to a readable pre-submit snapshot.
   Acknowledgement snapshots are captured under the same session-record lock as their own paste, so concurrent
@@ -191,9 +191,10 @@ the contract below describes implemented behavior.
   `composer_cleanup` and reconcile the same request ID. Repeating that
   request sends neither another paste nor another Enter.
 
-  A Claude text prompt requires a new provider turn or matching queue evidence
-  for a submitted receipt. A cleared pane or a stopped runtime alone leaves
-  delivery unknown. Cleanup repeats the ownership proof before removing a marker.
+  During the POST wait an ordinary Claude prompt requires a new provider turn
+  or matching queue evidence. Keyed `!` replies require shell input instead.
+  A cleared pane or a stopped runtime alone leaves delivery unknown.
+  Cleanup repeats the ownership proof before removing a marker.
   Image labels and initial creation prompts keep their separate handling.
 
   The direct Claude route sends prompt text in a bracketed paste. An existing
@@ -219,16 +220,39 @@ the contract below describes implemented behavior.
   when the composer is observably empty. Initial creation prompts and internal
   coordination notifications retain their separately owned admission policy.
 
-  The v2 route accepts optional `request_id`, `require_idle` and
+  The v2 route accepts optional `request_id`, `require_idle`, `require_unblocked` and
   [`expected_idle_ready_boundary`](#idle-ready-boundary) fields.
   `request_id` contains 1–128 ASCII letters, digits, dots, underscores or
   hyphens; invalid IDs return `400 invalid-request-id`. `require_idle` is a
   boolean, default false. Malformed JSON/types or other unknown fields return
   `400 invalid-json-body` before dispatch.
 
+  Native Codex `/prompt` (v1) and immediate `/prompt/v2` replies admit
+  input during `needs_input` by default. Check `GET /sessions` for
+  `data.capabilities.require_unblocked: true` before adding
+  `"require_unblocked": true` to an immediate `/prompt/v2` request.
+  Omit the field when the capability is absent. An unrecognized field
+  returns `400 invalid-json-body`.
+
+  With this opt-in, the daemon checks provider attention after control
+  becomes ready and holds the session record lock through the native write.
+  Any pending `approval`, `clarification`, `authentication` or `other` event
+  in `needs_input` returns `409 agent-blocked`. A running turn alone is
+  admitted. If the control wait expires before the consumer takes the lock,
+  the queued write is canceled with `409 structured-prompt-unavailable`.
+  Both definite refusals produce a `refused` receipt for keyed requests.
+  Once the blocking condition clears, retry with a fresh request ID.
+  The original ID replays the refusal. With `require_unblocked: true`, a lost
+  Codex acknowledgement leaves the receipt `unknown` even if the runtime
+  has stopped. An `unknown` outcome after a possible write does not
+  authorize a retry with a fresh ID.
+
+  The flag defaults to false. It leaves `require_idle`, Claude pane
+  admission and coordination checkpoints unchanged.
+
   A keyed attempt is scoped to the canonical session ID, exact expected
   incarnation and request ID. The daemon durably claims that key before
-  dispatch. Repeating the same text, idle flag and boundary field returns or
+  dispatch. Repeating the same text, admission flags and boundary field returns or
   safely confirms the recorded outcome without sending again. Changing any of
   those values returns `409 request-id-conflict`, preserving the original receipt. An in-flight,
   interrupted or incomplete claim returns `unknown`, never authorizing another
@@ -332,6 +356,21 @@ the contract below describes implemented behavior.
   The baseline survives daemon restart even if the original result was never
   published. Lookup and replay send no input.
 
+  For a keyed Claude reply starting with `!`, the POST wait, receipt lookup,
+  same-key replay and settlement all check for one new
+  [shell input row](history-row-classes-v1.md#claude-shell-escape-rows)
+  after the dispatch baseline in the same conversation and incarnation.
+  The complete command must match the reply after removing exactly one
+  leading `!`. For example, `! echo hello` requires the space before `echo`.
+
+  A row marked as a human prompt, a hook, a queue entry or shell output
+  alone cannot confirm it. A busy session may enqueue the bare command.
+  The receipt stays `unknown` until an unambiguous input appears, even
+  after a recent Stop. The daemon reserves that row for one request and
+  reports `submitted` with `transcript_match` without waiting for output.
+  This proves delivery only. The shell history row keeps its display class
+  and carries no `prompt_request`.
+
   Only one request may bind a turn. Lookup and settle check later structured
   attempts in the same runtime, including resends without a request ID and
   attempts already confirmed by a hook. If a later attempt sent identical
@@ -350,12 +389,15 @@ the contract below describes implemented behavior.
   matching `queued_command` attachment before the candidate turn accounts
   for the earlier message. Later assistant output does not hide that evidence.
 
-  An earlier send competes only if the scan finds a matching enqueue or
-  the earlier send already has a queue confirmation. Missing or unreadable
-  history alone does not block a later direct delivery. An interrupted scan
-  cannot prove that a known queue entry drained.
+  For ordinary prompts an earlier send competes only if the scan finds a
+  matching enqueue or the earlier send already has a queue confirmation.
+  Missing or unreadable history alone does not block a later direct delivery.
+  An interrupted scan cannot prove that a known queue entry drained.
+  Each earlier identical shell attempt needs a distinct input before the
+  next dispatch.
+  A single input after two identical attempts leaves both ambiguous.
 
-  While the earlier message could still account for the turn, the later
+  While an earlier ordinary prompt could still account for the turn, the later
   request needs independent evidence. A fresh queue sighting can confirm
   the later paste without binding the ambiguous turn. Otherwise the receipt
   stays `unknown`. A reservation held by another attempt also prevents
@@ -421,6 +463,18 @@ the contract below describes implemented behavior.
   code. These external provider/UI observations remain non-atomic, as in
   [guarded send](send-v1.md); a later failure after possible paste or native
   dispatch is `unknown`, even if no submission was confirmed.
+
+  For an agy session, a guarded prompt whose turn ends with only a quota error
+  is refused by the CLI guarded send with `agy-quota-exhausted` and
+  `details.resets_at` (the RFC 3339 reset time, or null when agy names none).
+  This route has no unkeyed agy path: a request without a request ID is
+  refused with HTTP 409 `structured-prompt-unsupported` before anything is
+  sent. A keyed request reaches the guarded send, and if its turn ends with
+  only a quota error the route returns HTTP 409
+  `structured-prompt-outcome-unknown`, because the error marks the prompt
+  dispatched. The stored receipt records only the outcome and code, so
+  `resets_at` is not returned. The prompt reached the provider, the key
+  stays consumed, and nothing is sent again automatically.
 
   Owner-typed slash commands on the authenticated v2 conversation route always
   use the existing guarded live TUI composer, including when `require_idle` is
@@ -591,6 +645,28 @@ the contract below describes implemented behavior.
   terminal send through this route because transport and busy failures can leave provider-delivery
   outcome unknown. Incarnation conflict and outcome-unknown handling retain the rules above.
 
+## Explicit resume
+
+`POST /sessions/{id}/resume` and `agent-session resume <id>` wait up to five
+seconds after relaunch for the new Claude or Codex runtime to pass the
+same readiness check as restart. Launch and transport time are additional.
+A successful response keeps the existing session shape. An already running
+session returns immediately without a new readiness check. The agy bridge
+keeps its own launch check.
+
+If readiness fails, the CLI exits 1 and the HTTP endpoint returns 500.
+Both return `error.code` of `resume-not-ready`. The error message explains
+the failure and `error.details` contains `id`, `outcome` and `cause`.
+
+| Outcome | Cause | What to do |
+| --- | --- | --- |
+| `relaunch-exited` | `provider-exited` | The provider exited before readiness. Inspect the stopped session and its logs. |
+| `not-ready` | Last readiness refusal, `ready-timeout` or a session verification error | Resume leaves the runtime alone. Inspect it before retrying. |
+
+The request waits for this result. A client timeout does not cancel the
+operation or its lifecycle journal entry. Refresh the session after a
+disconnect to check its current state.
+
 ## Managed agy shell execution
 
 Check each running session's `capabilities` array for `agy_shell_v1`.
@@ -625,7 +701,9 @@ active turn**. Each command needs an exclusive idle reservation. No prompt or
 wake may begin during execution. After 30 seconds the daemon kills the process
 group and reaps the child. Authenticated [history](serve-history-v1.md)
 contains separate `shell_command` input and output rows. Input can precede
-output by a turn. Each output stream keeps up to 65,536 Unicode scalars.
+output by a turn. A queued shell input row can stay without an output row
+when a later refusal, such as `agy-shell-wait-timeout`, prevents execution.
+The receipt says whether the command ran. Each output stream keeps up to 65,536 Unicode scalars.
 `truncated` indicates a cut stream or timeout. No command text or output
 appears in receipts. A shell request never creates a model turn.
 
@@ -716,7 +794,8 @@ lock before acting on the claim. A stale incarnation returns HTTP 409
 `session-incarnation-conflict`. Receipt GET still reads historical attempts.
 
 Settlement first reconciles the durable claim. It returns existing submitted,
-command-dispatched, refused or pending outcomes. For an unknown Claude attempt,
+command-dispatched, refused or pending outcomes. A Claude shell reply never
+gets a recovery Enter. For an ordinary unknown Claude attempt,
 an exact observation of the original owned composer and an unchanged turn
 baseline permit one recovery Enter. The daemon consumes that opportunity before
 writing the key and waits for provider acknowledgement. Repeated calls and

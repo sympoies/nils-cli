@@ -903,9 +903,111 @@ fn unified_login() -> Value {
     login
 }
 
+fn parent_marker(file: &std::path::Path) -> PathBuf {
+    file.parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("antigravity-unified-session")
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn managed_export_uses_the_inner_marker_even_with_a_caller_override() {
+    let env = Env::new();
+    let file = env.token("authority");
+    let inner = file.with_file_name("antigravity-oauth-token-unified-session");
+    let parent = parent_marker(&file);
+    env.login("authority", &authority_login());
+    let unified = file.with_file_name("antigravity-oauth-token-unified");
+    fs::write(&unified, serde_json::to_vec(&unified_login()).unwrap()).unwrap();
+    let before = [fs::read(&file).unwrap(), fs::read(&unified).unwrap()];
+    for (outer, local) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (path, present) in [(&parent, outer), (&inner, local)] {
+            if present {
+                fs::write(path, []).unwrap();
+            } else if path.exists() {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        for vars in [
+            &[][..],
+            &[("SSH_CONNECTION", "set"), ("AGY_UNIFIED_LOGIN", "false")][..],
+        ] {
+            let (code, output, _) = env.run_env(
+                "authority",
+                &["auth", "remote", "export", "--access-only"],
+                vars,
+            );
+            assert_eq!(code, 0);
+            let value: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(value["login_format"] == "unified", local);
+            assert!(parent.exists() == outer && inner.exists() == local);
+        }
+    }
+    assert!(before == [fs::read(&file).unwrap(), fs::read(&unified).unwrap()]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn original_pull_clears_both_markers_without_touching_the_inactive_login() {
+    let env = Env::new();
+    env.login("authority", &authority_login());
+    env.login("replica", &unified_login());
+    let file = env.token("replica");
+    let unified = select_unified(&file);
+    let before = fs::read(&unified).unwrap();
+    let parent = parent_marker(&file);
+    assert_eq!(env.run("replica", &PULL).0, 0);
+    assert!(file.is_file() && fs::read(unified).unwrap() == before);
+    assert!(
+        !file
+            .with_file_name("antigravity-oauth-token-unified-session")
+            .exists()
+    );
+    assert!(!parent.exists());
+}
+
+#[test]
+fn explicit_save_cannot_replace_a_renewable_profile_with_a_replica() {
+    let env = Env::new();
+    let name = std::process::id().to_string();
+    env.login("replica", &authority_login());
+    assert_eq!(env.run("replica", &["auth", "save", &name]).0, 0);
+    let saved = env
+        .dir
+        .path()
+        .join("replica/.config/agy_secrets")
+        .join(format!("{name}.json"));
+    let before = fs::read(&saved).unwrap();
+    let mut replica = authority_login();
+    replica["token"]
+        .as_object_mut()
+        .unwrap()
+        .remove("refresh_token");
+    env.login("replica", &replica);
+    let (code, _, _) = env.run("replica", &["auth", "save", &name, "--yes"]);
+    assert!(fs::read(saved).unwrap() == before);
+    assert_eq!(code, 1);
+}
+
+#[test]
+fn unidentified_replica_warning_does_not_recommend_overwriting() {
+    let env = Env::new();
+    let name = std::process::id().to_string();
+    env.login("replica", &authority_login());
+    assert_eq!(env.run("replica", &["auth", "save", &name]).0, 0);
+    env.login("authority", &authority_login());
+    assert_eq!(env.run("replica", &PULL).0, 0);
+    let (code, _, warning) = env.run("replica", &["auth", "use", &name]);
+    assert_eq!(code, 0);
+    assert!(warning.contains(".previous-login.json") && !warning.contains("auth save"));
+}
+
 fn select_unified(path: &std::path::Path) -> PathBuf {
     let unified = path.with_file_name("antigravity-oauth-token-unified");
     fs::rename(path, &unified).unwrap();
+    fs::write(parent_marker(path), []).unwrap();
     fs::write(
         path.with_file_name("antigravity-oauth-token-unified-session"),
         [],
@@ -931,6 +1033,9 @@ fn unified_export_and_both_install_destinations_preserve_only_access() {
     env.login("replica", &source);
     assert_eq!(env.run("replica", &PULL).0, 0);
     let verify = |file: PathBuf| {
+        if cfg!(target_os = "linux") {
+            assert!(parent_marker(&file).is_file());
+        }
         let unified = file.with_file_name("antigravity-oauth-token-unified");
         assert!(
             file.with_file_name("antigravity-oauth-token-unified-session")
@@ -962,6 +1067,7 @@ fn unified_export_and_both_install_destinations_preserve_only_access() {
     );
     verify(env.token("bindings/slot"));
 
+    fs::remove_file(parent_marker(&authority)).unwrap();
     fs::remove_file(authority.with_file_name("antigravity-oauth-token-unified-session")).unwrap();
     env.login("authority", &authority_login());
     assert_eq!(env.run("replica", &PULL).0, 0);
@@ -1049,6 +1155,7 @@ fn unified_live_and_named_renewal_use_only_the_selected_file() {
     env.login("authority", &login);
     let unified = select_unified(&env.token("authority"));
     assert_eq!(env.run("authority", &["auth", "save", "slot"]).0, 0);
+    fs::remove_file(parent_marker(&unified)).unwrap();
     let mut result = login.clone();
     result["token"]["expiry"] = json!("2099-01-01T00:00:00Z");
     let response = env.dir.path().join("fresh/result");
@@ -1060,6 +1167,8 @@ fn unified_live_and_named_renewal_use_only_the_selected_file() {
 import os, socket, pathlib
 home = pathlib.Path(os.environ["HOME"])
 file = home / ".gemini/antigravity-cli/antigravity-oauth-token-unified"
+assert os.environ.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "1"
+assert "AGY_UNIFIED_LOGIN" not in os.environ
 assert home.is_absolute() and file.is_file() and file.with_name(file.name+"-session").is_file()
 with socket.create_server(("127.0.0.1", 0)) as local:
     with socket.create_connection(local.getsockname(), timeout=3) as client:
@@ -1095,11 +1204,11 @@ with socket.create_server(("127.0.0.1", 0)) as local:
     }
     fs::write(&response, serde_json::to_vec(&result).unwrap()).unwrap();
     let refresh = |args: &[&str]| {
-        let (code, out, _) = env.run_env(
-            "authority",
-            args,
-            &[("RESPONSE", response.to_str().unwrap())],
-        );
+        let mut vars = vec![("RESPONSE", response.to_str().unwrap())];
+        if cfg!(target_os = "linux") {
+            vars.extend([("SSH_CONNECTION", "set"), ("AGY_UNIFIED_LOGIN", "false")]);
+        }
+        let (code, out, _) = env.run_env("authority", args, &vars);
         assert_eq!(code, 0);
         assert!(!out.contains(REFRESH));
         let access: Value = serde_json::from_str(&out).unwrap();
@@ -1134,6 +1243,83 @@ fn unified_pull_rejects_untrusted_layout_metadata_before_installing() {
         assert!(!out.contains(ACCESS) && !err.contains(REFRESH));
         assert!(!env.token("replica").exists());
     }
+}
+
+#[test]
+fn switch_from_access_only_replica_preserves_a_saved_unified_login() {
+    check_replica_switch(true);
+}
+
+#[test]
+fn switch_from_access_only_replica_preserves_a_saved_original_login() {
+    check_replica_switch(false);
+}
+
+fn check_replica_switch(unified: bool) {
+    let env = Env::new();
+    let source = if unified {
+        unified_login()
+    } else {
+        authority_login()
+    };
+    // The stub confirms the same synthetic identity at save and switch.
+    script(
+        &env.dir.path().join("bin/agy"),
+        r#"#!/bin/sh
+case "$1" in
+  --version) echo 1.6.4 ;;
+  login) printf 'Signed in as %s (synthetic).\n' "$TEST_IDENTITY" ;;
+  usage) echo '{}' ;;
+esac
+"#,
+    );
+    let identity = source["id_token_email"].as_str().unwrap();
+    let run = |args: &[&str]| env.run_env("replica", args, &[("TEST_IDENTITY", identity)]);
+    env.login("replica", &json!({"other":true}));
+    assert_eq!(env.run("replica", &["auth", "save", "other"]).0, 0);
+    for home in ["authority", "replica"] {
+        env.login(home, &source);
+        if unified {
+            select_unified(&env.token(home));
+        }
+    }
+    assert_eq!(run(&["auth", "save", "slot"]).0, 0);
+    let saved = env.dir.path().join("replica/.config/agy_secrets/slot.json");
+    let before = fs::read(&saved).unwrap();
+    let original = env.token("replica");
+    let selected = if unified {
+        original.with_file_name("antigravity-oauth-token-unified")
+    } else {
+        original
+    };
+    let renewable = fs::read(&selected).unwrap();
+    assert!(
+        source["token"]["refresh_token"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    assert_eq!(env.run("replica", &PULL).0, 0);
+    let access: Value = serde_json::from_slice(&fs::read(&selected).unwrap()).unwrap();
+    assert!(access["token"].get("refresh_token").is_none());
+    let (code, out, _) = run(&["auth", "current", "--format", "json"]);
+    assert_eq!(code, 0);
+    let current: Value = serde_json::from_str(&out).unwrap();
+    assert!(current["result"]["match_mode"] == "identity");
+    let (code, _, warning) = run(&["auth", "use", "other"]);
+    assert!(code == 0 && !warning.contains("auth save"));
+    assert!(fs::read(&saved).unwrap() == before);
+    assert_eq!(run(&["auth", "use", "slot"]).0, 0);
+    assert!(fs::read(&selected).unwrap() == renewable);
+
+    // A genuine renewal with the same identity still needs to sync back.
+    let mut renewed = source.clone();
+    renewed["token"]["expiry"] = json!("2099-01-02T00:00:00Z");
+    let bytes = serde_json::to_vec(&renewed).unwrap();
+    fs::write(&selected, &bytes).unwrap();
+    assert_eq!(run(&["auth", "use", "other"]).0, 0);
+    assert_eq!(run(&["auth", "use", "slot"]).0, 0);
+    assert!(fs::read(&selected).unwrap() == bytes);
 }
 
 #[test]
@@ -1176,4 +1362,144 @@ fn unified_saved_profile_transfers_to_a_second_home_and_restores_the_original() 
     assert!(
         fs::read(existing).unwrap() == before && fs::read(from).unwrap() == fs::read(to).unwrap()
     );
+}
+
+#[cfg(target_os = "linux")]
+mod split_login {
+    use super::{
+        Env, PULL, Value, authority_login, fs, json, parent_marker, script, select_unified,
+        unified_login,
+    };
+    use pretty_assertions::assert_eq;
+
+    fn assert_refused(result: (i32, String, String)) {
+        let (code, output, _) = result;
+        assert!(code == 1);
+        let error = &serde_json::from_str::<Value>(&output).unwrap()["error"];
+        assert!(error["code"] == "unsaved-caller-login");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("agy-cli auth save <name>")
+        );
+    }
+
+    fn check_switch(parent_only: bool, managed_present: bool) {
+        let env = Env::new();
+        let original = env.token("replica");
+        let unified = original.with_file_name("antigravity-oauth-token-unified");
+        let parent = parent_marker(&original);
+        let inner = original.with_file_name("antigravity-oauth-token-unified-session");
+        let (caller, managed) = if parent_only {
+            fs::write(&parent, []).unwrap();
+            (&unified, &original)
+        } else {
+            fs::write(&inner, []).unwrap();
+            (&original, &unified)
+        };
+        let id = std::process::id();
+        let target = id.to_string();
+        let keep = format!("{id}0");
+        let run = |args: &[&str]| env.run("replica", args);
+        fs::write(caller, id.to_be_bytes()).unwrap();
+        assert_eq!(run(&["auth", "save", &target]).0, 0);
+        let profiles = env.dir.path().join("replica/.config/agy_secrets");
+        let saved = profiles.join(format!("{target}.json"));
+        let previous = profiles.join(".previous-login.json");
+        let before = fs::read(&saved).unwrap();
+        let renewable = |n: u32| json!({"token":{"refresh_token":n.to_string()}}).to_string();
+        let live = renewable(id);
+        fs::write(caller, &live).unwrap();
+        if managed_present {
+            fs::write(managed, renewable(id + 1)).unwrap();
+        }
+        let prior = fs::read(managed).ok();
+        let switch = || run(&["auth", "use", &target, "--format", "json"]);
+        assert_refused(switch());
+        assert!(fs::read_to_string(caller).unwrap() == live && fs::read(managed).ok() == prior);
+        assert!(parent.exists() == parent_only && inner.exists() != parent_only);
+        assert!(fs::read(saved).unwrap() == before && !previous.exists());
+
+        assert_eq!(run(&["auth", "save", &keep]).0, 0);
+        let (code, _, warning) = switch();
+        assert_eq!(code, 0);
+        assert!(fs::read(caller).unwrap() == id.to_be_bytes());
+        assert!(parent.exists() == parent_only && inner.exists() == parent_only);
+        assert!(previous.exists() == managed_present);
+        assert!(warning.contains("previous managed login") == managed_present);
+        assert_eq!(run(&["auth", "use", &keep]).0, 0);
+        assert!(fs::read_to_string(caller).unwrap() == live);
+    }
+
+    #[test]
+    fn parent_only_protects_unified_login() {
+        check_switch(true, true);
+    }
+
+    #[test]
+    fn inner_only_protects_original_login() {
+        check_switch(false, true);
+    }
+
+    #[test]
+    fn missing_managed_login_still_protects_caller() {
+        check_switch(true, false);
+    }
+
+    #[test]
+    fn active_pull_requires_a_saved_caller_login() {
+        let env = Env::new();
+        env.login("authority", &unified_login());
+        select_unified(&env.token("authority"));
+        let original = env.token("replica");
+        let caller = original.with_file_name("antigravity-oauth-token-unified");
+        let inner = original.with_file_name("antigravity-oauth-token-unified-session");
+        fs::write(parent_marker(&original), []).unwrap();
+        let id = std::process::id().to_string();
+        fs::write(&caller, &id).unwrap();
+        let pull = || {
+            env.run(
+                "replica",
+                &[PULL.as_slice(), &["--format", "json"]].concat(),
+            )
+        };
+        assert_refused(pull());
+        assert!(fs::read_to_string(&caller).unwrap() == id && !original.exists());
+        assert!(parent_marker(&original).exists() && !inner.exists());
+        assert_eq!(env.run("replica", &["auth", "save", &id]).0, 0);
+        assert_eq!(pull().0, 0);
+        assert!(inner.exists() && fs::read_to_string(caller).unwrap() != id);
+    }
+
+    #[test]
+    fn access_only_identity_match_cannot_protect_a_renewable_login() {
+        let env = Env::new();
+        let id = std::process::id().to_string();
+        let identity = authority_login()["id_token_email"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        script(
+            &env.dir.path().join("bin/agy"),
+            "#!/bin/sh\nprintf 'Signed in as %s (synthetic).\\n' \"$TEST_IDENTITY\"\n",
+        );
+        let run = |args: &[&str]| env.run_env("replica", args, &[("TEST_IDENTITY", &identity)]);
+        let original = env.token("replica");
+        let inner = original.with_file_name("antigravity-oauth-token-unified-session");
+        fs::write(&inner, []).unwrap();
+        fs::write(&original, &id).unwrap();
+        assert_eq!(run(&["auth", "save", &id]).0, 0);
+        env.login("replica", &authority_login());
+        let before = fs::read(&original).unwrap();
+        let switch = || run(&["auth", "use", &id, "--format", "json"]);
+        assert_refused(switch());
+        assert!(fs::read(&original).unwrap() == before && inner.exists());
+        assert_eq!(run(&["auth", "save", &id, "--yes"]).0, 0);
+        let mut renewed = authority_login();
+        renewed["token"]["expiry"] = json!("2099-01-02T00:00:00Z");
+        env.login("replica", &renewed);
+        assert_eq!(switch().0, 0);
+        assert!(!inner.exists());
+    }
 }

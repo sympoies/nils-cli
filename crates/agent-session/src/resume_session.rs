@@ -6,28 +6,34 @@ pub(super) fn resume_session_by_id(
     id: &str,
     tmux_bin: &Path,
 ) -> Result<SessionView, CliError> {
-    crate::lifecycle::attempt(context, id, "resume", || {
-        resume_session_by_id_unjournaled(context, id, tmux_bin)
-    })
+    resume_expecting(context, id, tmux_bin, None)
 }
 
-fn resume_session_by_id_unjournaled(
+pub(super) fn resume_expecting(
     context: &CliContext,
     id: &str,
     tmux_bin: &Path,
+    expected: Option<String>,
 ) -> Result<SessionView, CliError> {
-    // Serialize the entire launch and rollback against record writers.
-    let observed = load_session_record(context, id)?;
-    let canonical_id = observed.id.clone();
-    let _record_lock = acquire_session_record_lock(context, &canonical_id)?;
-    let record = load_session_record(context, &canonical_id)?;
-    ensure_same_session_identity(&observed, &record)?;
-    let outcome = resume_session_locked(context, record, tmux_bin)?;
-    restart::release_bootstrap(outcome.bootstrap, _record_lock);
-    Ok(outcome.session)
+    crate::lifecycle::attempt(context, id, "resume", || {
+        let observed = load_session_record(context, id)?;
+        let (lock, record) =
+            session_record::lock_for_relaunch(context, &observed, expected.as_deref())?;
+        let outcome = resume_session_locked(context, record, tmux_bin)?;
+        restart::release_bootstrap(outcome.bootstrap, lock);
+        // Provider hooks need the record lock. Only explicit resume owns this
+        // wait, and the agy bridge has already confirmed its own launch.
+        if let Some(record) = outcome.relaunched
+            && !crate::agy::is_ours(&record)
+        {
+            restart::await_resume_ready(context, &record, tmux_bin)?;
+        }
+        Ok(outcome.session)
+    })
 }
 
 pub(super) struct ResumeSessionOutcome {
+    relaunched: Option<SessionRecord>,
     pub(super) session: SessionView,
     pub(super) session_incarnation: Option<String>,
     pub(super) session_generation: Option<u64>,
@@ -75,6 +81,7 @@ pub(super) fn resume_session_with_kind(
                     .map(|runtime| runtime.launch_id.clone())
                     .filter(|launch_id| !launch_id.is_empty()),
                 session_generation: record.runtime.as_ref().map(|runtime| runtime.generation),
+                relaunched: launched.then_some(record),
                 bootstrap,
             }
         },
@@ -214,6 +221,8 @@ pub(super) fn resume_runtime<T>(
         .as_ref()
         .map(|runtime| runtime.generation.saturating_add(1))
         .unwrap_or(1);
+    // Read settings while they are still fenced to the outgoing launch.
+    session_model::relaunch::apply(&mut record);
     record.runtime = Some(RuntimeInfo {
         kind: "tmux".to_string(),
         tmux_session: record.tmux_session.clone(),
@@ -226,6 +235,9 @@ pub(super) fn resume_runtime<T>(
             .map(|runtime| runtime.extra.clone())
             .unwrap_or_default(),
     });
+    if matches!(agent, AgentKind::Claude | AgentKind::Codex) {
+        session_model::ModelSettings::store_launch(&mut record);
+    }
     record.extra.remove(TMUX_RUNTIME_NEVER_LAUNCHED_KEY);
     store_startup_projection(
         &mut record,
@@ -319,7 +331,7 @@ pub(super) fn resume_runtime<T>(
             } else if let Err(err) = release_held_runtime(
                 context,
                 &record,
-                LaunchKind::for_restore(plan.conversation.is_some()),
+                LaunchKind::for_restore(plan.restores_history()),
             )
             .and_then(|()| crate::agy::resume::wait_resumed(context, &mut record))
             {

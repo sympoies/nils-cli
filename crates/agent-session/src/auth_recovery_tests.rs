@@ -87,6 +87,13 @@ fn publish(root: &Path, n: u64) {
     .unwrap();
 }
 
+/// Each due Claude account check reads the focused pane before broker
+/// selection. No other terminal command may run while the runtime waits.
+fn assert_only_focus_checks(root: &Path, record: &SessionRecord, before: &str, count: usize) {
+    let capture = format!("capture-pane -p -t ={}:0.0\n", record.tmux_session);
+    assert_eq!(log(root), format!("{before}{}", capture.repeat(count)));
+}
+
 fn recovery_receipt(context: &CliContext) -> Value {
     let store: Value = serde_json::from_slice(
         &fs::read(crate::session_dir(context, ID).join("auth-incidents.json")).unwrap(),
@@ -1111,4 +1118,233 @@ fn new_publication_without_provider_success_does_not_restart_or_clear_quarantine
         fs::read_to_string(tmp.path().join("provider.log")).unwrap(),
         "probe\n"
     );
+}
+
+/// A second incident for the same runtime must not orphan an earlier
+/// `verifying` receipt: the first receipt has to reach a terminal state.
+#[test]
+fn auth_recovery_second_incident_does_not_orphan_a_verifying_receipt() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = broker(tmp.path(), &lock);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = failed_runtime(&context, tmp.path(), &tmux, true);
+    tick(&context, &record, &tmux, 100);
+    assert_eq!(recovery_receipt(&context)["state"], "waiting_generation");
+    publish(tmp.path(), 2);
+    // Simulate a verification read interrupted before its verdict landed.
+    let path = crate::session_dir(&context, ID).join("auth-incidents.json");
+    let mut store: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    store["incidents"][0]["same_account_recovery"]["state"] = json!("verifying");
+    store["incidents"][0]["same_account_recovery"]["verification"] = json!("started");
+    fs::write(&path, serde_json::to_vec(&store).unwrap()).unwrap();
+    // A later failure on a different account opens a second incident for the
+    // same runtime, as `observe_locked` would push it.
+    let mut store: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut second = store["incidents"][0].clone();
+    second["incident_id"] = json!("second-auth-failure");
+    second["account_nickname"] = json!("beta");
+    second
+        .as_object_mut()
+        .unwrap()
+        .remove("same_account_recovery");
+    second.as_object_mut().unwrap().remove("failover");
+    store["incidents"].as_array_mut().unwrap().push(second);
+    fs::write(&path, serde_json::to_vec(&store).unwrap()).unwrap();
+    let store: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(store["incidents"].as_array().unwrap().len(), 2, "{store}");
+    tick(&context, &record, &tmux, 115);
+    let store: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_ne!(
+        store["incidents"][0]["same_account_recovery"]["state"], "verifying",
+        "first receipt must not stay verifying: {store}"
+    );
+}
+
+/// A fake `claude-cli` that signals entry, counts the read, and blocks until
+/// the test releases it, so an interleaving can land inside the verification
+/// read deterministically.
+fn gated_claude_cli(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let reads = root.join("provider-reads.log");
+    let entered = root.join("provider-entered");
+    let release = root.join("provider-release");
+    let script = format!(
+        "#!/bin/sh\n[ \"$*\" = 'diag rate-limits --format json' ] || exit 2\nprintf 'read\\n' >> {reads}\n: > {entered}\ni=0\nwhile [ ! -e {release} ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\n[ -e {release} ] || exit 3\nprintf '%s\\n' '{{\"schema_version\":\"claude-cli.diag.rate-limits.v1\",\"command\":\"diag rate-limits\",\"mode\":\"single\",\"ok\":true,\"result\":{{\"provider\":\"claude\",\"ok\":true,\"source\":\"network\"}}}}'\n",
+        reads = shell_words::quote(&reads.to_string_lossy()),
+        entered = shell_words::quote(&entered.to_string_lossy()),
+        release = shell_words::quote(&release.to_string_lossy()),
+    );
+    executable(&root.join("claude-cli"), &script);
+    (reads, entered, release)
+}
+
+fn wait_for_provider_entry(entered: &Path, context: &CliContext) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !entered.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "verification never entered the provider: {}",
+            recovery_receipt(context)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(recovery_receipt(context)["state"], "verifying");
+}
+
+fn provider_read_count(reads: &Path) -> usize {
+    fs::read_to_string(reads)
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+/// A health observation during the verification read settles the incident as
+/// recovered, then a distinct auth failure on the same runtime opens a newer
+/// incident. The older receipt must keep its recovered outcome instead of
+/// staying `verifying` behind the newer incident forever.
+#[test]
+fn auth_recovery_healthy_during_verification_read_keeps_recovered_outcome() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = broker(tmp.path(), &lock);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = failed_runtime(&context, tmp.path(), &tmux, true);
+    tick(&context, &record, &tmux, 100);
+    assert_eq!(recovery_receipt(&context)["state"], "waiting_generation");
+    publish(tmp.path(), 2);
+    let (_reads, entered, release) = gated_claude_cli(tmp.path());
+    let tick_context = context.clone();
+    let tick_record = record.clone();
+    let tick_tmux = tmux.clone();
+    let ticking = std::thread::spawn(move || {
+        crate::auth_incident::recovery::tick(&tick_context, &tick_record, &tick_tmux, 115).unwrap();
+    });
+    wait_for_provider_entry(&entered, &context);
+    // While the read is running, health settles incident 0 and a distinct
+    // failure opens incident 1 for the same runtime.
+    let path = crate::session_dir(&context, ID).join("auth-incidents.json");
+    let mut store: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    store["incidents"][0]["status"] = json!("recovered");
+    store["incidents"][0]["recovery_result"] = json!("healthy");
+    let mut second = store["incidents"][0].clone();
+    second["incident_id"] = json!("second-auth-failure");
+    second["status"] = json!("auth_failed");
+    second.as_object_mut().unwrap().remove("recovery_result");
+    second["account_nickname"] = json!("beta");
+    second
+        .as_object_mut()
+        .unwrap()
+        .remove("same_account_recovery");
+    second.as_object_mut().unwrap().remove("failover");
+    store["incidents"].as_array_mut().unwrap().push(second);
+    fs::write(&path, serde_json::to_vec(&store).unwrap()).unwrap();
+    fs::write(&release, "").unwrap();
+    ticking.join().unwrap();
+    tick(&context, &record, &tmux, 117);
+    tick(&context, &record, &tmux, 118);
+    let store: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let receipt = &store["incidents"][0]["same_account_recovery"];
+    assert_eq!(
+        receipt["state"], "recovered_in_place",
+        "healthy incident must keep its recovered outcome: {store}"
+    );
+    assert_eq!(receipt["last_reason"], Value::Null, "{receipt}");
+    assert_eq!(store["incidents"].as_array().unwrap().len(), 2, "{store}");
+    assert_eq!(store["incidents"][1]["status"], "auth_failed", "{store}");
+    assert_eq!(store["incidents"][1]["account_nickname"], "beta", "{store}");
+}
+
+/// A completed failover during the verification read changes the binding and
+/// opens a new incident for the target account. The original receipt must
+/// settle as an interrupted verification (the verdict is discarded), the
+/// provider must not be read again, and the new incident must be preserved.
+#[test]
+fn auth_recovery_failover_during_verification_read_reaches_terminal_state() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = broker(tmp.path(), &lock);
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = failed_runtime(&context, tmp.path(), &tmux, true);
+    tick(&context, &record, &tmux, 100);
+    assert_eq!(recovery_receipt(&context)["state"], "waiting_generation");
+    publish(tmp.path(), 2);
+    let (reads, entered, release) = gated_claude_cli(tmp.path());
+    let tick_context = context.clone();
+    let tick_record = record.clone();
+    let tick_tmux = tmux.clone();
+    let ticking = std::thread::spawn(move || {
+        crate::auth_incident::recovery::tick(&tick_context, &tick_record, &tick_tmux, 115).unwrap();
+    });
+    wait_for_provider_entry(&entered, &context);
+    // While the read is running, a failover completes: the binding moves to
+    // beta, a terminal account_switched receipt is recorded, and a new
+    // auth_failed incident opens for beta.
+    let mut record = crate::load_session_record(&context, ID).unwrap();
+    record
+        .extra
+        .get_mut("claude_account_binding")
+        .and_then(|binding| binding.get_mut("selected_account"))
+        .map(|account| *account = json!("beta"))
+        .unwrap();
+    crate::write_session_record(&context, &record).unwrap();
+    let path = crate::session_dir(&context, ID).join("auth-incidents.json");
+    let mut store: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    store["incidents"][0]["failover"] = json!({
+        "schema_version": "agent-session.auth-failover.v1",
+        "operation_id": "failover-during-verification",
+        "state": "account_switched",
+        "reason": null,
+        "source_account": "alpha",
+        "source_binding_revision": 1,
+        "target_account": "beta",
+        "provider_session_id": CONVERSATION,
+        "started_at_epoch": 115,
+        "deadline_epoch": 145,
+        "proof": null,
+        "new_runtime_incarnation": null,
+        "new_runtime_generation": null,
+        "unknown_operation_count": 0,
+        "unknown_in_flight_effects": [],
+        "untracked_effects": "unknown",
+        "replayed": false,
+    });
+    let mut second = store["incidents"][0].clone();
+    second["incident_id"] = json!("second-auth-failure");
+    second["account_nickname"] = json!("beta");
+    second
+        .as_object_mut()
+        .unwrap()
+        .remove("same_account_recovery");
+    second.as_object_mut().unwrap().remove("failover");
+    store["incidents"].as_array_mut().unwrap().push(second);
+    fs::write(&path, serde_json::to_vec(&store).unwrap()).unwrap();
+    fs::write(&release, "").unwrap();
+    ticking.join().unwrap();
+    assert_eq!(provider_read_count(&reads), 1);
+    tick(&context, &record, &tmux, 117);
+    tick(&context, &record, &tmux, 118);
+    let store: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let receipt = &store["incidents"][0]["same_account_recovery"];
+    assert_eq!(receipt["state"], "blocked", "{store}");
+    assert_eq!(
+        receipt["last_reason"], "verification_interrupted",
+        "{receipt}"
+    );
+    assert_eq!(
+        receipt["verification"],
+        json!({"failed": "verification_interrupted"}),
+        "{receipt}"
+    );
+    assert_eq!(store["incidents"].as_array().unwrap().len(), 2, "{store}");
+    assert_eq!(store["incidents"][1]["status"], "auth_failed", "{store}");
+    assert_eq!(store["incidents"][1]["account_nickname"], "beta", "{store}");
+    assert_eq!(
+        provider_read_count(&reads),
+        1,
+        "the committed verification must not be repeated"
+    );
+    assert_eq!(log(tmp.path()).matches("new-session").count(), 1);
 }

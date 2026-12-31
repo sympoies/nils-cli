@@ -462,3 +462,87 @@ fn unproven_or_unclean_rebases_are_refused_without_append() {
     assert_eq!(error_code(&stale), "review_state_conflict");
     assert_eq!(ledger_bodies(&stub).len(), 2);
 }
+
+#[test]
+fn configured_rebase_receipt_keeps_the_reviewed_budget_and_a_readable_ledger() {
+    for already_tiered in [false, true] {
+        assert_configured_rebase_receipt(already_tiered);
+    }
+}
+
+fn assert_configured_rebase_receipt(already_tiered: bool) {
+    let s = rebased(Shape::Clean);
+    let mut state = reviewed_state(&s.old_head, &[]);
+    state.round = 0;
+    if already_tiered {
+        state.budget.max_repair_rounds = 1;
+    }
+    let state_budget = state.budget.max_repair_rounds;
+    let mut records = ledger(&s, state);
+    if already_tiered {
+        let row = records.pop().unwrap();
+        records.push(super::tier_retry::with_original_tier(row));
+    }
+    let stub = provider(&s, &records);
+    let dir = stub.tempdir.path().to_path_buf();
+    fs::rename(dir.join("gh"), dir.join("gh-ledger")).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \"$1 $2\" in\n  \"api repos/acme/widgets\") echo '{{\"full_name\":\"acme/widgets\",\"default_branch\":\"stable\"}}'; exit 0 ;;\nesac\nexec \"{}\" \"$@\"\n",
+        dir.join("gh-ledger").display()
+    );
+    let script = super::tier_retry::with_current_policy(&script, &s.new_head)
+        .replace("3333333333333333333333333333333333333333", &s.new_base)
+        .replacen(
+            "case \"$*\" in\n",
+            &format!(
+                "case \"$*\" in\n  *'.base.ref'*) echo '{} main'; exit 0 ;;\n",
+                s.new_base
+            ),
+            1,
+        );
+    let stub = stub.gh_stub(&script);
+    let file = envelope(&stub, &records[1].record_digest, &s.old_base, &s.new_base);
+    let tip = records[1].record_digest.clone();
+    let dry = super::super::support::run_forge_cli_in(
+        &stub,
+        &[
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "--format",
+            "json",
+            "--dry-run",
+            "pr",
+            "review-loop",
+            "observe",
+            "7",
+            "--expected-head",
+            &s.new_head,
+            "--expected-state",
+            &tip,
+            "--findings-file",
+            &file,
+        ],
+        Some(s.repo.path()),
+    );
+    let live = observe(&stub, s.repo.path(), &s.new_head, Some(&tip), &file);
+    let inspect = loop_cmd(&stub, s.repo.path(), &["inspect", "7"]);
+    assert_eq!(parse_envelope(&dry.stdout)["data"]["preflight_ok"], true);
+    assert_eq!(
+        (live.code, inspect.code),
+        (0, 0),
+        "{} {}",
+        live.stdout,
+        inspect.stdout
+    );
+    assert_eq!(ledger_bodies(&stub).len(), 3);
+    let result = parse_envelope(&inspect.stdout);
+    let state = &result["data"]["state"];
+    assert_eq!(state["budget"]["max_repair_rounds"], state_budget);
+    assert_eq!(state["head_sha"], s.new_head);
+    let last = review_state::parse_state_marker(ledger_bodies(&stub).last().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.tier.is_some(), already_tiered);
+}

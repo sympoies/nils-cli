@@ -103,6 +103,21 @@ pub fn ensure_required_checks_green<R: BackendRunner>(
     classify(snapshot, presence)
 }
 
+pub(crate) fn ensure_named_checks_green<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    id: u64,
+    policy: pr_checks::github_gate::MergeChecks<'_>,
+) -> Result<(), ForgeError> {
+    let args = PrChecksArgs {
+        strict: false,
+        id: id.to_string(),
+        required_only: true,
+    };
+    let snapshot = pr_checks::github_gate::snapshot_for_merge(runner, ctx, &args, policy)?;
+    classify(snapshot, CheckPresence::Required).map(|_| ())
+}
+
 /// True when the provider reported nothing at all for this head.
 ///
 /// The predicate is deliberately narrower than "no *required* checks". A

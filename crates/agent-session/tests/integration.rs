@@ -1,5 +1,9 @@
+#[path = "common/claude_env.rs"]
+mod claude_env;
 #[path = "common/serve_fixture.rs"]
 mod serve_fixture;
+#[path = "common/serve_shutdown.rs"]
+mod serve_shutdown;
 
 #[path = "integration/activity_setup.rs"]
 mod activity_setup;
@@ -13,10 +17,14 @@ mod archive_codex_files;
 mod archive_commands;
 #[path = "integration/archive_dropped_links.rs"]
 mod archive_dropped_links;
+#[path = "integration/archive_machine_prompts.rs"]
+mod archive_machine_prompts;
 #[path = "integration/archive_origin.rs"]
 mod archive_origin;
 #[path = "integration/archive_reconcile.rs"]
 mod archive_reconcile;
+#[path = "integration/archive_remove.rs"]
+mod archive_remove;
 #[path = "integration/archive_roles.rs"]
 mod archive_roles;
 #[path = "integration/archive_transition.rs"]
@@ -31,6 +39,8 @@ mod attested_create;
 mod board;
 #[path = "integration/broker_retirement.rs"]
 mod broker_retirement;
+#[path = "integration/bundle.rs"]
+mod bundle;
 #[path = "integration/claude_doctor.rs"]
 mod claude_doctor;
 #[path = "integration/cli.rs"]
@@ -45,6 +55,8 @@ mod codex_notify;
 mod codex_options;
 #[path = "integration/codex_resume_identity.rs"]
 mod codex_resume_identity;
+#[path = "integration/context_usage.rs"]
+mod context_usage;
 #[path = "integration/conversation_archive.rs"]
 mod conversation_archive;
 #[path = "integration/coordination.rs"]
@@ -59,6 +71,8 @@ mod delete_guards;
 mod diagnose;
 #[path = "integration/doctor.rs"]
 mod doctor;
+#[path = "integration/gitlab_coordination.rs"]
+mod gitlab_coordination;
 #[path = "integration/input_origin.rs"]
 mod input_origin;
 #[path = "integration/lineage.rs"]
@@ -87,6 +101,8 @@ mod resume_contention;
 mod resume_mail;
 #[path = "integration/resume_status.rs"]
 mod resume_status;
+#[path = "integration/resumed_thread.rs"]
+mod resumed_thread;
 #[path = "integration/retitle_v3.rs"]
 mod retitle_v3;
 #[path = "integration/session_mode.rs"]
@@ -95,6 +111,15 @@ mod session_mode;
 mod tmp_sweep;
 #[path = "integration/work_context_admission.rs"]
 mod work_context_admission;
+
+// The serve fixture clears PATH before running private tmux wrappers.
+fn real_tmux_path() -> std::path::PathBuf {
+    let tmux = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("tmux"))
+        .find(|path| path.is_file())
+        .expect("tmux executable");
+    std::path::absolute(tmux).expect("absolute tmux path")
+}
 
 /// Provider binaries an integration run resolves when a test pins none. The path
 /// cannot exist, so no test reaches an installed provider CLI through `PATH`.

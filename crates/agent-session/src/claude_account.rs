@@ -68,6 +68,9 @@ struct DurableBinding {
     /// Input the last switch dropped before a turn answered it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unanswered_input: Vec<UnansweredInput>,
+    /// Cancelling a failed switch keeps its report through the next launch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    carry_unanswered_input: bool,
     updated_at: String,
 }
 
@@ -230,6 +233,11 @@ pub(crate) fn view_for_record(record: &SessionRecord) -> Option<ClaudeAccountVie
             }
         }
     }
+    if let Decoded::Valid(next) = next
+        && !next.unanswered_input.is_empty()
+    {
+        view.unanswered_input = next.unanswered_input;
+    }
     if let Some(next) = view.next.as_ref().filter(|next| next.state == "failed") {
         view.state = "failed";
         view.failure_reason = next.failure_reason.clone();
@@ -280,6 +288,14 @@ pub(crate) fn applied_identity(record: &SessionRecord) -> Option<(String, u64)> 
     (record.agent == PROVIDER
         && binding.applied_runtime_id.as_deref() == Some(runtime.launch_id.as_str()))
     .then_some((binding.selected_account, binding.revision))
+}
+
+pub(crate) fn account_for_archive(record: &SessionRecord) -> Result<Option<String>, CliError> {
+    match decode_binding(record) {
+        Decoded::Absent => Ok(None),
+        Decoded::Valid(binding) => Ok(Some(binding.selected_account)),
+        Decoded::Invalid => Err(invalid_binding_error(record)),
+    }
 }
 
 pub(crate) fn has_binding_state(record: &SessionRecord) -> bool {
@@ -352,6 +368,7 @@ pub(crate) fn bind_prepared_initial(
             applied_runtime_id: Some(launch_id),
             config_dir: Some(config_dir.to_string_lossy().into_owned()),
             unanswered_input: Vec::new(),
+            carry_unanswered_input: false,
             updated_at: jiff::Timestamp::now().to_string(),
         },
     )?;
@@ -417,7 +434,16 @@ pub(crate) fn prepare_launch(record: &mut SessionRecord) -> Result<(), CliError>
             state: "bound".to_string(),
             applied_runtime_id: Some(launch_id),
             config_dir: Some(config_dir.to_string_lossy().into_owned()),
-            unanswered_input: next.map(|next| next.unanswered_input).unwrap_or_default(),
+            unanswered_input: next
+                .map(|next| next.unanswered_input)
+                .filter(|input| !input.is_empty())
+                .or_else(|| {
+                    binding
+                        .filter(|b| b.carry_unanswered_input)
+                        .map(|b| b.unanswered_input)
+                })
+                .unwrap_or_default(),
+            carry_unanswered_input: false,
             updated_at: jiff::Timestamp::now().to_string(),
         },
     )?;
@@ -436,7 +462,7 @@ pub(crate) fn queue_next(record: &mut SessionRecord, account: &str) -> Result<()
     if broker_argv()?.is_none() {
         return Err(unsupported_error());
     }
-    let binding = match decode_binding(record) {
+    let mut binding = match decode_binding(record) {
         Decoded::Absent => None,
         Decoded::Valid(binding) => Some(binding),
         // A malformed binding is repaired by an explicit account choice.
@@ -445,12 +471,10 @@ pub(crate) fn queue_next(record: &mut SessionRecord, account: &str) -> Result<()
             None
         }
     };
-    if binding
-        .as_ref()
-        .is_some_and(|binding| binding.selected_account == account)
+    if let Some(binding) = binding.as_mut()
+        && binding.selected_account == account
     {
-        record.extra.remove(NEXT_KEY);
-        return Ok(());
+        return cancel_next(record, binding);
     }
     if !list_accounts()?
         .accounts
@@ -515,7 +539,7 @@ pub(crate) fn set_next_blocking_reason(
     Ok(true)
 }
 
-/// Replace the report of input that the pending restart will drop.
+/// Record input dropped by a verified stop before attempting the relaunch.
 pub(crate) fn set_next_unanswered_input(
     record: &mut SessionRecord,
     unanswered_input: Vec<UnansweredInput>,
@@ -619,8 +643,23 @@ pub(crate) fn abandon_next_for_resume(record: &mut SessionRecord) -> Result<bool
     if config_dir_for_runtime(record).is_none() {
         return Err(invalid_binding_error(record));
     }
-    record.extra.remove(NEXT_KEY);
+    let Decoded::Valid(mut binding) = decode_binding(record) else {
+        return Err(invalid_binding_error(record));
+    };
+    cancel_next(record, &mut binding)?;
     Ok(true)
+}
+
+fn cancel_next(record: &mut SessionRecord, binding: &mut DurableBinding) -> Result<(), CliError> {
+    if let Decoded::Valid(next) = decode_next(record)
+        && !next.unanswered_input.is_empty()
+    {
+        binding.unanswered_input = next.unanswered_input;
+        binding.carry_unanswered_input = true;
+        store_binding(record, binding)?;
+    }
+    record.extra.remove(NEXT_KEY);
+    Ok(())
 }
 
 /// Materializes the queued next account before a running session is stopped

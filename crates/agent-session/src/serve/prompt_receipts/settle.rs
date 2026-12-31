@@ -237,7 +237,9 @@ fn claude(
     let Some(observed) = observed else {
         return Ok(Decision::Return(Box::new(original)));
     };
-    if observed.saw_user_row
+    // A missing shell input is never permission to execute the draft.
+    if text.starts_with('!')
+        || observed.saw_user_row
         || observed.saw_queue_match
         || activity::state_for_view(context, &record).is_none()
         || activity::prompt_turn_started_since(context, &record, &evidence.turn)
@@ -323,6 +325,7 @@ fn claude(
     let tail = crate::provider_prompt::ProviderPromptTail::resolve_source(&record)
         .and_then(crate::provider_prompt::ProviderPromptTail::open_source_at_eof);
     let turn = activity::prompt_turn_baseline(context, &record);
+    admission.check_conversation("settle")?;
     if !store::consume_recovery(context, receipt)? {
         return Ok(Decision::Return(Box::new(original)));
     }

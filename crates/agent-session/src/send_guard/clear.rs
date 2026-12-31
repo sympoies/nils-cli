@@ -228,6 +228,11 @@ impl Admission<'_> {
                 return Some((self.codex_notice_input(text, stage)?, false));
             }
             let pane = capture(stage)?;
+            self.check_fork(&pane, stage).ok()?;
+            if self.args.codex_idle_prompt {
+                // Joining unproven rows must not authorize Backspace.
+                return Some((send_submit::exact_composer_input("codex", &pane)?, false));
+            }
             if let Some(input) =
                 send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
             {
@@ -263,7 +268,15 @@ impl Admission<'_> {
             }
         }
         let exact = if exact_draft {
-            input == text
+            // Keep the complete rendered row for every comparison after Home.
+            // Only the persisted logical text determines the navigation count.
+            super::composer::draft_text(
+                &self.record.agent,
+                &input,
+                self.tmux_bin,
+                &target,
+                self.timeout("cleanup").ok()?,
+            )? == text
         } else {
             send_submit::composer_holds(&self.record.agent, &input, text)
         };
@@ -288,30 +301,54 @@ impl Admission<'_> {
         // This also verifies spaces omitted by the word-wrapped rendering.
         // The text alone does not tell where an earlier attempt left the cursor.
         let moved = progress.moved.get();
+        let recheck = if terminal_proven || moved {
+            None
+        } else {
+            match capture("cleanup") {
+                Some(pane) => {
+                    self.check_fork(&pane, "cleanup").ok()?;
+                    send_submit::exact_composer_input(&self.record.agent, &pane)
+                }
+                None => None,
+            }
+        };
         let ready_to_delete = terminal_proven
-            || !moved
-                && capture("cleanup")
-                    .and_then(|pane| send_submit::exact_composer_input(&self.record.agent, &pane))
-                    .is_some_and(|current| {
-                        if exact_draft {
-                            current == text
-                        } else {
-                            send_submit::composer_holds(&self.record.agent, &current, text)
-                        }
-                    });
-        // An owner draft can have its caret anywhere. Use the same counted
-        // cleanup navigation for saved drafts, including single-row Codex.
-        if exact_draft && send_submit::cleanup_cursor_cells(&input).is_none() {
+            || recheck.as_ref().is_some_and(|current| {
+                if exact_draft {
+                    *current == input
+                } else {
+                    send_submit::composer_holds(&self.record.agent, current, text)
+                }
+            });
+        // Recheck the rendered row before moving the caret. Count the
+        // saved characters even when the rendered row has extra cells.
+        if exact_draft && (!ready_to_delete || send_submit::cleanup_cursor_cells(text).is_none()) {
             return Some((input, false));
         }
         let forward = exact_draft
             || !ready_to_delete
                 && self.record.agent == "claude"
                 && send_submit::cleanup_cursor_cells(&input).is_some();
-        if moved && !ready_to_delete && !forward {
-            return Some((input, false));
+        // An unchanged cursor does not prove the paste survived the recheck.
+        if !ready_to_delete && !forward && (moved || self.record.agent == "claude") {
+            return Some((recheck.unwrap_or(input), false));
         }
         if forward {
+            // A missing exact recheck requires a cursor proof. Establish
+            // focus independently before its first navigation key.
+            if self.record.agent == "claude" && recheck.is_none() {
+                self.bounded_call("cleanup", timed_out, |timeout| {
+                    super::check_claude_focus(
+                        self.context,
+                        self.record,
+                        self.tmux_bin,
+                        "cleanup",
+                        timeout,
+                    )
+                    .ok()
+                })?;
+            }
+            self.check_conversation("cleanup").ok()?;
             let mut home = std::process::Command::new(self.tmux_bin);
             home.args(["send-keys", "-t", &target, "C-a"]);
             progress.moved.set(true);
@@ -323,6 +360,7 @@ impl Admission<'_> {
                 let (pane, coordinates) = self.bounded_call("cleanup", timed_out, |timeout| {
                     super::observation::pane_and_cursor(self.tmux_bin, &target, timeout)
                 })?;
+                self.check_fork(&pane, "cleanup").ok()?;
                 let Some(current) =
                     send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
                 else {
@@ -375,6 +413,7 @@ impl Admission<'_> {
                                         &target,
                                         self.timeout("cleanup").ok()?,
                                     )?;
+                                    self.check_fork(&pane, "cleanup").ok()?;
                                     let current = send_submit::exact_composer_input(
                                         &self.record.agent,
                                         &pane,
@@ -404,6 +443,7 @@ impl Admission<'_> {
                     } else {
                         send_submit::cleanup_prefix_end(&pane, text)?
                     });
+                    self.check_conversation("cleanup").ok()?;
                     let mut right = std::process::Command::new(self.tmux_bin);
                     right.args([
                         "send-keys",
@@ -451,7 +491,10 @@ impl Admission<'_> {
             self.record,
             self.tmux_bin,
             super::response::Operation::Clear,
-            || run_status_with_timeout(command, "tmux send-keys", timeout),
+            || {
+                self.check_conversation("cleanup")?;
+                run_status_with_timeout(command, "tmux send-keys", timeout)
+            },
         )
         .is_ok();
         // Rendering can be transiently unobservable while repeated keys are

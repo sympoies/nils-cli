@@ -549,7 +549,26 @@ fn large_finally_approved_live_merge_runs_one_comparison() {
     // About 2040 before the recheck reused the comparison, past the default
     // ceiling of 2000, so a live merge of this PR was refused; 1042 before the
     // source images were read in batches (sympoies/nils-cli#4592).
-    assert_eq!(provider_calls.lines().count(), 52, "{provider_calls}");
+    // The initial gate and the last pre-write guard must independently
+    // confirm policy absence, even when they reuse a test-change comparison.
+    let observed: Vec<_> = provider_calls.lines().collect();
+    let absent = [
+        "api repos/acme/widgets",
+        "api repos/acme/widgets/git/ref/heads/main",
+        "api repos/acme/widgets/git/commits/1111111111111111111111111111111111111111",
+        "api repos/acme/widgets/git/trees/1111111111111111111111111111111111111111?recursive=1",
+        "api repos/acme/widgets",
+        "api repos/acme/widgets/git/ref/heads/main",
+    ];
+    assert_eq!(
+        observed
+            .windows(absent.len())
+            .filter(|rows| *rows == absent)
+            .count(),
+        2,
+        "{provider_calls}"
+    );
+    assert_eq!(observed.len() - 2 * absent.len(), 52, "{provider_calls}");
 }
 
 /// A checkout whose `feat/example` branch has an upstream at the same commit,

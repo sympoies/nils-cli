@@ -15,7 +15,7 @@ pub(super) fn blocking_reason(
     if !may_restart {
         return Some("self_restart_deferred");
     }
-    if let TurnAdmission::Blocked(reason) = turn_admission(context, record, now) {
+    if let TurnAdmission::Blocked(reason) = turn_admission(context, record, tmux, now) {
         return Some(reason);
     }
     match crate::session_status(context, tmux, record).as_str() {
@@ -34,11 +34,12 @@ enum TurnAdmission {
 fn turn_admission(
     context: &CliContext,
     record: &SessionRecord,
+    tmux: &Path,
     now: jiff::Timestamp,
 ) -> TurnAdmission {
     use crate::activity::TurnPhase;
     // A restart would open the bound conversation, not the one shown.
-    if crate::conversation::unfollowed::is_unfollowed(context, record) {
+    if crate::conversation::unfollowed::projection(context, record, tmux, true).is_some() {
         return TurnAdmission::Blocked("conversation_switch_unfollowed");
     }
     let state = crate::activity::state_for_view(context, record)
@@ -156,7 +157,7 @@ pub(super) fn restart_locked(
     now: jiff::Timestamp,
 ) -> Result<ClaudeSwitch, CliError> {
     // Materialization can outlast a change in turn or quarantine state.
-    let admission_reason = match turn_admission(context, record, now) {
+    let admission_reason = match turn_admission(context, record, tmux, now) {
         TurnAdmission::Idle => None,
         TurnAdmission::Quarantined => Some("auth_quarantine"),
         TurnAdmission::Blocked(reason) => {
@@ -170,9 +171,6 @@ pub(super) fn restart_locked(
         }
     };
     let unanswered = crate::send::input_origin::unanswered(context, record);
-    if crate::claude_account::set_next_unanswered_input(record, unanswered)? {
-        write_session_record(context, record)?;
-    }
     let stopping_at = jiff::Timestamp::now().to_string();
     let result = crate::validate_resume_metadata(record)
         .map(|_| ())
@@ -187,6 +185,9 @@ pub(super) fn restart_locked(
         let mut current = load_session_record(context, &record.id)?;
         store_reason(context, &mut current, Some(error.code()))?;
         return Err(error);
+    }
+    if crate::claude_account::set_next_unanswered_input(record, unanswered)? {
+        write_session_record(context, record)?;
     }
     let (session_incarnation, view) = super::resume_after_switch_stop(context, &record.id, tmux)?;
     Ok(ClaudeSwitch {

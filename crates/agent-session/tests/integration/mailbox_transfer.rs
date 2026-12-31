@@ -350,6 +350,64 @@ fn transfer_refuses_unproven_sources() {
 }
 
 #[test]
+fn transfer_and_delete_require_current_and_prior_stop_proof() {
+    let handoff = Handoff::new();
+    handoff.send("sender", SOURCE, "guarded", &[]);
+    let path = handoff.fixture.session.join("session.json");
+    let stopped: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let before = handoff.registry_bytes();
+    let prior = crate::cli::spawn_test_process_group();
+    for case in [
+        "missing",
+        "replaced",
+        "foreign-prior",
+        "live-prior",
+        "never-with-prior",
+    ] {
+        let mut record = stopped.clone();
+        let mut identity = record["delete_tmux_identity"].clone();
+        match case {
+            "missing" => {
+                record
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("delete_tmux_identity");
+            }
+            "replaced" => record["delete_tmux_identity"]["launch_id"] = json!("other"),
+            "foreign-prior" => {
+                identity["launch_id"] = json!("other");
+                record["delete_tmux_prior_identities"] = json!([identity]);
+            }
+            "live-prior" => {
+                identity["pane_pid"] = json!(prior.pid());
+                identity["process_group_id"] = json!(prior.pid());
+                record["delete_tmux_prior_identities"] = json!([identity]);
+            }
+            "never-with-prior" => {
+                record
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("delete_tmux_identity");
+                record["tmux_runtime_never_launched"] = json!(handoff.incarnation);
+                record["delete_tmux_prior_identities"] = json!([identity]);
+            }
+            _ => unreachable!(),
+        }
+        fs::write(&path, record.to_string()).unwrap();
+        for output in [handoff.transfer(&["--apply"]), handoff.guarded_delete()] {
+            assert_ne!(output.code, 0, "{case}");
+            let error = &output.stdout_json()["error"];
+            assert_eq!(error["code"], "session-status-unknown", "{case}");
+            assert_eq!(error["details"], json!({"id":SOURCE, "state":"unknown"}));
+            assert_eq!(handoff.registry_bytes(), before);
+            assert!(path.exists());
+        }
+    }
+    assert!(prior.is_running());
+    assert!(!handoff.fixture.killed.exists());
+}
+
+#[test]
 fn transfer_refuses_mismatched_destinations() {
     let handoff = Handoff::new();
     handoff.send("sender", SOURCE, "guarded", &[]);

@@ -278,6 +278,51 @@ pub(crate) fn tick(
     let mut record = crate::load_session_record(context, &expected.id)?;
     crate::ensure_same_session_identity(expected, &record)?;
     let mut store = read(context, &record)?;
+    // The body below serves only the last matching incident. A newer incident
+    // (for example one opened by a failover during a verification read) must
+    // not orphan an earlier receipt still waiting on a verdict that may never
+    // land, so settle any other interrupted verification the same way the
+    // selected one settles below. An in-flight failover still owns its own
+    // receipt; its next tick settles it, and this pass follows. A health
+    // observation during the read can settle the older incident as recovered
+    // before the verdict lands, so the healthy outcome is preserved exactly
+    // as the selected path preserves it.
+    let selected = store.incidents.iter().rposition(|i| {
+        same_runtime(i, &record) && i.status == "auth_failed"
+            || i.same_account_recovery.as_ref().is_some_and(active)
+    });
+    let mut settled_orphan = false;
+    for (position, incident) in store.incidents.iter_mut().enumerate() {
+        if Some(position) == selected {
+            continue;
+        }
+        let healthy = same_runtime(incident, &record)
+            && incident.status == "recovered"
+            && incident.recovery_result.as_deref() == Some("healthy");
+        let in_flight = incident
+            .failover
+            .as_ref()
+            .is_some_and(failover::Receipt::in_flight);
+        let Some(receipt) = incident.same_account_recovery.as_mut() else {
+            continue;
+        };
+        if receipt.state == "verifying"
+            && receipt.verification == Some(Verification::Started)
+            && !in_flight
+        {
+            if healthy {
+                receipt.state = "recovered_in_place".into();
+                receipt.last_reason = None;
+            } else {
+                receipt.verification = Some(Verification::Failed(Failure::VerificationInterrupted));
+                blocked(receipt, Failure::VerificationInterrupted.code());
+            }
+            settled_orphan = true;
+        }
+    }
+    if settled_orphan {
+        save(context, &record, &store)?;
+    }
     let Some(mut index) = store.incidents.iter().rposition(|i| {
         same_runtime(i, &record) && i.status == "auth_failed"
             || i.same_account_recovery.as_ref().is_some_and(active)
@@ -519,6 +564,16 @@ pub(crate) fn tick(
                 {
                     Ok(guard) => Some(guard),
                     Err(cause) => {
+                        // The idle guard reports an unverified composer identity as
+                        // unknown. A confirmed conversation switch explains the hold.
+                        if cause.code() == "session-status-unknown"
+                            && let Err(switch) = crate::conversation::unfollowed::ensure_followed(
+                                context, &record, tmux,
+                            )
+                        {
+                            defer_until_idle(&mut receipt, &switch);
+                            return Ok(());
+                        }
                         defer_until_idle(&mut receipt, &cause);
                         match continuation::admit(context, &record, tmux, &mut receipt) {
                             Admission::Restart(guard) => Some(guard),

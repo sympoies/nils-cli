@@ -209,7 +209,14 @@ fn send_labels_terminal_refuses_before_writing_and_delivers_on_match() {
     let fake_tmux = fixture.root.path().join("fake-tmux");
     fs::write(
         &fake_tmux,
-        "#!/bin/sh\ncase \"$1\" in\n  has-session) exit 0 ;;\n  send-keys) printf '%s\\n' \"$*\" >> tmux-input ;;\nesac\n",
+        r#"#!/bin/sh
+case "$1" in
+  has-session) exit 0 ;;
+  show-environment)
+    printf 'AGENT_SESSION_ID=recipient\nAGENT_SESSION_STATE_DIR=%s/state\nAGENT_SESSION_RUNTIME_ID=recipient-incarnation\n' "${0%/*}" ;;
+  send-keys) printf '%s\n' "$*" >> tmux-input ;;
+esac
+"#,
     )
     .unwrap();
     fs::set_permissions(&fake_tmux, fs::Permissions::from_mode(0o700)).unwrap();

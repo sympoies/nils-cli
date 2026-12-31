@@ -117,3 +117,38 @@ validation rules, and output schema versions.
   `unresolved_threads`, `changes_requested_by`, `missing_reviewers`,
   `latest_activity_at`, `quiet_until`, `quiet_period_ms`, `timeout_ms`,
   `waited_ms`, and the resolved `bots`. It is absent while the feature is off.
+
+### Review exceptions
+
+With trusted risk policy, use `pr deliver --no-review` for an eligible
+same-repository change. Ordinary documentation and additive tests use quick
+review. The delivery command checks the default policy before opening a PR.
+After visible checks finish, it verifies the entire comparison and the
+delivery owner's provider identity and repository permission. A recorded
+assignment, existing finding history or an active hold blocks admission.
+`--no-merge` can publish the verified observation and leaves the draft in place.
+The same request reuses a matching receipt.
+
+The only eligible classes are the allowlisted outputs verified below.
+The delivery and merge gates require successful, nonempty required CI bound
+to the exact SHA. Skips, neutral results, pending jobs and the empty-check
+override cannot qualify. Both direct merge and queue entry revalidate the
+ledger tip, exact subject, trusted policy and green checks. Native convergence
+opt-out carries the same tier obligations.
+
+- **Release bumps** use the repository's release-only detector on the exact
+  branch and head. A manual manifest edit follows the normal review path.
+- **Devlog folds** compare the retired fragments with the result of folding
+  and indexing them in isolation. A manual edit cannot qualify by path.
+- **Generated output** needs a required job named by `generated_check` in the
+  trusted policy. The repository must bind that job to CI which regenerates
+  and compares the complete allowlist. An absent reproduction job refuses
+  the request even when the remaining checks pass.
+
+Release and fold verification requires the immutable provider commits to
+be available locally. The verifier checks the trusted base detector against
+its pinned digest and reads candidate objects without checking out the head.
+An unknown detector version requires ordinary review. A missing policy keeps
+ordinary delivery available and refuses explicit exceptions. Policy activation
+is a separate repository decision after every ledger reader and writer has
+the matching release.

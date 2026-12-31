@@ -4,9 +4,10 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-use nils_test_support::cmd::{CmdOutput, run_resolved};
+use nils_test_support::cmd::{CmdOutput, run_resolved, run_with};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
@@ -182,6 +183,71 @@ fn a_transition_continues_after_the_limit_and_a_later_run_adds_the_turns() {
                 );
             });
         }
+    });
+}
+
+/// A run that is still writing when the limit passes must not write into the
+/// state directory after the transition returns, because the transition stops
+/// it. Without that, a slow child resurrects the fixture tree the test just
+/// dropped, which the tempdir probe reports as a leak. `strace` holds the
+/// `mkdir` of `state/archive-batches`, the child's first write after it takes
+/// the run lock, for three seconds, so that write lands past the limit and the
+/// race does not need load to show. `strace` also waits for every process it
+/// traces, so a child that outlives the transition has finished writing by the
+/// time the command returns.
+#[test]
+fn a_run_stalled_past_the_limit_writes_nothing_after_the_transition_returns() {
+    let Ok(output) = Command::new("sh")
+        .arg("-c")
+        .arg("command -v strace")
+        .output()
+    else {
+        eprintln!("skipping stalled-run test: strace is unavailable");
+        return;
+    };
+    let strace = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !output.status.success() || strace.is_empty() {
+        eprintln!("skipping stalled-run test: strace is unavailable");
+        return;
+    }
+    let host = stopped();
+    let real = nils_test_support::bin::resolve("agent-session");
+    let wrapper = host.path("strace-wrapper");
+    fs::create_dir_all(&wrapper).unwrap();
+    let script = format!(
+        "#!/bin/sh\nexec {strace} -f -qq -P '{}' -e trace=mkdir,mkdirat \\
+        -e inject=mkdir,mkdirat:delay_enter=3s \\
+        {} \"$@\" 2>/dev/null\n",
+        host.path("state/archive-batches").display(),
+        real.display()
+    );
+    fs::write(wrapper.join("agent-session"), script).unwrap();
+    fs::set_permissions(
+        wrapper.join("agent-session"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+
+    let lock = hold_run(&host);
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(4600));
+            drop(lock);
+        });
+        let binary = wrapper.join("agent-session");
+        let output = run_with(
+            &binary,
+            &["delete", "one", "--format", "json"],
+            &host.options(),
+        );
+        assert!(started.elapsed() >= LIMIT);
+        assert_outcome(&output, "");
+        assert_eq!(recorded(&host), Some("archive-reconcile-timed-out".into()));
+        assert!(
+            !host.path("state/archive-batches").exists(),
+            "the archive run wrote after the transition returned"
+        );
     });
 }
 

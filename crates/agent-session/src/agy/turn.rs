@@ -607,20 +607,93 @@ const PROJECTION_QUEUE: usize = 256;
 /// Activity is locked by the starting session right after readiness, so a
 /// projection retries until this deadline before giving up.
 const PROJECTION_DEADLINE: Duration = Duration::from_secs(30);
+/// The longest the bridge waits for queued observations to be projected
+/// after its loop ends. The limit bounds the total wait for the whole
+/// queue: each report retries for its own [`PROJECTION_DEADLINE`] budget,
+/// so waiting this long does not give every queued record its full retry
+/// budget — later records can still be unwritten when the limit elapses.
+const PROJECTION_DRAIN_LIMIT: Duration = PROJECTION_DEADLINE;
 const PROJECTION_RETRY: Duration = Duration::from_millis(100);
+
+/// The drain limit the bridge uses after its loop ends. Tests inject a
+/// short limit so a held activity lock reaches the drain deadline quickly
+/// instead of waiting the production budget.
+pub(super) fn projection_drain_limit() -> Duration {
+    std::env::var("NILS_AGENT_SESSION_TEST_AGY_PROJECTION_DRAIN_MS")
+        .ok()
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .filter(|millis| *millis > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(PROJECTION_DRAIN_LIMIT)
+}
+
+/// The retry deadline the projector applies to each report. Tests inject
+/// a short deadline so a projection that cannot land exhausts its retries
+/// quickly instead of waiting the production budget.
+pub(super) fn projection_deadline() -> Duration {
+    std::env::var("NILS_AGENT_SESSION_TEST_AGY_PROJECTION_DEADLINE_MS")
+        .ok()
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .filter(|millis| *millis > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(PROJECTION_DEADLINE)
+}
+
+/// The projector thread's queue end, kept so the bridge can wait for the
+/// queue to drain when its loop ends. Closing the queue ends the thread
+/// once every queued report has been projected.
+pub(super) struct ProjectionDrain {
+    shared: Arc<Mutex<Option<std::sync::mpsc::SyncSender<Report>>>>,
+    handle: Option<std::thread::JoinHandle<bool>>,
+}
+
+impl ProjectionDrain {
+    /// Close the queue and wait up to `limit` for the projector thread to
+    /// project every queued report. Returns false when the limit is
+    /// reached with the thread still running — some records may be
+    /// unwritten, and the thread is left to finish on its own retry
+    /// deadline — and also when the thread finished by exhausting a
+    /// report's retry deadline: finishing is not success, and the
+    /// remaining queue was dropped unprojected.
+    pub(super) fn drain(mut self, limit: Duration) -> bool {
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.take();
+        }
+        let deadline = Instant::now() + limit;
+        loop {
+            if self
+                .handle
+                .as_ref()
+                .is_some_and(|handle| handle.is_finished())
+            {
+                return self
+                    .handle
+                    .take()
+                    .is_some_and(|handle| handle.join().unwrap_or(false));
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
 
 /// Project observations to activity in order on a worker thread, so the bridge
 /// loop never waits on a session lock. A projection that cannot complete
-/// closes admission: idle can no longer be proved.
+/// closes admission: idle can no longer be proved. The returned drain
+/// closes the queue and waits for the thread, so a bridge whose loop ends
+/// can let queued records land before the process exits.
 pub(super) fn projector(
     context: CliContext,
     id: String,
     runtime_id: String,
     conversation: Conversation,
     view: SharedView,
-) -> Sink<'static> {
+) -> (Sink<'static>, ProjectionDrain) {
     let (send, receive) = std::sync::mpsc::sync_channel::<Report>(PROJECTION_QUEUE);
-    std::thread::spawn(move || {
+    let shared = Arc::new(Mutex::new(Some(send)));
+    let handle = std::thread::spawn(move || {
         for report in receive {
             let observation = match report {
                 Report::Turn(observation) => observation,
@@ -637,7 +710,7 @@ pub(super) fn projector(
                     continue;
                 }
             };
-            let deadline = Instant::now() + PROJECTION_DEADLINE;
+            let deadline = Instant::now() + projection_deadline();
             loop {
                 // The live conversation: a clear before an observation lands
                 // projects it against the conversation the bridge now serves.
@@ -655,13 +728,29 @@ pub(super) fn projector(
                     if let Ok(mut shared) = view.lock() {
                         *shared = View::Closed;
                     }
-                    return;
+                    // The remaining queue is dropped unprojected: report
+                    // the failure so the drain does not call it success.
+                    return false;
                 }
                 std::thread::sleep(PROJECTION_RETRY);
             }
         }
+        true
     });
-    Box::new(move |report| send.try_send(report).is_ok())
+    let sink_shared = shared.clone();
+    let sink: Sink<'static> = Box::new(move |report| match sink_shared.lock() {
+        Ok(shared) => shared
+            .as_ref()
+            .is_some_and(|send| send.try_send(report).is_ok()),
+        Err(_) => false,
+    });
+    (
+        sink,
+        ProjectionDrain {
+            shared,
+            handle: Some(handle),
+        },
+    )
 }
 
 /// The tracker plus what the bridge loop needs to drive it.
@@ -699,6 +788,10 @@ impl<'a> Turns<'a> {
     /// from the same monotonically increasing sequence to avoid reuse.
     pub(super) fn close_request_id(&mut self) -> u64 {
         self.tracker.take_request_id()
+    }
+
+    pub(super) fn active_request(&self) -> Option<u64> {
+        self.tracker.active.as_ref().map(|turn| turn.request)
     }
 
     pub(super) async fn next_command(&mut self) -> Option<Command> {
@@ -883,6 +976,7 @@ impl<'a> Turns<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nils_test_support::{EnvGuard, GlobalStateLock};
     use pretty_assertions::assert_eq;
     use serde_json::json;
 
@@ -1262,5 +1356,88 @@ mod tests {
         // The turn completes first: report that, not an interruption.
         tracker.observe(&response(request, "end_turn"));
         assert_eq!(first_rx.try_recv().unwrap(), Ok(Outcome::Completed));
+    }
+
+    fn projector_fixture() -> (Sink<'static>, ProjectionDrain) {
+        projector(
+            CliContext {
+                state_dir: PathBuf::from("/nonexistent-agy-test-state"),
+                host: None,
+            },
+            SESSION.into(),
+            "runtime-1".into(),
+            Conversation::new(SESSION),
+            Arc::new(Mutex::new(View::Idle)),
+        )
+    }
+
+    #[test]
+    fn drain_returns_promptly_on_an_empty_queue_and_closes_it() {
+        let (mut sink, drain) = projector_fixture();
+        let started = Instant::now();
+        assert!(drain.drain(Duration::from_secs(10)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // A drained queue accepts no more reports.
+        assert!(!sink(Report::Refused(
+            FIRST_PROMPT_REQUEST,
+            ContinuationRefusal::NoNewerLogin,
+        )));
+    }
+
+    #[test]
+    fn drain_times_out_while_a_projection_cannot_land() {
+        let (mut sink, drain) = projector_fixture();
+        let observation = Observation {
+            request: FIRST_PROMPT_REQUEST,
+            sequence: 1,
+            kind: TurnEventKind::TurnStarted,
+            turn: AgyTurn {
+                restricted_denial_count: 0,
+                stop_reason: None,
+                continuation_refused: None,
+                usage_resets_at: None,
+            },
+            failure: None,
+        };
+        assert!((sink)(Report::Turn(observation)));
+        // No session record exists, so every ingest fails and the projector
+        // retries for its own deadline. The drain must give up at its own
+        // limit instead of waiting for the projector.
+        let started = Instant::now();
+        assert!(!drain.drain(Duration::from_millis(200)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn drain_reports_failure_when_the_worker_exhausts_its_retry_deadline() {
+        let lock = GlobalStateLock::new();
+        // Shorten the per-report retry deadline so the worker gives up
+        // quickly instead of waiting the production budget.
+        let _deadline = EnvGuard::set(
+            &lock,
+            "NILS_AGENT_SESSION_TEST_AGY_PROJECTION_DEADLINE_MS",
+            "200",
+        );
+        let (mut sink, drain) = projector_fixture();
+        let observation = Observation {
+            request: FIRST_PROMPT_REQUEST,
+            sequence: 1,
+            kind: TurnEventKind::TurnStarted,
+            turn: AgyTurn {
+                restricted_denial_count: 0,
+                stop_reason: None,
+                continuation_refused: None,
+                usage_resets_at: None,
+            },
+            failure: None,
+        };
+        assert!((sink)(Report::Turn(observation)));
+        // No session record exists, so every ingest fails. The worker
+        // exhausts its retry deadline and drops the rest of the queue;
+        // the drain must propagate that failure instead of reporting
+        // success once the worker finishes.
+        let started = Instant::now();
+        assert!(!drain.drain(Duration::from_secs(10)));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

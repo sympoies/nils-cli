@@ -27,7 +27,7 @@ use crate::rate_limit::default_runner;
 use crate::validations::{no_agent_attribution, no_escaped_control_markdown, no_local_path};
 
 mod language_check;
-mod pr_review_append;
+pub(crate) mod pr_review_append;
 mod publisher;
 mod state_reader;
 pub(crate) use publisher::PublisherProvenance;
@@ -787,7 +787,7 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         )?;
         let repository = github_owner_name(&ctx).map(|(o, n)| format!("{o}/{n}"))?;
         let chain = read_review_state_chain(runner, &ctx, &repository, id)?;
-        super::pr_review_handoff::ensure_writer(&chain)?;
+        super::pr_review_handoff::ensure_publication(&chain)?;
         if args.submit_review {
             body = super::pr_review_handoff::bind_native_report(&chain, &body);
             body_present = !body.trim().is_empty();
@@ -1611,7 +1611,7 @@ fn submit_github_review_with_threads<R: BackendRunner>(
             inline_manifest: manifest.clone(),
         };
         let state = read_review_state_snapshot(runner, ctx, &repository, number)?;
-        super::pr_review_handoff::ensure_writer(&state.chain)?;
+        super::pr_review_handoff::ensure_publication(&state.chain)?;
         if receipt_is_recorded(&state.chain, &receipt)?
             && let Some(review_url) =
                 find_submitted_review_run(runner, ctx, number, &target.url, &receipt)?
@@ -1658,7 +1658,7 @@ fn submit_github_review_with_threads<R: BackendRunner>(
         inline_manifest: manifest.clone(),
     };
     let state = read_review_state_snapshot(runner, ctx, &repository, number)?;
-    super::pr_review_handoff::ensure_writer(&state.chain)?;
+    super::pr_review_handoff::ensure_publication(&state.chain)?;
     if receipt_is_recorded(&state.chain, &receipt)?
         && let Some(review_url) =
             find_submitted_review_run(runner, ctx, number, &target.url, &receipt)?

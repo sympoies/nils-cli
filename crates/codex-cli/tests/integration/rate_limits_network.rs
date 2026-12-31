@@ -219,7 +219,7 @@ fn cache_kv_path(cache_root: &Path, key: &str) -> PathBuf {
     cache_root
         .join("codex")
         .join("prompt-segment-rate-limits")
-        .join(format!("{key}.kv"))
+        .join(format!("{key}.kv2"))
 }
 
 fn handle_barrier_connection(
@@ -342,12 +342,13 @@ fn rate_limits_single_default_output_from_network() {
 }
 
 #[test]
-fn rate_limits_single_one_line_writes_cache_and_metadata() {
+fn rate_limits_single_one_line_writes_only_the_cache() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let secrets = dir.path().join("secrets");
     fs::create_dir_all(&secrets).expect("secrets dir");
-    let secret_path = write_secret(&secrets, "alpha.json", Some("tok"));
+    let secret_path = write_secret_with_identity(&secrets, "alpha.json", Some("tok"));
 
+    let original = fs::read(&secret_path).expect("original profile");
     let cache_root = dir.path().join("cache_root");
     fs::create_dir_all(&cache_root).expect("cache root");
 
@@ -376,20 +377,18 @@ fn rate_limits_single_one_line_writes_cache_and_metadata() {
     assert_exit(&output, 0);
     assert_eq!(stdout(&output), "5h:94% W:88% 11-21 20:53\n");
 
-    let secret_json: Value =
-        serde_json::from_str(&fs::read_to_string(&secret_path).expect("read secret"))
-            .expect("json");
-    assert_eq!(
-        secret_json["codex_rate_limits"]["weekly_reset_at_epoch"].as_i64(),
-        Some(1700600000)
-    );
-    assert_eq!(
-        secret_json["codex_rate_limits"]["non_weekly_reset_at_epoch"].as_i64(),
-        Some(1700003600)
-    );
+    assert!(fs::read(&secret_path).expect("profile") == original);
 
     let kv_path = cache_kv_path(&cache_root, "alpha");
     let kv = fs::read_to_string(&kv_path).expect("read kv");
+    assert!(
+        kv.lines()
+            .any(|line| line == "weekly_reset_epoch=1700600000")
+    );
+    assert!(
+        kv.lines()
+            .any(|line| line == "non_weekly_reset_epoch=1700003600")
+    );
     assert!(kv.contains("weekly_remaining=88"));
     assert!(kv.contains("non_weekly_remaining=94"));
 }
@@ -503,14 +502,14 @@ fn rate_limits_single_json_accepts_non_weekly_only_and_clears_weekly_cache() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let secrets = dir.path().join("secrets");
     fs::create_dir_all(&secrets).expect("secrets dir");
-    write_secret(&secrets, "alpha.json", Some("tok"));
+    write_secret_with_identity(&secrets, "alpha.json", Some("tok"));
 
     let cache_root = dir.path().join("cache_root");
     let kv_path = cache_kv_path(&cache_root, "alpha");
     fs::create_dir_all(kv_path.parent().expect("cache parent")).expect("cache dir");
     fs::write(
         &kv_path,
-        "fetched_at=1\nnon_weekly_label=5h\nnon_weekly_remaining=1\nweekly_remaining=2\nweekly_reset_epoch=1700600000\n",
+        super::usage_cache::bound("acct_001", "fetched_at=1\nnon_weekly_label=5h\nnon_weekly_remaining=1\nweekly_remaining=2\nweekly_reset_epoch=1700600000\n"),
     )
     .expect("stale cache");
 
@@ -561,14 +560,14 @@ fn rate_limits_single_one_line_weekly_only_replaces_non_weekly_cache() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let secrets = dir.path().join("secrets");
     fs::create_dir_all(&secrets).expect("secrets dir");
-    write_secret(&secrets, "alpha.json", Some("tok"));
+    write_secret_with_identity(&secrets, "alpha.json", Some("tok"));
 
     let cache_root = dir.path().join("cache_root");
     let kv_path = cache_kv_path(&cache_root, "alpha");
     fs::create_dir_all(kv_path.parent().expect("cache parent")).expect("cache dir");
     fs::write(
         &kv_path,
-        "fetched_at=1\nnon_weekly_label=5h\nnon_weekly_remaining=1\nnon_weekly_reset_epoch=1700003600\nweekly_remaining=2\nweekly_reset_epoch=1700600000\n",
+        super::usage_cache::bound("acct_001", "fetched_at=1\nnon_weekly_label=5h\nnon_weekly_remaining=1\nnon_weekly_reset_epoch=1700003600\nweekly_remaining=2\nweekly_reset_epoch=1700600000\n"),
     )
     .expect("stale cache");
 
@@ -856,15 +855,18 @@ fn rate_limits_all_mode_empty_windows_serves_preserved_cache() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let secrets = dir.path().join("secrets");
     fs::create_dir_all(&secrets).expect("secrets dir");
-    let secret_file = write_secret(&secrets, "alpha.json", Some("tok_a"));
+    let secret_file = write_secret_with_identity(&secrets, "alpha.json", Some("tok_a"));
     let before_secret = fs::read_to_string(&secret_file).expect("secret");
 
     let cache_root = dir.path().join("cache_root");
     let kv_path = cache_kv_path(&cache_root, "alpha");
     fs::create_dir_all(kv_path.parent().expect("cache parent")).expect("cache dir");
     let fetched_at = now_epoch().saturating_sub(300);
-    let cache = format!(
-        "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nnon_weekly_reset_epoch=1700003600\nweekly_remaining=70\nweekly_reset_epoch=1700600000\n"
+    let cache = super::usage_cache::bound(
+        "acct_001",
+        &format!(
+            "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nnon_weekly_reset_epoch=1700003600\nweekly_remaining=70\nweekly_reset_epoch=1700600000\n"
+        ),
     );
     fs::write(&kv_path, &cache).expect("cache");
 
@@ -909,15 +911,18 @@ fn rate_limits_all_mode_null_rate_limit_serves_preserved_cache() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let secrets = dir.path().join("secrets");
     fs::create_dir_all(&secrets).expect("secrets dir");
-    let secret_file = write_secret(&secrets, "alpha.json", Some("tok_a"));
+    let secret_file = write_secret_with_identity(&secrets, "alpha.json", Some("tok_a"));
     let before_secret = fs::read_to_string(&secret_file).expect("secret");
 
     let cache_root = dir.path().join("cache_root");
     let kv_path = cache_kv_path(&cache_root, "alpha");
     fs::create_dir_all(kv_path.parent().expect("cache parent")).expect("cache dir");
     let fetched_at = now_epoch().saturating_sub(300);
-    let cache = format!(
-        "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nnon_weekly_reset_epoch=1700003600\nweekly_remaining=70\nweekly_reset_epoch=1700600000\n"
+    let cache = super::usage_cache::bound(
+        "acct_001",
+        &format!(
+            "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=91\nnon_weekly_reset_epoch=1700003600\nweekly_remaining=70\nweekly_reset_epoch=1700600000\n"
+        ),
     );
     fs::write(&kv_path, &cache).expect("cache");
 
@@ -1048,8 +1053,8 @@ fn rate_limits_async_falls_back_to_cache_in_debug_mode() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let secrets = dir.path().join("secrets");
     fs::create_dir_all(&secrets).expect("secrets dir");
-    write_secret(&secrets, "alpha.json", Some("tok_a"));
-    write_secret(&secrets, "beta.json", None);
+    write_secret_with_identity(&secrets, "alpha.json", Some("tok_a"));
+    write_secret_with_identity(&secrets, "beta.json", None);
 
     let cache_root = dir.path().join("cache_root");
     fs::create_dir_all(&cache_root).expect("cache root");
@@ -1061,9 +1066,9 @@ fn rate_limits_async_falls_back_to_cache_in_debug_mode() {
     }
     fs::write(
         &kv_path,
-        format!(
+        super::usage_cache::bound("acct_001", &format!(
             "fetched_at={fetched_at}\nnon_weekly_label=5h\nnon_weekly_remaining=1\nweekly_remaining=2\nweekly_reset_epoch=1700600000\n"
-        ),
+        )),
     )
     .expect("write cache kv");
 
@@ -1140,7 +1145,7 @@ fn rate_limits_clear_cache_removes_old_prompt_segment_cache_dir() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let secrets = dir.path().join("secrets");
     fs::create_dir_all(&secrets).expect("secrets dir");
-    write_secret(&secrets, "alpha.json", Some("tok"));
+    write_secret_with_identity(&secrets, "alpha.json", Some("tok"));
 
     let cache_root = dir.path().join("cache_root");
     let old_dir = cache_root.join("codex").join("prompt-segment-rate-limits");

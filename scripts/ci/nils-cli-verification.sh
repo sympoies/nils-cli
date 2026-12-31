@@ -27,6 +27,8 @@ Runs the full CI/parity checks from DEVELOPMENT.md:
   - bash scripts/ci/tests/detect-release-only.test.sh
   - node scripts/ci/tests/release-ci-gate.test.cjs
   - node scripts/ci/tests/peekaboo-release-check.test.cjs
+  - python3 scripts/ci/tests/cargo-deny-audit.test.py
+  - node scripts/ci/tests/rustsec.test.cjs
   - bash scripts/ci/tests/dependabot-third-party-workflow-contract.test.sh
   - bash scripts/ci/tests/release-workflow-contract.test.sh
   - python3 scripts/ci/tests/merge-plan-metadata.test.py
@@ -277,6 +279,8 @@ run node_scoped node scripts/ci/tests/macos-runner-capacity.test.cjs
 run node_scoped node scripts/ci/tests/macos-retry-chains.test.cjs
 run node_scoped node scripts/ci/tests/nightly-tracker.test.cjs
 run python3 scripts/ci/tests/delivery-workflow.test.py
+run python3 scripts/ci/tests/cargo-deny-audit.test.py
+run node_scoped node scripts/ci/tests/rustsec.test.cjs
 run python3 scripts/ci/tests/macos-clippy.test.py
 run python3 scripts/ci/tests/macos-partition-slots.test.py
 run python3 scripts/ci/tests/macos-seat-cache.test.py

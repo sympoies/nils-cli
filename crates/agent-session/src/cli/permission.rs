@@ -7,7 +7,7 @@ use clap::{Args as ClapArgs, Subcommand, ValueEnum};
 use nils_common::cli_contract::OutputFormat;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-pub(crate) use terminal::input_admission;
+pub(crate) use terminal::{input_admission, unobservable_dialog};
 
 #[derive(Debug, ClapArgs)]
 pub struct Args {

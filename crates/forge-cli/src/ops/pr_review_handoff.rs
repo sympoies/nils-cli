@@ -3,7 +3,6 @@
 
 use nils_common::cli_contract::{OutputFormat, schema_version_for};
 use serde::{Deserialize, Serialize};
-use std::process::Command;
 use std::time::Duration;
 
 use crate::backend::{BackendCall, BackendProgram, BackendRunner};
@@ -19,8 +18,10 @@ mod approval;
 mod diagnostics;
 mod inspect_reads;
 mod inspection;
+pub(crate) mod no_review;
 mod policy;
 mod rebase_admission;
+mod retirement_board;
 mod surrender;
 pub mod test_integrity;
 use crate::cli::ApprovalPolicy;
@@ -356,24 +357,15 @@ fn assigned(chain: &review_state::ReviewStateChain) -> Result<Option<&ReviewHand
 pub(crate) fn owned_state(
     chain: &review_state::ReviewStateChain,
 ) -> Option<&review_state::ReviewLoopState> {
-    chain
-        .records
-        .iter()
-        .rev()
-        .take_while(|r| {
-            !matches!(
-                r.payload,
-                review_state::ReviewStatePayload::ReviewHandoff { .. }
-            )
-        })
-        .find_map(|r| match &r.payload {
-            review_state::ReviewStatePayload::ReviewLoop { state }
-            | review_state::ReviewStatePayload::ReviewLoopCorrection { state, .. }
-            | review_state::ReviewStatePayload::ReviewLoopAcceptance { state, .. }
-            | review_state::ReviewStatePayload::ReviewLoopSupersession { state, .. }
-            | review_state::ReviewStatePayload::ReviewLoopRebase { state, .. } => Some(state),
-            _ => None,
-        })
+    let observed = review_state::grant::last_reviewer_record(&chain.records)?;
+    if let Some(handoff) = latest(chain)
+        && (handoff.surrendered
+            || handoff.returned_reason.is_some()
+            || observed.assignment_generation != Some(handoff.assignment_generation))
+    {
+        return None;
+    }
+    review_state::latest_review_loop_state(chain)
 }
 
 pub(crate) fn ensure_observation(
@@ -397,6 +389,22 @@ pub(crate) fn ensure_writer(chain: &review_state::ReviewStateChain) -> Result<()
     let Some(handoff) = surrender::require_reviewer(chain)? else {
         return Ok(());
     };
+    require_generation(handoff)
+}
+
+/// Grant writers do not establish an observation for a successor.
+pub(crate) fn ensure_publication(chain: &review_state::ReviewStateChain) -> Result<(), ForgeError> {
+    ensure_writer(chain)?;
+    if chain.enrolled() && latest(chain).is_some() && owned_state(chain).is_none() {
+        return Err(fail(
+            "awaiting_designated_review",
+            "the assigned reviewer must record an observation before publishing a review",
+        ));
+    }
+    Ok(())
+}
+
+fn require_generation(handoff: &ReviewHandoff) -> Result<(), ForgeError> {
     let generation = std::env::var("AGENT_REVIEW_ASSIGNMENT_GENERATION")
         .ok()
         .and_then(|v| v.parse::<u64>().ok());
@@ -405,6 +413,48 @@ pub(crate) fn ensure_writer(chain: &review_state::ReviewStateChain) -> Result<()
             "review_assignment_generation_conflict",
             "designated append/publication requires AGENT_REVIEW_ASSIGNMENT_GENERATION from `forge-cli pr review-handoff inspect`",
         ));
+    }
+    Ok(())
+}
+
+/// A broker-authenticated approver may write only the authorized receipt.
+/// Keep the existing reviewer and its active assignment generation.
+pub(crate) fn ensure_grant_writer(
+    chain: &review_state::ReviewStateChain,
+    grant: Option<&review_state::grant::Grant>,
+    head: &str,
+    outcome: bool,
+) -> Result<(), ForgeError> {
+    let Some(grant) = grant else {
+        return ensure_writer(chain);
+    };
+    grant.check_reviewer(&chain.records)?;
+    if !grant.session() {
+        return ensure_writer(chain);
+    }
+    let conflict = || {
+        fail(
+            "review_writer_conflict",
+            "a session approver may only record the approved disposition for the active assignment",
+        )
+    };
+    if outcome {
+        return Err(conflict());
+    }
+    let binding = nils_common::forge_identity::session::installed().map_err(|_| conflict())?;
+    if session_digest(&binding.session_id)? != grant.approver_digest {
+        return Err(conflict());
+    }
+    if let Some(owner) = assigned(chain)? {
+        require_generation(owner)?;
+        if owned_state(chain).is_none() {
+            let stop = review_state::latest_review_loop_state(chain)
+                .and_then(|s| s.hard_stop.as_ref())
+                .ok_or_else(conflict)?;
+            if stop.attempted_head_sha != head || owner.assigned_head != head {
+                return Err(conflict());
+            }
+        }
     }
     Ok(())
 }
@@ -585,64 +635,8 @@ fn prove_coordinator_retired(
     stale_after: Duration,
     aged_out_at: Option<&str>,
 ) -> Result<CoordinatorRetirementEvidence, ForgeError> {
-    let executable = std::env::var_os("FORGE_CLI_AGENT_SESSION_BIN")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| nils_common::session_binary::NAME.into());
-    let output = crate::backend::output_with_limits(
-        Command::new(executable).args(["board", "--state", "all", "--format", "json"]),
-        Some(Duration::from_secs(15)),
-        2 * 1024 * 1024,
-    )
-    .map_err(|_| diagnostics::board_unavailable())?;
-    if !output.status.success() {
-        return Err(diagnostics::board_unavailable());
-    }
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).map_err(|_| diagnostics::board_unavailable())?;
-    let board = &value["data"]["board"];
-    let fresh = |v: &serde_json::Value| {
-        v.as_str()
-            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
-            .is_some_and(|t| {
-                let age = jiff::Timestamp::now().as_second() - t.as_second();
-                (0..=60).contains(&age)
-            })
-    };
-    if value["ok"] != true || board["schema_version"] != "agent-session.board-view.v1" {
-        return Err(diagnostics::board_unavailable());
-    }
-    if board["truncated"] != false || !fresh(&board["generated_at"]) {
-        return Err(diagnostics::board_incomplete());
-    }
-    let machines = board["machines"]
-        .as_array()
-        .ok_or_else(diagnostics::board_unavailable)?;
-    let records = board["records"]
-        .as_array()
-        .ok_or_else(diagnostics::board_unavailable)?;
-    let supports_retained = board["extensions"].as_array().is_some_and(|extensions| {
-        extensions
-            .iter()
-            .any(|extension| extension == "review_handoff_retention.v1")
-    });
-    let retained = supports_retained
-        .then(|| {
-            board["retained_for_review"]
-                .as_array()
-                .ok_or_else(diagnostics::board_unavailable)
-        })
-        .transpose()?;
-    let matching: Vec<_> = records
-        .iter()
-        .chain(retained.into_iter().flatten())
-        .filter(|row| {
-            row["session_id"]
-                .as_str()
-                .and_then(|id| session_digest(id).ok())
-                .as_deref()
-                == Some(old.coordinator_digest.as_str())
-        })
-        .collect();
+    let retirement_board::RetirementBoard { machines, matching } =
+        retirement_board::read(&old.coordinator_digest)?;
     // Historical ledger identities omit machine routing. A selector must never
     // hide a live namesake or resolve an otherwise ambiguous persisted identity.
     if matching
@@ -671,7 +665,7 @@ fn prove_coordinator_retired(
                 .as_str()
                 .is_some_and(|name| review_state::sha256_digest(name.as_bytes()) == source_digest)
                 && m["available"] == true
-                && fresh(&m["last_seen_at"])
+                && retirement_board::fresh(&m["last_seen_at"])
         });
         if !listed_and_fresh {
             return Err(diagnostics::lifecycle_source_unavailable());
@@ -705,7 +699,7 @@ fn prove_coordinator_retired(
             .collect();
         if sources.len() != 1
             || sources[0]["available"] != true
-            || !fresh(&sources[0]["last_seen_at"])
+            || !retirement_board::fresh(&sources[0]["last_seen_at"])
         {
             return Err(diagnostics::lifecycle_source_unavailable());
         }
@@ -749,6 +743,7 @@ pub(crate) fn ensure_delivery_ready<R: BackendRunner>(
     let repository = super::pr_comments::github_repo_slug_from_url(&view.url)
         .ok_or_else(|| fail("repo_required", "delivery review requires a repository"))?;
     let state = pr_review::read_review_loop_state_view(runner, ctx, &repository, view.number)?;
+    no_review::check_retained(runner, ctx, &repository, &state.chain)?;
     if !is_assigned(&state.chain) {
         return Ok(None);
     }
@@ -1181,7 +1176,7 @@ fn read_complete_report<R: BackendRunner>(
     )
 }
 
-fn provider_pull_field<R: BackendRunner>(
+pub(crate) fn provider_pull_field<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     number: u64,

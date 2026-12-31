@@ -258,10 +258,11 @@ impl Claude {
                     &mut prior,
                 )
             });
-            if !confirmed_queue && prior.queue.is_none() {
+            // A shell enqueue lacks the bang. Even without a queue sighting,
+            // an earlier identical paste needs its own input before this one.
+            if !turn.text.starts_with('!') && !confirmed_queue && prior.queue.is_none() {
                 continue;
             }
-            // Only a competing queue needs proof that it drained.
             complete?;
             if prior.drained_by_attachment(observed) {
                 continue;

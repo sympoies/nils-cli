@@ -1,3 +1,7 @@
+mod delivery;
+mod scope;
+use delivery::DeliveryNormalizedFinding;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
@@ -577,39 +581,7 @@ fn parse_finding_line(
         )
     })?;
 
-    // Generated normalized rows carry provenance. Accept it for round trips,
-    // but bind fresh provenance to the current input below.
-    let allowed: BTreeSet<&str> = [
-        "severity",
-        "confidence",
-        "path",
-        "line",
-        "category",
-        "summary",
-        "evidence",
-        "recommendation",
-        "fingerprint",
-        "root_cause_fingerprint",
-        "specialist",
-        "test_suggestion",
-        "actionable",
-        "source_file",
-        "source_line",
-    ]
-    .into_iter()
-    .collect();
-    let unknown: Vec<String> = object
-        .keys()
-        .filter(|key| !allowed.contains(key.as_str()))
-        .cloned()
-        .collect();
-    if !unknown.is_empty() {
-        return Err(RowError::new(
-            source_file,
-            line_number,
-            format!("unknown field(s): {}", unknown.join(", ")),
-        ));
-    }
+    delivery::validate_fields(object, input, line_number)?;
 
     let missing: Vec<&str> = [
         "severity",
@@ -724,6 +696,18 @@ fn parse_finding_line(
         category,
         summary,
         evidence,
+        input_or_state: optional_string(
+            object.get("input_or_state"),
+            "input_or_state",
+            input,
+            line_number,
+        )?,
+        wrong_result: optional_string(
+            object.get("wrong_result"),
+            "wrong_result",
+            input,
+            line_number,
+        )?,
         recommendation,
         fingerprint,
         root_cause_fingerprint,
@@ -1113,6 +1097,7 @@ fn red_team_from_findings(findings: &[MergedFinding]) -> RedTeamTrigger {
         } else {
             Vec::new()
         },
+        suggested: None,
         diff_lines_gt_200: false,
         critical_finding: critical_count > 0,
         forced: false,
@@ -1580,27 +1565,21 @@ fn write_text(path: &Path, body: &str) -> Result<(), CliError> {
 fn detect_scope(args: &ScopeArgs) -> Result<ScopeResult, CliError> {
     let repo = find_git_repo(&absolute_path(&args.repo)?)?;
     verify_ref(&repo, &args.base)?;
-    let changed_files = git_lines(
-        &repo,
-        &[
-            "diff",
-            "--name-only",
-            "--diff-filter=ACMRTUXB",
-            &args.base,
-            "--",
-        ],
-    )?;
-    let diff_lines = git_numstat_lines(&repo, &args.base)?;
+    let scope::ScopeDiff {
+        files: changed_files,
+        total: diff_lines,
+        production: production_lines,
+        high,
+    } = scope::read(&repo, &args.base)?;
     let signals = ScopeSignals::from_files(&changed_files);
     let forced = forced_specialists(args);
     let suggested = suggested_specialists(diff_lines, &changed_files, &signals, &forced);
-    let red_team = RedTeamTrigger {
-        required: diff_lines > 200 || forced.contains("red-team"),
-        reasons: red_team_reasons(diff_lines, forced.contains("red-team")),
-        diff_lines_gt_200: diff_lines > 200,
-        critical_finding: false,
-        forced: forced.contains("red-team"),
-    };
+    let red_team = scope::trigger(
+        diff_lines,
+        production_lines,
+        high,
+        forced.contains("red-team"),
+    );
     let small_diff_skip = diff_lines < 50 && forced.is_empty() && suggested.is_empty();
 
     Ok(ScopeResult {
@@ -1608,6 +1587,7 @@ fn detect_scope(args: &ScopeArgs) -> Result<ScopeResult, CliError> {
         repo: display_path(&repo),
         base: args.base.clone(),
         diff_lines,
+        production_lines,
         changed_files,
         stack: signals.stack,
         test_framework: signals.test_framework,
@@ -1661,47 +1641,6 @@ fn verify_ref(repo: &Path, base: &str) -> Result<(), CliError> {
         ));
     }
     Ok(())
-}
-
-fn git_lines(repo: &Path, args: &[&str]) -> Result<Vec<String>, CliError> {
-    let output = ProcessCommand::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .map_err(|err| {
-            CliError::runtime("git-failed", format!("failed to run git: {err}"), None)
-        })?;
-    if !output.status.success() {
-        return Err(CliError::runtime(
-            "git-failed",
-            format!("git {} failed", args.join(" ")),
-            Some(json!({ "stderr": String::from_utf8_lossy(&output.stderr).trim() })),
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(ToOwned::to_owned)
-        .collect())
-}
-
-fn git_numstat_lines(repo: &Path, base: &str) -> Result<u64, CliError> {
-    let lines = git_lines(repo, &["diff", "--numstat", base, "--"])?;
-    let mut total = 0_u64;
-    for line in lines {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        for value in parts.iter().take(2) {
-            if let Ok(count) = value.parse::<u64>() {
-                total += count;
-            }
-        }
-    }
-    Ok(total)
 }
 
 fn forced_specialists(args: &ScopeArgs) -> BTreeSet<String> {
@@ -1767,17 +1706,6 @@ fn suggested_specialists(
         .filter(|specialist| selected.contains(**specialist))
         .map(|specialist| (*specialist).to_string())
         .collect()
-}
-
-fn red_team_reasons(diff_lines: u64, forced: bool) -> Vec<String> {
-    let mut reasons = Vec::new();
-    if diff_lines > 200 {
-        reasons.push(format!("diff_lines {diff_lines} > 200"));
-    }
-    if forced {
-        reasons.push("red-team forced".to_string());
-    }
-    reasons
 }
 
 fn safe_relative_path(path: &str) -> bool {
@@ -2130,6 +2058,10 @@ struct NormalizedFinding {
     line: Option<u64>,
     category: String,
     summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_or_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wrong_result: Option<String>,
     evidence: String,
     recommendation: String,
     fingerprint: String,
@@ -2142,50 +2074,6 @@ struct NormalizedFinding {
     actionable: bool,
     source_file: String,
     source_line: usize,
-}
-
-#[derive(Serialize)]
-struct DeliveryNormalizedFinding<'a> {
-    severity: &'a Severity,
-    confidence: f64,
-    path: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    line: Option<u64>,
-    category: &'a str,
-    summary: &'a str,
-    evidence: &'a str,
-    recommendation: &'a str,
-    fingerprint: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    root_cause_fingerprint: Option<&'a str>,
-    specialist: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    test_suggestion: Option<&'a str>,
-    actionable: bool,
-    source_file: &'a str,
-    source_line: usize,
-}
-
-impl<'a> From<&'a NormalizedFinding> for DeliveryNormalizedFinding<'a> {
-    fn from(finding: &'a NormalizedFinding) -> Self {
-        Self {
-            severity: &finding.severity,
-            confidence: finding.confidence,
-            path: &finding.path,
-            line: finding.line,
-            category: &finding.category,
-            summary: &finding.summary,
-            evidence: &finding.evidence,
-            recommendation: &finding.recommendation,
-            fingerprint: &finding.fingerprint,
-            root_cause_fingerprint: finding.root_cause_fingerprint.as_deref(),
-            specialist: &finding.specialist,
-            test_suggestion: finding.test_suggestion.as_deref(),
-            actionable: finding.actionable,
-            source_file: &finding.source_file,
-            source_line: finding.source_line,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2256,6 +2144,8 @@ struct SpecialistStat {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct RedTeamTrigger {
     required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suggested: Option<bool>,
     reasons: Vec<String>,
     diff_lines_gt_200: bool,
     critical_finding: bool,
@@ -2324,6 +2214,8 @@ struct ScopeResult {
     repo: String,
     base: String,
     diff_lines: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    production_lines: Option<u64>,
     changed_files: Vec<String>,
     stack: Vec<String>,
     test_framework: Vec<String>,
@@ -2341,11 +2233,18 @@ struct ScopeResult {
 impl ScopeResult {
     fn text_summary(&self) -> String {
         format!(
-            "review-specialists: changed_files={} diff_lines={} suggested={} small_diff_skip={}",
+            "review-specialists: changed_files={} diff_lines={} suggested={} small_diff_skip={}{}",
             self.changed_files.len(),
             self.diff_lines,
             self.suggested_specialists.join(","),
-            self.small_diff_skip
+            self.small_diff_skip,
+            self.production_lines
+                .map(|count| format!(
+                    " production_lines={count} red_team_required={} red_team_suggested={}",
+                    self.red_team.required,
+                    self.red_team.suggested.unwrap_or_default()
+                ))
+                .unwrap_or_default()
         )
     }
 }
@@ -2820,6 +2719,8 @@ mod tests {
             evidence: format!("evidence for {summary}"),
             recommendation: recommendation.to_string(),
             fingerprint: computed_fingerprint(path, line, specialist, summary),
+            input_or_state: None,
+            wrong_result: None,
             root_cause_fingerprint: None,
             specialist: specialist.to_string(),
             test_suggestion: None,
@@ -2859,6 +2760,7 @@ mod tests {
             red_team: RedTeamTrigger {
                 required: false,
                 reasons: vec![],
+                suggested: None,
                 diff_lines_gt_200: false,
                 critical_finding: false,
                 forced: false,
@@ -2940,6 +2842,7 @@ mod tests {
             red_team: RedTeamTrigger {
                 required: true,
                 reasons: vec!["forced via flag".to_string()],
+                suggested: None,
                 diff_lines_gt_200: false,
                 critical_finding: false,
                 forced: true,
@@ -3389,6 +3292,8 @@ mod tests {
             evidence: "evidence".to_string(),
             recommendation: "fix it".to_string(),
             fingerprint: fingerprint.to_string(),
+            input_or_state: None,
+            wrong_result: None,
             root_cause_fingerprint: None,
             specialist: "reviewer-testing".to_string(),
             test_suggestion: None,

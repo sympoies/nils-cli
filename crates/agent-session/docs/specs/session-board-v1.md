@@ -66,6 +66,30 @@ serve's order without its flag. The disabled-board guarantee above covers the
 board projection and the coordination allowlist; it does not remove this
 label.
 
+### Local list bundle
+
+In `cli.agent-session.list.v1`, each row of `agent-session list --format json`
+has a `nils_cli_bundle` field alongside the existing `id` and `status`.
+For a running session with a verified bundle, the field is an object with
+two strings. `version` is the nils-cli release reported by the selected
+`agent-hook --version`, and `agent_hook` is its absolute, resolved file path.
+
+```json
+{"version":"1.2.3","agent_hook":"/opt/example/releases/1.2.3/bin/agent-hook"}
+```
+
+The launcher records the hook beside the pinned session executable for
+each new runtime, including restarts and resumes. The list reader checks
+the launch ID and resolves the pin again to verify the same hook file.
+It neither executes a recorded path nor reads a provider's environment.
+
+A `null` value means unknown. This includes stopped sessions, launches
+without a record, failed probes and links that now select a different
+hook. The row remains in the list. A policy preflight must treat a running
+session with `null` as unverified. The reader's own version says nothing
+about that session. The field is local to CLI list output and does not
+appear in board records or HTTP session views.
+
 ## Enablement
 
 The daemon enables board routes with `agent-session serve --board` or
@@ -110,6 +134,7 @@ Every board surface carries records with this shape. The record has no
     "current_turn": {
       "provider_turn_id": "turn-1",
       "last_progress_at": "2030-01-01T00:04:00Z",
+      "in_flight_tool": {"started_at": "2030-01-01T00:02:00Z"},
       "attention": null
     },
     "last_turn": {"provider_turn_id": "t0", "completed_at": "2030-01-01T00:00:00Z", "outcome": "completed"},
@@ -186,14 +211,16 @@ the extension. A session with lineage and work looks like this:
 | Progress | `unsubmitted_attempt` | optional true | The latest retained guarded or structured prompt may remain in the live composer, which is observably occupied or cannot be observed. JSON list rows expose the same signal. See [attempt read-back](send-v1.md#read-back-a-guarded-attempt). |
 | Progress | `turn_state.phase_changed_at` | string | `TurnState.phase_changed_at`. |
 | Progress | `turn_state.diagnostic` | optional object | Bounded reasons `completion_evidence_pending`, `completion_evidence_missing`, `resolved_after_quiet_threshold`, `codex_progress_quiet`, `codex_startup_idle_unverified`, `codex_runtime_stopped`, `claude_runtime_stopped`, or `agy_runtime_stopped`. Startup and stopped runtime diagnostics carry only their reason. Quiet reasons include `quiet_threshold_seconds: 300`, parseable `quiet_since`, and `quiet_signal` (`current_turn.last_progress_at`, `current_turn.started_at`, or `semantic_event.observed_at`). Completion reasons may include the allowlisted `completion_candidate_reason` enum. Unknown members are excluded. |
-| Progress | `turn_state.current_turn` | object or null | `TurnState.current_turn`, projected to `provider_turn_id`, `last_progress_at` and `attention`. |
+| Progress | `turn_state.current_turn` | object or null | `TurnState.current_turn`, projected to `provider_turn_id`, `last_progress_at`, optional `in_flight_tool` and `attention`. |
 | Progress | `turn_state.current_turn.provider_turn_id` | string or null | `CurrentTurn.provider_turn_id`. |
 | Progress | `turn_state.current_turn.last_progress_at` | string or null | `CurrentTurn.last_progress_at`. |
+| Progress | `turn_state.current_turn.in_flight_tool` | optional object | Only `started_at`, the RFC 3339 receipt time of the oldest unfinished tool in the open turn. Omitted on stopped or closed rows and when evidence is insufficient. Absence does not establish idle. |
 | Progress | `turn_state.current_turn.attention` | object or null | `CurrentTurn.attention`, projected to `kind`, `requested_at`, optional nonnegative integer `pending_count`, and optional `certainty` (`exact` or `conservative`). Older inputs omit the new fields. |
 | Progress | `turn_state.last_turn` | object or null | `TurnState.last_turn`, projected to `provider_turn_id`, `completed_at`, `outcome` and an optional allowlisted `provider_failure_kind` (`agy_login_expired`, `authentication`, `provider_capacity`, or `usage_exhausted`). |
 | Progress | `auth_incident` | optional object | Typed provider authentication incident and notification receipts, bound to the current runtime directly or through a carried `auto_settle` schedule; see the [turn-state contract](../turn-state-contract.md#provider-authentication-incidents). Absent before an incident is observed. |
 | Progress | `auth_recovery` | optional object | Claude generation recovery outcome: `account`, `generation`, `state` (`re_verified`, `deferred_until_idle`, `restarted`, or `still_failing`), `provider_verified`, and optional `reason`. |
 | Progress | `auth_detection_health` | optional string | `structured`, `degraded_terminal_fallback`, `degraded_source_unavailable`, `degraded_store_unavailable`, or `degraded_queue_capacity`; absent before observation. Unrecognized values are omitted. |
+| Progress | `auth_detection_detail` | optional object | Fixed `reason` and `remedy` strings derived from a recognized degraded health value. See [authentication JSON fields](../turn-state-contract.md#authentication-json-fields) for the mapping and restart instructions. Current-launch Claude hook evidence keeps health `structured` through pane sampling. A terminal incident remains inferred. |
 | Progress | `turn_state.source.confidence` | string | `TurnState.source.confidence`: `authoritative`, `observed`, or `inferred`. |
 | Lifecycle | `state` | string | New derivation: `live`, `stopped`, or `closed`. See [Lifecycle states](#lifecycle-states). |
 | Lifecycle | `native_notice` | object or absent | Per-incarnation Claude native notice verdict from the same readiness check notice admission uses: `state` `not-attached` with the recorded launch `reason` (`host-rule-disabled`, `provider-version-unsupported`, or `provider-version-unreadable`), `mounted-not-ready` with `reason` `module-binding-mismatch` or `module-readiness-unavailable` (the incarnation mounted the module but its readiness fails), or `attached` (bound and ready; no `reason`). Absent when there is no verdict: a non-Claude session, a record without an incarnation, or one that never mounted a module. |
@@ -392,8 +419,9 @@ with the result in `data.board_programs`:
 }
 ```
 
-- `ref` is the program in the `owner/repo#N` grammar, with a `gitlab:` prefix
-  for GitLab. `programs` lists the distinct programs named by this machine's
+- `ref` is `owner/repo#N` for GitHub or `gitlab:group[/subgroup...]/project#N`
+  for GitLab. The tracker lookup uses the full project path.
+  `programs` lists the distinct programs named by this machine's
   sessions, sorted by `ref`, at most 16.
 - A row is a lane when `reference` is set: its sessions are those whose
   `work.issues` contain that reference. A row without a reference is a gate.
@@ -713,7 +741,7 @@ bearer is HTTP 401 or 403.
   "since_capped": false,
   "machines": [
     {"machine": "host-a", "available": true, "last_seen_at": "2030-01-01T00:04:55Z"},
-    {"machine": "host-b", "available": false, "last_seen_at": "2029-12-31T22:10:00Z"}
+    {"machine": "host-b", "available": false, "last_seen_at": "2029-12-31T22:10:00Z", "failure": {"class": "http-status", "status": 401, "since": "2029-12-31T22:11:00Z"}}
   ],
   "records": [],
   "truncated": false
@@ -721,9 +749,32 @@ bearer is HTTP 401 or 403.
 ```
 
 - `machines` lists every configured machine, sorted by `machine`, whether or
-  not the `machine` filter matches it. The unavailable-machine projection is
-  exactly `machine`, `available: false`, and `last_seen_at` (null if never
-  seen).
+  not the `machine` filter matches it. An unavailable-machine projection is
+  `machine`, `available: false`, and `last_seen_at` (null if never seen),
+  plus the optional `failure` member below. An available-machine projection
+  is `machine`, `available: true`, and `last_seen_at`, with no `failure`.
+- `failure` is present only while the last read attempt of that machine
+  failed, and only with `available: false`. A good read removes it. A failed
+  attempt already makes a machine unavailable at once; that rule does not
+  change. A machine that is unavailable only because its last success is too
+  old has no `failure`.
+  `failure` has `class`, `since`, and, only for `http-status`, `status`:
+  - `class` is one of `http-status`, `timeout`, `connection`,
+    `response-too-large`, or `invalid-body`.
+  - `status` is the HTTP status of the failed read. It is present only when
+    `class` is `http-status`.
+  - `since` is the time when the current run of failures began. Another
+    `class` or `status` starts a new run. A restart of the aggregator does
+    not.
+  `failure` carries no raw error text, URL, or address: only the class, the
+  optional status, and the run start.
+- Readers ignore unknown members of a machine entry, including an unknown
+  `class` value in `failure`. They judge a machine by the named members
+  above and never reject an entry for an extra member.
+- `last_seen_at` remains the time of the last successful snapshot, also when
+  `failure` is present. A failed attempt must not advance it: the
+  review-handoff check relies on it to tell a fresh machine from a stale
+  one.
 - An unavailable machine contributes no `live` or `stopped` rows, because they
   cannot be verified. Its already ingested `closed` rows remain.
 - `records` are sorted by state (`live`, then `stopped`, then `closed`), then
@@ -826,7 +877,8 @@ an omitted `--since` means the full retained window of the source.
 
 ### Service board relay
 
-A mailbox-admitted service can query the federated view with `--service`,
+Both `board-read-only` and `mailbox` service generations can query the
+federated view with `--service`,
 `--service-generation`, and `--credential-file`. The local daemon requires a
 direct loopback request and checks the mailbox admission and exact generation.
 It forwards only the service selectors and filters to
@@ -835,7 +887,7 @@ credential never leaves the daemon.
 
 The aggregator must bind those selectors to the relay machine and a service
 admission, scope the view to its permitted owners and target machines, and return the board v1 view. The grant is separate
-from Console-start admission and is refused by default. It binds service ID,
+from mailbox relay and Console-start grants and is refused by default. It binds service ID,
 exact generation, and permitted source machines to the relay bearer.
 
 Machines configured inactive are omitted from both `machines` and `records`;

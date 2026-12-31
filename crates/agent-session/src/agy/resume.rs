@@ -1,5 +1,5 @@
-//! Managed resume of a stopped agy session: one ACP `session/load` of the
-//! recorded conversation, with agent-session as its only writer.
+//! Load a stopped managed conversation in place or under a fresh ID.
+//! Both paths use one ACP `session/load` and the same writer lock.
 
 use std::fs::File;
 use std::path::Path;
@@ -8,6 +8,10 @@ use crate::restart::LaunchPlan;
 use crate::{AgentKind, CliContext, CliError, SessionRecord, SessionTerminationOperation};
 
 use super::{control, protocol};
+
+mod exact;
+pub(super) use exact::{LOAD_KEY, requested};
+pub(crate) use exact::{Load, admit, pending, prove_processes, start};
 
 const CAPTURE_METHOD: &str = "agy-acp-session-new";
 
@@ -53,6 +57,13 @@ pub(super) fn writer_lock(context: &CliContext, id: &str) -> Result<File, CliErr
     })
 }
 
+/// Whether a view may offer resume for this record: the same admission
+/// `launch_plan` applies. View-only; the other resume paths keep their own
+/// stricter rules.
+pub(crate) fn resumable(record: &SessionRecord) -> bool {
+    launch_plan(record).is_ok()
+}
+
 pub(crate) fn launch_plan(record: &SessionRecord) -> Result<LaunchPlan, CliError> {
     if record.mode != "interactive" {
         return Err(conversation_mismatch());
@@ -70,7 +81,7 @@ pub(crate) fn configure_runtime(
     record: &mut SessionRecord,
 ) -> Result<(), CliError> {
     let nickname = super::bound(record).map(str::to_owned);
-    super::configure_runtime(context, record, nickname.as_deref(), false)
+    super::configure_runtime(context, record, nickname.as_deref(), false, None)
 }
 
 /// Prove the prior launch's bridge and provider are gone and that no other

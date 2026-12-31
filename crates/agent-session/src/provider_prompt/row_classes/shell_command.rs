@@ -1,4 +1,4 @@
-//! Claude shell-escape (`!cmd`) rows. Display classification only; see
+//! Claude shell-escape (`!cmd`) rows. See
 //! `docs/specs/history-row-classes-v1.md` ("Claude shell-escape rows").
 use serde::{Deserialize, Serialize};
 
@@ -23,20 +23,22 @@ pub(crate) enum ShellCommand {
     },
 }
 
+/// Match the complete input before display truncation. Receipt comparisons
+/// need the original command, including all whitespace.
+pub(crate) fn input_command(text: &str) -> Option<&str> {
+    let command = text.strip_prefix(INPUT_OPEN)?.strip_suffix(INPUT_CLOSE)?;
+    (!command.is_empty() && !command.contains(INPUT_OPEN) && !command.contains(INPUT_CLOSE))
+        .then_some(command)
+}
+
 /// Recognize one exact Claude shell-escape form in the complete logical row text.
 /// Anything else, and every other provider, is `None` and keeps its prior behavior.
 pub(crate) fn parse(provider: &str, text: &str) -> Option<ShellCommand> {
     if provider != "claude" {
         return None;
     }
-    if let Some(command) = text
-        .strip_prefix(INPUT_OPEN)
-        .and_then(|rest| rest.strip_suffix(INPUT_CLOSE))
-    {
-        return (!command.is_empty()
-            && !command.contains(INPUT_OPEN)
-            && !command.contains(INPUT_CLOSE))
-        .then(|| ShellCommand::Input {
+    if let Some(command) = input_command(text) {
+        return Some(ShellCommand::Input {
             command: super::bounded_text(command).0,
         });
     }

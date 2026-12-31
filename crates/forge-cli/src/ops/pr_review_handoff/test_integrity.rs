@@ -12,6 +12,7 @@ mod declaration_file;
 mod detector_version;
 pub(crate) mod diff;
 mod provenance;
+pub(crate) use provenance::inventory;
 #[cfg(test)]
 mod tests;
 

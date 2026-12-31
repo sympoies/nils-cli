@@ -85,6 +85,12 @@ fn malformed_provider_resume_ids_are_typed_before_creation() {
     for (agent, id, code) in [
         ("claude", "../invalid", "resume-unsupported"),
         ("codex", "../invalid", "resume-unsupported"),
+        ("agy", "../invalid", "resume-unsupported"),
+        (
+            "agy",
+            "00000000-0000-0000-0000-000000000000",
+            "resume-unsupported",
+        ),
     ] {
         let state = tmp.path().join(agent);
         let out = run_resolved(
@@ -131,7 +137,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        Self::in_dir(tempfile::tempdir().unwrap())
+    }
+
+    fn in_dir(tmp: tempfile::TempDir) -> Self {
         let state = tmp.path().join("state");
         let root = tmp.path().join("account");
         fs::create_dir_all(state.join("sessions/source")).unwrap();
@@ -574,3 +583,77 @@ mod codex;
 
 #[path = "start_resume/stale_stop.rs"]
 mod stale_stop;
+
+#[test]
+fn claude_policy_conversation_preflight() {
+    conversation_policy(&["--check-resume"]);
+}
+
+#[test]
+fn claude_policy_conversation_create() {
+    conversation_policy(&["--id", "replacement"]);
+}
+
+fn conversation_policy(args: &[&str]) {
+    let f = Fixture::new();
+    super::cli::fake_tmux(f.tmp.path());
+    super::cli::fake_agent(f.tmp.path(), "provider");
+    fs::write(
+        f.state.join("admission.json"),
+        r#"{"require_claude_account":true}"#,
+    )
+    .unwrap();
+    let path = f.record_path("source");
+    let original = fs::read(&path).unwrap();
+    let mut unbound: Value = serde_json::from_slice(&original).unwrap();
+    unbound
+        .as_object_mut()
+        .unwrap()
+        .remove("claude_account_binding");
+    fs::write(&path, unbound.to_string()).unwrap();
+    let output = f.run(args);
+    assert_eq!(
+        output.stdout_json()["error"]["code"],
+        "claude-account-required"
+    );
+    assert!(!f.record_path("replacement").parent().unwrap().exists());
+    fs::write(path, original).unwrap();
+    let output = f.run(args);
+    assert_eq!(
+        output.stdout_json()["ok"],
+        true,
+        "{:?}",
+        output.stdout_json()
+    );
+    if args.contains(&"--check-resume") {
+        assert_eq!(output.stdout_json()["data"]["account"], "original");
+        return;
+    }
+    let record: Value =
+        serde_json::from_slice(&fs::read(f.record_path("replacement")).unwrap()).unwrap();
+    assert_eq!(
+        record["claude_account_binding"]["selected_account"],
+        "original"
+    );
+}
+
+#[test]
+fn claude_settings_refusal_preserves_pending_switch_on_import() {
+    let f = Fixture::new();
+    let path = f.record_path("source");
+    let mut source: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    source["claude_account_next"] = json!({
+        "schema_version":"agent-session.claude-account-next.v1",
+        "account":"other", "revision":2, "state":"queued",
+        "updated_at":"2026-01-01T00:00:00Z"
+    });
+    let before = source.to_string();
+    fs::write(&path, &before).unwrap();
+    fs::write(f.tmp.path().join("rules.json"), "{}").unwrap();
+    let result = f.run(&["--account", "original", "--agent-arg=--settings=rules.json"]);
+    assert_eq!(
+        result.stdout_json()["error"]["code"],
+        "invalid-claude-settings"
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+}

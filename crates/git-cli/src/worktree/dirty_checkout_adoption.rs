@@ -130,12 +130,14 @@ impl DirtyCheckoutErrorKind {
 pub struct DirtyCheckoutError {
     kind: DirtyCheckoutErrorKind,
     message: Box<str>,
+    pub(super) worker_failure: Option<worker_trust::WorkerFailure>,
 }
 
 impl DirtyCheckoutError {
     fn new(kind: DirtyCheckoutErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
+            worker_failure: None,
             message: message.into().into_boxed_str(),
         }
     }
@@ -1532,43 +1534,8 @@ fn snapshot_worker_executable() -> Result<SnapshotWorkerExecutable> {
     })
 }
 
-fn validate_worker_file_metadata(metadata: &Metadata) -> Result<()> {
-    let owner = metadata.uid();
-    let mode = metadata.mode();
-    if !metadata.file_type().is_file()
-        || mode & 0o111 == 0
-        || (owner != 0 && owner != unsafe { libc::geteuid() })
-        || mode & 0o022 != 0
-    {
-        return Err(domain_error(
-            DirtyCheckoutErrorKind::ResourceUnavailable,
-            "dirty snapshot worker executable is not trusted",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_worker_path_permissions(candidate: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(candidate)
-        .context("dirty snapshot worker executable metadata is unavailable")?;
-    validate_worker_file_metadata(&metadata)?;
-    let euid = unsafe { libc::geteuid() };
-    let mut component = candidate.parent();
-    while let Some(directory) = component {
-        let metadata = fs::symlink_metadata(directory)
-            .context("dirty snapshot worker parent metadata is unavailable")?;
-        let owner = metadata.uid();
-        let mode = metadata.mode();
-        if !metadata.file_type().is_dir() || (owner != 0 && owner != euid) || mode & 0o022 != 0 {
-            return Err(domain_error(
-                DirtyCheckoutErrorKind::ResourceUnavailable,
-                "dirty snapshot worker executable path is not trusted",
-            ));
-        }
-        component = directory.parent();
-    }
-    Ok(())
-}
+mod worker_trust;
+use worker_trust::{validate_worker_file_metadata, validate_worker_path_permissions};
 
 fn run_snapshot_worker_command(
     command: &mut Command,

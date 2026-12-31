@@ -16,6 +16,7 @@ pub(crate) use error_response::envelope_err;
 
 #[path = "serve/history_images.rs"]
 mod history_images;
+mod lifecycle_request;
 mod request_log;
 #[path = "serve/session_info.rs"]
 mod session_info;
@@ -28,9 +29,6 @@ use structured_prompt::{StructuredPromptGuards, submit_structured_prompt_locked}
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 mod codex_quiet;
-use std::convert::Infallible;
-use std::ffi::CString;
-use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::net::SocketAddr;
@@ -44,6 +42,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
+use std::{convert::Infallible, ffi::CString, fmt};
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -94,6 +93,10 @@ use crate::{
 use activity_stream::activity_notify_event_relevant;
 
 mod account_drain;
+mod activity_recovery;
+#[cfg(test)]
+use activity_recovery::activity_publish_heartbeat_if_ready;
+use activity_recovery::{activity_change_loop_inner, activity_heartbeat_loop};
 mod activity_stream;
 mod retitle_poll;
 use retitle_poll::auto_retitle_loop;
@@ -125,7 +128,7 @@ pub(crate) use session_previews::run_previews;
 mod history_resume;
 #[path = "serve_remote_outbox.rs"]
 mod remote_outbox;
-use history_resume::history_resume_identity;
+use history_resume::{history_resume_identity, history_resume_not_supported};
 #[path = "serve/resume_start.rs"]
 mod resume_start;
 use create_body::{CreateBody, create_body_lineage, validate_create_accounts};
@@ -230,6 +233,7 @@ pub(super) type SessionCollector =
     Arc<dyn Fn(&CliContext, &Path) -> Result<Vec<SessionView>, CliError> + Send + Sync>;
 
 struct ServeState {
+    refusals: crate::lifecycle::Refusals,
     context: CliContext,
     machine: String,
     token: Option<String>,
@@ -1134,6 +1138,7 @@ pub fn run_serve(
         let history_catalog =
             Arc::new(session_previews::history_catalog(context, &launch_profiles));
         let state = Arc::new(ServeState {
+            refusals: Default::default(),
             context: context.clone(),
             machine,
             attested_create_token: create::attested::dedicated_token(
@@ -1405,11 +1410,14 @@ fn router(state: Arc<ServeState>) -> Router {
             get(prompt_receipts::lookup),
         )
         .route("/sessions/{id}/resume", post(resume_handler))
-        .route("/sessions/{id}/archive", post(archive_handler))
+        .route(
+            "/sessions/{id}/archive",
+            post(lifecycle_request::archive_handler),
+        )
         .route("/sessions/{id}/maintenance", get(maintenance_handler))
         .route(
             "/sessions/{id}/maintenance/actions",
-            post(maintenance_action_handler),
+            post(lifecycle_request::maintenance_action_handler),
         )
         .route(
             "/sessions/{id}/account",
@@ -1428,7 +1436,7 @@ fn router(state: Arc<ServeState>) -> Router {
         .route("/sessions/{id}/attach", get(attach_handler))
         .route(
             "/sessions/{id}",
-            patch(update_session_handler).delete(delete_handler),
+            patch(update_session_handler).delete(lifecycle_request::delete_handler),
         )
         .merge(crate::activity_ingress::router(
             state.context.clone(),
@@ -1883,7 +1891,9 @@ impl ActivitySubscription {
 
     async fn next_event(&mut self) -> Option<Arc<ActivityStreamFrame>> {
         loop {
-            if *self.lifecycle.borrow() != ActivityBrokerLifecycle::Ready {
+            // Any lifecycle change interrupts this subscription, even if a slow
+            // reader sees Ready again after a retry.
+            if self.reconciliation_sent || self.lifecycle.has_changed().unwrap_or(true) {
                 return self.reconcile_or_stop();
             }
             if let Some(event) = self.pending.pop_front() {
@@ -1895,13 +1905,7 @@ impl ActivitySubscription {
             }
             tokio::select! {
                 biased;
-                lifecycle = self.lifecycle.changed() => {
-                    if lifecycle.is_err()
-                        || *self.lifecycle.borrow() != ActivityBrokerLifecycle::Ready
-                    {
-                        return self.reconcile_or_stop();
-                    }
-                }
+                _ = self.lifecycle.changed() => return self.reconcile_or_stop(),
                 received = self.receiver.recv() => match received {
                     Ok(event) if event.sequence > self.last_sequence => {
                         self.last_sequence = event.sequence;
@@ -1926,6 +1930,7 @@ impl ActivitySubscription {
 enum ActivityBrokerLifecycle {
     Starting,
     Ready,
+    Retrying(tokio::time::Instant),
     Degraded,
 }
 
@@ -2012,14 +2017,19 @@ impl ActivityBroker {
             }
         };
         let log = ActivityEventLog::new_with_lifecycle(machine, initial, lifecycle.clone());
-        let ready = watcher.is_some()
-            && snapshot_available
-            && *lifecycle.borrow() != ActivityBrokerLifecycle::Degraded;
-        lifecycle.send_replace(if ready {
-            ActivityBrokerLifecycle::Ready
-        } else {
-            ActivityBrokerLifecycle::Degraded
+        let ready = watcher.is_some() && snapshot_available;
+        lifecycle.send_if_modified(|state| {
+            if *state != ActivityBrokerLifecycle::Starting {
+                return false;
+            }
+            *state = if ready {
+                ActivityBrokerLifecycle::Ready
+            } else {
+                ActivityBrokerLifecycle::Degraded
+            };
+            true
         });
+        let ready = *lifecycle.borrow() == ActivityBrokerLifecycle::Ready;
         let watcher = Arc::new(StdMutex::new(watcher));
         let broker = Arc::new(Self {
             log,
@@ -2154,7 +2164,7 @@ impl ActivityBroker {
             .clone()
             .try_acquire_owned()
             .map_err(|_| ActivitySubscribeError::Capacity)?;
-        if *lifecycle.borrow() != ActivityBrokerLifecycle::Ready {
+        if lifecycle.has_changed().unwrap_or(true) {
             return Err(ActivitySubscribeError::Unavailable);
         }
         let mut subscription = self.log.subscribe(last_event_id);
@@ -2268,165 +2278,6 @@ async fn activity_change_loop(
         ActivityChangeLoopControls::default(),
     )
     .await;
-}
-
-async fn activity_change_loop_inner(
-    log: Arc<ActivityEventLog>,
-    lifecycle: watch::Sender<ActivityBrokerLifecycle>,
-    session_collector: SessionCollector,
-    context: CliContext,
-    tmux_bin: PathBuf,
-    mut changes: mpsc::Receiver<ActivityChange>,
-    controls: ActivityChangeLoopControls,
-) {
-    let mut lifecycle_rx = lifecycle.subscribe();
-    let mut last_refresh_started_at = None;
-    let mut shadow_poll = activity_stream::shadow_refresh_interval();
-    shadow_poll.tick().await;
-    loop {
-        let change = tokio::select! {
-            biased;
-            changed = lifecycle_rx.changed() => {
-                if changed.is_err()
-                    || *lifecycle_rx.borrow() != ActivityBrokerLifecycle::Ready
-                {
-                    return;
-                }
-                continue;
-            }
-            change = changes.recv() => change,
-            _ = shadow_poll.tick() => Some(ActivityChange::Refresh),
-        };
-        let Some(change) = change else {
-            degrade_activity_broker(
-                &lifecycle,
-                "activity filesystem notification channel closed; activity stream disabled",
-            );
-            return;
-        };
-        if change == ActivityChange::RootLost
-            && !controls.watch_rearm.as_ref().is_some_and(|rearm| rearm())
-        {
-            degrade_activity_broker(
-                &lifecycle,
-                "activity sessions root watch could not be re-armed; activity stream disabled",
-            );
-            return;
-        }
-        let batch_started_at = tokio::time::Instant::now();
-        let minimum_start_at = last_refresh_started_at
-            .map(|started_at| started_at + ACTIVITY_STREAM_MAX_REFRESH_CADENCE)
-            .unwrap_or(batch_started_at);
-        let quiet = tokio::time::sleep_until(
-            (batch_started_at + ACTIVITY_STREAM_DEBOUNCE).max(minimum_start_at),
-        );
-        let cadence = tokio::time::sleep_until(if minimum_start_at > batch_started_at {
-            minimum_start_at
-        } else {
-            batch_started_at + ACTIVITY_STREAM_MAX_REFRESH_CADENCE
-        });
-        tokio::pin!(quiet);
-        tokio::pin!(cadence);
-        loop {
-            tokio::select! {
-                biased;
-                changed = lifecycle_rx.changed() => {
-                    if changed.is_err()
-                        || *lifecycle_rx.borrow() != ActivityBrokerLifecycle::Ready
-                    {
-                        return;
-                    }
-                }
-                _ = &mut cadence => break,
-                _ = &mut quiet => break,
-                change = changes.recv() => match change {
-                    None => {
-                        degrade_activity_broker(
-                            &lifecycle,
-                            "activity filesystem notification channel closed; activity stream disabled",
-                        );
-                        return;
-                    }
-                    Some(change) => {
-                    if change == ActivityChange::RootLost
-                        && !controls
-                            .watch_rearm
-                            .as_ref()
-                            .is_some_and(|rearm| rearm())
-                    {
-                        degrade_activity_broker(
-                            &lifecycle,
-                            "activity sessions root watch could not be re-armed; activity stream disabled",
-                        );
-                        return;
-                    }
-                    quiet
-                        .as_mut()
-                        .reset(
-                            (tokio::time::Instant::now() + ACTIVITY_STREAM_DEBOUNCE)
-                                .max(minimum_start_at),
-                        );
-                    }
-                }
-            }
-        }
-        let started_at = tokio::time::Instant::now();
-        last_refresh_started_at = Some(started_at);
-        if let Some(observer) = &controls.refresh_started {
-            let _ = observer.send(started_at);
-        }
-        if !claude_completion::activity_refresh_snapshot(
-            log.clone(),
-            lifecycle.clone(),
-            session_collector.clone(),
-            context.clone(),
-            tmux_bin.clone(),
-        )
-        .await
-        {
-            return;
-        }
-    }
-}
-
-fn activity_publish_heartbeat_if_ready(
-    log: &ActivityEventLog,
-    lifecycle: &watch::Sender<ActivityBrokerLifecycle>,
-) -> bool {
-    if *lifecycle.borrow() != ActivityBrokerLifecycle::Ready {
-        return false;
-    }
-    log.publish_heartbeat();
-    true
-}
-
-async fn activity_heartbeat_loop(
-    log: Arc<ActivityEventLog>,
-    lifecycle: watch::Sender<ActivityBrokerLifecycle>,
-) {
-    let mut interval = tokio::time::interval(ACTIVITY_STREAM_HEARTBEAT_INTERVAL);
-    let mut lifecycle_rx = lifecycle.subscribe();
-    if *lifecycle_rx.borrow() != ActivityBrokerLifecycle::Ready {
-        return;
-    }
-    interval.tick().await;
-    loop {
-        tokio::select! {
-            biased;
-            changed = lifecycle_rx.changed() => {
-                if changed.is_err()
-                    || *lifecycle_rx.borrow() != ActivityBrokerLifecycle::Ready
-                {
-                    return;
-                }
-            }
-            _ = interval.tick() => {
-                if !activity_publish_heartbeat_if_ready(&log, &lifecycle) {
-                    return;
-                }
-            }
-        }
-    }
 }
 
 // --- response helpers ---------------------------------------------------------
@@ -4936,23 +4787,20 @@ async fn history_resume_handler(
     headers: HeaderMap,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
-    let context = state.context.clone();
-    let before = load_session_record(&context, &id).ok();
-    let response = history_resume_handler_inner(State(state), headers, AxPath(id.clone())).await;
-    crate::lifecycle::response(&context, &id, "history-resume", before, response).await
+    lifecycle_request::run(
+        &state,
+        &headers,
+        &id,
+        "history-resume",
+        history_resume_handler_inner(State(state.clone()), AxPath(id.clone())),
+    )
+    .await
 }
 
 async fn history_resume_handler_inner(
     State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
     let context = state.context.clone();
     let tmux_bin = state.tmux_bin.clone();
     let catalog = state.history_catalog.clone();
@@ -4962,7 +4810,9 @@ async fn history_resume_handler_inner(
     let result = tokio::task::spawn_blocking(move || {
         let _mutation = mutation;
         let _journal_owner = crate::lifecycle::ServeGuard::enter("history-resume");
-        let history = catalog.resolve_fresh(&id).map_err(history_resume_catalog_error)?;
+        let history = catalog
+            .resolve_fresh(&id)
+            .map_err(history_resume_catalog_error)?;
         let expected_id = provider_history::stable_history_id(
             &history.provider,
             history.agent_profile.as_deref(),
@@ -4977,33 +4827,33 @@ async fn history_resume_handler_inner(
         }
         let restored = history_resume_identity(&context, &machine, &history)?;
         match history.provider.as_str() {
+            "agy" => history_resume::start_agy(&context, tmux_bin, history, restored),
             "dsh" => Err(history_resume_not_supported(
                 "DSH history resume is no longer supported",
             )),
             "codex" | "claude" => {
                 let agent = AgentKind::from_name(&history.provider).expect("matched provider");
-                let profile = history
-                    .agent_profile
-                    .as_deref()
-                    .map(|profile_id| {
-                        let profile = profiles
-                            .get(profile_id)
-                            .ok_or_else(|| history_resume_profile_unavailable(profile_id))?;
-                        if !profile.provider_resume_import_supported() {
-                            return Err(history_resume_not_supported(
-                                "the history launch profile does not support provider resume import",
-                            ));
-                        }
-                        if !profile.is_ready() {
-                            return Err(history_resume_profile_unavailable(profile_id));
-                        }
-                        Ok(profile)
-                    })
-                    .transpose()?;
+                // Profile readiness can run the provider. Require a name first, then
+                // validate that account on this host before importing the session.
+                let named = matches!(
+                    restored.account,
+                    crate::history_archive::ArchivedAccount::Named(_)
+                );
+                crate::admission::check_claude_account(&context, agent, named)?;
+                let profile =
+                    history_resume::resolve_profile(&profiles, history.agent_profile.as_deref())?;
+                let known = !restored.account.is_unknown();
+                let history_account = crate::history_archive::ResumeAccount::prepare(
+                    agent,
+                    restored.account,
+                    profile.and_then(|p| p.provider_config_dir.as_deref()),
+                )?;
                 start_provider_resume_session(
                     &context,
                     ProviderResumeImportArgs {
+                        history_account,
                         ordinary_start: None,
+                        replaces: None,
                         launch_env: crate::launch_env::LaunchEnv::new(),
                         title_mode: restored.title_mode,
                         agent,
@@ -5029,6 +4879,7 @@ async fn history_resume_handler_inner(
                         format: nils_common::cli_contract::OutputFormat::Json,
                     },
                 )
+                .map(|view| (view, known))
             }
             _ => Err(history_resume_not_supported(
                 "the history provider does not support daemon-owned resume",
@@ -5037,7 +4888,9 @@ async fn history_resume_handler_inner(
     })
     .await;
     match result {
-        Ok(Ok(view)) => envelope_ok(json!({ "machine": state.machine, "session": view.result })),
+        Ok(Ok((view, known))) => envelope_ok(
+            json!({ "machine": state.machine, "session": view.result, "original_account_known": known }),
+        ),
         Ok(Err(error)) => envelope_err(error),
         Err(_) => join_err(),
     }
@@ -5065,7 +4918,7 @@ fn history_resume_catalog_error(error: HistoryError) -> CliError {
     match error {
         HistoryError::NotFound => CliError::data(
             "history-session-not-found",
-            "history session was not found",
+            "History session was not found or its ID matches both shared and private Claude settings.",
             None,
         ),
         HistoryError::InvalidCursor => CliError::data(
@@ -5077,10 +4930,6 @@ fn history_resume_catalog_error(error: HistoryError) -> CliError {
             CliError::runtime("history-read-failed", "history could not be read", None)
         }
     }
-}
-
-fn history_resume_not_supported(message: &'static str) -> CliError {
-    CliError::data("history-resume-not-supported", message, None)
 }
 
 fn history_resume_profile_unavailable(profile_id: &str) -> CliError {
@@ -6189,25 +6038,21 @@ async fn session_account_handler(
     AxPath(id): AxPath<String>,
     Json(body): Json<AccountSwitchBody>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
-    let context = state.context.clone();
-    let before = load_session_record(&context, &id).ok();
-    let response =
-        session_account_handler_inner(State(state), headers, AxPath(id.clone()), Json(body)).await;
-    crate::lifecycle::response(&context, &id, "account-switch", before, response).await
+    lifecycle_request::run(
+        &state,
+        &headers,
+        &id,
+        "account-switch",
+        session_account_handler_inner(State(state.clone()), AxPath(id.clone()), Json(body)),
+    )
+    .await
 }
 
 async fn session_account_handler_inner(
     State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
     AxPath(id): AxPath<String>,
     Json(body): Json<AccountSwitchBody>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
     let Some(expected_session_incarnation) = body
         .expected_session_incarnation
         .as_deref()
@@ -7057,23 +6902,20 @@ async fn resume_handler(
     headers: HeaderMap,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
-    let context = state.context.clone();
-    let before = load_session_record(&context, &id).ok();
-    let response = resume_handler_inner(State(state), headers, AxPath(id.clone())).await;
-    crate::lifecycle::response(&context, &id, "resume", before, response).await
+    lifecycle_request::run(
+        &state,
+        &headers,
+        &id,
+        "resume",
+        resume_handler_inner(State(state.clone()), AxPath(id.clone())),
+    )
+    .await
 }
 
 async fn resume_handler_inner(
     State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    if let Some(resp) = deny_unauthorized(&state, &headers) {
-        return resp;
-    }
     let context = state.context.clone();
     let tmux = state.tmux_bin.clone();
     let launch_profiles = state.launch_profiles.clone();
@@ -7081,7 +6923,17 @@ async fn resume_handler_inner(
     match tokio::task::spawn_blocking(move || {
         let _mutation = mutation;
         let _journal_owner = crate::lifecycle::ServeGuard::enter("resume");
-        validate_launch_profile_resume(&context, &id, &launch_profiles)?;
+        let record = load_session_record(&context, &id)?;
+        if crate::session_agent_profile(&record).is_some()
+            && let Err(error) = crate::admission::check_relaunch(&context, &record)
+            && !matches!(
+                crate::restart::resume_status(&tmux, &record),
+                crate::restart::ResumeStatus::Running
+            )
+        {
+            return Err(error);
+        }
+        validate_launch_profile_resume_record(&record, &launch_profiles)?;
         resume_session_by_id(&context, &id, &tmux)
     })
     .await
@@ -7092,34 +6944,12 @@ async fn resume_handler_inner(
     }
 }
 
-fn validate_launch_profile_resume(
-    context: &CliContext,
-    id: &str,
-    launch_profiles: &AgentLaunchProfiles,
-) -> Result<(), CliError> {
-    let record = load_session_record(context, id)?;
-    validate_launch_profile_resume_record(&record, launch_profiles)
-}
-
 fn validate_launch_profile_resume_record(
     record: &SessionRecord,
     launch_profiles: &AgentLaunchProfiles,
 ) -> Result<(), CliError> {
-    let Some(profile) = validate_launch_profile_context_record(record, launch_profiles)? else {
-        return Ok(());
-    };
-    if !profile.is_ready() {
-        return Err(unavailable_launch_profile(&profile.id));
-    }
-    Ok(())
-}
-
-fn validate_launch_profile_context_record<'a>(
-    record: &SessionRecord,
-    launch_profiles: &'a AgentLaunchProfiles,
-) -> Result<Option<&'a AgentLaunchProfile>, CliError> {
     let Some(profile_id) = crate::session_agent_profile(record) else {
-        return Ok(None);
+        return Ok(());
     };
     if launch_profiles.get(profile_id).is_none() {
         return Err(unavailable_launch_profile(profile_id));
@@ -7127,7 +6957,12 @@ fn validate_launch_profile_context_record<'a>(
     let Some(durable) = crate::durable_profile_resume_context(record)? else {
         return Err(crate::profile_metadata_unavailable(profile_id));
     };
-    validate_durable_launch_profile_context(&durable, launch_profiles)
+    if let Some(profile) = validate_durable_launch_profile_context(&durable, launch_profiles)?
+        && !profile.is_ready()
+    {
+        return Err(unavailable_launch_profile(&profile.id));
+    }
+    Ok(())
 }
 
 fn validate_durable_launch_profile_context<'a>(
@@ -7193,25 +7028,11 @@ async fn maintenance_handler(
     }
 }
 
-async fn maintenance_action_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    body: Result<Json<MaintenanceActionRequest>, JsonRejection>,
+async fn execute_maintenance_action(
+    state: Arc<ServeState>,
+    id: String,
+    request: MaintenanceActionRequest,
 ) -> Response {
-    if let Some(resp) = deny_unauthorized(&state, &headers) {
-        return resp;
-    }
-    let Json(request) = match body {
-        Ok(body) => body,
-        Err(_) => {
-            return envelope_err(CliError::usage(
-                "invalid-maintenance-action-request",
-                "maintenance action body does not match the versioned contract",
-                None,
-            ));
-        }
-    };
     let context = state.context.clone();
     let tmux = state.tmux_bin.clone();
     let launch_profiles = state.launch_profiles.clone();
@@ -7557,88 +7378,11 @@ async fn repo_remote_url_handler(
     }
 }
 
-async fn delete_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    query: Result<Query<DeleteQuery>, QueryRejection>,
-) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
-    let context = state.context.clone();
-    let before = load_session_record(&context, &id).ok();
-    let response = delete_handler_inner(State(state), headers, AxPath(id.clone()), query).await;
-    crate::lifecycle::response(&context, &id, "delete", before, response).await
-}
-
-async fn delete_handler_inner(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    query: Result<Query<DeleteQuery>, QueryRejection>,
-) -> Response {
-    if let Some(resp) = deny_unauthorized(&state, &headers) {
-        return resp;
-    }
-    let Ok(Query(query)) = query else {
-        return envelope_err(CliError::usage(
-            "invalid-query",
-            "delete accepts only orphan_children=true|false",
-            None,
-        ));
-    };
-    let context = state.context.clone();
-    let tmux = state.tmux_bin.clone();
-    let delete_id = id.clone();
-    let machine = state.machine.clone();
-    let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
-    match tokio::task::spawn_blocking(move || {
-        let _mutation = mutation;
-        let _owner = crate::lifecycle::archived(&context, &delete_id, &tmux, "delete");
-        crate::delete_session_guarding_children(
-            &context,
-            &machine,
-            &delete_id,
-            tmux,
-            query.orphan_children,
-        )
-    })
-    .await
-    {
-        Ok(Ok(result)) => {
-            cleanup_deleted_session_registries(&state, &result.registry_fence).await;
-            envelope_ok(json!({ "machine": state.machine, "deleted": result }))
-        }
-        Ok(Err(err)) => envelope_err(err),
-        Err(_) => join_err(),
-    }
-}
-
-async fn archive_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-    body: Result<Json<ArchiveBody>, JsonRejection>,
-) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
-    let context = state.context.clone();
-    let before = load_session_record(&context, &id).ok();
-    let response = archive_handler_inner(State(state), headers, AxPath(id.clone()), body).await;
-    crate::lifecycle::response(&context, &id, "archive", before, response).await
-}
-
 async fn archive_handler_inner(
     State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
     AxPath(id): AxPath<String>,
     body: Result<Json<ArchiveBody>, JsonRejection>,
 ) -> Response {
-    if let Some(response) = deny_unauthorized(&state, &headers) {
-        return response;
-    }
     let Json(body) = match body {
         Ok(body) => body,
         Err(_) => {
@@ -9533,6 +9277,6 @@ async fn remote_peers_handler(
     }
 }
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use terminal_notification::begin_mailbox_notice;

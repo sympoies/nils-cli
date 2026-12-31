@@ -224,7 +224,6 @@ async fn quiet_stop_does_not_wake_after_late_progress_drops_an_unmatched_tool() 
 }
 
 #[tokio::test]
-#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn claude_configuration_fallback_preserves_drafts_and_delivers_once() {
     use crate::send::claude_notice::attach::{self, Reason};
     let lock = GlobalStateLock::new();
@@ -250,7 +249,7 @@ async fn claude_configuration_fallback_preserves_drafts_and_delivers_once() {
         fixture.assert_no_input(draft);
         assert!(!fixture.temp.path().join("sessions/beta/drafts/saved").exists());
         let receipt = notification_fixture(fixture.temp.path());
-        assert_eq!(receipt["state"], "queued");
+        assert_eq!(receipt["state"], "queued", "last_reason_detail={}", receipt["last_reason_detail"]);
         assert_eq!(receipt["last_reason_detail"], detail, "{receipt}");
         fs::write(fixture.temp.path().join("composer"), "").unwrap();
         // A draft deferral has a retry deadline; make it due without changing the generation.
@@ -402,7 +401,6 @@ async fn claude_configuration_fallback_preserves_a_draft_typed_during_load() {
 }
 
 #[tokio::test]
-#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn resumed_claude_wake_waits_for_a_late_paste() {
     let lock = GlobalStateLock::new();
     let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
@@ -413,7 +411,7 @@ async fn resumed_claude_wake_waits_for_a_late_paste() {
     drain_coordination_notifications(fixture.state.clone()).await;
 
     let receipt = notification_fixture(fixture.temp.path());
-    assert_eq!(receipt["state"], "prompt_submitted");
+    assert_eq!(receipt["state"], "prompt_submitted", "last_reason_detail={}", receipt["last_reason_detail"]);
     assert!(fs::read_to_string(fixture.temp.path().join("composer")).unwrap().is_empty(), "owned wake was not cleared");
     let submitted = fs::read_to_string(fixture.temp.path().join("submissions")).unwrap();
     assert_eq!(submitted.lines().count(), 1);
@@ -423,7 +421,6 @@ async fn resumed_claude_wake_waits_for_a_late_paste() {
 }
 
 #[tokio::test]
-#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn resumed_claude_wake_capture_loss_is_recoverable_without_a_second_paste() {
     let lock = GlobalStateLock::new();
     let _writers = EnvGuard::remove(&lock, crate::notice::WRITERS_ENV);
@@ -441,7 +438,7 @@ async fn resumed_claude_wake_capture_loss_is_recoverable_without_a_second_paste(
         assert!(fs::read_to_string(fixture.temp.path().join("composer")).unwrap() == fs::read_to_string(fixture.temp.path().join("buffer")).unwrap(), "wake input was changed");
         assert!(!fixture.temp.path().join("submissions").exists());
     }
-    assert_eq!(receipt["state"], "prompt_submitted");
+    assert_eq!(receipt["state"], "prompt_submitted", "last_reason_detail={}", receipt["last_reason_detail"]);
     assert_eq!(fs::read_to_string(fixture.temp.path().join("composer")).unwrap(), "");
     assert_eq!(fs::read_to_string(fixture.temp.path().join("submissions")).unwrap().lines().count(), 1);
 }
@@ -538,7 +535,7 @@ async fn resumed_claude_wake_cleans_owned_input_after_swallowed_enters() {
     assert_eq!(details["remaining_input"], "empty");
     crate::coordination::mark_notification_unknown(&fixture.state.context, &candidate, "submission-outcome-unknown").unwrap();
     let receipt = notification_fixture(fixture.temp.path());
-    assert_eq!(receipt["state"], "attempt_unknown");
+    assert_eq!(receipt["state"], "attempt_unknown", "last_reason_detail={}", receipt["last_reason_detail"]);
     assert!(fs::read_to_string(fixture.temp.path().join("composer")).unwrap().is_empty(), "owned wake was not cleared");
     assert_eq!(fs::read_to_string(fixture.temp.path().join("submissions")).unwrap().lines().count(), 2);
     let calls = fs::read_to_string(fixture.temp.path().join("calls")).unwrap();
@@ -552,7 +549,7 @@ async fn resumed_claude_wake_cleans_owned_input_after_swallowed_enters() {
     bind_idle(&fixture);
     drain_coordination_notifications(fixture.state.clone()).await;
     let receipt = notification_fixture(fixture.temp.path());
-    assert_eq!(receipt["state"], "prompt_submitted");
+    assert_eq!(receipt["state"], "prompt_submitted", "last_reason_detail={}", receipt["last_reason_detail"]);
     assert_eq!(fs::read_to_string(fixture.temp.path().join("submissions")).unwrap().lines().count(), 3);
 }
 
@@ -571,7 +568,6 @@ fn activate_restarted_claude(fixture: &WakeFixture) -> SessionRecord {
 }
 
 #[tokio::test]
-#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn restarted_claude_idle_with_no_turn_evidence_wakes_once() {
     let lock = GlobalStateLock::new();
     let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
@@ -673,7 +669,7 @@ async fn restarted_claude_uses_resume_hook_when_native_listing_is_unavailable() 
     assert_single_restart_wake(&fixture).await;
 }
 
-fn allow_notification_retry(fixture: &WakeFixture) {
+pub(super) fn allow_notification_retry(fixture: &WakeFixture) {
     let path = fixture.temp.path().join("coordination/registry.json");
     let mut registry: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     for receipt in registry["notifications"].as_object_mut().unwrap().values_mut() {

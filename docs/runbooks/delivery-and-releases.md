@@ -5,7 +5,20 @@ groups also compile and lint affected packages on macOS, including test targets.
 Every published release must separately pass full Linux and macOS validation:
 a fresh run on its exact tagged commit, or verified reuse of a complete
 successful release-candidate merge-group full validation at the same commit or
-an identical tree. Ordinary PR or scoped queue checks do not authorize a release.
+an identical tree. Both routes require a fresh blocking
+[dependency audit](workspace-maintenance-reference.md#41-supply-chain-audit-cargo-deny)
+on the tag before builds start and again before each GitHub Release publication
+attempt. Ordinary PR or scoped queue checks do not authorize a release.
+
+Before publishing to crates.io or dispatching a Homebrew update, each job
+must install `cargo-deny` and pass the full audit on the tagged commit on every
+attempt. A new advisory, an expired exception or an unreadable result stops
+that job. The version can remain on GitHub Releases but be missing from
+crates.io or Homebrew.
+
+For a policy violation, fix the dependency or exception on `main` and cut a
+new tag. If only the audit tool or its network failed, rerun just the affected
+job after service recovers.
 
 ## What runs
 
@@ -62,8 +75,9 @@ crates. FULL, empty, or unavailable scope uses `--workspace`. It executes no
 tests or coverage.
 
 Scope and results are retained in
-`merge-validation-macos-clippy`. The required `test` check waits for this step
-through the partition verdict. PRs skip macOS Clippy.
+`merge-validation-macos-clippy`. The `test_suite` job, which the required `test`
+check depends on, waits for this step through the partition verdict. PRs skip
+macOS Clippy.
 See the [scope consumption contract](../specs/affected-scope-ci-consumption-v1.md).
 
 For the macOS gate, every code or test-input change selects both
@@ -125,9 +139,9 @@ same run attempt and commit, and builds start only if that job succeeded.
 After such a release has published, never use **Re-run failed jobs** and never
 re-run the cancelled partition. Both also restart every dependent job, including
 `build` and `release`, and replace the published archives and checksums. If a
-later job such as `publish_crates` failed, re-run only that job. Automation must
-follow the same rule: it must not rerun a run whose release is already published,
-even if the run conclusion is `failure`.
+later job such as `publish_crates` has a retryable failure, re-run only that job.
+Automation must never rerun the entire workflow after publication, even if the
+run conclusion is `failure`.
 
 ## Self-hosted macOS runner (opt-in)
 
@@ -252,14 +266,21 @@ After migration, both PRs and merge groups require these exact check names:
 - `test`
 - `test_containment`
 - `cargo-deny (advisories + bans)`
+- `agent-session tempdir probe`, from its own workflow; it runs on PR heads and
+  reports a skipped check for merge groups
+
+`test` is a short job that runs no tests itself. It passes only when both
+`changes` and `test_suite` succeeded, so a failed, cancelled or skipped Linux
+suite fails the required check. `test_suite` runs the Linux checks and, in a
+merge group, waits for the final full-validation gate.
 
 The previous required names are `test`, `test_macos`, and `coverage`.
 `test_macos` and `coverage` run in the full validation profile. The required
-`test` job enforces the Clippy result through partition 1. Verify that
-code queue groups report successful macOS Clippy and both macOS
-partitions. If either partition fails, the shared validation
-workflow fails and the required `test` job rejects the group. A cancelled,
-skipped, or missing required validation result also fails `test`. GitHub
+`test` check enforces the Clippy result through `test_suite` and
+partition 1. Verify that code queue groups report successful macOS Clippy and
+both macOS partitions. If either partition fails, the shared validation workflow
+fails, `test_suite` fails and the required `test` check rejects the group. A
+cancelled, skipped, or missing required validation result also fails `test`. GitHub
 requires `test` to pass on the merge-group SHA before landing it. The following
 order documents the earlier full-validation migration:
 
@@ -400,11 +421,14 @@ After the GitHub Release,
 a hosted job publishes workspace crates in the audited order when the latest
 crates.io publication is at least seven days old. Set the repository variable
 `CRATES_IO_PUBLISH_INTERVAL_DAYS` to change the interval. A partial publication
-can be retried; existing versions are skipped. The job summary reports skips and
-retryable failures without failing the release. Rerun the **Publish crates.io
-packages** job after resolving a failure. The registry token must be authorized
-to publish existing crates and create crates that are not yet on crates.io.
+can be retried because existing versions are skipped. The job summary reports
+skips and failures without failing the release. For a retryable registry error,
+rerun only **Publish crates.io packages** after recovery. The registry token
+must be authorized to publish existing crates and create crates that are not
+yet on crates.io.
 For an out-of-cycle publication, use the manual [`publish-crates.yml`](../../.github/workflows/publish-crates.yml) flow.
+In `publish` mode, the selected ref must pass a fresh full cargo-deny audit
+before any crate is published, while dry runs skip the audit.
 
 After a release, upgrade hosts that run reviewers to the new forge-cli version
 before starting new reviews.
@@ -559,8 +583,9 @@ validation receipt and JUnit artifacts. Repair through the PR, validate the
 new head, and requeue after review. A full fallback is valid evidence of full
 Linux execution, not evidence that scope planning succeeded.
 
-A failed or cancelled full nightly run opens or updates one bot-owned tracking
-issue. It includes the failed commit, run URL, and comparison from the last
+A failed full nightly run, including one with a cancelled job, opens or updates
+one bot-owned tracking issue. Cancelling the whole run skips the report. The
+issue includes the failed commit, run URL, and comparison from the last
 earlier successful scheduled nightly. With no green baseline, it says so.
 Updates preserve maintainer notes outside the generated section. Repeated
 failures reuse the issue; a later successful scheduled or manual full run
@@ -592,7 +617,8 @@ older run can overwrite a newer version. After resolving the problem, use
 | Job | Limit |
 | --- | --- |
 | Change detection | 60 minutes |
-| Linux CI validation (`ci.yml`) | 220 minutes |
+| Linux CI validation (`test_suite` in `ci.yml`) | 220 minutes |
+| Required `test` check (`ci.yml`) | 5 minutes |
 | Linux full validation (`full-validation.yml`) | 66 minutes |
 | Linux containment | 25 minutes |
 | Dependency policy | 15 minutes |
@@ -602,7 +628,7 @@ older run can overwrite a newer version. After resolving the problem, use
 | Final full-validation gate | 5 minutes |
 | Release invocation authorization | 35 minutes |
 
-A merge-group entry runs the required `test` job beside the Linux and the two
+A merge-group entry runs the `test_suite` job beside the Linux and the two
 macOS partition jobs. Its last step waits for the final full-validation gate, so
 a recovered hosted macOS runner retry adds no Linux time. The wait fails closed
 unless the gate succeeded for the exact run attempt and commit.
@@ -611,8 +637,8 @@ Three limits must stay in this order:
 
 | Limit | Minutes | Where |
 | --- | ---: | --- |
-| Gate wait, from the `test` job start | 210 | `ci.yml`, `deadlineMs` |
-| `test` job timeout | 220 | `ci.yml` |
+| Gate wait, from the `test_suite` job start | 210 | `ci.yml`, `deadlineMs` |
+| `test_suite` job timeout | 220 | `ci.yml` |
 | Merge queue status check timeout | 240 | [ruleset setting](#merge-queue-settings) |
 
 A queued or running macOS job does not fail the group before the wait ends.

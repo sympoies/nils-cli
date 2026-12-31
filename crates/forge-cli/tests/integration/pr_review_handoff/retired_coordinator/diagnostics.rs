@@ -121,8 +121,8 @@ fn lifecycle_refusals_name_the_missing_evidence_and_who_can_supply_it() {
         (
             "board truncated",
             |b| b["truncated"] = json!(true),
-            "session_board_incomplete",
-            true,
+            "session_board_over_cap",
+            false,
         ),
         (
             "board stale",
@@ -205,6 +205,15 @@ fn lifecycle_refusals_name_the_missing_evidence_and_who_can_supply_it() {
         assert_eq!(error["details"]["retryable"], retryable, "{context}");
         assert!(error["details"]["next_action"].is_string(), "{context}");
         assert!(error["details"]["recovery"].is_object(), "{context}");
+        if name == "board truncated" {
+            let message = error["message"].as_str().unwrap();
+            assert!(message.contains("1024"), "{context}");
+            assert!(!message.contains("retry"), "{context}");
+        }
+        if name == "board stale" {
+            let message = error["message"].as_str().unwrap();
+            assert!(message.contains("retry"), "{context}");
+        }
         if prerequisite == "coordinator_not_terminal" {
             // A closed or unverified coordinator cannot receive a return; evidence is the gap.
             assert_eq!(

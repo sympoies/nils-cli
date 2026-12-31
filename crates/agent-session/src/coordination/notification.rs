@@ -519,6 +519,7 @@ fn discover_unlocked<T>(
     discover: impl FnOnce(&mut Registry) -> (bool, T),
 ) -> Option<T> {
     let mut snapshot = super::read_registry_snapshot(context).ok()?;
+    super::wake_deferral::overlay(&super::coordination_root(context).ok()?, &mut snapshot);
     let (changed, found) = discover(&mut snapshot);
     (!changed).then_some(found)
 }
@@ -1175,6 +1176,7 @@ pub(crate) fn safe_reason_detail(reason: &str, detail: &str) -> Option<String> {
                 | "restart-fenced"
                 | "wake-deferred"
                 | "clear-fenced"
+                | "resume-fenced"
         )
         .then(|| detail.to_string()),
         _ => None,

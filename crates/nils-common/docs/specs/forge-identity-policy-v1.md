@@ -114,17 +114,38 @@ principal or identity activation mode.
 [review_handoff_publishers."github.com/example/project"]
 repository_id = "R_EXAMPLE"
 require = false
+user_actor_ids = [102]
 
 [[review_handoff_publishers."github.com/example/project".allow]]
 actor_id = 101
 app_id = 201
 ```
 
-Use the repository's GraphQL node ID and the GitHub REST numeric author and
-App IDs. Each allowlist row authorizes the pair for this repository. A
-matching pair also admits an otherwise untrusted, unedited ledger comment
-before chain parsing. The reader matches the comment ID, body and timestamps
-across GraphQL and REST. A login or `[bot]` suffix alone grants no such trust.
+Pin the repository's GraphQL node ID. Configure one or both publisher types
+using GitHub REST numeric IDs.
+
+- For a direct user comment, list the author's positive `user.id` once in
+  `user_actor_ids`. GitHub must report `user.type` as `User` and
+  `performed_via_github_app` as explicitly null. A missing field cannot
+  establish user publication.
+- For an App-attributed comment, each `allow` row must match both `actor_id`
+  and `app_id`, even if the author is also listed in `user_actor_ids`.
+
+Only list publishers independently verified as trusted for that repository.
+A pin authorizes unedited ledger comments before chain parsing, including
+during merge checks. The reader does not recheck membership. Remove a pin
+when the publisher loses authority. The reader matches the comment ID, body
+and timestamps across GraphQL and REST. A login or `[bot]` suffix alone
+grants no such trust.
+
+**Rollout order.** Upgrade every reader that reads the installed policy
+before adding a `user_actor_ids` entry, and remove every `user_actor_ids`
+entry before downgrading any reader. A reader built without this change
+rejects the whole identity policy with `identity_policy_invalid` when it
+encounters the unknown field. The failure is not limited to handoff
+inspection or to the pinned repository: every policy read on that host
+fails, including tools that share the policy contract.
+
 By default, unavailable provenance is reported by inspection and ordinary ledger
 admission continues. Set `require = true` only after every retained record on
 the affected handoff ledgers can be verified. A configured requirement refuses
@@ -509,6 +530,15 @@ selectors and the executable environment remain operator-owned, like the
 identity policy's configuration selector. See
 [Git configuration scopes](https://git-scm.com/docs/git-config#SCOPES).
 
+On macOS, Apple Git 2.54.0 labels its bundled configuration `unknown`. The guard
+accepts that scope only for the active Xcode or Command Line Tools installation.
+It matches the file to Git's built-in `--exec-path` and checks the regular file
+and its parent directories for symlinks, ownership and write permissions. Only
+the root-owned `admin` group directory `/Applications` can be group-writable
+(mode `0775`). Other unknown origins and command scope refuse authorization.
+Refusals identify the scope and key, with URL and remote subsections redacted.
+The inspection requests key names only.
+
 The guard verifies the actor of that exact credential against the selected
 profile using the same human/App checks as other protected operations. A missing
 helper credential or mismatched actor refuses before transport with a fix hint;
@@ -623,9 +653,12 @@ every managed `gh` call.
   state root is a different key and verifies again; and a managed `gh` call that
   fails with HTTP 401 or 403 drops the entry from both so the next call
   re-verifies.
-- **Single flight:** concurrent managed calls, in one process or several, share one
-  probe: a process that misses waits (up to 20 seconds) for the lock held by the
-  verifying process and then reads its result.
+- **Single flight:** concurrent managed calls with the same key, in one process or
+  several, share one probe: a process that misses waits (up to 20 seconds) for the
+  lock held by the verifying process and then reads its result. The first byte of
+  the key selects one of 256 lock files (`verify-<byte>.lock`), so processes that
+  verify different keys, such as an App profile for different repositories, rarely
+  wait for each other.
 - **Audit:** the `authorized` record carries `actor_verification` with `cached`
   (`true` when a prior verification, by this or another process, was reused) and
   `verified_at`, the time of the verification that was used.

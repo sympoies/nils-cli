@@ -98,7 +98,8 @@ URL and creation time. The row makes `state=pending` even when other checks are
 green, so a stuck queue ends a wait as `checks_timeout`. Gate snapshots always
 read the head's workflow runs; one-shot reads do so only when the rollup is
 empty. If the runs lookup fails, a gate snapshot adds the warning
-`github_workflow_runs_unavailable` and otherwise behaves as before.
+`github_workflow_runs_unavailable` and keeps the check runs separate
+because it cannot identify reruns across suites.
 
 With `--required-only=true`, optional skipped or neutral rows do not block a
 required gate. With `--required-only=false`, or with GitHub's

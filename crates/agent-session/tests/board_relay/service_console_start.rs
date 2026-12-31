@@ -80,6 +80,7 @@ struct Request {
     machine: String,
     expires_at: String,
     title: Option<String>,
+    replaces: Option<String>,
 }
 
 impl Request {
@@ -92,6 +93,7 @@ impl Request {
             machine: MACHINE.into(),
             expires_at: at(600),
             title: None,
+            replaces: None,
         }
     }
 
@@ -120,6 +122,9 @@ impl Request {
             "--format",
             "json",
         ];
+        if let Some(old) = &self.replaces {
+            args.extend(["--replaces", old]);
+        }
         if let Some(title) = &self.title {
             args.extend(["--title", title]);
         }
@@ -322,6 +327,7 @@ fn service_start_creates_one_console_root_and_returns_the_owner_receipt() {
     );
     assert_eq!(seen[0].operation_id.as_deref(), Some(operation.as_str()));
     let body = seen[0].body.clone().expect("create body");
+    assert!(body["session"].get("replaces").is_none());
     assert_eq!(body["source_service_id"], SERVICE);
     assert_eq!(body["source_service_generation"], GENERATION);
     assert_eq!(body["owner"], OWNER);
@@ -477,20 +483,21 @@ fn service_start_credentials_are_never_shared_with_other_authorities() {
     // A mailbox service credential grants no Console start.
     let shared = Admission::with(&fixture, MAILBOX_TOKEN, json!({}));
     let mailbox = fixture.root.join("mailbox-services.json");
-    private_file(
-        &mailbox,
-        &serde_json::to_vec(&json!({
-            "schema_version": "agent-session.mailbox-services.v2",
-            "retired": [],
-            "services": [{
-                "service_id": "reporter",
-                "service_generation": GENERATION,
-                "credential_file": shared.credential
-            }]
-        }))
-        .unwrap(),
-    );
-    {
+    for scope in ["mailbox", "board-read-only"] {
+        private_file(
+            &mailbox,
+            &serde_json::to_vec(&json!({
+                "schema_version": "agent-session.mailbox-services.v2",
+                "retired": [],
+                "services": [{
+                    "service_id": "reporter",
+                    "service_generation": GENERATION,
+                    "credential_file": shared.credential,
+                    "scope": scope
+                }]
+            }))
+            .unwrap(),
+        );
         let _serve = fixture.serve(
             &[
                 "--console-start-services-file",
@@ -1173,4 +1180,86 @@ fn service_start_refuses_a_parent_already_64_deep() {
     created(&aggregator, "deep-child");
     let output = start("d63");
     assert_eq!(output.code, 0, "{}", output.stdout_text());
+}
+
+#[test]
+fn replacement_service_start_replays_and_preserves_refusal_counts() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let admission = Admission::new(&fixture);
+    let serve = admission.serve(&fixture, &aggregator);
+    let mut request = Request::new(&admission);
+    request.replaces = Some("old".into());
+    let operation = new_operation();
+    created(&aggregator, "new");
+    let out = request.run(&fixture, &operation);
+    assert_eq!(out.code, 0, "{}", out.stdout_text());
+    assert_eq!(
+        aggregator.seen()[0].body.as_ref().unwrap()["session"]["replaces"],
+        "old"
+    );
+    drop(serve);
+    let serve = admission.serve(&fixture, &aggregator);
+    for replay in [
+        request.run(&fixture, &operation),
+        request.reconcile(&fixture, &operation),
+    ] {
+        assert_eq!(replay.code, 0, "{}", replay.stdout_text());
+        assert_eq!(
+            replay.stdout_json()["data"]["receipt"]["session"]["id"],
+            "new"
+        );
+    }
+    request.replaces = Some("other".into());
+    let conflict = request.run(&fixture, &operation);
+    assert_eq!(
+        error_of(&conflict)["code"],
+        "console-start-operation-conflict"
+    );
+    assert_eq!(creates(&aggregator), 1);
+    let operation = new_operation();
+    aggregator.reply_json(
+        409,
+        &json!({"ok":false,"error":{
+        "code":"session-capacity-exceeded","message":"full","details":{
+            "max_active_sessions":1,"active_sessions":2,"unknown_sessions":0,
+            "retryable":true,"recovery":{"safe_to_retry":true}
+        }}}),
+    );
+    let out = request.run(&fixture, &operation);
+    assert_eq!(out.code, 1, "{}", out.stdout_text());
+    drop(serve);
+    let _serve = admission.serve(&fixture, &aggregator);
+    let replay = request.reconcile(&fixture, &operation);
+    assert_eq!(replay.code, 0, "{}", replay.stdout_text());
+    assert_eq!(
+        replay.stdout_json()["data"]["receipt"]["state"],
+        "not_created"
+    );
+    for error in [
+        error_of(&out),
+        replay.stdout_json()["data"]["failure"].clone(),
+    ] {
+        assert_eq!(error["code"], "session-capacity-exceeded");
+        assert_eq!(error["details"]["active_sessions"], 2);
+        assert_eq!(error["details"]["max_active_sessions"], 1);
+        assert_eq!(error["details"]["unknown_sessions"], 0);
+        assert_eq!(error["details"]["recovery"]["safe_to_retry"], true);
+    }
+    assert_eq!(creates(&aggregator), 2);
+}
+
+#[test]
+fn replacement_service_route_rejects_invalid_ids_before_relay() {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let admission = Admission::new(&fixture);
+    let serve = admission.serve(&fixture, &aggregator);
+    for value in [json!(""), json!(null), json!(42), json!("bad/id")] {
+        let mut body = valid_body(&fixture, &new_operation());
+        body["session"]["replaces"] = value;
+        let (status, response) = post(&serve, SERVICE_TOKEN, &body);
+        assert_eq!(status, 400, "{response}");
+    }
+    assert_eq!(creates(&aggregator), 0);
 }

@@ -152,6 +152,30 @@ fn claude_history(root: &Path) -> PathBuf {
 }
 
 #[test]
+fn known_claude_source_finishes_one_probe_but_rejects_a_partial_walk() {
+    let lock = GlobalStateLock::new();
+    let _time = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_RESUME_SCAN_SLICE_MS", "0");
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let target = root.join("only/claude-id.jsonl");
+    fs::create_dir(root.join("only")).unwrap();
+    fs::write(&target, claude_metadata("claude-id")).unwrap();
+
+    assert_eq!(claude_source::resolve(root, "claude-id"), Some(target));
+    {
+        let _cap = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_RESUME_SCAN_MAX_ENTRIES", "1");
+        assert!(claude_source::resolve(root, "claude-id").is_none());
+    }
+
+    // A second project requires more time, even if it has no matching file.
+    fs::create_dir(root.join("other")).unwrap();
+    assert!(matches!(
+        claude_source::lookup(root, "claude-id"),
+        claude_source::Lookup::Unresolved
+    ));
+}
+
+#[test]
 fn known_claude_source_resolves_without_reading_unrelated_history() {
     let lock = GlobalStateLock::new();
     let _entries = EnvGuard::set(&lock, "AGENT_SESSION_CLAUDE_RESUME_SCAN_MAX_ENTRIES", "60");

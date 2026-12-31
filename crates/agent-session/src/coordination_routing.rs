@@ -15,6 +15,7 @@ pub(crate) fn command_name(command: &Command) -> Option<&'static str> {
         }),
         Command::Archive(args) => Some(args.name()),
         Command::AuthAlert(args) => Some(cli::auth_alert::name(args)),
+        Command::ContextUsage(_) => Some("context-usage"),
         Command::Rules(_) => Some("rules"),
         Command::LifecycleDecide(_) => Some(cli::lifecycle_decide::COMMAND),
         Command::ResumeMove(args) => Some(args.name()),
@@ -61,6 +62,7 @@ pub(crate) fn command_name(command: &Command) -> Option<&'static str> {
             cli::MessageCommand::Audit(_) => "message-audit",
             cli::MessageCommand::Peers(_) => "message-peers",
             cli::MessageCommand::Delivery(_) => "message-delivery",
+            cli::MessageCommand::DeferWake(_) => "message-defer-wake",
             cli::MessageCommand::ServiceSend(_) => "message-service-send",
             cli::MessageCommand::ServiceInbox(_) => "message-service-inbox",
             cli::MessageCommand::ServiceShow(_) => "message-service-show",
@@ -91,7 +93,22 @@ pub(crate) fn command_name(command: &Command) -> Option<&'static str> {
 
 pub(crate) fn parse_error(args: &[OsString], err: &clap::Error) -> (Option<&'static str>, String) {
     let leaf = leaf_from_raw_args(args);
+    // Clap includes unexpected options verbatim. A missing value may be
+    // followed by a safety flag, so keep option parsing strict.
+    if leaf == Some("delete") {
+        if args.iter().any(|arg| {
+            arg == "--request-id" || arg.as_encoded_bytes().starts_with(b"--request-id=")
+        }) {
+            return (
+                None,
+                "Invalid delete arguments. Use --request-id=KEY for keys starting with a hyphen."
+                    .into(),
+            );
+        }
+        return (None, crate::render_clap_message(err));
+    }
     let message = match leaf {
+        Some("context-usage") => "Expected context-usage <ID> [--format text|json]".into(),
         Some(cli::lifecycle_decide::COMMAND) => {
             "Expected lifecycle-decide --batch-stdin --format json".into()
         }
@@ -109,6 +126,8 @@ pub(crate) fn leaf_from_raw_args(args: &[OsString]) -> Option<&'static str> {
                 root_args.next()?;
             }
             arg if arg.starts_with(b"--state-dir=") || arg.starts_with(b"--host=") => {}
+            b"context-usage" => return Some("context-usage"),
+            b"delete" => return Some("delete"),
             b"rules" => return Some("rules"),
             b"lifecycle-decide" => return Some(cli::lifecycle_decide::COMMAND),
             b"auto-resume" => return Some("auto-resume"),
@@ -160,6 +179,7 @@ pub(crate) fn leaf_from_raw_args(args: &[OsString]) -> Option<&'static str> {
             ("message", "transfer") => Some("message-transfer"),
             ("message", "peers") => Some("message-peers"),
             ("message", "delivery") => Some("message-delivery"),
+            ("message", "defer-wake") => Some("message-defer-wake"),
             ("message", "inbox") => Some("message-inbox"),
             ("message", "show") => Some("message-show"),
             ("message", "ack") => Some("message-ack"),
@@ -204,7 +224,7 @@ pub(crate) fn command_format(command: &Command) -> OutputFormat {
         Command::List(args) => args.format,
         Command::Board(args) => args.format,
         Command::Previews(args) => args.format,
-        Command::Show(args) | Command::Refresh(args) => args.format,
+        Command::Show(args) | Command::ContextUsage(args) | Command::Refresh(args) => args.format,
         Command::Logs(args) => args.format,
         Command::Diagnose(args) => args.format,
         Command::Input(args) => crate::send::input_origin::format(args),
@@ -259,6 +279,7 @@ pub(crate) fn command_format(command: &Command) -> OutputFormat {
             cli::MessageCommand::Audit(args) => args.format,
             cli::MessageCommand::Peers(args) => args.format,
             cli::MessageCommand::Delivery(args) => args.format,
+            cli::MessageCommand::DeferWake(args) => args.format,
             cli::MessageCommand::ServiceSend(args) => args.format,
             cli::MessageCommand::ServiceInbox(args) => args.credential.format,
             cli::MessageCommand::ServiceShow(args) => args.credential.format,

@@ -5,6 +5,7 @@ use history_archive::prepare_session_archive;
 mod account_broker;
 #[doc(hidden)]
 pub mod activity;
+mod activity_event;
 mod activity_ingress;
 mod activity_setup;
 use activity_setup::forward_activity_setup_to_agent_hook;
@@ -61,6 +62,7 @@ mod provider_history;
 pub mod provider_prompt;
 use prompt_delivery::{deliver_claude_structured_prompt_locked, paste_prompt_file};
 mod restart;
+mod resumability;
 mod retitle;
 mod retitle_v3;
 mod runtime_environment;
@@ -90,6 +92,7 @@ mod provider_continuity;
 mod resume_session;
 mod session_record;
 mod session_views;
+pub(crate) use resumability::is_resumable;
 use resume_session::{resume_session_by_id, resume_session_locked};
 use session_views::visit_session_views;
 mod tmux_inventory;
@@ -414,8 +417,8 @@ fn run_logs(context: &CliContext, args: cli::LogsArgs) -> i32 {
 
 fn run_resume(context: &CliContext, args: cli::ResumeArgs) -> i32 {
     let format = args.format;
-    let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
-    match resume_session_by_id(context, &args.id, &tmux_bin) {
+    let tmux = resolve_tmux_bin(args.tmux_bin.as_deref());
+    match resume_session::resume_expecting(context, &args.id, &tmux, args.expected_incarnation) {
         Ok(result) => render_single_success(
             RESUME_COMMAND,
             format,
@@ -428,34 +431,7 @@ fn run_resume(context: &CliContext, args: cli::ResumeArgs) -> i32 {
 
 fn run_activity(context: &CliContext, args: cli::ActivityArgs) -> i32 {
     match args.command {
-        cli::ActivityCommand::Event(args) => {
-            let format = args.format;
-            let retry_agent = std::env::var(activity::ACTIVITY_RETRY_PROVIDER_ENV)
-                .ok()
-                .and_then(|provider| AgentKind::from_name(&provider));
-            let result = activity::read_event_from_stdin().and_then(|event| {
-                if retry_agent.is_some() {
-                    activity::ingest_event_retry(context, &args.id, event)
-                } else {
-                    activity::ingest_event(context, &args.id, event)
-                }
-            });
-            if let Some(agent) = retry_agent {
-                match &result {
-                    Ok(_) => activity::clear_hook_diagnostic(context, agent),
-                    Err(error) => activity::record_hook_diagnostic(context, agent, error.code()),
-                }
-            }
-            match result {
-                Ok(result) => render_single_success(
-                    ACTIVITY_EVENT_COMMAND,
-                    format,
-                    &result,
-                    render_activity_text,
-                ),
-                Err(err) => render_error(ACTIVITY_EVENT_COMMAND, format, err),
-            }
-        }
+        cli::ActivityCommand::Event(args) => activity_event::run(context, args),
         cli::ActivityCommand::Status(args) => match activity::activity_status(context, &args.id) {
             Ok(result) => render_single_success(
                 ACTIVITY_STATUS_COMMAND,
@@ -1184,6 +1160,8 @@ struct DurableResumeRecord {
 
 #[derive(Debug, Serialize)]
 pub struct SessionView {
+    #[serde(skip)]
+    bundle: Option<runtime_environment::bundle::Launch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_notice: Option<send::claude_notice::attach::Diagnostic>,
     /// Present on fresh start results; contains no private receipt metadata.
@@ -1250,8 +1228,8 @@ pub struct SessionView {
     turn_state: Option<activity::TurnState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     auth_incident: Option<auth_incident::AuthIncident>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    auth_detection_health: Option<String>,
+    #[serde(flatten)]
+    auth_detection: auth_incident::Detection,
     #[serde(skip_serializing_if = "Option::is_none")]
     auth_recovery: Option<auth_incident::recovery::report::Outcome>,
     #[serde(flatten)]
@@ -1279,29 +1257,8 @@ pub struct SessionView {
     role: Option<String>,
 }
 
+pub(crate) use start_resume::ProviderResumeImportArgs;
 pub use start_resume::StartView;
-
-pub(crate) struct ProviderResumeImportArgs {
-    pub(crate) ordinary_start: Option<Box<cli::StartArgs>>,
-    pub(crate) launch_env: launch_env::LaunchEnv,
-    pub(crate) agent: AgentKind,
-    pub(crate) title_mode: display_metadata::TitleMode,
-    pub(crate) provider_resume_id: String,
-    pub(crate) title: Option<String>,
-    pub(crate) title_state: Option<SessionTitleState>,
-    pub(crate) id: Option<String>,
-    pub(crate) coordination_mode: cli::CoordinationMode,
-    pub(crate) tmux_bin: Option<PathBuf>,
-    pub(crate) agent_bin: Option<PathBuf>,
-    pub(crate) agent_profile: Option<String>,
-    pub(crate) provider_config_dir: Option<PathBuf>,
-    pub(crate) profile_auto_resume_supported: Option<bool>,
-    pub(crate) profile_graceful_shutdown: Option<String>,
-    pub(crate) codex_usage_account: Option<String>,
-    pub(crate) agent_args: Vec<String>,
-    pub(crate) initial_lineage: InitialLineage,
-    pub(crate) format: OutputFormat,
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct SessionRegistryFence {
@@ -1493,7 +1450,7 @@ fn start_session(
     args: cli::StartArgs,
     failure_disposition: StartFailureDisposition,
 ) -> Result<StartView, CliError> {
-    start_session_inner(context, args, failure_disposition, None)
+    start_session_with_claude_account(context, args, failure_disposition, None)
 }
 
 /// Daemon-selected Claude account for a fresh session: nickname plus its
@@ -1509,19 +1466,11 @@ pub(crate) fn start_session_with_claude_account(
     failure_disposition: StartFailureDisposition,
     claude_account: Option<InitialClaudeAccount>,
 ) -> Result<StartView, CliError> {
-    start_session_inner(context, args, failure_disposition, claude_account)
-}
-
-fn start_session_inner(
-    context: &CliContext,
-    args: cli::StartArgs,
-    failure_disposition: StartFailureDisposition,
-    claude_account: Option<InitialClaudeAccount>,
-) -> Result<StartView, CliError> {
     session_mode::admit_start(context, &args)?;
     if args.resume.is_some() {
         return start_resume::start(context, args);
     }
+    admission::check_claude_account(context, args.agent, claude_account.is_some())?;
     let journal_id = lifecycle::start_id(
         context,
         args.id.as_deref(),
@@ -1579,6 +1528,7 @@ fn start_session_inner_unjournaled(
         },
         initial_lineage,
         provider_plan.move_lineage,
+        args.replaces.as_deref(),
         Some(&tmux_bin),
     )?;
     created
@@ -1629,7 +1579,9 @@ fn start_session_inner_unjournaled(
         return Err(err);
     }
 
-    if let Err(err) = agy::configure(context, &mut created.record, args.agy_account.as_deref()) {
+    let nickname = args.agy_account.as_deref();
+    let load = provider_plan.agy_load.as_ref();
+    if let Err(err) = agy::configure(context, &mut created.record, nickname, load) {
         cleanup_created_record(context, &created);
         return Err(err);
     }
@@ -1768,7 +1720,7 @@ fn start_session_inner_unjournaled(
     }
 
     let _ = advance_owned_startup_stage(context, &mut created.record, "runtime");
-    startup::observe(context, &mut created.record, &tmux_bin, &launch_identity)?;
+    startup::observe(context, &mut created, &tmux_bin, &launch_identity)?;
     let mut prompt_delivery_observation = None;
     if created.prompt_file.is_some() && !agy::is_ours(&created.record) {
         if let Err(err) = created.validate_session_storage() {
@@ -1838,6 +1790,7 @@ fn start_session_inner_unjournaled(
 }
 
 fn start_run_session(context: &CliContext, args: cli::RunArgs) -> Result<StartView, CliError> {
+    admission::check_claude_account(context, args.agent, false)?;
     let journal_id = lifecycle::start_id(
         context,
         args.id.as_deref(),
@@ -1866,7 +1819,6 @@ fn start_run_session_unjournaled(
                 None,
             )
         })?;
-    let log_file = Some("output.log");
     let inherit = lineage::WorkRequest {
         inherit: true,
         ..lineage::WorkRequest::default()
@@ -1887,12 +1839,13 @@ fn start_run_session_unjournaled(
             explicit_id: args.id.as_deref(),
             cwd: &cwd,
             prompt: Some(&prompt),
-            log_file_name: log_file,
+            log_file_name: Some("output.log"),
             provider_resume: None,
             agent_args: args.agent_args.clone(),
             agent_bin: None,
         },
         Some(initial_lineage),
+        None,
         None,
         Some(&tmux_bin),
     )?;
@@ -2000,6 +1953,11 @@ pub(crate) fn start_provider_resume_session(
     if args.ordinary_start.is_some() {
         return start_provider_resume_session_unjournaled(context, args);
     }
+    let bound = matches!(
+        args.history_account,
+        Some(history_archive::ResumeAccount::Claude(..))
+    );
+    admission::check_claude_account(context, args.agent, bound)?;
     let _conversation =
         start_resume::conversation_lock(context, args.agent, &args.provider_resume_id)?;
     let _sources = start_resume::guard_other_writers(
@@ -2069,11 +2027,7 @@ pub(crate) fn start_provider_resume_session_unjournaled(
             *ordinary,
             StartFailureDisposition::ReturnError,
             claude,
-            Some(InitialProviderPlan {
-                launch_args: provider_resume.resume_args.clone(),
-                provider_resume: Some(provider_resume),
-                move_lineage: None,
-            }),
+            Some(InitialProviderPlan::from(provider_resume)),
         );
     }
     start_resolved_provider_resume_session(context, args, cwd, provider_resume)
@@ -2089,7 +2043,6 @@ fn start_resolved_provider_resume_session(
     let _worktree_lifecycle = acquire_worktree_lifecycle(context, &cwd)?;
     let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());
     let agent_bin = resolve_agent_bin(args.agent, args.agent_bin.as_deref());
-    let initial_lineage = args.initial_lineage;
     let mut created = create_record_with_lineage(
         RecordRequest {
             context,
@@ -2106,8 +2059,9 @@ fn start_resolved_provider_resume_session(
             agent_args: args.agent_args,
             agent_bin: Some(display_path(&agent_bin)),
         },
-        Some(initial_lineage),
+        Some(args.initial_lineage),
         None,
+        args.replaces.as_deref(),
         Some(&tmux_bin),
     )?;
 
@@ -2125,6 +2079,15 @@ fn start_resolved_provider_resume_session(
         args.profile_graceful_shutdown.as_deref(),
         args.codex_usage_account.as_deref(),
     )?;
+
+    if let Some(account) = args.history_account
+        && let Err(error) = account
+            .bind(&mut created.record)
+            .and_then(|()| write_session_record(context, &created.record))
+    {
+        cleanup_created_record(context, &created);
+        return Err(error);
+    }
 
     // DSH's durable provider identity becomes valid only after the owning
     // profile context is persisted.
@@ -2470,7 +2433,7 @@ struct RecordRequest<'a> {
 
 #[cfg(test)]
 fn create_record(request: RecordRequest<'_>) -> Result<CreatedRecord, CliError> {
-    create_record_with_lineage(request, None, None, None)
+    create_record_with_lineage(request, None, None, None, None)
 }
 
 /// The lineage and work a new record is created with
@@ -3106,7 +3069,7 @@ fn start_run_tmux(
         }
     }
     parts.extend(
-        agent_args
+        startup::claude_settings::launch_args(record, agent_args, Some(agent_bin))?
             .iter()
             .map(|arg| shell_words::quote(arg).into_owned()),
     );
@@ -5800,7 +5763,7 @@ fn session_view(
         record,
         status,
         last_terminal_activity_at,
-        tmux_bin,
+        (tmux_bin, None),
         false,
         coordination::public_summary(context, &record.id),
         context_usage::projection(context, record),
@@ -5813,7 +5776,7 @@ fn session_view_from_parts(
     record: &SessionRecord,
     status: String,
     last_terminal_activity_at: Option<String>,
-    tmux_bin: &Path,
+    pane @ (tmux_bin, _): (&Path, Option<&TmuxSessionSnapshots>),
     schedule_shadow_sampling: bool,
     coordination_summary: coordination::CoordinationSummary,
     context_usage: Option<context_usage::ContextUsage>,
@@ -5835,8 +5798,8 @@ fn session_view_from_parts(
             last_terminal_activity_at.as_deref(),
         )
     });
-    let (auth_incident, auth_detection_health, auth_recovery) =
-        auth_incident::projection(context, record);
+    let (auth_incident, auth_detection, auth_recovery) =
+        auth_incident::projection(context, record, turn_state.as_ref());
     SessionView {
         native_notice: send::claude_notice::attach::verdict(context, record),
         launch_notice: None,
@@ -5866,14 +5829,11 @@ fn session_view_from_parts(
         display_revision: display_metadata::revision(record),
         retitle_attempt: retitle::latest_attempt_observation(record),
         retitle_v3_memory_revision: retitle_v3::memory_revision(record),
-        session_incarnation: record
-            .runtime
-            .as_ref()
-            .map(|runtime| runtime.launch_id.clone())
-            .filter(|launch_id| !launch_id.is_empty()),
+        session_incarnation: record.launch_id().map(str::to_owned),
+        bundle: runtime_environment::bundle::Launch::for_record(record),
         cwd: record.cwd.clone(),
         tmux_session: record.tmux_session.clone(),
-        conversation_view: conversation::unfollowed::view(context, record, &status, tmux_bin),
+        conversation_view: conversation::unfollowed::view(context, record, &status, pane),
         runtime_exit: lifecycle::recovery::projection(context, record, &status),
         boot_recovery: runtime_environment::boot_recovery::projection(context, record, tmux_bin),
         session_mode: session_mode::View::for_record(context, record),
@@ -5904,7 +5864,7 @@ fn session_view_from_parts(
             .map(|runtime| runtime.started_at.clone()),
         turn_state,
         auth_incident,
-        auth_detection_health,
+        auth_detection,
         auth_recovery,
         // Populated on demand by the list handler; never computed in the shared
         // collector so the expensive transcript path stays out of the hot build.
@@ -6618,7 +6578,7 @@ fn cleanup_session_delete_tombstones(context: &CliContext, limit: usize) -> io::
     Ok(removed)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum SessionTerminationFailure {
     GracefulShutdownIncomplete,
     KillFailed,
@@ -6634,7 +6594,8 @@ enum SessionTerminationFailure {
     RuntimeIdentityMismatch,
     RuntimeIdentityUnavailable,
     ProcessIdentityUnavailable,
-    ProcessSessionMemberCgroupMismatch,
+    #[cfg(target_os = "linux")]
+    ProcessSessionMemberCgroupMismatch(String),
     VerificationFailed,
     TmuxStatusUnavailable,
     ProcessStatusUnavailable,
@@ -6691,7 +6652,7 @@ pub fn stop_session_runtime_locked_unjournaled(
 }
 
 impl SessionTerminationFailure {
-    fn reason(self) -> &'static str {
+    fn reason(&self) -> &'static str {
         match self {
             Self::GracefulShutdownIncomplete => "graceful-shutdown-incomplete",
             Self::KillFailed => "kill-failed",
@@ -6700,9 +6661,9 @@ impl SessionTerminationFailure {
             Self::StillRunning | Self::ObservedTmuxRunning(_) => "session-still-running",
             Self::ProcessStillRunning | Self::ObservedProcessRunning(_) => "process-still-running",
             Self::RuntimeIdentityChanged => "runtime-identity-changed",
-            Self::RuntimeIdentityMismatch | Self::ProcessSessionMemberCgroupMismatch => {
-                "runtime-identity-mismatch"
-            }
+            Self::RuntimeIdentityMismatch => "runtime-identity-mismatch",
+            #[cfg(target_os = "linux")]
+            Self::ProcessSessionMemberCgroupMismatch(_) => "runtime-identity-mismatch",
             Self::RuntimeIdentityUnavailable
             | Self::ProcessIdentityUnavailable
             | Self::ObservedProcessUnavailable(_) => "runtime-identity-unavailable",
@@ -6713,7 +6674,7 @@ impl SessionTerminationFailure {
         }
     }
 
-    fn message(self) -> &'static str {
+    fn message(&self) -> &'static str {
         match self {
             Self::GracefulShutdownIncomplete => {
                 "the launch profile's graceful shutdown did not reach a verified stop"
@@ -6736,7 +6697,8 @@ impl SessionTerminationFailure {
             Self::RuntimeIdentityUnavailable => {
                 "the recorded tmux runtime identity could not be established"
             }
-            Self::ProcessSessionMemberCgroupMismatch => {
+            #[cfg(target_os = "linux")]
+            Self::ProcessSessionMemberCgroupMismatch(_) => {
                 "process-session member is outside the pane's recorded cgroup; termination was refused before signaling"
             }
             Self::VerificationFailed => "tmux session termination could not be verified",
@@ -6752,28 +6714,18 @@ impl SessionTerminationFailure {
         }
     }
 
-    fn retryable(self) -> bool {
+    fn retryable(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::ProcessSessionMemberCgroupMismatch(_)) {
+            return false;
+        }
         !matches!(
             self,
             Self::RuntimeIdentityMismatch
                 | Self::RuntimeIdentityUnavailable
                 | Self::ProcessIdentityUnavailable
                 | Self::ObservedProcessUnavailable(_)
-                | Self::ProcessSessionMemberCgroupMismatch
         )
-    }
-
-    fn action(self, operation: SessionTerminationOperation) -> &'static str {
-        match self {
-            Self::ProcessSessionMemberCgroupMismatch => {
-                "inspect-processes-or-delete-with-leave-processes"
-            }
-            Self::RuntimeIdentityMismatch => "resolve-runtime-identity-mismatch",
-            Self::RuntimeIdentityUnavailable
-            | Self::ProcessIdentityUnavailable
-            | Self::ObservedProcessUnavailable(_) => "manual-runtime-verification-required",
-            _ => operation.retry_action(),
-        }
     }
 }
 
@@ -6985,7 +6937,11 @@ fn terminate_verified_process_runtime_transaction(
     identity.control_group_members = process_runtime_identities(&pinned_runtime);
     let prior_identities = persisted_prior_tmux_runtime_identities(record)?;
     persist_tmux_runtime_identities(record, identity, &prior_identities)?;
-    set_tmux_termination_state(record, TmuxTerminationState::Pending { thaw_on_recovery })?;
+    set_tmux_termination_state_with_split_scope_mode(
+        record,
+        TmuxTerminationState::Pending { thaw_on_recovery },
+        recover_split_cgroup,
+    )?;
     write_session_record(context, record)
         .map_err(|_| SessionTerminationFailure::RuntimeIdentityUnavailable)?;
     verify_process_runtime_frozen(&pinned_runtime)?;
@@ -7862,6 +7818,7 @@ fn persist_launched_tmux_identity(
     record: &mut SessionRecord,
     identity: &TmuxRuntimeIdentity,
 ) -> Result<(), CliError> {
+    runtime_environment::bundle::capture(record);
     runtime_environment::boot_recovery::persist_launch(context, record, identity)
 }
 
@@ -7951,9 +7908,10 @@ fn recover_interrupted_tmux_termination_locked_at_cgroup_root(
     };
     #[cfg(target_os = "linux")]
     let different_boot = {
-        let recover_split_cgroup = runtime_teardown::split_scope::persisted_recovery_mode(record)?;
-        let identity = persisted_tmux_runtime_identity(record)?
+        let mut identity = persisted_tmux_runtime_identity(record)?
             .ok_or(SessionTerminationFailure::RuntimeIdentityUnavailable)?;
+        let recover_split_cgroup =
+            runtime_teardown::split_scope::prepare_replay(record, &mut identity, state)?;
         let different_boot = if let Some(control_group) = identity.control_group.as_ref() {
             matches!(
                 recover_persisted_linux_control_group_at_root(
@@ -8415,6 +8373,8 @@ fn verify_stopped_process_runtime(
 struct PinnedProcessRuntime {
     #[cfg(target_os = "linux")]
     processes: Vec<PinnedLinuxProcess>,
+    #[cfg(target_os = "linux")]
+    outside: Vec<PinnedLinuxProcess>,
     #[cfg(target_os = "linux")]
     control_group: Option<PinnedLinuxControlGroup>,
     #[cfg(target_os = "macos")]
@@ -9184,23 +9144,6 @@ fn pin_linux_process(
 }
 
 #[cfg(target_os = "linux")]
-fn signal_pinned_process_runtime(
-    pinned_runtime: &PinnedProcessRuntime,
-    signal: libc::c_int,
-) -> Result<(), SessionTerminationFailure> {
-    if pinned_runtime.processes.is_empty() {
-        return Err(SessionTerminationFailure::RuntimeIdentityUnavailable);
-    }
-    for process in &pinned_runtime.processes {
-        if process.identity.pid <= 1 {
-            return Err(SessionTerminationFailure::RuntimeIdentityUnavailable);
-        }
-        pidfd_send_signal(&process.pidfd, signal, true)?;
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
 fn verify_stopped_pinned_process_runtime(
     pinned_runtime: &PinnedProcessRuntime,
     timeout: Duration,
@@ -9213,7 +9156,11 @@ fn verify_stopped_pinned_process_runtime(
     loop {
         let mut any_running = false;
         let mut observed_identity = None;
-        for process in &pinned_runtime.processes {
+        for process in pinned_runtime
+            .processes
+            .iter()
+            .chain(&pinned_runtime.outside)
+        {
             let mut poll_fd = libc::pollfd {
                 fd: process.pidfd.as_raw_fd(),
                 events: libc::POLLIN,
@@ -9416,6 +9363,8 @@ fn pidfd_send_signal(
     signal: libc::c_int,
     allow_exited: bool,
 ) -> Result<(), SessionTerminationFailure> {
+    #[cfg(test)]
+    runtime_teardown::split_scope::signal_tests::observe(signal);
     let result = unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
@@ -9536,7 +9485,7 @@ fn verify_stopped_tmux_runtime(
                     ));
                 }
                 SessionTerminationFailure::ObservedProcessRunning(prior)
-            } else if tmux_status == "unknown" {
+            } else if !observed_tmux_stopped || process_status != ProcessGroupStatus::Unknown {
                 SessionTerminationFailure::TmuxStatusUnavailable
             } else if let Some(observation) = observation {
                 SessionTerminationFailure::ObservedProcessStatusUnavailable(observation)
@@ -9688,10 +9637,6 @@ pub fn session_status(_context: &CliContext, tmux_bin: &Path, record: &SessionRe
         return "stopped".to_string();
     }
     live_status(tmux_bin, &record.tmux_session)
-}
-
-fn is_resumable(record: &SessionRecord) -> bool {
-    validate_resume_metadata(record).is_ok()
 }
 
 fn validate_resume_metadata(

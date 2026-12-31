@@ -382,3 +382,43 @@ fn each_operation_requires_its_own_evidence_before_eligibility() {
         );
     }
 }
+
+#[test]
+fn cutover_registry_work_is_valid_for_start_and_transfer() {
+    let vectors = [
+        (
+            json!({"Transfer":{"work_id":"github:owner/repo#17","successor":identity("parent")}}),
+            "Reparent",
+            vec![
+                Field::ParentRevision,
+                Field::RouteRevision,
+                Field::Outstanding(Obligation::Job),
+            ],
+        ),
+        (
+            json!({"Start":{"work_id":"github:owner/repo#17"}}),
+            "Reserve",
+            vec![Field::Slots, Field::Outstanding(Obligation::Work)],
+        ),
+    ];
+    for (action, step, fields) in vectors {
+        let mut request = item("worker");
+        request["input"]["intent"]["action"] = action.clone();
+        request["input"]["facts"]["action"] = action;
+        request["input"]["facts"]["samples"] = Json::Array(
+            fields
+                .into_iter()
+                .map(|field| {
+                    json!({
+                        "identity":identity("worker"),"field":field,"unit":field.unit(),
+                        "value":i64::from(field == Field::Slots),"missing":null,"observed_at":100,
+                        "source":"fixture","revision":4
+                    })
+                })
+                .collect(),
+        );
+        let rows = batch(&[request]);
+        assert_eq!(rows[0]["decision"]["outcome"], "Eligible", "{rows}");
+        assert_eq!(rows[0]["decision"]["step"], step);
+    }
+}

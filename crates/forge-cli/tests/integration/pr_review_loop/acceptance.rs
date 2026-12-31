@@ -100,7 +100,7 @@ fn approved_terminal_acceptance_passes_preflight_without_provider_writes() {
 
 use forge_cli::ops::review_state::{self, ReviewStatePayload, ReviewStateRecord};
 
-fn page(records: &[ReviewStateRecord]) -> String {
+pub(super) fn page(records: &[ReviewStateRecord]) -> String {
     serde_json::json!({"data":{"viewer":{"login":"forge-bot"},"repository":{"pullRequest":{"comments":{
         "nodes": records.iter().enumerate().map(|(i, r)| serde_json::json!({
             "author":{"login":"forge-bot"},"authorAssociation":"OWNER","body":r.marker().unwrap(),
@@ -281,6 +281,18 @@ fn accepted_record(records: &[ReviewStateRecord], input: &serde_json::Value) -> 
 }
 
 #[test]
+fn acceptance_retry_is_read_only_after_default_tip_advances() {
+    let stub = StubEnv::new();
+    let (mut records, findings) = supersession::stopped_fixture();
+    let (input, _) = acceptance_input(&records, &findings);
+    records.push(tier_retry::with_original_tier(accepted_record(
+        &records, &input,
+    )));
+    let script = approval_script(&stub, &records, &approval(""), None);
+    tier_retry::assert_read_only(stub, &script, &input, records.last().unwrap());
+}
+
+#[test]
 fn live_acceptance_is_idempotent_inspectable_and_keeps_original_records() {
     let stub = StubEnv::new();
     let (records, findings) = supersession::stopped_fixture();
@@ -353,7 +365,7 @@ fn live_acceptance_is_idempotent_inspectable_and_keeps_original_records() {
     assert!(after.hard_stop.is_none());
 }
 
-struct LedgerRunner(String);
+pub(super) struct LedgerRunner(pub(super) String);
 impl forge_cli::backend::BackendRunner for LedgerRunner {
     fn run(
         &self,

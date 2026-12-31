@@ -1,9 +1,56 @@
+use std::path::PathBuf;
+
 use super::OutputFormat;
 use clap::{Args, ValueHint};
-use std::path::PathBuf;
+use serde::Deserialize;
+
+#[derive(Debug, Default, Args, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeleteRequest {
+    /// Caller operation key (1-128 ASCII letters, digits, dots, underscores, colons or hyphens).
+    #[arg(long, value_name = "KEY")]
+    #[serde(default, deserialize_with = "supplied_key")]
+    request_id: Option<String>,
+}
+
+fn supplied_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+impl DeleteRequest {
+    // An empty DELETE has no options. Require an object for a supplied body:
+    // serde also accepts a positional array for structs.
+    pub(crate) fn from_body(bytes: &[u8]) -> Option<Self> {
+        if bytes.is_empty() {
+            return Some(Default::default());
+        }
+        if !bytes.trim_ascii_start().starts_with(b"{") {
+            return None;
+        }
+        serde_json::from_slice(bytes).ok()
+    }
+
+    pub(crate) fn key(&self) -> Result<Option<&str>, crate::CliError> {
+        if self
+            .request_id
+            .as_deref()
+            .is_some_and(|key| !crate::lifecycle::identifier(key))
+        {
+            return Err(crate::CliError::usage(
+                "invalid-request-id",
+                "invalid delete request key",
+                None,
+            ));
+        }
+        Ok(self.request_id.as_deref())
+    }
+}
 
 #[derive(Debug, Args)]
 pub struct DeleteArgs {
+    #[command(flatten)]
+    pub(crate) request: DeleteRequest,
+
     /// Delete only a positively verified stopped session; refuses running, working, or
     /// unknown state and never stops the runtime. Requires --expected-incarnation.
     #[arg(

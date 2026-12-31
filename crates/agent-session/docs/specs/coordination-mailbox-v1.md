@@ -329,12 +329,12 @@ Acceptance commits the reply, the parent's `reply_sent_at_epoch` marker and
 the idempotency receipt together. A retained receipt binds the original request
 and exact destination.
 An authenticated replay of the identical committed request returns that receipt
-even after rollover, with no new delivery. A refused reply leaves the parent
+even after rollover or a scope downgrade, with no new delivery. A refused reply leaves the parent
 unchanged and creates no reply or success receipt.
 
 ### Credential-scoped inbox
 
-A service polls its own inbox through the owning daemon. Each
+A service with `mailbox` scope polls its own inbox through the owning daemon. Each
 `message service-inbox`, `service-show`, and `service-ack` operation uses
 `--service ID --service-generation GENERATION --credential-file FILE` and
 direct loopback service authentication. Each admitted principal has a distinct
@@ -365,7 +365,14 @@ A retired or superseded generation can never be reused.
 
 The local reply contract uses `agent-session.mailbox-services.v2` with required
 `services` and `retired` arrays. Each `services` entry contains `service_id`,
-`service_generation` and `credential_file`. An ID has at most one active entry.
+`service_generation`, `credential_file` and an optional `scope`. Only an omitted
+scope defaults to `mailbox`. The two valid strings are `mailbox` and
+`board-read-only`. Both permit [service board queries](session-board-v1.md#service-board-relay).
+Only `mailbox` permits submission, polling and new reply delivery. Changing
+scope preserves stored messages and receipts. Restoring `mailbox` permits
+new replies to the same generation again.
+
+An ID has at most one active entry.
 Each `retired` entry contains only `service_id` and `service_generation`, and
 those pairs are unique. The exact same pair in both arrays invalidates the
 document. A marker for an older generation can coexist with a different active
@@ -382,6 +389,7 @@ fixed, content-free code with `retryable: false` for each recipient refusal.
 | --- | --- |
 | `mailbox-service-recipient-unknown` | The ID has no trusted identity evidence. A verified local service-origin parent supplies that evidence. |
 | `mailbox-service-recipient-unadmitted` | A known ID has no current admission, for example after removal of its entry. |
+| `mailbox-service-recipient-scope-denied` | The generation now has `board-read-only` scope and no longer accepts mail. |
 | `mailbox-service-recipient-retired` | The requested identity is explicitly retired. |
 | `mailbox-service-recipient-generation-conflict` | The ID has an active entry with a different generation and the requested generation has no retirement marker. |
 
@@ -411,6 +419,28 @@ The acceptance suite uses synthetic services, isolated registries and a fixture 
 | A session reply to a local service-origin message reaches that service's inbox | Exercise both CLI reply forms and the daemon reply route. Exercise the three service inbox HTTP routes. Assert the exact address, parent link, bounded metadata listing, show/read and revision-checked ack. Replay and assert one delivery. Use a second service's credential to verify list isolation, reject a foreign cursor on list, and reject the other service's message ID on show and ack. Assert that service delivery schedules no notification. |
 | Refuse unadmitted or retired recipients with a typed error | Remove a known service's admission and then explicitly retire it. Assert both refusal codes and check that a rewrite preserves the retirement refusal, even after admitting a fresh generation. Roll over an active service and verify the generation conflict, stale credential refusal, empty replacement inbox and delivery to a replacement-generation parent. Replay a committed request across rollover and verify the original receipt with no extra delivery. Cover unknown identity in a resolver fixture, unreadable and invalid admission (including an active and retired entry for the same generation) in the daemon fixture, and remote origin refusal using the fixture relay. Assert refusals preserve the parent, create no mail or success receipt and queue no outbox work. |
 | Preserve session-to-session replies | Retain local and federated session reply fixtures for explicit `--to --reply-to`, parent binding, revision checks, idempotency and the session recipient projection. |
+
+## External wake deferral
+
+A local operator outside a managed session can hold mailbox wakes before
+waiting for idle. Use the exact session id and current runtime launch id.
+Acquisition rejects a replaced runtime. Choose a lifetime of 1–3600 seconds
+that covers the operation, including cleanup.
+
+```sh
+agent-session message defer-wake --session "$id" --incarnation "$launch" --ttl-secs 300 --format json
+agent-session message defer-wake --session "$id" --incarnation "$launch" --release "$holder" --format json
+```
+
+Save `data.holder` from the first call. Run the second in cleanup on success,
+failure or cancellation with the original ids. It reports `data.released` as
+false for a mismatched, expired or already released holder. A crash leaves
+the hold effective only until `data.deadline_epoch` (Unix seconds).
+
+Mail stays readable. Queued notices, hook reminders and guarded wake attempts
+share the holds with `clear --wait-idle`. Once all holders release or expire,
+normal delivery can claim one coalesced wake for remaining eligible unread
+mail. Holds never follow a replacement runtime.
 
 ## Notification ownership
 
@@ -650,7 +680,18 @@ Both paths count only the matching acknowledged turn id and require the same exa
 authoritative broker, no active or uncertain operation, no auth quarantine, and no restart fence before
 their generation CAS. The in-turn `turn/steer` path additionally requires no active claim. An idle
 recipient that holds only its own claim, such as the issue-tier claim a dispatched author sets, is woken:
-a claim says what the recipient works on, not that it is busy. Terminal-backed Codex uses a
+a claim says what the recipient works on, not that it is busy.
+
+During confirmation of a terminal Codex app-server `/resume <id>`, the controller
+checks the input lock before claiming a wake and again at the native write.
+A blocked claim stays queued with `recipient-coordination-not-quiescent` and
+detail `resume-fenced`. A claimed start or steer refused before dispatch, including
+a change of conversation, returns to the queue with `provider-not-ready` and
+`notice-attempt-not-admitted`. The same generation can retry on the current
+binding after the lock is released. A possible write without confirmation
+remains `attempt_unknown`.
+
+Terminal-backed Codex uses a
 controller-owned private-buffer paste plus a separate Enter. Claude uses its authenticated native
 notice receiver. Both require exact-incarnation, authoritative-idle, detached, live-runtime,
 authoritative-broker, and no-operation checks.

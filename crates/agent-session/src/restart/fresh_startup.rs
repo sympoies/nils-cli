@@ -1,4 +1,4 @@
-//! Fresh recovery is confined to failed Codex startup, never an existing conversation.
+//! Plan relaunches without treating a reserved provider ID as an existing conversation.
 use super::*;
 
 pub(crate) fn eligible(context: &CliContext, record: &SessionRecord) -> bool {
@@ -19,6 +19,15 @@ pub(crate) struct LaunchPlan {
     pub(crate) conversation: Option<String>,
 }
 
+impl LaunchPlan {
+    /// An unused Claude ID still needs the writer lock, but has no history to time.
+    pub(crate) fn restores_history(&self) -> bool {
+        self.conversation.is_some()
+            && !(self.agent == AgentKind::Claude
+                && self.args.first().is_some_and(|arg| arg == "--session-id"))
+    }
+}
+
 pub(crate) fn conversation_guards(
     context: &CliContext,
     record: &SessionRecord,
@@ -34,14 +43,22 @@ pub(crate) fn conversation_guards(
     Ok((Some(conversation), sources))
 }
 
-/// Refuse while the relaunch could not open the bound conversation, so that a
-/// caller never stops a provider that it cannot start again. The relaunch
-/// takes the same guards itself.
+/// Check capacity, settings and conversation ownership before provider exit.
+/// The relaunch repeats these checks after the stop.
 pub(crate) fn ensure_relaunchable(
     context: &CliContext,
     record: &SessionRecord,
     tmux: &Path,
 ) -> Result<(), CliError> {
+    crate::admission::check_relaunch(context, record)?;
+    // A replacement may already fill the limit even without this session.
+    // Never hold the host admission lock across provider exit or teardown.
+    drop(crate::admission::reserve(
+        context,
+        Some(tmux),
+        Some(&record.id),
+    )?);
+    crate::startup::claude_settings::launch_args(record, &record.agent_args, None)?;
     let (Some(agent), Some(resume)) =
         (AgentKind::from_name(&record.agent), &record.provider_resume)
     else {
@@ -69,9 +86,24 @@ pub(crate) fn launch_plan(
     }
     crate::session_config_dir::local_claude::validate(&context.state_dir, record)?;
     let (resume, agent) = crate::validate_resume_metadata(record)?;
+    crate::admission::check_relaunch(context, record)?;
+    // Shared by restart before provider exit and resume before runtime retirement.
+    crate::startup::claude_settings::launch_args(record, &record.agent_args, None)?;
+    // Inspect the outgoing runtime's directory before applying any queued
+    // account. Keep the canonical resume identity and its conversation locks.
+    let args = if agent == AgentKind::Claude
+        && resume.capture_method == "claude-explicit-session-id"
+        && crate::activity::state_view::claude_before_first_turn(context, record)
+        && crate::session_effective_provider_config_dir(record).is_some_and(|config| {
+            crate::cli::resume_move::claude_transcript_absent(&config, &resume.session_id)
+        }) {
+        vec!["--session-id".into(), resume.session_id.clone()]
+    } else {
+        resume.resume_args.clone()
+    };
     Ok(LaunchPlan {
         agent,
-        args: resume.resume_args.clone(),
+        args,
         conversation: Some(resume.session_id.clone()),
     })
 }

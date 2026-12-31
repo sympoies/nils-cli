@@ -40,6 +40,56 @@ fn queue_then_idle(st: &ServeState, record: &SessionRecord) {
 }
 
 #[test]
+fn idle_switch_checks_claude_settings_before_cancelling_or_stopping() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, mut record, _probe) = idle_account_fixture(&lock, tmp.path());
+    let context = &st.context;
+    let rules = Path::new(&record.cwd).join("rules.json");
+    fs::write(&rules, r#"{"model":"fixture-only"}"#).unwrap();
+    record.agent_args = vec!["--settings".into(), "rules.json".into()];
+    crate::write_session_record(context, &record).unwrap();
+    for (id, kind) in [("start", "turn_started"), ("done", "turn_completed")] {
+        crate::activity::ingest_event(context, &record.id, idle_account_event(&record, id, kind))
+            .unwrap();
+    }
+    let now = jiff::Timestamp::now().to_string();
+    crate::auto_resume::set_enabled(context, &record.id, true, &now).unwrap();
+    assert!(
+        crate::auto_resume::arm_usage_exhaustion(context, &record.id, "prior".into(), 1, &now)
+            .unwrap()
+    );
+    let auto_resume = crate::session_dir(context, &record.id).join("auto-resume.json");
+    let before = fs::read(&auto_resume).unwrap();
+    let switch = || crate::session_account::switch(context, &record.id, "beta", None, &st.tmux_bin);
+    let error = switch().unwrap_err();
+    // The fixture can verify a stop without invoking tmux kill-session.
+    let journal = crate::lifecycle::read(context, &record.id, 100).unwrap();
+    let rows = journal["records"].as_array().unwrap();
+    assert!(rows.iter().all(|row| row["operation"] != "stop"));
+    assert_eq!(error.code(), "invalid-claude-settings");
+    assert!(!error.message().contains("fixture-only"));
+    assert!(error.details().is_none());
+    let current = load_session_record(context, &record.id).unwrap();
+    let account = json!(crate::claude_account::view_for_record(&current));
+    assert_eq!(account["selected_account"], "alpha");
+    assert_eq!(account["next"]["blocking_reason"], error.code());
+    assert_eq!(json!(current.runtime), json!(record.runtime));
+    assert_eq!(fs::read(auto_resume).unwrap(), before);
+    // Reset the fixture's one-shot live probe for the retry.
+    fs::remove_file(tmp.path().join("idle-probe")).unwrap();
+    fs::write(rules, r#"{"crossSessionInbound":"refuse"}"#).unwrap();
+    let switched = json!(switch().unwrap());
+    assert_eq!(switched["claude_account"]["selected_account"], "beta");
+    let resumed = load_session_record(context, &record.id).unwrap();
+    assert_live(&resumed, &st.tmux_bin);
+    assert_ne!(
+        resumed.runtime.unwrap().launch_id,
+        record.runtime.unwrap().launch_id
+    );
+}
+
+#[test]
 fn vanished_replacement_fails_and_explicit_resume_recovers() {
     let lock = GlobalStateLock::new();
     let (tmp, _runtime) = short_runtime_tempdir(&lock);
@@ -230,4 +280,92 @@ fn queued_drain_observes_cancellation_while_recovery_owns_the_operation() {
     for action in ["kill-session", "if-shell", "new-session"] {
         assert!(!log.contains(action), "unexpected {action}");
     }
+}
+
+fn switch_creation_id(with_transcript: bool) {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let root = tmp.path();
+    let broker = claude_broker_fixture(&lock, root);
+    let context = CliContext {
+        state_dir: root.into(),
+        host: None,
+    };
+    let id = "first-turn";
+    seed_bound_claude_session(root, id, root, "alpha");
+    let mut record = load_session_record(&context, id).unwrap();
+    record.provider_resume =
+        crate::session_record::initial_provider_resume_plan(crate::AgentKind::Claude)
+            .unwrap()
+            .provider_resume;
+    let conversation = &record.provider_resume.as_ref().unwrap().session_id;
+    let project = broker.config_dir("alpha").join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    if with_transcript {
+        fs::write(
+            project.join(format!("{conversation}.jsonl")),
+            json!({"sessionId": conversation, "cwd": root, "type": "user"}).to_string(),
+        )
+        .unwrap();
+    }
+    crate::claude_account::bind_initial(&mut record, "alpha", "explicit").unwrap();
+    crate::claude_account::queue_next(&mut record, "beta").unwrap();
+    crate::write_session_record(&context, &record).unwrap();
+    crate::activity::activate_runtime(&context, &record).unwrap();
+    let tmux = startup_fixtures::live_resume_tmux(root, &root.join("tmux.log"));
+    let _guard = crate::acquire_session_record_lock(&context, id).unwrap();
+    crate::session_account::resume_after_switch_stop(&context, id, &tmux).unwrap();
+    let after = load_session_record(&context, id).unwrap();
+    assert_live(&after, &tmux);
+    assert_eq!(json!(after.provider_resume), json!(record.provider_resume));
+    let account = json!(crate::claude_account::view_for_record(&after));
+    assert_eq!(account["selected_account"], "beta");
+    assert!(account.get("next").is_none());
+    let log = fs::read_to_string(root.join("tmux.log")).unwrap();
+    assert!(log.contains(&format!(
+        "CLAUDE_CONFIG_DIR={}",
+        broker.config_dir("beta").display()
+    )));
+    let conversation = &record.provider_resume.as_ref().unwrap().session_id;
+    assert_eq!(
+        log.contains(&format!("--session-id {conversation}")),
+        !with_transcript
+    );
+    assert_eq!(
+        log.contains(&format!("--resume {conversation}")),
+        with_transcript
+    );
+}
+
+#[test]
+fn switch_before_first_turn_reuses_the_creation_id_on_the_new_account() {
+    switch_creation_id(false);
+}
+
+#[test]
+fn switch_resumes_a_transcript_in_the_previous_account_directory() {
+    switch_creation_id(true);
+}
+
+#[test]
+fn relaunch_settings_account_switch_keeps_the_observed_effort() {
+    let lock = GlobalStateLock::new();
+    let (tmp, _runtime) = short_runtime_tempdir(&lock);
+    let (st, _broker, mut record, _probe) = idle_account_fixture(&lock, tmp.path());
+    record.agent_args = vec!["--effort=high".into()];
+    crate::write_session_record(&st.context, &record).unwrap();
+    crate::session_model::observe(
+        &st.context,
+        &record.id,
+        &record.runtime.as_ref().unwrap().launch_id,
+        "claude",
+        &record.provider_resume.as_ref().unwrap().session_id,
+        &json!({"effort":"medium"}),
+    )
+    .unwrap();
+    queue_then_idle(&st, &record);
+    apply_queued(&st.context, &record.id, &st.tmux_bin).unwrap();
+    let log = fs::read_to_string(tmp.path().join("tmux.log")).unwrap();
+    assert!(log.contains("--effort=medium"));
+    assert!(!log.contains("--effort=high"));
 }

@@ -450,6 +450,9 @@ impl Model {
             "capture-pane" => {
                 let code = self.capture();
                 self.append_draft_after_capture();
+                if self.on("paste-completed") {
+                    self.switch_conversation("switch-after-paste");
+                }
                 if self.on("capture-once-after-paste") && self.on("paste-completed") {
                     self.touch("capture-fails");
                 }
@@ -459,7 +462,13 @@ impl Model {
                 return code;
             }
             "list-panes" => self.print("modeled-guarded|1|99|$42|100|%42|42|0|0"),
-            "list-windows" if self.on("listed-window") => self.print("modeled-guarded\t0"),
+            "list-windows" if self.on("listed-window") => {
+                if self.on("fork-candidate") {
+                    self.print("modeled-guarded|1:fork");
+                } else {
+                    self.print("modeled-guarded\t0");
+                }
+            }
             "has-session" => return self.has_session(),
             "show-environment" => return self.show_environment(),
             "load-buffer" => self.load_buffer(),
@@ -529,7 +538,19 @@ impl Model {
         0
     }
 
+    fn switch_conversation(&self, marker: &str) {
+        if self.on(marker) {
+            fs::rename(
+                self.root.join(marker),
+                self.root
+                    .join("state/sessions/guarded/provider-conversation.json"),
+            )
+            .unwrap();
+        }
+    }
+
     fn load_buffer(&self) {
+        self.switch_conversation("switch-on-load");
         fs::copy(self.arg(1), self.root.join("buffer")).unwrap();
         if self.on("draft-on-load") {
             self.set("composer", "new user draft");
@@ -753,6 +774,12 @@ impl Model {
         }
         if self.on("replace-after-paste") {
             return;
+        }
+        if self.on("draft-after-capture")
+            && pasted
+            && self.count("draft-capture-count") == self.number("draft-after-capture")
+        {
+            self.append("composer", &self.draft_text());
         }
         if self.on("draft-after-exact") && pasted && !self.on("draft-injected") {
             self.append("composer", &self.draft_text());
@@ -1199,11 +1226,22 @@ impl Model {
             }
             "show-environment" => {
                 let values = self.json("launch-env.json");
-                let key = self.arg(1).to_string();
-                let Some(value) = values[&key].as_str() else {
-                    return 1;
-                };
-                self.print(&format!("{key}={value}"));
+                for command in self.args.clone().split(|arg| arg == ";") {
+                    let key = command.last().unwrap();
+                    let Some(value) = values[key].as_str() else {
+                        return 1;
+                    };
+                    self.print(&format!("{key}={value}"));
+                }
+                let path = "state/sessions/synthetic/activity.json";
+                let mut activity = self.json(path);
+                if activity["state"]["phase"] == "starting" {
+                    activity["state"]["phase"] = json!("waiting");
+                    activity["state"]["source"] = json!({
+                        "kind":"provider_hook", "provider":"claude", "confidence":"authoritative"
+                    });
+                    self.set(path, &activity.to_string());
+                }
             }
             "kill-session" if self.on("launch-live") => self.remove("launch-live"),
             _ => {}

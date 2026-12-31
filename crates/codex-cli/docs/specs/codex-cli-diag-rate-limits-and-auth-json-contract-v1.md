@@ -120,8 +120,17 @@ Stable (safe for strict parsing):
   - `auth current`: `auth_file`, `matched`, `matched_secret`, `match_mode`, and optional `email` from the matched stored login's identity claims
   - `auth sync`: `auth_file`, `synced`, `skipped`, `failed`, `updated_files`, and
     `refused[*]` (`file`, `reason`) for same-identity secrets kept unchanged to
-    protect their refresh token; `skipped` includes them. Reasons:
-    `active-missing-refresh-token`, `active-older-than-secret`
+    protect their refresh token. Each refusal counts once toward `skipped` and leaves the secret and timestamp unchanged.
+    - If sync cannot read the active login or determine its identity, it exits successfully with one skip,
+      zero updates and zero failures. Text mode stays silent. Stored credentials and timestamps stay unchanged.
+    - `active-missing-refresh-token` means the active login lacks a usable refresh token.
+    - `active-older-than-secret` means the active login has an earlier `last_refresh`.
+    - `refresh-order-unknown` means either time is missing, blank or invalid, or the times denote the same instant
+      with different refresh tokens. Check the login before explicitly replacing it with `auth save --yes <name>`.
+    - `secret-changed` means the stored bytes changed between the identity read and the digest check. Run sync again
+      to compare the current files.
+    - Equal valid times with the same token permit replacement. Identical files are ordinary skips.
+      Empty `updated_files` and `refused` arrays are omitted.
   - `auth remote pull`: `ssh`, `name`, `access_only`, `write_active`, `auth_file`,
     `has_oauth_access_token`, `has_oauth_refresh_token`
 - Prompt segment:
@@ -320,13 +329,33 @@ When no explicit `CODEX_SECRET_DIR` is configured and the default nils-managed
 secret store is missing or empty, `diag rate-limits` may fall back read-only to
 official Codex auth (`$CODEX_HOME/auth.json`, or `$HOME/.codex/auth.json` when
 `CODEX_HOME` is unset). Explicit env/config overrides and nils-managed secrets
-still take precedence. Official auth fallback is never written back with
-`codex_rate_limits`; prompt-segment cache writeback remains allowed.
+still take precedence.
 
-Writeback to a nils-managed secret file holds that account's writer lock (an
-exclusive `flock` on the sibling `<secret file>.lock`), re-reads the file under
-the lock and changes only `codex_rate_limits`. A secret file that cannot be read
-or parsed is left untouched and the account result reports `writeback-failed`.
+`diag rate-limits` persists usage only in the prompt-segment cache. It never
+reads or updates `codex_rate_limits` in a login. With `--no-refresh-auth`, the
+command leaves credential files byte-for-byte unchanged. Without that flag,
+authentication refresh and active-login synchronization can still update
+credentials independently of usage storage.
+
+Diagnostics, prompt segments and account selection share Codex `.kv2` entries.
+Each starts with `identity_sha256`, the SHA-256 digest of the auth identity key
+(subject and account when available) from the login used for the successful
+usage request. A retry uses its own login snapshot. The binding contains no
+token, email or raw account identifier. Rotating tokens for the same identity
+preserves cache hits. An unmatched active login uses a hash of its path for
+the filename so token changes do not move the entry.
+
+All reads, including async and stale fallback, require a matching binding.
+Missing or mismatched bindings and older `.kv` files count as cache misses.
+A login without a usable identity can return live usage but cannot read or
+populate the cache. A cached async collection reports individual misses
+without failing the command.
+
+Each table row takes its percentages and reset times from the same live
+response or eligible cache entry. A missing reset stays absent. Clearing the
+cache during a poll cannot remove reset times from rows already fetched.
+If a cache write fails, the command reports `cache-write-failed` on stderr
+and returns the live result with the usual output format and exit status.
 
 ### diag rate-limits (command-level failure)
 
@@ -424,7 +453,7 @@ or parsed is left untouched and the account result reports `writeback-failed`.
     "prompt_segment_authenticated": true,
     "auth_file": "$HOME/.agents/auth.json",
     "auth_reason": "ready",
-    "cache_file": "$HOME/.config/zsh/cache/codex/prompt-segment-rate-limits/alpha.kv",
+    "cache_file": "$HOME/.config/zsh/cache/codex/prompt-segment-rate-limits/alpha.kv2",
     "cache_exists": true,
     "cache_stale": false,
     "would_render": true,
@@ -483,10 +512,15 @@ or parsed is left untouched and the account result reports `writeback-failed`.
 }
 ```
 
+Removal uses the [credential lock protocol](../../../nils-common/README.md#credential-locks). The default lock is
+`<credential>.lock`. With `CODEX_AUTH_LOCK_DIR`, hash the absolute path bytes after canonicalizing only the parent
+and use `<lowercase SHA-256 hex>.lock` in that directory. If the filesystem resolves a name whose spelling differs
+from the directory entry, removal reports `remove-failed` before opening an override lock.
+
 ### auth remove (sole refresh token, failure)
 
 Before confirmation, removal checks stored logins and the active auth file for another real refresh token with the same identity
-and account. Access-only placeholders and provably older copies do not count. As with `auth sync`, a missing or unparseable
+and account. Access-only placeholders and provably older copies do not count. For removal, a missing or unparseable
 `last_refresh` cannot prove a copy older. An unreadable target identity or malformed sibling also triggers this refusal.
 The command exits `1` and keeps the file, even with `--yes`. Only `--force` overrides this check.
 JSON mode still requires `--yes` to confirm removal.

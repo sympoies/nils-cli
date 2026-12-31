@@ -34,6 +34,7 @@ fn exact_claude_id_survives_catalog_limit() {
     write_archive(
         &tmp.path().join("archives"),
         &ArchivedSession {
+            account: Default::default(),
             title_mode: crate::display_metadata::TitleMode::Pinned,
             schema_version: "agent-session.history-archive.v1".to_string(),
             agy_acp_home: None,
@@ -446,17 +447,14 @@ fn exact_codex_id_serves_today_rollout_beyond_catalog_limit() {
     use pretty_assertions::assert_eq;
 
     let tmp = tempfile::tempdir().unwrap();
-    let crowded = tmp.path().join("older/sessions");
+    let state = tmp.path().join("state");
     let root = tmp.path().join("current/sessions");
-    let older_day = crowded.join("2025/01/01");
-    fs::create_dir_all(&older_day).unwrap();
-    // Exhaust the first source so filesystem ordering cannot expose the target.
+    // Exhaust discovery in the registry so no date or source order can
+    // expose the target through the ordinary catalog.
+    let registry = state.join("sessions");
+    fs::create_dir_all(&registry).unwrap();
     for n in 0..=SCAN_MAX_ENTRIES {
-        fs::write(
-            older_day.join(format!("rollout-2025-01-01T00-00-00-{n}.jsonl")),
-            "",
-        )
-        .unwrap();
+        fs::File::create(registry.join(format!("unrelated-{n}"))).unwrap();
     }
     let now = jiff::ZonedDateTime::now();
     let id = uuid::Uuid::now_v7().to_string();
@@ -473,17 +471,15 @@ fn exact_codex_id_serves_today_rollout_beyond_catalog_limit() {
     )
     .unwrap();
     let catalog = HistoryCatalog::new(
-        [crowded, root]
-            .into_iter()
-            .map(|root| HistorySource {
-                provider: "codex".into(),
-                agent_profile: None,
-                root,
-            })
-            .collect(),
+        vec![HistorySource {
+            provider: "codex".into(),
+            agent_profile: None,
+            root,
+        }],
         tmp.path().join("archives"),
         tmp.path().join("stars"),
-    );
+    )
+    .with_session_state_dir(state);
     let listing = catalog.list("test", None, Some("codex"), None, 50).unwrap();
     assert!(listing.truncated && listing.sessions.is_empty());
     for provider in [Some("codex"), None] {

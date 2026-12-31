@@ -34,6 +34,7 @@ pub(crate) const MAX_REASONS: usize = 64;
 const MAX_HANDLER_OUTPUT: usize = 256 * 1024;
 const MAX_EXECUTABLE_CAPABILITIES: usize = 17;
 const MAX_DISPATCH_CHILD_OUTPUT: usize = 512 * 1024;
+const ADMITTED_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(50);
 const SESSION_COORDINATION_HANDLER: &str = "session-coordination-guard.py";
 pub(crate) const ACTIVITY_STOP_RECONCILIATION_REQUIRED: &str =
     "activity-stop-reconciliation-required";
@@ -683,7 +684,7 @@ fn evaluate_read_only(
     reason_code: &str,
 ) -> Result<RuleOutcome, HookError> {
     let verified = crate::read_only::candidate(raw, request).and_then(|candidate| {
-        let output = run_with_budget(candidate.descriptor_command(), &[], execution_budget)?;
+        let output = run_with_budget(candidate.descriptor_command(), &[], execution_budget, None)?;
         crate::read_only::verify_output(&candidate, &output)
     });
     verified.map(|()| simple(DecisionAction::Allow, reason_code))
@@ -1380,20 +1381,25 @@ pub(crate) fn run_session_activity(
     // Archive intake independently verifies the provider binding. A failed
     // activity observation must not prevent the private projection.
     private_activity::archive::deliver(request, raw);
-    if let Some(event) = crate::adapter::normalize_activity_event(request, raw, &runtime_id)? {
-        let managed = (session_id.as_str(), runtime_id.as_str());
-        if let Some(cause) =
-            private_activity::send_event(request, raw, managed, &event, execution_budget)?
-        {
-            let mut error = HookError::runtime(
-                "session-activity-failed",
-                "agent-session activity capability failed",
-            );
-            if let Some(cause) = cause {
-                error.details = Some(Box::new(serde_json::json!({ "cause": cause })));
-            }
-            return Err(error);
+    let mut metadata = crate::adapter::project_private_activity_hook(request, raw, &runtime_id);
+    if let Some(event) = crate::adapter::normalize_activity_event(request, raw, &runtime_id)?
+        && let Some(cause) = private_activity::send_event(
+            request,
+            raw,
+            &session_id,
+            &event,
+            &mut metadata,
+            execution_budget,
+        )?
+    {
+        let mut error = HookError::runtime(
+            "session-activity-failed",
+            "agent-session activity capability failed",
+        );
+        if let Some(cause) = cause {
+            error.details = Some(Box::new(serde_json::json!({ "cause": cause })));
         }
+        return Err(error);
     }
     if let Some(receipt) = crate::adapter::project_conversation_clear_hook(request, raw) {
         crate::conversation_receipt::retain(&session_id, &runtime_id, &receipt)?;
@@ -1414,7 +1420,9 @@ pub(crate) fn run_session_activity(
             ));
         }
     }
-    private_activity::deliver(request, raw, &runtime_id)
+    metadata
+        .as_deref()
+        .map_or(Ok(()), |data| private_activity::deliver(request, data))
 }
 
 /// The helper's typed error code from its `--format json` envelope, restricted
@@ -1623,21 +1631,43 @@ fn run_with_budget(
     command: Command,
     input: &[u8],
     budget: &mut ExecutionBudget,
+    display: Option<private_activity::display::Offer<'_>>,
 ) -> Result<std::process::Output, HookError> {
     let (timeout, output_limit) = budget.reserve_child()?;
-    let output = run_bounded(command, input, timeout, output_limit, false)?;
+    let output = run_child(command, input, timeout, output_limit, false, display)?;
     budget.retain_output(output.stdout.len().saturating_add(output.stderr.len()))?;
     Ok(output)
 }
 
 pub(crate) fn run_bounded(
-    mut command: Command,
+    command: Command,
     input: &[u8],
     timeout: Duration,
     output_limit: usize,
     dispatch_deadline: bool,
 ) -> Result<std::process::Output, HookError> {
+    run_child(
+        command,
+        input,
+        timeout,
+        output_limit,
+        dispatch_deadline,
+        None,
+    )
+}
+
+fn run_child(
+    mut command: Command,
+    input: &[u8],
+    timeout: Duration,
+    output_limit: usize,
+    dispatch_deadline: bool,
+    mut display: Option<private_activity::display::Offer<'_>>,
+) -> Result<std::process::Output, HookError> {
     command.process_group(0);
+    // SCM_TIMESTAMPNS uses the realtime clock. Keep the actual wait bounded
+    // by the monotonic budget, including the final nonblocking queue check.
+    let cutoff = std::time::SystemTime::now() + timeout;
     let deadline = Instant::now() + timeout;
     let mut child = command
         .spawn()
@@ -1670,11 +1700,36 @@ pub(crate) fn run_bounded(
         .stderr
         .take()
         .map(|stderr| thread::spawn(move || read_capped(stderr, output_limit + 1)));
-    let status = loop {
+    use private_activity::display::Completion;
+    let mut stalled = false;
+    let (status, admitted) = loop {
+        let expired = Instant::now() >= deadline;
+        if let Some(offer) = display.as_mut()
+            && let Some(result) = offer.finish_if_admitted(&mut child, cutoff)
+        {
+            stalled = matches!(result, Completion::Stalled(..));
+            match result {
+                Completion::Late => {
+                    terminate_process_group(&mut child);
+                    return Err(HookError::runtime(
+                        "capability-timeout",
+                        "capability exceeded its fixed timeout",
+                    ));
+                }
+                Completion::Exited(status) | Completion::Stalled(status) => {
+                    break (status, true);
+                }
+            }
+        }
         match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(10));
+            Ok(Some(status)) => break (status, false),
+            Ok(None) if !expired => {
+                let delay = Duration::from_millis(10);
+                if let Some(offer) = &display {
+                    offer.wait(delay.min(deadline.saturating_duration_since(Instant::now())));
+                } else {
+                    thread::sleep(delay);
+                }
             }
             Ok(None) => {
                 terminate_process_group(&mut child);
@@ -1697,6 +1752,13 @@ pub(crate) fn run_bounded(
         }
     };
     terminate_descendants(child.id());
+    // A timely request can be dequeued after the event deadline. Give all
+    // pipe workers one shared window to observe closure after group cleanup.
+    let deadline = if admitted {
+        Instant::now() + ADMITTED_PIPE_DRAIN_TIMEOUT
+    } else {
+        deadline
+    };
     if let Some(handle) = input_handle {
         wait_for_thread(&handle, deadline)?;
         handle.join().map_err(|_| {
@@ -1705,6 +1767,16 @@ pub(crate) fn run_bounded(
     }
     let stdout = join_capped(stdout_handle, deadline)?;
     let stderr = join_capped(stderr_handle, deadline)?;
+    if stalled
+        && !display
+            .as_ref()
+            .is_some_and(|offer| offer.confirms_success(&stdout))
+    {
+        return Err(HookError::runtime(
+            "capability-output-failed",
+            "missing activity result",
+        ));
+    }
     Ok(std::process::Output {
         status,
         stdout,

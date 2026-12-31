@@ -25,6 +25,10 @@ Select a different executable with `--tmux-bin` or `AGENT_SESSION_TMUX_BIN`,
 and verify its `-V` output too. See the workspace
 [dependency inventory](../../BINARY_DEPENDENCIES.md) for other prerequisites.
 
+The CLI ignores the calling shell's `TMUX` so that starting, inspecting,
+attaching to and stopping a session use the same server. If you set
+`TMUX_TMPDIR`, use the same directory for all of these commands.
+
 The supported floor is 3.4, based on the bounded Linux probe below, rerun on
 2026-10-24 using the [upstream 3.4 release](https://github.com/tmux/tmux/releases/tag/3.4).
 This establishes a tested support baseline, not the earliest tmux that might
@@ -84,6 +88,7 @@ agent-session refresh <id> --format json   # re-read model, effort and title on 
 agent-session title set <id> "Review the parser" --if-revision 0 --format json
 agent-session title auto <id> --if-revision 1 --format json
 agent-session command <id>
+agent-session context-usage <id> --format json   # read current context tokens without refreshing the session
 agent-session attach <id>
 agent-session logs <id>
 agent-session tmp sweep --format json   # reclaim per-session TMPDIR dirs (24 h grace)
@@ -102,9 +107,9 @@ refusal reason when creation is unavailable. The reviewed agy settings admit
 agy home. The session checks that `useG1Credits` is false or absent before
 launch and each prompt.
 
-The session record carries `agy_acp_credits: "disabled"`. Set
-`AGENT_SESSION_AGY_MODEL` to a model from the launch host's `agy models`
-listing to select it at launch.
+The session record carries `agy_acp_credits: "disabled"`. Use
+`start --agent agy --model ID` locally or with `--via-console` to select an ID from
+the launch host's `agy models` listing. It overrides `AGENT_SESSION_AGY_MODEL`.
 [Provider permission scopes](docs/specs/agy-provider-design.md#provider-permission-scopes).
 
 Select a saved nickname with `start --agent agy --account NICKNAME` locally
@@ -150,6 +155,10 @@ agent-session account show <id> --format json
 agent-session account switch <id> --account <nickname> --format json
 agent-session delete <id>
 ```
+
+When acting on a prior inspection, pass the session's `session_incarnation`
+from `agent-session list --format json` to `resume` or `restart` with
+`--expected-incarnation <id>`. A stale ID leaves the replacement untouched.
 
 [Session lifecycle operations](docs/runbooks/session-lifecycle.md) covers
 prompt submission outcomes, blocked input, clear and rebind, resume, restart,
@@ -244,7 +253,7 @@ another. See the
 Live capture writes the prompts and final answers of managed sessions to the
 [conversation archive](../agent-memory/README.md). It stores only sessions whose
 role is on the [list of roles](../agent-memory/docs/specs/conversation-archive-v1.md#roles),
-which is empty by default. Four commands maintain the archive on the host that
+which is empty by default. Five commands maintain the archive on the host that
 runs them:
 
 ```bash
@@ -253,6 +262,7 @@ agent-session archive import --since 2026-12-01 --format json
 agent-session archive reconcile --format json
 agent-session archive reconcile --session <session-id> --format json
 agent-session archive remove-batch <batch-id>
+agent-session archive remove --role <role> --session <session-id>
 agent-session archive close-month --format json
 ```
 
@@ -331,6 +341,31 @@ The result of that run has the id as `batch`, and so has each of its rows.
 - Read the [three effects](../agent-memory/docs/specs/conversation-archive-v1.md#batches)
   of a removal first: the central copy keeps the rows, reconcile can add them
   again, and the removed row can be the only copy.
+
+`archive remove` removes the rows of sessions, or of a speaker, under one role.
+Live capture, import and reconcile do not store them again.
+
+```bash
+agent-session archive remove --role <role> --session <id> --session <id>
+agent-session archive remove --role <role> --speaker <who> --execute
+```
+
+- Without `--execute` it changes nothing and prints the number of rows.
+- `--session` also keeps out the later rows of the session. A session without
+  rows is accepted, because its rows can still arrive. `related_sessions` names
+  the other sessions that ran one of its conversations. Their rows stay.
+- `--speaker` matches only messages that state a sender, and the answers to them.
+  A typed prompt and an imported one state none. `prompts_without_speaker` counts
+  them.
+- `copies` lists what the command covers and what it does not, such as the other
+  hosts, the central copy, backups and provider transcripts.
+- If a month or the spool fails, the others are done, and the command exits 1 with
+  `archive-remove-incomplete`. Run it again to finish. With
+  `archive-remove-failed` no row was removed.
+- `removed` in the result of an import or reconcile run counts the rows that it
+  held back.
+- Read the [removal rules](../agent-memory/docs/specs/conversation-archive-v1.md#removal)
+  first.
 
 `archive reconcile` stores what live capture could not store. It first moves
 all spooled rows into the archive, and then adds missing turns from the

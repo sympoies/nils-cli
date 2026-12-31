@@ -794,7 +794,7 @@ impl ServeGuard {
 
 impl Drop for ServeGuard {
     fn drop(&mut self) {
-        serve_command::stop_serve_group(&mut self.child);
+        crate::serve_shutdown::stop(&mut self.child);
     }
 }
 
@@ -9639,6 +9639,7 @@ fn send_preserves_unsupported_resume_sidecar() {
         "codex",
         "hs-codex-future-sidecar-write",
     );
+    tmux_fixture::seed_send(&session, &tmux_log);
     let sidecar_path = session.join("resume.json");
     let future_sidecar = r#"{"schema_version":"agent-session.resume.v2","provider_resume":{"provider":"codex","session_id":"future","captured_at":"2000-01-01T00:00:00Z","capture_method":"fixture","resume_args":["resume","future"]}}"#;
     fs::write(&sidecar_path, future_sidecar).expect("future sidecar");
@@ -9685,6 +9686,7 @@ fn send_preserves_unsupported_resume_sidecar_with_inline_provider_resume() {
         &cwd,
         &["resume", "resume-session-id"],
     );
+    tmux_fixture::seed_send(&session, &tmux_log);
     let sidecar_path = session.join("resume.json");
     let future_sidecar = r#"{"schema_version":"agent-session.resume.v2","provider_resume":{"provider":"codex","session_id":"future","captured_at":"2000-01-01T00:00:00Z","capture_method":"fixture","resume_args":["resume","future"]}}"#;
     fs::write(&sidecar_path, future_sidecar).expect("future sidecar");
@@ -10236,6 +10238,7 @@ fn send_to_bound_codex_from_operator_without_broker_environment() {
         "codex",
         "hs-operator-send",
     );
+    tmux_fixture::seed_send(&session, &tmux_log);
     let record_path = session.join("session.json");
     let mut record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
     record["codex_account_binding"] = json!({
@@ -10336,6 +10339,7 @@ fn send_delivers_text_and_keys_without_leaking_and_bumps_updated_at() {
     let state_dir = tmp.path().join("state");
     let (tmux_bin, tmux_log) = fake_tmux(tmp.path());
     let session = write_session_record(&state_dir, "steer", "codex", "hs-codex-steer");
+    tmux_fixture::seed_send(&session, &tmux_log);
 
     let state_arg = state_dir.to_string_lossy().to_string();
     let tmux_arg = tmux_bin.to_string_lossy().to_string();
@@ -10678,7 +10682,8 @@ fn send_keys_only_skips_buffer_and_maps_special_keys() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let state_dir = tmp.path().join("state");
     let (tmux_bin, tmux_log) = fake_tmux(tmp.path());
-    write_session_record(&state_dir, "steer", "codex", "hs-codex-steer");
+    let session = write_session_record(&state_dir, "steer", "codex", "hs-codex-steer");
+    tmux_fixture::seed_send(&session, &tmux_log);
 
     let state_arg = state_dir.to_string_lossy().to_string();
     let tmux_arg = tmux_bin.to_string_lossy().to_string();
@@ -10794,7 +10799,8 @@ fn send_reads_stdin_and_rejects_empty_or_dual_text() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let state_dir = tmp.path().join("state");
     let (tmux_bin, tmux_log) = fake_tmux(tmp.path());
-    write_session_record(&state_dir, "steer", "codex", "hs-codex-steer");
+    let session = write_session_record(&state_dir, "steer", "codex", "hs-codex-steer");
+    tmux_fixture::seed_send(&session, &tmux_log);
 
     let state_arg = state_dir.to_string_lossy().to_string();
     let tmux_arg = tmux_bin.to_string_lossy().to_string();
@@ -11114,7 +11120,6 @@ fn send_submits_multiline_text_once_through_real_tmux_claude_and_codex() {
     let Some(server) = RealTmuxServer::start(tmp.path()) else {
         return;
     };
-    let state_dir = tmp.path().join("state");
     let cases = [
         (
             "claude",
@@ -11139,7 +11144,6 @@ fn send_submits_multiline_text_once_through_real_tmux_claude_and_codex() {
     for (agent, label, text) in cases {
         let id = format!("{agent}-{label}");
         let tmux_name = format!("hs-{id}");
-        write_session_record(&state_dir, &id, agent, &tmux_name);
         let log = server.launch(tmp.path(), &tmux_name, agent, "normal");
 
         let output = real_tmux_send(tmp.path(), &server, &id, text);
@@ -11176,7 +11180,6 @@ fn send_retries_a_swallowed_enter_through_real_tmux() {
     let Some(server) = RealTmuxServer::start(tmp.path()) else {
         return;
     };
-    let state_dir = tmp.path().join("state");
     let long_line = format!(
         "Long single line {}",
         "filler words to make this long ".repeat(26).trim_end()
@@ -11192,7 +11195,6 @@ fn send_retries_a_swallowed_enter_through_real_tmux() {
     ] {
         let id = format!("{agent}-swallow-{}", text.len());
         let tmux_name = format!("hs-{id}");
-        write_session_record(&state_dir, &id, agent, &tmux_name);
         let log = server.launch(tmp.path(), &tmux_name, agent, "swallow-first");
 
         let output = real_tmux_send(tmp.path(), &server, &id, &text);
@@ -11225,8 +11227,6 @@ fn send_reports_a_prompt_queued_behind_a_busy_claude_turn() {
     let Some(server) = RealTmuxServer::start(tmp.path()) else {
         return;
     };
-    let state_dir = tmp.path().join("state");
-    write_session_record(&state_dir, "busy", "claude", "hs-busy");
     let log = server.launch(tmp.path(), "hs-busy", "claude", "busy");
 
     let output = real_tmux_send(tmp.path(), &server, "busy", "second message\nwhile busy");
@@ -11253,23 +11253,21 @@ fn send_fails_when_the_prompt_stays_in_the_composer_through_real_tmux() {
     let Some(server) = RealTmuxServer::start(tmp.path()) else {
         return;
     };
-    let state_dir = tmp.path().join("state");
-    write_session_record(&state_dir, "stuck", "claude", "hs-stuck");
     let log = server.launch(tmp.path(), "hs-stuck", "claude", "never");
 
-    let output = real_tmux_send(
-        tmp.path(),
-        &server,
-        "stuck",
-        "this never leaves\nthe composer",
-    );
-
-    assert_ne!(output.code, 0, "a stuck prompt must fail the send");
+    let text = "this never leaves\nthe composer";
+    let output = real_tmux_send(tmp.path(), &server, "stuck", text);
+    assert_eq!(output.code, 1, "a stuck prompt must fail the send");
     let value = output.stdout_json();
     assert_eq!(value["ok"], false, "{value}");
     assert_eq!(value["error"]["code"], "send-submit-stuck", "{value}");
     assert_eq!(value["error"]["details"]["outcome"], "stuck", "{value}");
     assert_eq!(value["error"]["details"]["enter_presses"], 2, "{value}");
+    let details = &value["error"]["details"];
+    assert_eq!(details["draft_status"], "indeterminate", "{value}");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(message.contains("a draft may remain"), "{message}");
+    assert!(message.contains("do not resend automatically"), "{message}");
     assert_no_secret(&output, "this never leaves");
     assert!(submissions(&log).is_empty());
     assert!(
@@ -11288,7 +11286,6 @@ fn send_text_without_enter_and_keys_only_skip_submission_through_real_tmux() {
     let state_dir = tmp.path().join("state");
     let state_arg = state_dir.to_string_lossy().to_string();
     let tmux_arg = server.wrapper.to_string_lossy().to_string();
-    write_session_record(&state_dir, "draft", "claude", "hs-draft");
     let log = server.launch(tmp.path(), "hs-draft", "claude", "normal");
 
     let typed = run(

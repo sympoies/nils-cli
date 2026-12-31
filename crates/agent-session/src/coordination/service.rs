@@ -12,7 +12,7 @@ pub(crate) const ROUTE: &str = "/coordination/services/messages/v1";
 pub(crate) const WIRE_VERSION: &str = "agent-session.remote-service-message.v1";
 #[path = "service_admission.rs"]
 mod admission;
-pub(crate) use admission::{admitted_tokens, authenticate, authenticate_inbox};
+pub(crate) use admission::{admitted_tokens, authenticate, authenticate_board, authenticate_inbox};
 pub(super) use admission::{refusal, require_recipient};
 const SENDER_PREFIX: &str = "service:";
 const FALLBACK_CODE: &str = "mailbox-service-unavailable";
@@ -92,6 +92,16 @@ pub(crate) struct Submit {
     pub expected_recipient_incarnation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<cli::MessageCategory>,
+}
+
+fn scope_denied() -> CliError {
+    CliError::data(
+        "mailbox-service-scope-denied",
+        "service scope does not permit mailbox operations",
+        Some(json!({
+            "retryable": false, "next_action": "request_service_admission", "recovery": {"kind": "operator"}
+        })),
+    )
 }
 
 pub(crate) fn unauthorized() -> CliError {
@@ -225,6 +235,7 @@ fn recover(error: CliError, service: Option<(&str, &str)>) -> CliError {
     }
     // Preserve known contract codes and exits, never an IO/peer-supplied message or details.
     let (code, message) = match data.code.as_str() {
+        "mailbox-service-scope-denied" => return scope_denied(),
         "mailbox-service-unauthorized" => (
             "mailbox-service-unauthorized",
             "service submission is not authorized",
@@ -421,6 +432,57 @@ mod tests {
                 .code(),
             "mailbox-service-unauthorized"
         );
+    }
+    #[test]
+    fn service_scope_requires_a_valid_declaration_and_unique_authenticated_credential() {
+        let (_temp, credential, file) = fixture();
+        let mut document: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let write = |doc: &Value| fs::write(&file, serde_json::to_vec(doc).unwrap()).unwrap();
+        let submit = |token| authenticate(Some(&file), "reporter", "generation-1", token, &[]);
+        let inbox = || authenticate_inbox(Some(&file), "reporter", "generation-1", TOKEN, &[]);
+
+        document["services"][0]["scope"] = json!("mailbox");
+        write(&document);
+        assert!(submit(TOKEN).is_ok());
+        assert!(inbox().is_ok());
+
+        document["services"][0]["scope"] = json!("board-read-only");
+        write(&document);
+        assert_eq!(
+            submit("incorrect-fixture-service-credential")
+                .unwrap_err()
+                .code(),
+            "mailbox-service-unauthorized"
+        );
+        assert_eq!(
+            submit(TOKEN).unwrap_err().code(),
+            "mailbox-service-scope-denied"
+        );
+        assert_eq!(inbox().unwrap_err().code(), "mailbox-service-scope-denied");
+
+        document["services"].as_array_mut().unwrap().push(json!({
+            "service_id":"other", "service_generation":"generation-2",
+            "credential_file":credential, "scope":"mailbox"
+        }));
+        write(&document);
+        assert_eq!(inbox().unwrap_err().code(), "mailbox-service-unauthorized");
+        assert_eq!(
+            authenticate(Some(&file), "other", "generation-2", TOKEN, &[])
+                .unwrap_err()
+                .code(),
+            "mailbox-service-unauthorized"
+        );
+
+        document["services"].as_array_mut().unwrap().pop();
+        for invalid in [Value::Null, json!("unknown"), json!({"mailbox": null})] {
+            document["services"][0]["scope"] = invalid;
+            write(&document);
+            assert_eq!(inbox().unwrap_err().code(), "mailbox-service-unavailable");
+            assert_eq!(
+                submit(TOKEN).unwrap_err().code(),
+                "mailbox-service-unauthorized"
+            );
+        }
     }
     #[test]
     fn fifo_credential_is_rejected_without_waiting_for_a_writer() {

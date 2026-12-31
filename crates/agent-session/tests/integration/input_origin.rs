@@ -104,7 +104,12 @@ fn send_records_the_bytes_before_terminal_delivery() {
             "--format",
             "json",
         ],
-        &[("AGENT_SESSION_FAKE_TMUX_LOG", log.to_str().unwrap())],
+        &[
+            ("AGENT_SESSION_FAKE_TMUX_LOG", log.to_str().unwrap()),
+            ("AGENT_SESSION_FAKE_TMUX_AGENT_SESSION_ID", "alpha"),
+            ("AGENT_SESSION_FAKE_TMUX_STATE_DIR", state.to_str().unwrap()),
+            ("AGENT_SESSION_FAKE_TMUX_RUNTIME_ID", "incarnation-alpha"),
+        ],
     );
     assert_eq!(sent.code, 0, "{}", sent.stdout_text());
     let cap = capability(&state, "alpha");

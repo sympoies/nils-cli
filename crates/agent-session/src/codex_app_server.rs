@@ -2259,12 +2259,12 @@ pub(crate) async fn run_control(
                     let _ = response.send(Err(interrupt::Error::Unavailable));
                 }
                 ControlCommand::Shell(request) => request.refuse(shell::Error::Unavailable),
-                ControlCommand::Prompt { response, .. } => {
+                ControlCommand::Prompt { response, .. }
+                | ControlCommand::Steer { response, .. } => {
                     let _ =
                         response.send(Err(prompt_submit::PromptSubmissionFailure::NotDispatched));
                 }
-                ControlCommand::Steer { response, .. }
-                | ControlCommand::NoticeContinue { response, .. } => {
+                ControlCommand::NoticeContinue { response, .. } => {
                     let _ = response.send(Err(
                         "Codex account binding is not ready; retry the account switch".to_string(),
                     ));
@@ -2426,7 +2426,7 @@ pub(crate) async fn run_control(
                         ).await;
                         let _ = response.send(result.map(|value| usage_snapshot(&value)));
                     }
-                    ControlCommand::Prompt { message, client_message_id, image_input, write, response } => {
+                    ControlCommand::Prompt { message, client_message_id, image_input, write, admission, response } => {
                         if let Err(error) = control_account_ready(
                             &context,
                             &record,
@@ -2438,9 +2438,9 @@ pub(crate) async fn run_control(
                             let _ = response.send(Err(prompt_submit::PromptSubmissionFailure::NotDispatched));
                             continue;
                         }
-                        let write_lock = match mailbox_notice::lock(&context, &thread_id, &message, write.as_deref()).await {
+                        let write_lock = match prompt_submit::write_guard(&context, &thread_id, &message, write.as_deref(), admission).await {
                             Ok(lock) => lock,
-                            Err(error) => { let _ = response.send(Err(mailbox_notice::prompt_failure(&error))); continue; }
+                            Err(error) => { let _ = response.send(Err(error)); continue; }
                         };
                         request_id = request_id.saturating_add(1);
                         let result = prompt_submit::submit_prompt_request(
@@ -2474,25 +2474,26 @@ pub(crate) async fn run_control(
                         write,
                         response,
                     } => {
-                        if let Err(error) = control_terminal_account_ready(
+                        use prompt_submit::PromptSubmissionFailure::{NotDispatched, NotConfirmed};
+                        if control_terminal_account_ready(
                             &context,
                             &record,
                             external_auth_account.as_deref(),
                         )
-                        .await
+                        .await.is_err()
                         {
-                            let _ = response.send(Err(error));
+                            let _ = response.send(Err(NotDispatched));
                             continue;
                         }
                         if reducer.active_turn_id.is_none() {
                             request_id = request_id.saturating_add(1);
-                            if let Err(error) = send_json(
+                            if send_json(
                                 &mut websocket,
                                 latest_turn_request(request_id, &thread_id),
                             )
-                            .await
+                            .await.is_err()
                             {
-                                let _ = response.send(Err(error));
+                                let _ = response.send(Err(NotDispatched));
                                 return Err("Codex active turn recovery write failed".to_string());
                             }
                             let recovered = receive_response_with_timeout(
@@ -2514,8 +2515,8 @@ pub(crate) async fn run_control(
                             });
                             match recovered {
                                 Ok(turn_id) => reducer.note_started(&turn_id),
-                                Err(error) => {
-                                    let _ = response.send(Err(error));
+                                Err(_) => {
+                                    let _ = response.send(Err(NotDispatched));
                                     continue;
                                 }
                             }
@@ -2529,22 +2530,21 @@ pub(crate) async fn run_control(
                             .raw_turn_for_projection(runtime_id, &expected_turn_id)
                         {
                             Ok(turn_id) => turn_id,
-                            Err(error) => {
-                                let _ = response.send(Err(error));
+                            Err(_) => {
+                                let _ = response.send(Err(NotDispatched));
                                 continue;
                             }
                         };
                         request_id = request_id.saturating_add(1);
                         let write_lock = match mailbox_notice::lock(&context, &thread_id, &message, write.as_deref()).await {
                             Ok(lock) => lock,
-                            Err(error) => { let _ = response.send(Err(error.message().to_owned())); continue; }
+                            Err(error) => { let _ = response.send(Err(mailbox_notice::prompt_failure(&error))); continue; }
                         };
                         let mut request = steering_request(request_id, &thread_id, &raw_turn_id, &message);
                         if let Some(client) = client_message_id.as_deref() { request["params"]["clientUserMessageId"] = json!(client); }
-                        if let Err(err) = mailbox_notice::send(&mut websocket, request, write_lock)
-                        .await
+                        if mailbox_notice::send(&mut websocket, request, write_lock).await.is_err()
                         {
-                            let _ = response.send(Err(err));
+                            let _ = response.send(Err(NotConfirmed));
                             return Err("Codex turn steering request write failed".to_string());
                         }
                         let result = receive_response_with_timeout(
@@ -2573,7 +2573,7 @@ pub(crate) async fn run_control(
                             }
                             Ok(if client_message_id.is_some() { raw_turn_id } else { expected_turn_id })
                         });
-                        let _ = response.send(result);
+                        let _ = response.send(result.map_err(|_| NotConfirmed));
                     }
                     ControlCommand::NoticeContinue { message, client_message_id, expected, tmux_bin, recovery, deadline, response } => {
                         request_id = request_id.saturating_add(1);
@@ -2784,7 +2784,7 @@ struct SystemEphemeralThreadRegistry {
     identity_digests: Vec<String>,
 }
 
-fn projected_identity_digest_is_valid(value: &str) -> bool {
+pub(crate) fn projected_identity_digest_is_valid(value: &str) -> bool {
     value.len() == 73
         && value.starts_with("local:v1:")
         && value[9..]
@@ -3032,13 +3032,9 @@ impl ProxyObserver {
         context: &CliContext,
         record: &SessionRecord,
         thread_id: &str,
-        settings: &Value,
+        settings: Value,
     ) {
-        let settings = project_model_settings(settings);
-        if settings
-            .as_object()
-            .is_none_or(|settings| settings.is_empty())
-        {
+        if settings == json!({}) {
             return;
         }
         let previous = self.model_settings_writer.take();
@@ -3134,7 +3130,8 @@ impl ProxyObserver {
                 self.unfollowed_threads.remove(thread_id);
                 self.reducer = Some(FailureReducer::new(thread_id));
                 self.pending_attention_requests.clear();
-                self.queue_model_settings(context, record, thread_id, &value["result"]);
+                let settings = project_model_settings(&value["result"]);
+                self.queue_model_settings(context, record, thread_id, settings);
             }
             (Some(thread_id), None, true) => {
                 if self.reducer.is_none() {
@@ -3189,22 +3186,28 @@ impl ProxyObserver {
             .and_then(Value::as_str)
             .is_some()
             && let Some(key) = response_key
-            && let Some((thread_id, settings)) = self.pending_model_settings.remove(&key)
+            && let Some((thread_id, mut settings)) = self.pending_model_settings.remove(&key)
         {
-            self.queue_model_settings(context, record, &thread_id, &settings);
+            if let Some(model) = settings.as_object_mut().and_then(|v| v.remove("model")) {
+                settings["to_model"] = model;
+            }
+            self.queue_model_settings(context, record, &thread_id, settings);
         }
-        if matches!(
-            value.get("method").and_then(Value::as_str),
+        let method = value.get("method").and_then(Value::as_str);
+        let attention = matches!(
+            method,
             Some("agent-session/attention/requested" | "agent-session/attention/resolved")
-        ) && attention_authority(record) != ATTENTION_AUTHORITY_PROTOCOL
-        {
-            // Transport support and exact-attention completeness are separate
-            // capabilities. Hook-authoritative app-server runtimes ignore the
-            // private attention projection and keep lifecycle hooks as their
-            // sole source.
+        );
+        // Transport support does not imply protocol attention authority.
+        // Hook-authoritative runtimes ignore private attention events but
+        // still observe command items, which have no attention authority.
+        if attention && attention_authority(record) != ATTENTION_AUTHORITY_PROTOCOL {
             return Ok(());
         }
         if let Some(reducer) = self.reducer.as_mut() {
+            if method == Some("agent-session/command") {
+                return protocol_projection::observe_command(context, record, reducer, value).await;
+            }
             process_live_message(
                 context,
                 record,
@@ -3213,10 +3216,7 @@ impl ProxyObserver {
                 value,
             )
             .await?;
-        } else if matches!(
-            value.get("method").and_then(Value::as_str),
-            Some("agent-session/attention/requested" | "agent-session/attention/resolved")
-        ) {
+        } else if attention {
             return Err(
                 "Codex attention request arrived before the runtime thread was bound".to_string(),
             );

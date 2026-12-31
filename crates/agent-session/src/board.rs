@@ -87,6 +87,7 @@ pub(crate) struct ListRecord<'a> {
     #[serde(flatten)]
     view: &'a SessionView,
     machine: String,
+    nils_cli_bundle: Option<crate::runtime_environment::bundle::Bundle<'a>>,
     #[serde(flatten)]
     agy_activity: Option<AgyListActivity<'a>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -131,6 +132,10 @@ pub(crate) fn list_records_with_tmux<'a>(
         .map(|view| ListRecord {
             view,
             machine: machine.clone(),
+            nils_cli_bundle: view
+                .bundle
+                .as_ref()
+                .and_then(|launch| launch.current(&view.status)),
             agy_activity: AgyListActivity::from_view(view),
             unsubmitted_attempt: view.status == "running"
                 && crate::send::attempt::unsubmitted_attempt(context, &view.id, tmux),
@@ -243,7 +248,7 @@ pub(crate) fn closed_record(
         record,
         "stopped".to_string(),
         None,
-        &crate::resolve_tmux_bin(None),
+        (&crate::resolve_tmux_bin(None), None),
         false,
         crate::coordination::CoordinationSummary::default(),
         crate::context_usage::projection(context, record),
@@ -357,7 +362,7 @@ pub(crate) fn project_record(
     let turn_state = view
         .get("turn_state")
         .and_then(Value::as_object)
-        .map(project_turn_state)
+        .map(|turn| project_turn_state(turn, state == "live"))
         .unwrap_or(Value::Null);
     let mut projected = json!({
         "machine": machine,
@@ -456,6 +461,9 @@ pub(crate) fn project_record(
         })
     {
         projected["auth_detection_health"] = json!(health);
+        if let Some(detail) = crate::auth_incident::detail(health) {
+            projected["auth_detection_detail"] = json!(detail);
+        }
     }
     if let Some(usage) = view
         .get("context_usage")
@@ -579,7 +587,7 @@ fn project_codex_account(account: &Map<String, Value>) -> Value {
 }
 
 /// Allowlisted `turn_state` subset; unknown upstream fields are dropped.
-fn project_turn_state(turn_state: &Map<String, Value>) -> Value {
+fn project_turn_state(turn_state: &Map<String, Value>, live: bool) -> Value {
     let pick = |object: &Map<String, Value>, key: &str| {
         object
             .get(key)
@@ -592,7 +600,7 @@ fn project_turn_state(turn_state: &Map<String, Value>) -> Value {
     };
     let current_turn = object(turn_state, "current_turn")
         .map(|current| {
-            json!({
+            let mut projected = json!({
                 "provider_turn_id": pick(&current, "provider_turn_id"),
                 "last_progress_at": pick(&current, "last_progress_at"),
                 "attention": object(&current, "attention")
@@ -610,7 +618,14 @@ fn project_turn_state(turn_state: &Map<String, Value>) -> Value {
                         projected
                     })
                     .unwrap_or(Value::Null),
-            })
+            });
+            if live && let Some(start) = current.get("in_flight_tool")
+                .and_then(|tool| tool.get("started_at")?.as_str())
+                .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+            {
+                projected["in_flight_tool"] = json!({"started_at":start.to_string()});
+            }
+            projected
         })
         .unwrap_or(Value::Null);
     let last_turn = object(turn_state, "last_turn")
@@ -780,6 +795,7 @@ mod tests {
                 "provider_turn_id": "turn-1",
                 "started_at": "2030-01-01T00:00:00Z",
                 "last_progress_at": "2030-01-01T00:04:00Z",
+                "in_flight_tool": {"started_at":"2030-01-01T00:02:00Z","command":"discard","call_id":"discard","output":"discard"},
                 "attention": {"kind": "approval", "requested_at": "2030-01-01T00:03:00Z", "pending_count": 2, "certainty": "exact"},
                 "future": true
             },
@@ -860,6 +876,7 @@ mod tests {
                     "current_turn": {
                         "provider_turn_id": "turn-1",
                         "last_progress_at": "2030-01-01T00:04:00Z",
+                        "in_flight_tool": {"started_at":"2030-01-01T00:02:00Z"},
                         "attention": {"kind": "approval", "requested_at": "2030-01-01T00:03:00Z", "pending_count": 2, "certainty": "exact"}
                     },
                     "last_turn": {"provider_turn_id": "t0", "completed_at": "2030-01-01T00:00:00Z", "outcome": "completed"},
@@ -882,6 +899,24 @@ mod tests {
     }
 
     #[test]
+    fn in_flight_tool_requires_a_live_record_and_valid_timestamp() {
+        let mut view = full_view();
+        for (status, at) in [
+            ("stopped", "2030-01-01T00:00:00Z"),
+            ("running", "malformed"),
+        ] {
+            view["status"] = json!(status);
+            view["turn_state"]["current_turn"]["in_flight_tool"]["started_at"] = json!(at);
+            let row = project_record(&view, "local", None, false).unwrap();
+            assert!(
+                row["turn_state"]["current_turn"]
+                    .get("in_flight_tool")
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn attention_projection_preserves_old_records_and_drops_unbounded_values() {
         for extra in [
             json!({}),
@@ -889,7 +924,7 @@ mod tests {
             json!({"pending_count": "private-canary", "certainty": {"private-canary": true}}),
         ] {
             let view = json!({"current_turn": {"attention": extra}});
-            let projected = project_turn_state(view.as_object().unwrap());
+            let projected = project_turn_state(view.as_object().unwrap(), true);
             let attention = &projected["current_turn"]["attention"];
             assert!(attention.get("pending_count").is_none());
             assert!(attention.get("certainty").is_none());

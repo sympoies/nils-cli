@@ -19,7 +19,7 @@ Every leaf command has its own CLI envelope identity, for example
 
 ```text
 agent-session work-context status
-agent-session work-context set [--if-absent] [--summary TEXT] [--intent NAME] [--tier direct|issue|program|program/dispatch] [--repository OWNER/REPO] [--path PATH]... [--issue N]... [--pr N]...
+agent-session work-context set [--if-absent] [--summary TEXT] [--intent NAME] [--tier direct|issue|program|program/dispatch] [--repository REPOSITORY] [--path PATH]... [--issue N]... [--pr N]...
 agent-session work-context clear
 agent-session work-context advise [--targets-file JSON]
 agent-session work-context acknowledge [--for DURATION]
@@ -205,7 +205,10 @@ parameters and the matching service token in `Authorization: Bearer`. The
 daemon supplies the machine. Only direct loopback transport is accepted.
 Session capabilities, operator bearers, federation tokens and forwarded
 requests do not authorize these routes. The daemon rechecks admission and
-the credential under the mailbox lock.
+the credential under the mailbox lock. An authenticated `board-read-only`
+generation receives HTTP 403 and CLI exit 65 with `mailbox-service-scope-denied`
+before lookup, read-state changes or ack receipt replay. The error has
+`retryable: false`, `next_action: request_service_admission` and operator recovery.
 
 | Method and path | Additional input | Successful result |
 | --- | --- | --- |
@@ -269,7 +272,8 @@ The v1 surface distinguishes at least:
 
 Service reply refusals are `mailbox-service-recipient-unknown`,
 `mailbox-service-recipient-unadmitted`, `mailbox-service-recipient-retired`,
-`mailbox-service-recipient-generation-conflict`, and
+`mailbox-service-recipient-generation-conflict`,
+`mailbox-service-recipient-scope-denied` (HTTP 403, CLI exit 65), and
 `mailbox-service-reply-route-unsupported`. Service credential failures use
 `mailbox-service-unauthorized`. Unavailable admission uses
 `mailbox-service-unavailable`. See the

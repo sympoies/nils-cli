@@ -195,6 +195,28 @@ fn pair() -> String {
 }
 
 #[tokio::test]
+async fn history_audio_uses_the_bound_agy_user_request_only() {
+    let f = Fixture::new();
+    let dir = f.registry.join("sessions/managed-agy/attachments");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("voice.ogg");
+    fs::write(&path, b"invalid").unwrap();
+    let text = format!("recording '{}'", path.display());
+    f.write(ID, &format!("{}\n{}\n", user(&text), assistant(&text)));
+    let page = f.page(ID, "parts=v1").await;
+    assert!(page["messages"][1].get("audio").is_none());
+    let audio = &page["messages"][0]["audio"][0];
+    assert_eq!(audio["original_name"], "voice.ogg");
+    let history = provider_history::stable_history_id("agy", None, ID);
+    let id = audio["id"].as_str().unwrap();
+    let (status, response) = f
+        .request(&format!("/history/sessions/{history}/audio/{id}"), true)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response["error"]["reason"], "unsupported-type");
+}
+
+#[tokio::test]
 async fn archived_agy_keeps_history_metadata() {
     let fixture = Fixture::archivable();
     let file = fixture.write(ID, &pair());
@@ -360,7 +382,11 @@ async fn agy_transcript_projects_duplicate_step_indices_in_all_page_directions()
     let answer = &second["messages"][0];
     assert_eq!(prompt["role"], "user");
     assert_eq!(prompt["text"], "first question");
+    assert_eq!(prompt["author"], "person");
+    assert_eq!(prompt["parts"][0]["author"], "person");
     assert_eq!(answer["role"], "assistant");
+    assert!(answer.get("author").is_none());
+    assert!(answer["parts"][0].get("author").is_none());
     assert_eq!(answer["text"], "first answer");
     assert_eq!(answer["timestamp"], TIME);
     assert_eq!(prompt["parts"][0]["kind"], "text");
@@ -1067,6 +1093,7 @@ async fn agy_shell_history_without_transcript_is_authenticated_and_pageable() {
     );
     assert_eq!(input["text"], "echo hello");
     assert_eq!(input["parts"], json!([]));
+    assert_eq!(input["author"], "person");
     let cursor = page["next_cursor"].as_str().unwrap();
     let output_page = fixture
         .page(ID, &format!("limit=1&parts=v1&cursor={cursor}"))
@@ -1080,6 +1107,7 @@ async fn agy_shell_history_without_transcript_is_authenticated_and_pageable() {
         json!({"phase":"output","stdout":"hello\n","stderr":"","truncated":false})
     );
     assert_eq!(output["parts"], json!([]));
+    assert_eq!(output["author"], "added");
     let latest = fixture.page(ID, "direction=latest&limit=1&parts=v1").await;
     assert_eq!(&latest["messages"][0], output);
     let older = latest["older_cursor"].as_str().unwrap();

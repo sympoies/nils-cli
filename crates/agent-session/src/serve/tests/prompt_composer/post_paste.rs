@@ -8,7 +8,8 @@ const ID: &str = "structured";
 /// A stateful pane: empty until the paste, showing `composer` after it, and
 /// empty again after the first Enter. `after_paste` runs inside the paste.
 fn pasted_pane_tmux(dir: &Path, composer: &str, after_paste: &str) -> (PathBuf, PathBuf) {
-    let (bin, journal) = recording_tmux(dir);
+    // The fake tmux reports its parent as the state root. Match deliver's physical path.
+    let (bin, journal) = recording_tmux(&fs::canonicalize(dir).unwrap());
     let (pasted, entered) = (dir.join("pasted"), dir.join("entered"));
     let empty = r"printf '────────────────────\n❯ \n────────────────────\n'";
     let script = fs::read_to_string(&bin)

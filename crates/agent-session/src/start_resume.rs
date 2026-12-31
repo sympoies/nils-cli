@@ -11,6 +11,30 @@ use source_evidence::{StopGaps, observe_sources, report_gaps};
 mod source_lock;
 use source_lock::lock_source;
 
+pub(crate) struct ProviderResumeImportArgs {
+    pub(crate) history_account: Option<history_archive::ResumeAccount>,
+    pub(crate) ordinary_start: Option<Box<cli::StartArgs>>,
+    pub(crate) launch_env: launch_env::LaunchEnv,
+    pub(crate) agent: AgentKind,
+    pub(crate) title_mode: display_metadata::TitleMode,
+    pub(crate) provider_resume_id: String,
+    pub(crate) title: Option<String>,
+    pub(crate) title_state: Option<SessionTitleState>,
+    pub(crate) id: Option<String>,
+    pub(crate) replaces: Option<String>,
+    pub(crate) coordination_mode: cli::CoordinationMode,
+    pub(crate) tmux_bin: Option<PathBuf>,
+    pub(crate) agent_bin: Option<PathBuf>,
+    pub(crate) agent_profile: Option<String>,
+    pub(crate) provider_config_dir: Option<PathBuf>,
+    pub(crate) profile_auto_resume_supported: Option<bool>,
+    pub(crate) profile_graceful_shutdown: Option<String>,
+    pub(crate) codex_usage_account: Option<String>,
+    pub(crate) agent_args: Vec<String>,
+    pub(crate) initial_lineage: InitialLineage,
+    pub(crate) format: OutputFormat,
+}
+
 #[derive(Debug)]
 pub struct StartView {
     pub(crate) stop_gaps: StopGaps,
@@ -47,13 +71,26 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
     } else {
         START_COMMAND
     };
+    if let Some(id) = &args.replaces
+        && let Err(error) = validate_id(id)
+    {
+        return render_error(start_command, format, error);
+    }
+    if let Some(model) = args.model.take() {
+        if args.agent != AgentKind::Agy || args.resume.is_some() || args.console_operation.reconcile
+        {
+            return render_error(start_command, format, agy::model_unsupported());
+        }
+        // The shared flag parser checks duplicates and the allowlist before relay or launch.
+        args.launch_env.push(format!("{}={model}", agy::MODEL_ENV));
+    }
     if let Err(error) = agy::select_account(&mut args) {
         return render_error(start_command, format, error);
     }
     if let Err(error) = session_mode::check_start(&args) {
         return render_error(start_command, format, error);
     }
-    if args.agent == AgentKind::Agy && args.resume.is_some() {
+    if args.agent == AgentKind::Agy && args.move_id.is_some() {
         return render_error(start_command, format, agy::resume_unsupported());
     }
     if args.move_id.is_some() && args.via_console {
@@ -232,6 +269,7 @@ pub(super) fn refusal(code: &'static str) -> CliError {
         "resume-account-mismatch" => {
             "the requested account does not match the original conversation account"
         }
+        "agy-resume-writer-live" => "another writer holds the recorded agy conversation",
         "resume-source-live" => "a managed source conversation still has a live or busy writer",
         "resume-source-unknown" => {
             "source account, ownership or stopped-runtime evidence is incomplete"
@@ -303,10 +341,11 @@ impl Request {
     pub(crate) fn validate(&self) -> Result<AgentKind, CliError> {
         let agent =
             AgentKind::from_name(&self.agent).ok_or_else(|| refusal("resume-unsupported"))?;
+        let id = uuid::Uuid::parse_str(&self.resume).map_err(|_| refusal("resume-unsupported"))?;
         if self.agent_profile.is_some()
-            || !matches!(agent, AgentKind::Claude | AgentKind::Codex)
-            || uuid::Uuid::parse_str(&self.resume).is_err()
-            || uuid::Uuid::parse_str(&self.resume).is_ok_and(|id| id.to_string() != self.resume)
+            || agent == AgentKind::Dsh
+            || id.to_string() != self.resume
+            || (agent == AgentKind::Agy && (!self.agent_args.is_empty() || id.is_nil()))
         {
             return Err(refusal("resume-unsupported"));
         }
@@ -512,6 +551,7 @@ pub(super) fn guard_other_writers(
     } else {
         for record in &records {
             prove_stopped(context, record, tmux)?;
+            agy::resume::prove_processes(record)?;
         }
     }
     Ok(locks)
@@ -561,6 +601,7 @@ fn admit(
                 Some((account.to_string(), config_dir))
             }
             None => {
+                admission::check_claude_account(context, agent, false)?;
                 // Host-login history alone is never account authority.
                 resolve_history(agent, id, None)?;
                 return Err(refusal("resume-source-unknown"));
@@ -570,6 +611,10 @@ fn admit(
         None
     };
     for record in &matching {
+        if let Err(error) = admission::check_relaunch(context, record) {
+            prove_stopped(context, record, tmux)?;
+            return Err(error);
+        }
         let account = source_account(record, args.account.as_deref().filter(|_| account_explicit))?;
         if args.account.as_ref().is_some_and(|a| a != &account.0) {
             return Err(refusal("resume-account-mismatch"));
@@ -649,6 +694,12 @@ fn preflight_with_bin(
     agent_bin: Option<&Path>,
 ) -> Result<Value, CliError> {
     account_broker::adopt_serve_brokers(&context.state_dir);
+    if request.agent == AgentKind::Agy.as_str() {
+        let admitted = agy::resume::admit(context, request, tmux)?;
+        return Ok(
+            json!({"agent":"agy","provider_session_id":request.resume,"machine":machine,"account":admitted.account}),
+        );
+    }
     let admitted = admit(context, request, tmux, true, agent_bin)?;
     let mut data = json!({"agent":request.agent,"provider_session_id":request.resume,"machine":machine,"account":admitted.account});
     if let Some(scope) = admitted.history_scope {
@@ -686,6 +737,9 @@ fn run_check(context: &CliContext, args: &cli::StartArgs) -> i32 {
 }
 
 pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<StartView, CliError> {
+    if args.agent == AgentKind::Agy {
+        return agy::resume::start(context, args);
+    }
     if args.move_id.is_some() {
         return cli::resume_move::start(context, args);
     }
@@ -718,6 +772,10 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         account_explicit,
         args.agent_bin.as_deref(),
     )?;
+    if args.agent == AgentKind::Claude {
+        // Refuse before materialization or settling a source's pending account switch.
+        startup::claude_settings::prepare(&admitted.cwd, &args.agent_args, None)?;
+    }
     let selected_account = admitted.account.clone();
     args.cwd = Some(admitted.cwd.clone());
     request.cwd = args.cwd.clone();
@@ -783,6 +841,7 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         title: args.title.clone(),
         title_state: args.initial_title_state.clone(),
         id: args.id.clone(),
+        replaces: args.replaces.clone(),
         coordination_mode: args.coordination_mode,
         tmux_bin: args.tmux_bin.clone(),
         agent_bin: args.agent_bin.clone(),
@@ -794,6 +853,7 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         agent_args: args.agent_args.clone(),
         initial_lineage,
         format: args.format,
+        history_account: None,
         ordinary_start: Some(Box::new(args)),
     };
     let journal_id = lifecycle::start_id(

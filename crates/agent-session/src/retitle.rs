@@ -4,7 +4,7 @@
 //! only hashes, request state, and stable diagnostic codes so it never becomes
 //! a second transcript or a title-model log.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -1131,7 +1131,9 @@ fn context_unavailable() -> CliError {
 
 #[path = "retitle/history_pairing.rs"]
 mod history_pairing;
+mod model_label;
 use history_pairing::pair_turns;
+use model_label::observable_model_label;
 #[path = "retitle/account_readiness.rs"]
 mod account_readiness;
 use account_readiness::map_account_broker_error;
@@ -1672,63 +1674,6 @@ fn observable_model_label_for_provider(config: &RetitleConfig) -> Option<String>
         .as_deref()
         .filter(|label| observable_model_label(label))
         .map(str::to_string)
-}
-
-fn observable_model_label(label: &str) -> bool {
-    let lower = label.to_ascii_lowercase();
-    !label.is_empty()
-        && label.len() <= 128
-        && label
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'))
-        && ![
-            "sk-", "bearer", "api_key", "apikey", "password", "token", "secret",
-        ]
-        .iter()
-        .any(|forbidden| lower.contains(forbidden))
-        && !credential_shaped_label(label)
-}
-
-fn credential_shaped_label(label: &str) -> bool {
-    let lower = label.to_ascii_lowercase();
-    if ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
-    {
-        return true;
-    }
-    if label.starts_with("AKIA")
-        && label.len() >= 20
-        && label
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-    {
-        return true;
-    }
-    let jwt_segments = label.split('.').collect::<Vec<_>>();
-    if jwt_segments.len() == 3
-        && label.len() >= 40
-        && jwt_segments.iter().all(|segment| {
-            segment.len() >= 8
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-        })
-    {
-        return true;
-    }
-    if label.len() < 32
-        || !label
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-    {
-        return false;
-    }
-    let has_lower = label.bytes().any(|byte| byte.is_ascii_lowercase());
-    let has_upper = label.bytes().any(|byte| byte.is_ascii_uppercase());
-    let has_digit = label.bytes().any(|byte| byte.is_ascii_digit());
-    let unique = label.bytes().collect::<HashSet<_>>().len();
-    unique >= 16 && usize::from(has_lower) + usize::from(has_upper) + usize::from(has_digit) >= 2
 }
 
 fn provider_outcome(code: &str) -> &str {

@@ -56,13 +56,12 @@ Clients must resolve an unknown outcome before deciding to interrupt again.
   `{ id, outcome: "stuck", enter_presses }`. The text has reached the pane, so
   do not resend it. Inspect or clear the composer first. Retries never press
   Enter while the session is `needs_input` or the pane shows a dialog.
-- Blocked-input contract. While a session's turn phase is `needs_input` — reached
-  only through a provider `attention_requested` event, never a terminal
-  heuristic — the pane belongs to an approval or question dialog rather than to a
-  prompt box, so text delivered into it answers that dialog instead. The refusal
-  is therefore scoped to routes that **write to the pane**, and reports
-  `409 agent-blocked` with a `{ id, phase, remedy }` detail before anything
-  reaches the terminal:
+- Blocked-input contract. A provider `attention_requested` event can put
+  the session in `needs_input` for `approval`, `clarification`,
+  `authentication` or `other`. Terminal heuristics do not set this phase.
+  Text sent to a pane could answer a dialog, so guarded pane writes return
+  `409 agent-blocked` with `{ id, phase, remedy }` before writing.
+  Immediate native Codex v2 replies can opt into the same phase check.
 
   Claude approval attention is stricter: the session's audited Claude Code
   2.1.317 binary requires the authenticated permission hook API and returns
@@ -81,13 +80,15 @@ Clients must resolve an unknown outcome before deciding to interrupt again.
   | `POST /sessions/{id}/send` with keys only | admitted — answering the dialog is what a blocked session stays addressable for, including the `enter` that confirms a highlighted choice |
   | `POST /sessions/{id}/send` whose `text` is only a newline | admitted; it is delivered as that Enter keypress rather than typed characters |
   | `POST /sessions/{id}/prompt`, `/prompt/v2` on a pane-delivered (Claude) runtime | refused, no opt-in; use `send` with `allow_blocked` to type into the dialog |
-  | `POST /sessions/{id}/prompt`, `/prompt/v2` on a Codex app-server runtime | admitted — it submits over the control channel and never touches the pane |
+  | Codex app-server `POST /sessions/{id}/prompt` (v1) and immediate `/prompt/v2` by default | admitted over the control channel |
+  | Immediate Codex app-server `/prompt/v2` with `require_unblocked: true` | refused with `409 agent-blocked` while any attention remains |
   | `PATCH /sessions/{id}` title rename projection | suppressed; the title still persists and the pane-side name updates after the dialog is answered |
   | `GET /sessions/{id}/attach` input frames | admitted — see the exemption below |
 
-  Every phase other than `needs_input` is admitted, as is an absent or degraded
-  turn state: blockedness is unknowable without valid provider evidence, and
-  failing closed there would strand providers with no turn tracking.
+  The attention check admits other phases and absent or degraded turn
+  state. The separate `require_idle` policy still applies. After a definite
+  keyed refusal, wait for all attention to clear and retry with a fresh
+  request ID. See [prompt capabilities and receipts](serve-prompt-v1.md).
 
   The pane-delivered prompt is checked twice — once as an early reject, then
   authoritatively inside the record lock that also fences the write — so an

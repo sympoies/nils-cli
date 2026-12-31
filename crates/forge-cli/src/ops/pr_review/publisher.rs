@@ -69,10 +69,12 @@ struct PublisherEvidence {
 enum Attribution {
     Available {
         actor_id: u64,
-        app_id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        app_id: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         actor_type: Option<&'static str>,
-        installation_basis: InstallationBasis,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        installation_basis: Option<InstallationBasis>,
     },
     Unavailable,
 }
@@ -87,6 +89,8 @@ struct InstallationBasis {
 #[derive(Deserialize)]
 struct IssueComment {
     user: Option<Actor>,
+    // Require the field. Only an explicit null establishes no App attribution.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     performed_via_github_app: Option<App>,
     created_at: String,
     updated_at: String,
@@ -274,20 +278,23 @@ fn verify_publisher(
         Some("User") => Some("User"),
         _ => None,
     };
-    let app_id = provider.performed_via_github_app.as_ref()?.id;
-    policy
-        .allow
-        .contains(&ReviewHandoffPublisher { actor_id, app_id })
-        .then(|| Attribution::Available {
-            actor_id,
+    let app_id = provider.performed_via_github_app.as_ref().map(|app| app.id);
+    let allowed = match app_id {
+        Some(app_id) => policy
+            .allow
+            .contains(&ReviewHandoffPublisher { actor_id, app_id }),
+        None => actor_type == Some("User") && policy.user_actor_ids.contains(&actor_id),
+    };
+    allowed.then(|| Attribution::Available {
+        actor_id,
+        app_id,
+        actor_type,
+        installation_basis: app_id.map(|app_id| InstallationBasis {
+            kind: "app_id_and_repository_owner",
             app_id,
-            actor_type,
-            installation_basis: InstallationBasis {
-                kind: "app_id_and_repository_owner",
-                app_id,
-                repository_owner_id: scope.owner_id.clone(),
-            },
-        })
+            repository_owner_id: scope.owner_id.clone(),
+        }),
+    })
 }
 
 fn read_issue_comments<R: BackendRunner>(

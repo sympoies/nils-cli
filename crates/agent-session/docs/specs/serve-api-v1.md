@@ -31,6 +31,7 @@ comma-separated route segments below are exact alternatives, not wildcards.
 | `GET /history/sessions` | Bearer | [History and archive](serve-history-v1.md) |
 | `GET /history/sessions/{history_id}/messages` | Bearer | [History and archive](serve-history-v1.md) |
 | `GET /history/sessions/{history_id}/images/{image_id}` | Bearer | [History images v1](history-images-v1.md) |
+| `GET /history/sessions/{history_id}/audio/{audio_id}` | Bearer | [User history audio](serve-history-v1.md#user-history-audio) from the owning session's attachments |
 | `POST /history/sessions/{history_id}/star` | Bearer | [History and archive](serve-history-v1.md) |
 | `POST /history/sessions/{history_id}/resume` | Bearer | [History and archive](serve-history-v1.md) |
 | `GET /codex/accounts` | Bearer | [Codex account broker](serve-accounts-v1.md#codex-account-broker) |
@@ -268,6 +269,7 @@ usual serve error envelope:
 | `GET /sessions/{id}/messages/{message_id}/delivery/v1` | Current local sender capability | Source delivery projection; no body |
 | `POST /coordination/messages/wake-status/v1` | Operator bearer plus dedicated ingress header | [Message-scoped wake status](coordination-federation-v1.md#wake-status) |
 | `POST /coordination/messages/receive/v1` | Operator bearer plus dedicated ingress header | Destination persistence receipt |
+| `POST /coordination/messages/exclude/v1` | Operator bearer plus dedicated ingress header | [Destination exclusion or delivery evidence](coordination-federation-v1.md#destination-exclusion) |
 | `POST /sessions/{id}/console-start/v1` | Current local session capability | `agent-session.console-start.v1`, HTTP 201; see [owned child sessions](session-coordination-v1.md#owned-child-sessions-v1) |
 
 The source submit JSON has `to_machine`, `to_session`, `body`, `idempotency_key`,
@@ -299,8 +301,13 @@ recovery after an interrupted state write. Runtime state lives under
 Successful responses use the usual envelope with `data.shell`:
 
 ```json
-{"schema_version":"agent-session.shell.v1","owner":"alice","status":"running","incarnation":"<uuid>","tmux_name":"ac-shell-alice"}
+{"schema_version":"agent-session.shell.v1","owner":"alice","status":"running","incarnation":"<uuid>","tmux_name":"ac-shell-alice","foreground_command":"zsh"}
 ```
+
+The optional `foreground_command` reports the pane's current foreground command
+(tmux `pane_current_command`), for example `zsh` while the shell is at its
+prompt. It is `null` when the shell is stopped or the daemon cannot read it.
+The field is additive; clients that ignore it keep working with older daemons.
 
 Stopped status has `incarnation: null`. DELETE requires a JSON body containing
 `incarnation` and terminates only that current incarnation. A stale fence yields

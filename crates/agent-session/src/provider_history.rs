@@ -9,7 +9,7 @@ use catalog_scan::scan_catalog;
 use exact_lookup::{enrich_latest_prompt_previews, enrich_latest_prompt_previews_with};
 mod archive_read;
 mod exact_lookup;
-pub(crate) use archive_read::read_archive;
+pub(crate) use archive_read::{read_archive, read_archive_for_resume};
 pub(crate) mod history_images;
 use exact_lookup::inspect_history_file;
 use exact_lookup::{HistoryReadCache, PromptBindingsCache};
@@ -82,34 +82,7 @@ pub(crate) struct DshHistorySource {
     pub(crate) compression: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct ArchivedSession {
-    #[serde(default)]
-    pub(crate) title_mode: crate::display_metadata::TitleMode,
-    pub(crate) schema_version: String,
-    pub(crate) history_id: String,
-    /// Only the private archive file may contain the verified launch home.
-    #[serde(skip_serializing)]
-    pub(crate) agy_acp_home: Option<PathBuf>,
-    pub(crate) provider: String,
-    pub(crate) provider_session_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) agent_profile: Option<String>,
-    /// The managed session id the archive removed, so a later history resume
-    /// can restore it. Absent in archives written before it was recorded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) session_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) title_state: Option<crate::SessionTitleState>,
-    pub(crate) cwd: String,
-    pub(crate) created_at: String,
-    pub(crate) updated_at: String,
-    pub(crate) archived_at: String,
-    #[serde(default, flatten)]
-    pub(crate) hierarchy: crate::lineage::ArchivedLineage,
-}
+pub(crate) use crate::history_archive::ArchivedSession;
 
 /// A star is stored on its own, keyed by history id, rather than inside the
 /// archive record: a session can be starred before it is ever archived, and an
@@ -485,10 +458,9 @@ impl HistoryCatalog {
             .sessions
             .into_iter()
             .find(|session| session.id == history_id)
+            .or_else(|| self.fresh_direct_session(history_id))
         {
-            return Ok(session);
-        }
-        if let Some(session) = self.fresh_direct_session(history_id) {
+            self.check_claude_source(&session)?;
             return Ok(session);
         }
         if snapshot.truncated || dsh_unavailable {
@@ -910,7 +882,7 @@ fn apply_title_overrides(
     managed_titles: &BTreeMap<String, String>,
 ) {
     for session in sessions {
-        if session.title.is_none()
+        if let (None, None) = (&session.title, &session.agy_session_id)
             && let Some(title) = managed_titles.get(&session.id)
         {
             session.title = Some(title.clone());
@@ -1327,89 +1299,7 @@ fn parse_required_message_cursor(cursor: Option<&str>) -> Result<u64, HistoryErr
 }
 
 #[cfg(test)]
-fn find_session(sources: &[HistorySource], history_id: &str) -> Option<HistorySession> {
-    let deadline = Instant::now() + SCAN_MAX_DURATION;
-    let mut visited = 0;
-    let mut truncated = false;
-    let mut catalog_stamps = IncrementalCatalogStampCache::default();
-    for source in sources {
-        let mut paths = Vec::new();
-        collect_jsonl(
-            &source.root,
-            if source.provider == "codex" { 6 } else { 2 },
-            0,
-            &mut paths,
-            &mut visited,
-            deadline,
-            &mut truncated,
-        );
-        for path in paths {
-            if Instant::now() >= deadline {
-                truncated = true;
-                break;
-            }
-            let Some(session) = inspect_history_file(
-                source,
-                &path,
-                deadline,
-                &mut catalog_stamps,
-                &mut truncated,
-                true,
-            ) else {
-                continue;
-            };
-            if session.id == history_id {
-                return Some(session);
-            }
-        }
-        if truncated {
-            break;
-        }
-    }
-    None
-}
-
-fn collect_jsonl(
-    dir: &Path,
-    max_depth: usize,
-    depth: usize,
-    output: &mut Vec<PathBuf>,
-    visited: &mut usize,
-    deadline: Instant,
-    truncated: &mut bool,
-) {
-    if depth > max_depth || *truncated {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if *visited >= SCAN_MAX_ENTRIES || catalog_scan::deadline_expired(deadline) {
-            *truncated = true;
-            return;
-        }
-        *visited += 1;
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() {
-            collect_jsonl(
-                &entry.path(),
-                max_depth,
-                depth + 1,
-                output,
-                visited,
-                deadline,
-                truncated,
-            );
-        } else if kind.is_file()
-            && entry.path().extension().and_then(|value| value.to_str()) == Some("jsonl")
-        {
-            output.push(entry.path());
-        }
-    }
-}
+use catalog_scan::find_session;
 
 fn first_prompt(
     path: &Path,
@@ -2197,7 +2087,7 @@ fn read_archives(
         if path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
         }
-        let Some(archive) = archive_read::read_entry(&path) else {
+        let Ok(archive) = archive_read::read_entry(&path) else {
             continue;
         };
         archives.insert(archive.history_id.clone(), archive);
@@ -2694,6 +2584,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
         write_archive(
             &archives,
             &ArchivedSession {
+                account: Default::default(),
                 title_mode: crate::display_metadata::TitleMode::Pinned,
                 schema_version: "agent-session.history-archive.v1".to_string(),
                 agy_acp_home: None,
@@ -4890,6 +4781,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
         write_archive(
             &archives,
             &ArchivedSession {
+                account: Default::default(),
                 title_mode: Default::default(),
                 schema_version: "agent-session.history-archive.v1".into(),
                 agy_acp_home: None,
@@ -4962,6 +4854,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
         write_archive(
             &archives,
             &ArchivedSession {
+                account: Default::default(),
                 title_mode: Default::default(),
                 schema_version: "agent-session.history-archive.v1".into(),
                 agy_acp_home: None,
@@ -5004,6 +4897,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("archives");
         let mut archive = ArchivedSession {
+            account: Default::default(),
             title_mode: Default::default(),
             schema_version: "agent-session.history-archive.v1".to_string(),
             agy_acp_home: None,

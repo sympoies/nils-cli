@@ -22,6 +22,10 @@ fn a_posted_ledger_comment_body_is_not_only_a_hidden_html_comment() {
         r#"#!/bin/sh
 echo "$*" >> "{args_log}"
 case "$1 $2" in
+  "api repos/acme/widgets") echo '{{"full_name":"acme/widgets","default_branch":"stable"}}'; exit 0 ;;
+  "api repos/acme/widgets/git/ref/heads/stable") echo '{{"ref":"refs/heads/stable","object":{{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}'; exit 0 ;;
+  "api repos/acme/widgets/git/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") echo '{{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree":{{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}}}'; exit 0 ;;
+  "api repos/acme/widgets/git/trees/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?recursive=1") echo '{{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","truncated":false,"tree":[]}}'; exit 0 ;;
   "pr view")
     cat <<'JSON'
 {{

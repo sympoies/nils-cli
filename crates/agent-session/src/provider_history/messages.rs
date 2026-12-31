@@ -56,6 +56,8 @@ impl HistoryCatalog {
                     .find(|session| session.id == history_id)
             })
             .ok_or(HistoryError::NotFound)?;
+        self.check_claude_source(session)?;
+        self.local_source(session)?;
         // A rejected direct match can still have a row in the cached catalog.
         // Never read a replacement rollout under the previous session's ID.
         if direct.is_none()
@@ -128,6 +130,7 @@ impl HistoryCatalog {
         }?;
         notices.check()?;
         history_images::notice_batch::expand_rows(&mut page.messages);
+        self.project_audio_references(session, &mut page.messages);
         self.project_upload_references(session, &mut page.messages, include_parts);
         if self.session_state_dir.is_some() {
             let conversation = format!("{}:{}", session.provider, session.provider_session_id);

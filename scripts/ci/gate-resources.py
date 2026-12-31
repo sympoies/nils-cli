@@ -183,10 +183,25 @@ def try_lock(file):
         return False
 
 
-def write_owner(file, slice_name=None, priority='normal'):
+def gate_clock_ns():
+    """Host-shared clock for ticket stamps and queue age.
+
+    CLOCK_UPTIME_RAW on macOS is the timeline current interpreters already
+    report through monotonic_ns(), so new tickets interleave with tickets
+    written by previous versions. Where it does not exist (Linux) the steady
+    CLOCK_MONOTONIC is the shared timeline. monotonic_ns() itself is never
+    used: on macOS Python 3.9 it starts near zero in every process, which
+    would let a later caller sort ahead of an earlier one.
+    """
+    if hasattr(time, 'CLOCK_UPTIME_RAW'):
+        return time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+
+def write_owner(file, slice_name=None, priority='normal', **details):
     file.seek(0)
     file.truncate()
-    json.dump({'pid': os.getpid(), 'slice': slice_name, 'priority': priority, 'since': datetime.datetime.now(
+    json.dump({**details, 'pid': os.getpid(), 'slice': slice_name, 'priority': priority, 'since': datetime.datetime.now(
         datetime.timezone.utc).isoformat(timespec='seconds')}, file)
     file.flush()
 
@@ -311,12 +326,70 @@ def reap_stale_slice(owner):
     return slice_quiescent(unit)
 
 
+def running_test(runner):
+    # Only waiters sample the runner's children. Never display the command line.
+    try:
+        children = subprocess.check_output(['pgrep', '-P', runner], text=True,
+                                           stderr=subprocess.DEVNULL, timeout=.5).split()
+        commands = subprocess.check_output(['ps', '-ww', '-o', 'args=', '-p', ','.join(children)],
+                                           text=True, stderr=subprocess.DEVNULL, timeout=.5)
+        match = re.search(r' --exact ([\w:.-]+)(?:\s|$)', commands)
+        if match:
+            return match[1]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass  # Between tests, or the process has already exited.
+    return 'unknown'
+
+
+def holder_progress(directory, owner):
+    unknown = 'progress unknown'
+    name = owner.get('progress')
+    if not isinstance(name, str) or not re.fullmatch(r'gate-[0-9a-f]{32}\.progress', name):
+        return unknown
+    try:
+        path = directory / name
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return unknown
+        with path.open('rb') as file:
+            data = file.read(256).decode('ascii')
+            age = max(0, int(time.time() - os.fstat(file.fileno()).st_mtime))
+        match = re.fullmatch(r'nextest (\d+) (\d+) ([1-9]\d*)\n', data)
+        if match and int(match[1]) <= int(match[2]):
+            lane = f'nextest {match[1]}/{match[2]}'
+            if match[1] != match[2]:
+                lane += f' running={running_test(match[3])}'
+        elif re.fullmatch(r'lane [\w.-]+\n', data):
+            lane = data[5:-1]
+        else:
+            return unknown
+        return f'lane={lane} changed={age}s ago'
+    except (OSError, ValueError):
+        return unknown
+
+
+def ticket_stamp(path):
+    parts = path.name.split('-')
+    try:
+        return int(parts[2] if parts[1] == '0' else parts[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def ticket_age_seconds(path):
+    """Waiting time for a ticket: gate-clock reading minus its stamp."""
+    stamp = ticket_stamp(path)
+    if stamp is None:
+        return 0
+    return max(0, (gate_clock_ns() - stamp) // 10**9)
+
+
 class GateSemaphore:
     """Urgent before normal, FIFO within each; kernel locks prove ownership."""
     def __init__(self, directory, slots, quiescent=slice_quiescent):
         self.directory = directory
         self.slots = slots
         self.slot = None
+        self.progress = directory / f'gate-{uuid.uuid4().hex}.progress'
         self.quiescent = quiescent
 
     def queued(self):
@@ -347,7 +420,9 @@ class GateSemaphore:
                     if free and (not owner.get('slice') or self.quiescent(owner['slice'])):
                         continue
                     holders.append(f'pid={int(owner["pid"])} since={owner["since"]} '
-                                   f'priority={owner.get("priority", "normal")}')
+                                   f'priority={owner.get("priority", "normal")} '
+                                   f'worktree={owner.get("worktree", "unknown")} '
+                                   f'{holder_progress(self.directory, owner)}')
                 except (ValueError, KeyError):
                     if free:
                         continue
@@ -356,9 +431,7 @@ class GateSemaphore:
         with lock_file(self.directory / 'admission.lock') as admission:
             fcntl.flock(admission, fcntl.LOCK_EX)
             for path, owner in self.queued():
-                parts = path.name.split('-')
-                stamp = parts[2] if parts[1] == '0' else parts[1]
-                age = max(0, (time.monotonic_ns() - int(stamp)) // 10**9)
+                age = ticket_age_seconds(path)
                 output += (f'; queued pid={owner.get("pid", "unknown")} age={age}s '
                            f'priority={owner.get("priority", "normal")}')
         return output
@@ -373,8 +446,14 @@ class GateSemaphore:
             fcntl.flock(admission, fcntl.LOCK_EX)
             # '-' sorts before digits: previous lexical scanners also put
             # queue-0-<timestamp> urgent tickets before queue-<timestamp>.
+            # Scan away dead tickets and advance past the largest live
+            # stamp if the shared clock repeats. Both scanners then see
+            # publication order within each priority.
             prefix = 'queue-0' if priority == 'urgent' else 'queue'
-            ticket_path = self.directory / f'{prefix}-{time.monotonic_ns():020d}-{uuid.uuid4().hex}.lock'
+            stamps = [stamp for path, _ in self.queued()
+                      if (stamp := ticket_stamp(path)) is not None]
+            stamp = max(gate_clock_ns(), max(stamps, default=0) + 1)
+            ticket_path = self.directory / f'{prefix}-{stamp:020d}-{uuid.uuid4().hex}.lock'
             ticket = lock_file(ticket_path)
             fcntl.flock(ticket, fcntl.LOCK_EX)
             write_owner(ticket, priority=priority)
@@ -400,7 +479,8 @@ class GateSemaphore:
                                     slot.close()
                                     continue  # crashed supervisor; scope/services still draining
                                 self.slot = slot
-                                write_owner(slot, slice_name, priority)
+                                write_owner(slot, slice_name, priority,
+                                            worktree=Path.cwd().name, progress=self.progress.name)
                                 return self
                             slot.close()
                 now = time.monotonic()
@@ -417,6 +497,8 @@ class GateSemaphore:
 
     def close(self):
         if self.slot is not None:
+            with contextlib.suppress(OSError):
+                self.progress.unlink(missing_ok=True)
             self.slot.close()
             self.slot = None
 
@@ -647,6 +729,7 @@ def run_gate(command, linux):
         print(f'gate admitted: slots={slots} priority={priority} runners={threads} build_jobs={jobs} '
               f'memory_high={high}GiB memory_max={maximum}GiB', file=sys.stderr, flush=True)
         os.environ['NILS_CLI_GATE_ACTIVE'] = '1'
+        os.environ['NILS_CLI_GATE_PROGRESS'] = str(lease.progress.absolute())
         os.environ['NILS_CLI_GATE_SUPERVISOR_PID'] = str(os.getpid())
         os.environ['NILS_CLI_GATE_RECEIPT'] = str(state_directory() / f'gate-{uuid.uuid4().hex}.json')
         worker = [sys.executable, str(Path(__file__).resolve()), '--inside', '--', *command]

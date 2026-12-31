@@ -102,7 +102,6 @@ async fn unresponsive_guarded_submit_uses_configured_bound_without_new_key_retri
 }
 
 #[tokio::test]
-#[cfg_attr(target_os = "macos", ignore = "nils-cli#5059: macOS timing flake")]
 async fn unresponsive_observation_excludes_responsive_unobservable_and_busy_panes() {
     let _lock = GlobalStateLock::new();
     for agent in [AgentKind::Claude, AgentKind::Codex] {
@@ -178,6 +177,59 @@ async fn observer_failure_does_not_block_shared_clear() {
             assert_eq!(fs::read_to_string(fixture.temp.path().join("composer")).unwrap(), "");
             assert_eq!(phase(&fixture), "waiting");
             assert!(!fixture.temp.path().join("sessions/beta/pane-response-event.json").exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_app_server_observes_only_a_stalled_terminal_submit() {
+    let _lock = GlobalStateLock::new();
+    for (responds, working, expected) in [
+        (false, false, "unresponsive"),
+        (true, false, "waiting"),
+        (false, true, "working"),
+    ] {
+        let fixture = waiting_fixture(AgentKind::Codex).await;
+        let root = fixture.temp.path();
+        let context = &fixture.state.context;
+        let launch = seed_codex_app_server_session(root, "beta");
+        let record = load_session_record(context, "beta").unwrap();
+        assert!(codex_app_server::runtime_is_supported(&record));
+        fs::write(root.join("composer"), "pending prompt").unwrap();
+        if !responds {
+            fs::write(root.join("swallow-every-enter"), "").unwrap();
+        }
+
+        // Model the admitted terminal Enter independently of the native idle RPC.
+        let admission = crate::send_guard::Admission {
+            stopped_idle: &Default::default(),
+            context,
+            record: &record,
+            args: &Default::default(),
+            tmux_bin: &fixture.state.tmux_bin,
+            verify_composer: false,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+        };
+        admission.send_key(SpecialKey::Enter, || {}).unwrap();
+        if working {
+            let path = root.join("sessions/beta/activity.json");
+            let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            state["state"]["phase"] = json!("working");
+            fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+        }
+        age_key_observation(&fixture);
+        assert_eq!(phase(&fixture), expected);
+        let board = crate::board::snapshot(context, &fixture.state.tmux_bin, "fixture", true).unwrap();
+        let row = board["records"].as_array().unwrap().iter()
+            .find(|row| row["session_id"] == "beta").unwrap();
+        assert_eq!(row["turn_state"]["phase"], expected);
+        if responds || working {
+            assert!(row.get("pane_response").is_none());
+        } else {
+            assert_eq!(row["pane_response"]["event"], "pane_unresponsive");
+            assert_eq!(row["pane_response"]["operation"], "submit");
+            assert_eq!(row["pane_response"]["session_incarnation"], launch);
+            assert!(!row["pane_response"].to_string().contains("pending prompt"));
         }
     }
 }
