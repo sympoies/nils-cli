@@ -848,6 +848,11 @@ reviewed daemon and relay implementations. On a forward-only installation
 `rollback_available` is false and **mail cannot be returned**. Defer any
 move that requires rollback until all participants support it.
 
+Managed handover starts disabled. Follow the
+[activation sequence](../specs/domain-handover-v1.md#deployment-and-implementation-acceptance)
+before installing the designation. Keep it revoked during mixed-stage
+upgrades and preserve the handover records.
+
 Have the operator [designate the current coordinator](../specs/domain-handover-v1.md#current-coordinator)
 again after each coordinator resume. Save the handover ID, exact runtimes
 and each request ID before sending. Check the result after an interruption

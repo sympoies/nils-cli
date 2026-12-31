@@ -54,6 +54,18 @@ delegates one acknowledged stop to its successor. It neither identifies
 the current coordinator nor authorizes mail or lineage. Reuse its authenticated
 transport boundary only.
 
+### Rejected alternatives
+
+- An operator service running the unchanged commands loses C as the
+  lifecycle actor. It also cannot verify a remote parent at commit or
+  reverse delivered mail through the existing loop check.
+- Direct peer authorization would require a second system for machine
+  trust, owner checks and revocation alongside the existing relay.
+
+Scoped daemon handlers call the native transfer and parent writers with
+the verified coordinator principal. They never strip the managed caller's
+identity or launch an operator shell.
+
 ## Client contract
 
 Run on C's host. The following are the two complete managed forms. The first
@@ -472,11 +484,25 @@ message bodies, credentials, capability paths or raw peer diagnostics.
 
 ## Deployment and implementation acceptance
 
-Upgrade all participating daemons and the federation relay before enabling
-managed requests. The relay must support these scoped routes, authenticated
-evidence, reservations, receipt recovery and both provenance checks. Ordinary
-mail relay and succession-stop support alone are insufficient. Refuse
-unavailable peers without switching to an operator route.
+Managed handover is off by default. Absence of the designation disables
+all managed previews and writes. The operator controls activation with
+that record alone. Existing operator commands stay available.
+
+1. Leave the record absent during installation. Deploy the scoped relay
+   routes and participating daemons, including every inventory host.
+   Ordinary mail relay and succession-stop support alone are insufficient.
+2. Before enabling, verify the same contract and stage on every participant.
+   Each authenticated internal `observe` response includes `handover_stage`
+   equal to `forward` or `reversible`. The authority compares these with
+   its own stage on every request and before authorizing queued effects.
+   A missing route, unknown schema, missing stage or mixed stages yields
+   `handover-evidence-unavailable` on the calling daemon before any new
+   effect. Never downgrade or retry through an operator route.
+3. The operator installs the designation to enable the verified stage.
+   Only unanimous `reversible` support yields `rollback_available: true`.
+   To upgrade or disable, revoke first, settle decided work and retain the
+   journal. Replace the designation after all participants agree again.
+   Do not discard the forward evidence or reset H during the upgrade.
 
 The forward implementation must persist return evidence from its first
 write. Until reversal ships, return `rollback_available: false`, refuse
