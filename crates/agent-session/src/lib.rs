@@ -15,6 +15,7 @@ mod agent_bin;
 mod agy;
 mod attachment_filename;
 mod session_mode;
+mod structured_runtime;
 mod terminal_attach;
 use attachment_filename::{attachment_candidate_path, sanitize_attachment_filename};
 mod auth_incident;
@@ -1504,7 +1505,7 @@ fn start_session_inner_unjournaled(
     let _worktree_lifecycle = acquire_worktree_lifecycle(context, &cwd)?;
     let prompt = read_prompt(&args.prompt, args.prompt_file.as_deref(), args.prompt_stdin)?;
     let launch_kind = LaunchKind::for_restore(provider_plan.is_some());
-    let provider_plan = provider_plan
+    let mut provider_plan = provider_plan
         .map(Ok)
         .unwrap_or_else(|| initial_provider_resume_plan(args.agent))?;
     let launch_started_at = SystemTime::now();
@@ -1527,7 +1528,7 @@ fn start_session_inner_unjournaled(
             agent_bin: Some(display_path(&agent_bin)),
         },
         initial_lineage,
-        provider_plan.move_lineage,
+        provider_plan.move_lineage.take(),
         args.replaces.as_deref(),
         Some(&tmux_bin),
     )?;
@@ -1579,12 +1580,8 @@ fn start_session_inner_unjournaled(
         return Err(err);
     }
 
-    let nickname = args.agy_account.as_deref();
-    let load = provider_plan.agy_load.as_ref();
-    if let Err(err) = agy::configure(context, &mut created.record, nickname, load) {
-        cleanup_created_record(context, &created);
-        return Err(err);
-    }
+    let account = args.agy_account.as_deref();
+    let runtime = structured_runtime::configure(context, &mut created, account, &provider_plan)?;
 
     let create_bootstrap = match codex_app_server::begin_create_bootstrap(&created.record) {
         Ok(guard) => guard,
@@ -1722,7 +1719,7 @@ fn start_session_inner_unjournaled(
     let _ = advance_owned_startup_stage(context, &mut created.record, "runtime");
     startup::observe(context, &mut created, &tmux_bin, &launch_identity)?;
     let mut prompt_delivery_observation = None;
-    if created.prompt_file.is_some() && !agy::is_ours(&created.record) {
+    if created.prompt_file.is_some() && runtime.is_none() {
         if let Err(err) = created.validate_session_storage() {
             let cleanup = recover_failed_tmux_launch_bounded(
                 context,

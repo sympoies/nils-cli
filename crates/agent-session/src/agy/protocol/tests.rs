@@ -1,7 +1,7 @@
 use super::*;
 use crate::agy::turn::FIRST_PROMPT_REQUEST;
 use pretty_assertions::assert_eq;
-use tokio::io::BufReader;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 #[tokio::test]

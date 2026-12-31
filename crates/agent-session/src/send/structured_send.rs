@@ -1,7 +1,8 @@
-//! Guarded agy sends dispatch one `session/prompt` through the bridge and
+//! Guarded structured sends dispatch one prompt through the bridge and
 //! never write to the read-only pane.
 use super::*;
-use crate::agy::{self, SendRefusal};
+use crate::agy;
+use crate::structured_runtime::SendRefusal;
 
 pub(super) fn deliver(
     context: &CliContext,
@@ -12,6 +13,7 @@ pub(super) fn deliver(
     manual_input: &mut ManualInputSection,
     attempt: native::Attempt<'_>,
 ) -> Result<SendResult, CliError> {
+    let runtime = attempt.structured.expect("structured send preflight");
     let observed = record.clone();
     // The admission deadline keeps the production hold budget so a slow guard
     // observation cannot consume a test budget and surface as an observation
@@ -37,24 +39,12 @@ pub(super) fn deliver(
     let preflight = |result| reply_delivery::checked(context, &record, &args.guards, lock, result);
     admission.check_key()?;
     preflight(admission.check(None, "admission"))?;
-    let reload_budget = agy::reload_budget(context, &record)
-        .map_err(|error| refused_before_claim(&record, error.code()))?;
-    if !reload_budget.is_zero() {
-        // Reload while the key is still free. A mailbox wake has only one
-        // key, so a refusal after its claim would block it for good.
-        let started = Instant::now();
-        agy::ready_worker(context, &record).map_err(|refusal| {
-            let code = match refusal {
-                SendRefusal::LoginExpired => "agy-login-expired",
-                SendRefusal::WorkerUnsettled => "agy-worker-unsettled",
-                SendRefusal::Busy => "send-session-not-idle",
-                SendRefusal::TargetChanged => "send-identity-mismatch",
-                _ => "agy-bridge-unavailable",
-            };
-            refused_before_claim(&record, code)
-        })?;
-        admission.deadline += started.elapsed();
-    }
+    // A mailbox generation has only one key. Complete provider preparation
+    // while it is still free, and extend the deadline only by the reload time.
+    let preparation = runtime
+        .prepare_send(context, &record)
+        .map_err(|code| refused_before_claim(&record, &code))?;
+    admission.deadline += preparation.elapsed;
     let mut delivery = admission.claim_key()?;
     preflight(admission.check(None, "claimed"))?;
     let mut prepared = false;
@@ -79,8 +69,8 @@ pub(super) fn deliver(
         .deadline
         .saturating_duration_since(Instant::now())
         .min(evidence_budget)
-        + reload_budget;
-    match agy::dispatch_prompt(context, &record, &text, wait) {
+        + preparation.evidence_budget;
+    match runtime.send(context, &record, &text, wait) {
         Ok(confirmation) => {
             delivery.submitted();
             Ok(SendResult {
@@ -98,7 +88,7 @@ pub(super) fn deliver(
                 }),
                 guards: Some(send_guard::GuardReport { atomic: false }),
                 native: Some(native::Receipt {
-                    transport: "agy_acp",
+                    transport: runtime.transport(),
                     confirmation: confirmation.as_str(),
                 }),
                 command_dispatched: false,

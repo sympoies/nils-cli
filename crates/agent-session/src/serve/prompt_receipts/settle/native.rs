@@ -18,9 +18,9 @@ pub(super) fn not_delivered(
     {
         return false;
     }
-    let empty = if crate::agy::is_ours(record) {
+    let empty = if let Some(runtime) = crate::structured_runtime::for_record(record) {
         dispatch.agy_transcript.as_ref().is_some_and(|transcript| {
-            crate::agy::readiness(context, record) == crate::agy::Readiness::Idle
+            runtime.readiness(context, record) == crate::structured_runtime::Readiness::Idle
                 && transcript.is_current(record)
         })
     } else {

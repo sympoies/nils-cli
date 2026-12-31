@@ -311,8 +311,11 @@ pub(crate) async fn admit_create(
 
 /// The mode of a session: the recorded one, or for a record that predates it,
 /// the only mode its harness had.
-fn for_record(record: &SessionRecord) -> Option<SessionMode> {
-    if agy::is_ours(record) {
+fn mode_for(
+    record: &SessionRecord,
+    runtime: Option<crate::structured_runtime::Runtime>,
+) -> Option<SessionMode> {
+    if runtime.is_some() {
         return Some(SessionMode::Structured);
     }
     if record.agent != AgentKind::Claude.as_str() {
@@ -328,22 +331,22 @@ fn for_record(record: &SessionRecord) -> Option<SessionMode> {
 
 /// Write the mode into a new record.
 pub(crate) fn store(record: &mut SessionRecord) {
-    if let Some(mode) = for_record(record) {
+    if let Some(mode) = mode_for(record, crate::structured_runtime::for_record(record)) {
         record.extra.insert(RECORD_KEY.into(), json!(mode));
     }
 }
 
 /// What a session's runtime supports, not whether it is allowed right now.
 #[derive(Debug, Serialize)]
-struct Controls {
-    images: bool,
-    model_change: bool,
-    account_switch: bool,
-    interrupt: bool,
-    permission_answers: bool,
-    resume: bool,
-    restart: bool,
-    clear: bool,
+pub(crate) struct Controls {
+    pub(crate) images: bool,
+    pub(crate) model_change: bool,
+    pub(crate) account_switch: bool,
+    pub(crate) interrupt: bool,
+    pub(crate) permission_answers: bool,
+    pub(crate) resume: bool,
+    pub(crate) restart: bool,
+    pub(crate) clear: bool,
 }
 
 /// The mode fields of a list row or single session.
@@ -364,28 +367,20 @@ pub(crate) struct View {
 
 impl View {
     pub(crate) fn for_record(context: &CliContext, record: &SessionRecord) -> Self {
-        let session_mode = for_record(record);
-        if !agy::is_ours(record) {
+        let runtime = crate::structured_runtime::for_record(record);
+        let session_mode = mode_for(record, runtime);
+        let Some(runtime) = runtime else {
             return Self {
                 session_mode,
                 ..Self::default()
             };
-        }
+        };
         Self {
             session_mode,
             terminal: Some("none"),
             terminal_input: Some("read_only"),
             last_denial: agy::LastDenial::for_record(context, record),
-            session_controls: Some(Controls {
-                images: false,
-                model_change: false,
-                account_switch: false,
-                interrupt: true,
-                permission_answers: false,
-                resume: true,
-                restart: false,
-                clear: agy::clear::supported(record),
-            }),
+            session_controls: Some(runtime.controls(record)),
         }
     }
 }

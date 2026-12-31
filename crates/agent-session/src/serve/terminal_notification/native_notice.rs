@@ -12,8 +12,8 @@ pub(crate) fn begin_mailbox_notice(
     candidate: &crate::coordination::NotificationCandidate,
     native_idle: bool,
 ) -> Result<(), CliError> {
-    if crate::agy::is_ours(record) {
-        return crate::agy::wake::begin(context, record, candidate);
+    if crate::structured_runtime::for_record(record).is_some() {
+        return crate::structured_runtime::wake::begin(context, record, candidate);
     }
     let refused = |reason: Option<&'static str>| {
         CliError::unavailable(

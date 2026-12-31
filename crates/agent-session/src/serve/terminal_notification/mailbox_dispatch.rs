@@ -50,11 +50,11 @@ pub(in crate::serve) async fn dispatch_coordination_notification(
         update_notification_undeliverable(&state, &candidate, "provider-unsupported").await;
         return;
     }
-    if crate::agy::is_ours(&record) {
+    if crate::structured_runtime::for_record(&record).is_some() {
         let context = state.context.clone();
         let tmux = state.tmux_bin.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            crate::agy::wake::attempt(
+            crate::structured_runtime::wake::attempt(
                 &context,
                 &tmux,
                 &record,

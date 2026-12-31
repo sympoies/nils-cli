@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+pub(crate) use crate::structured_runtime::turn::{Confirmation, Readiness, SendRefusal};
 
 use crate::{CliContext, CliError, SessionRecord};
 
@@ -29,50 +29,6 @@ const READY_LIMIT: Duration = Duration::from_secs(10);
 
 pub(crate) fn text_fits(text: &str) -> bool {
     serde_json::to_string(text).is_ok_and(|encoded| encoded.len() <= TEXT_LIMIT)
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Confirmation {
-    ProviderWork,
-}
-
-impl Confirmation {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::ProviderWork => "provider_work",
-        }
-    }
-}
-
-/// Nothing reached the provider for `Busy`, `LoginExpired`,
-/// `WorkerUnsettled`, `Unavailable` and `TargetChanged`.
-/// NoProviderWork received a terminal response without work, QuotaExhausted
-/// one that followed only a quota error. Unconfirmed may have written the
-/// prompt. None of these permits replay.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SendRefusal {
-    Busy,
-    LoginExpired,
-    WorkerUnsettled,
-    TargetChanged,
-    Unavailable,
-    NoProviderWork,
-    QuotaExhausted {
-        /// Epoch seconds, when agy names a reset.
-        resets_at: Option<i64>,
-    },
-    Unconfirmed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Readiness {
-    Idle,
-    Busy,
-    /// Not idle. A send replaces the worker first, or is refused.
-    NeedsWorker,
-    Unobservable,
 }
 
 pub(crate) fn input_too_large() -> CliError {

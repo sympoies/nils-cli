@@ -24,7 +24,7 @@ pub(super) fn resume_expecting(
         // Provider hooks need the record lock. Only explicit resume owns this
         // wait, and the agy bridge has already confirmed its own launch.
         if let Some(record) = outcome.relaunched
-            && !crate::agy::is_ours(&record)
+            && structured_runtime::for_record(&record).is_none()
         {
             restart::await_resume_ready(context, &record, tmux_bin)?;
         }
@@ -97,9 +97,11 @@ pub(super) fn resume_runtime<T>(
     kind: provider_continuity::Kind,
     finish: impl FnOnce(SessionRecord, Option<codex_app_server::CreateBootstrapGuard>, bool) -> T,
 ) -> Result<T, CliError> {
-    let agy = crate::agy::is_ours(&record);
-    if agy && !matches!(kind, provider_continuity::Kind::Resume) {
-        return Err(crate::agy::resume_unsupported());
+    let runtime = structured_runtime::for_record(&record);
+    if let Some(runtime) = runtime
+        && !matches!(kind, provider_continuity::Kind::Resume)
+    {
+        return Err(runtime.unsupported_resume());
     }
     if session_model::is_retired_dsh_session(&record) {
         return Err(session_model::retired_dsh_session_error(&record));
@@ -129,8 +131,8 @@ pub(super) fn resume_runtime<T>(
             write_session_record(context, &record)?;
         }
     }
-    let plan = if agy {
-        crate::agy::resume::launch_plan(&record)?
+    let plan = if let Some(runtime) = runtime {
+        runtime.resume_plan(&record)?
     } else {
         restart::launch_plan(context, &record)?
     };
@@ -193,12 +195,9 @@ pub(super) fn resume_runtime<T>(
             SessionTerminationOperation::Resume,
         ));
     }
-    let (_conversation, _sources) = if agy {
+    let (_conversation, _sources) = if let Some(runtime) = runtime {
         // The resumed bridge takes the conversation lock itself.
-        (
-            None,
-            crate::agy::resume::guard_writers(context, &record, tmux_bin)?,
-        )
+        (None, runtime.guard_writers(context, &record, tmux_bin)?)
     } else {
         restart::conversation_guards(context, &record, &plan, tmux_bin)?
     };
@@ -254,8 +253,8 @@ pub(super) fn resume_runtime<T>(
         session_config_dir::drop_frozen_account_directory(&mut record);
     }
     // The bridge socket is named for the new launch id.
-    if agy {
-        crate::agy::resume::configure_runtime(context, &mut record)?;
+    if let Some(runtime) = runtime {
+        runtime.configure_resume(context, &mut record)?;
     }
     let bootstrap = plan
         .conversation
@@ -275,7 +274,7 @@ pub(super) fn resume_runtime<T>(
         let _ = startup_artifacts.restore();
         return Err(error);
     }
-    let launch = if app_server_managed || agy {
+    let launch = if app_server_managed || runtime.is_some() {
         start_interactive_tmux(
             tmux_bin,
             &agent_bin,
@@ -333,8 +332,9 @@ pub(super) fn resume_runtime<T>(
                 &record,
                 LaunchKind::for_restore(plan.restores_history()),
             )
-            .and_then(|()| crate::agy::resume::wait_resumed(context, &mut record))
-            {
+            .and_then(|()| {
+                runtime.map_or(Ok(()), |runtime| runtime.wait_resumed(context, &mut record))
+            }) {
                 // The agy bridge waits for the released launch gate.
                 match recover_failed_tmux_launch(
                     context,

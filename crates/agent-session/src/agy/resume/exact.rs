@@ -111,7 +111,7 @@ pub(crate) fn admit(
     for record in &records {
         start_resume::prove_stopped(context, record, tmux)?;
         prove_processes(record)?;
-        if !super::resumable(record) || crate::session_agent_profile(record).is_some() {
+        if super::launch_plan(record).is_err() || crate::session_agent_profile(record).is_some() {
             return Err(refusal("resume-unsupported"));
         }
         let (_, home) = history::binding(record).ok_or_else(unknown)?;

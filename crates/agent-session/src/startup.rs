@@ -129,17 +129,19 @@ pub(super) fn start_interactive_tmux(
         return run_tmux_new_session(command, &[], record);
     }
 
-    if agent != AgentKind::Agy {
+    let runtime = structured_runtime::for_record(record);
+    if runtime.is_none() {
         command.arg(agent_bin);
     }
 
-    match agent {
-        AgentKind::Agy => agy::add_bridge_command(&mut command, state_dir, record)?,
-        AgentKind::Codex => {
+    match (runtime, agent) {
+        (Some(runtime), _) => runtime.bridge_args(&mut command, state_dir, record)?,
+        (None, AgentKind::Agy) => return Err(agy::resume_unsupported()),
+        (None, AgentKind::Codex) => {
             isolate_codex_tui(&mut command, agent_bin, agent_args);
             command.arg("--cd").arg(&record.cwd).arg("--no-alt-screen");
         }
-        AgentKind::Claude => {
+        (None, AgentKind::Claude) => {
             command.args(provider_launch_args);
             if let Some(module) =
                 crate::send::claude_notice::runtime::prepare_launch(state_dir, record, agent_bin)?
@@ -154,7 +156,7 @@ pub(super) fn start_interactive_tmux(
                 command.arg("--name").arg(title);
             }
         }
-        AgentKind::Dsh => {
+        (None, AgentKind::Dsh) => {
             // The launch profile's agent_bin owns the whole command line.
             command.args(provider_launch_args);
         }
@@ -285,8 +287,8 @@ pub(super) fn observe(
     identity: &TmuxRuntimeIdentity,
 ) -> Result<(), CliError> {
     let record = &mut created.record;
-    if agy::is_ours(record) {
-        return match agy::wait_ready(context, record) {
+    if let Some(runtime) = structured_runtime::for_record(record) {
+        return match runtime.wait_ready(context, record) {
             Ok(()) => mark_ready_or_cleanup(context, record, tmux, identity),
             Err(error) => {
                 let cleanup = recover_failed_tmux_launch_bounded(
@@ -296,7 +298,7 @@ pub(super) fn observe(
                     Some(identity),
                     SessionTerminationOperation::FailedLaunch,
                 );
-                if cleanup == FailedLaunchCleanup::Completed && agy::resume::pending(record) {
+                if cleanup == FailedLaunchCleanup::Completed && runtime.resume_pending(record) {
                     cleanup_created_record(context, created);
                 } else {
                     fail_projection(context, record, "runtime-exited-during-startup", cleanup)?;

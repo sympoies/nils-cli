@@ -1,3 +1,7 @@
+//! Local bridge control. The existing wire enums and strict decoders also
+//! serve bridges that outlive the daemon. Provider commands are dispatched
+//! to the single writer through the bounded channel.
+
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -5,36 +9,64 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tokio::io::BufReader;
+use std::io;
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{CliContext, CliError, SessionRecord, SessionTerminationFailure, TmuxProcessIdentity};
 
-use super::clear::{ClearRefusal, Conversation};
-use super::send::{Confirmation, SendRefusal};
-use super::turn::{Command, Outcome, Refusal, SharedView, View};
-use super::{
+use super::turn::{Confirmation, Outcome, Refusal, SendRefusal, SharedView, View};
+use super::turn::{Reply, SendReply};
+use crate::agy::clear::{ClearRefusal, Cleared, Conversation};
+use crate::agy::{
     CLEAR_TIMEOUT, CONTROL_TIMEOUT, INTERRUPT_TIMEOUT, PROCESS_KEY, protocol, runtime_socket,
 };
 
-pub(super) const CONTROL_LIMIT: u64 = 64 * 1024;
+pub(crate) const CONTROL_LIMIT: u64 = 64 * 1024;
 /// The longest a send may wait for provider evidence.
-pub(super) const SEND_WAIT_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const SEND_WAIT_LIMIT: Duration = Duration::from_secs(10);
 /// Concurrent control connections. Interrupt waits must not starve inspects.
 const MAX_CONNECTIONS: usize = 8;
 
+pub(crate) async fn read_frame<T: DeserializeOwned>(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    limit: u64,
+) -> io::Result<T> {
+    let mut bytes = Vec::new();
+    let count = reader.take(limit + 1).read_until(b'\n', &mut bytes).await?;
+    if count == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    if count as u64 > limit || bytes.last() != Some(&b'\n') {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+pub(crate) async fn write_frame(
+    writer: &mut (impl AsyncWrite + Unpin),
+    message: &impl Serialize,
+) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(message).map_err(|_| io::ErrorKind::InvalidData)?;
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Binding {
-    pub(super) launch_id: String,
-    pub(super) generation: u64,
-    pub(super) cwd: String,
+pub(crate) struct Binding {
+    pub(crate) launch_id: String,
+    pub(crate) generation: u64,
+    pub(crate) cwd: String,
 }
 
 impl Binding {
-    pub(super) fn from_record(record: &SessionRecord) -> Result<Self, CliError> {
+    pub(crate) fn from_record(record: &SessionRecord) -> Result<Self, CliError> {
         let runtime = record.runtime.as_ref().ok_or_else(invalid_binding)?;
         if runtime.launch_id.is_empty()
             || runtime.generation == 0
@@ -53,9 +85,9 @@ impl Binding {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Processes {
-    pub(super) bridge: TmuxProcessIdentity,
-    pub(super) child: TmuxProcessIdentity,
+pub(crate) struct Processes {
+    pub(crate) bridge: TmuxProcessIdentity,
+    pub(crate) child: TmuxProcessIdentity,
 }
 
 /// The processes a launch published once its bridge was ready. The launch id
@@ -69,16 +101,16 @@ struct Published {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct BridgeStatus {
-    pub(super) model: Option<String>,
-    pub(super) binding: Binding,
-    pub(super) conversation_id: String,
-    pub(super) processes: Processes,
+pub(crate) struct BridgeStatus {
+    pub(crate) model: Option<String>,
+    pub(crate) binding: Binding,
+    pub(crate) conversation_id: String,
+    pub(crate) processes: Processes,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Request {
+pub(crate) enum Request {
     Inspect {
         binding: Binding,
         conversation_id: Option<String>,
@@ -125,7 +157,7 @@ pub(super) enum Request {
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Response {
+pub(crate) enum Response {
     Ready {
         status: BridgeStatus,
     },
@@ -154,14 +186,30 @@ pub(super) enum Response {
     },
 }
 
-/// What the bridge loop shares with control connections.
-pub(super) struct Control {
-    pub(super) view: SharedView,
-    pub(super) commands: mpsc::Sender<Command>,
-    pub(super) conversation: Conversation,
+/// A request from control to the bridge loop, which alone writes to the child.
+pub(crate) enum Command {
+    Interrupt(Reply),
+    /// Get the worker ready before a send claims its key.
+    ReadyWorker(oneshot::Sender<Result<(), SendRefusal>>),
+    Send {
+        text: String,
+        reply: SendReply,
+        finished: oneshot::Receiver<()>,
+    },
+    /// Start a fresh conversation on the live connection (#4934).
+    Clear {
+        reply: oneshot::Sender<Result<Cleared, ClearRefusal>>,
+    },
 }
 
-pub(super) fn invalid_binding() -> CliError {
+/// What the bridge loop shares with control connections.
+pub(crate) struct Control {
+    pub(crate) view: SharedView,
+    pub(crate) commands: mpsc::Sender<Command>,
+    pub(crate) conversation: Conversation,
+}
+
+pub(crate) fn invalid_binding() -> CliError {
     CliError::data(
         "agy-runtime-binding-invalid",
         "agy bridge does not match the managed runtime",
@@ -169,7 +217,7 @@ pub(super) fn invalid_binding() -> CliError {
     )
 }
 
-pub(super) fn invalid_peer() -> CliError {
+pub(crate) fn invalid_peer() -> CliError {
     CliError::data(
         "agy-bridge-peer-unverified",
         "agy bridge peer could not be verified",
@@ -177,7 +225,7 @@ pub(super) fn invalid_peer() -> CliError {
     )
 }
 
-pub(super) fn unavailable() -> CliError {
+pub(crate) fn unavailable() -> CliError {
     CliError::runtime("agy-bridge-unavailable", "agy bridge is unavailable", None)
 }
 
@@ -198,7 +246,7 @@ fn verify_peer(stream: &UnixStream, expected_uid: libc::uid_t) -> Result<(), Cli
     }
 }
 
-pub(super) fn socket_name(
+pub(crate) fn socket_name(
     context: &CliContext,
     record: &SessionRecord,
 ) -> Result<String, CliError> {
@@ -207,7 +255,7 @@ pub(super) fn socket_name(
     Ok(format!("ag-{namespace}.sock"))
 }
 
-pub(super) fn check_socket_location(
+pub(crate) fn check_socket_location(
     context: &CliContext,
     record: &SessionRecord,
     path: &Path,
@@ -226,7 +274,7 @@ pub(super) fn check_socket_location(
     Ok(())
 }
 
-pub(super) fn check_socket(path: &Path) -> Result<fs::Metadata, CliError> {
+pub(crate) fn check_socket(path: &Path) -> Result<fs::Metadata, CliError> {
     let metadata = match path.symlink_metadata() {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(unavailable()),
@@ -242,7 +290,7 @@ pub(super) fn check_socket(path: &Path) -> Result<fs::Metadata, CliError> {
     }
 }
 
-pub(super) fn remove_socket(
+pub(crate) fn remove_socket(
     context: &CliContext,
     record: &SessionRecord,
     path: &Path,
@@ -263,7 +311,7 @@ pub(super) fn remove_socket(
     }
 }
 
-pub(super) fn check_process_group(
+pub(crate) fn check_process_group(
     record: &SessionRecord,
     pid: libc::pid_t,
 ) -> Result<(), CliError> {
@@ -284,7 +332,7 @@ pub(super) fn check_process_group(
 
 /// Read the birth identity as well as the numeric PID so a replacement
 /// process cannot satisfy the binding or prevent verified teardown.
-pub(super) fn process_identity(
+pub(crate) fn process_identity(
     pid: libc::pid_t,
 ) -> Result<Option<TmuxProcessIdentity>, SessionTerminationFailure> {
     #[cfg(target_os = "linux")]
@@ -312,7 +360,7 @@ pub(super) fn process_identity(
     }
 }
 
-pub(super) fn capture_process(
+pub(crate) fn capture_process(
     record: &SessionRecord,
     pid: libc::pid_t,
 ) -> Result<TmuxProcessIdentity, CliError> {
@@ -332,7 +380,7 @@ fn processes_match(record: &SessionRecord, processes: &Processes) -> bool {
 }
 
 /// Record the ready bridge's processes for its launch.
-pub(super) fn publish(record: &mut SessionRecord, status: &BridgeStatus) -> Result<(), CliError> {
+pub(crate) fn publish(record: &mut SessionRecord, status: &BridgeStatus) -> Result<(), CliError> {
     let published = Published {
         launch_id: status.binding.launch_id.clone(),
         processes: status.processes.clone(),
@@ -343,15 +391,15 @@ pub(super) fn publish(record: &mut SessionRecord, status: &BridgeStatus) -> Resu
     // Advertise only the incarnation that installed each protocol: the shell
     // reservation, the in-place clear (#4934) and the retirement hold (#5276).
     runtime.extra.insert(
-        super::shell::CAPABILITY.into(),
+        crate::agy::shell::CAPABILITY.into(),
         serde_json::json!(status.binding.launch_id),
     );
     runtime.extra.insert(
-        super::clear::CAPABILITY.into(),
+        crate::agy::clear::CAPABILITY.into(),
         serde_json::json!(status.binding.launch_id),
     );
     runtime.extra.insert(
-        super::retire::CAPABILITY.into(),
+        crate::agy::retire::CAPABILITY.into(),
         serde_json::json!(status.binding.launch_id),
     );
     Ok(())
@@ -372,14 +420,14 @@ fn recorded_processes(
 }
 
 /// The agy front process that this launch published.
-pub(super) fn front(record: &SessionRecord) -> Option<libc::pid_t> {
+pub(crate) fn front(record: &SessionRecord) -> Option<libc::pid_t> {
     let published = recorded_processes(record).ok()??;
     let launch = &record.runtime.as_ref()?.launch_id;
     (published.launch_id == *launch).then_some(published.processes.child.pid)
 }
 
 pub(crate) fn verify_stopped(record: &SessionRecord) -> Result<(), SessionTerminationFailure> {
-    if !super::is_ours(record) || crate::recorded_runtime_is_from_prior_boot(record) {
+    if super::for_record(record).is_none() || crate::recorded_runtime_is_from_prior_boot(record) {
         return Ok(());
     }
     let Some(Published { processes, .. }) = recorded_processes(record)? else {
@@ -427,7 +475,7 @@ fn published_for(record: &SessionRecord, binding: &Binding, processes: &Processe
     }
 }
 
-pub(super) fn inspect(
+pub(crate) fn inspect(
     context: &CliContext,
     record: &SessionRecord,
 ) -> Result<BridgeStatus, CliError> {
@@ -461,7 +509,7 @@ async fn inspect_async(
     }
     let peer_pid = stream.peer_cred().map_err(|_| invalid_peer())?.pid();
     let mut stream = BufReader::new(stream);
-    protocol::write_frame(
+    write_frame(
         stream.get_mut(),
         &Request::Inspect {
             binding: binding.clone(),
@@ -470,7 +518,7 @@ async fn inspect_async(
     )
     .await
     .map_err(|_| unavailable())?;
-    let response: Response = protocol::read_frame(&mut stream, CONTROL_LIMIT)
+    let response: Response = read_frame(&mut stream, CONTROL_LIMIT)
         .await
         .map_err(|_| unavailable())?;
     let Response::Ready { status } = response else {
@@ -479,7 +527,7 @@ async fn inspect_async(
     verify_status(record, binding, expected_conversation, peer_pid, status)
 }
 
-pub(super) fn verify_status(
+pub(crate) fn verify_status(
     record: &SessionRecord,
     binding: Binding,
     expected_conversation: Option<&str>,
@@ -499,7 +547,7 @@ pub(super) fn verify_status(
     Ok(status)
 }
 
-pub(super) struct Listener {
+pub(crate) struct Listener {
     listener: UnixListener,
     path: PathBuf,
     device: u64,
@@ -507,7 +555,7 @@ pub(super) struct Listener {
 }
 
 impl Listener {
-    pub(super) fn bind(path: &Path) -> Result<Self, CliError> {
+    pub(crate) fn bind(path: &Path) -> Result<Self, CliError> {
         // Publish the listening inode only after its permissions are ready.
         // The incarnation lease serializes bind and rename for this path.
         let pending = path.with_extension("tmp");
@@ -527,7 +575,7 @@ impl Listener {
         Ok(this)
     }
 
-    pub(super) async fn serve(
+    pub(crate) async fn serve(
         &self,
         context: &CliContext,
         id: &str,
@@ -582,13 +630,11 @@ async fn answer_inner(
 ) -> Result<(), CliError> {
     verify_peer(&stream, expected_uid)?;
     let mut stream = BufReader::new(stream);
-    let request: Request = tokio::time::timeout(
-        CONTROL_TIMEOUT,
-        protocol::read_frame(&mut stream, CONTROL_LIMIT),
-    )
-    .await
-    .map_err(|_| invalid_binding())?
-    .map_err(|_| invalid_binding())?;
+    let request: Request =
+        tokio::time::timeout(CONTROL_TIMEOUT, read_frame(&mut stream, CONTROL_LIMIT))
+            .await
+            .map_err(|_| invalid_binding())?
+            .map_err(|_| invalid_binding())?;
     let (Request::Inspect {
         binding,
         conversation_id,
@@ -624,7 +670,7 @@ async fn answer_inner(
         conversation_id,
     }) = &request;
     let valid = crate::load_session_record(context, id).is_ok_and(|current| {
-        super::is_ours(&current)
+        super::for_record(&current).is_some()
             && Binding::from_record(&current).is_ok_and(|current| current == status.binding)
             && *binding == status.binding
             && conversation(&current).is_ok_and(|current| {
@@ -640,13 +686,8 @@ async fn answer_inner(
     let mut send_finished = None;
     let response = match (valid, &request) {
         (true, Request::ReserveShell { device, inode, .. }) => {
-            // The bridge started in the session workspace. A new directory
-            // at that path must never receive a command for the old one.
-            let cwd = fs::metadata(".").map_err(|_| invalid_binding())?;
-            if (cwd.dev(), cwd.ino()) != (*device, *inode) {
-                return Err(invalid_binding());
-            }
-            return super::shell::hold(
+            crate::agy::shell::verify_workspace(*device, *inode)?;
+            return crate::agy::shell::hold(
                 &control.view,
                 &current_status(status, &control.conversation),
                 stream,
@@ -654,7 +695,7 @@ async fn answer_inner(
             .await;
         }
         (true, Request::ReserveRetirement { .. }) => {
-            return super::shell::hold(
+            return crate::agy::shell::hold(
                 &control.view,
                 &current_status(status, &control.conversation),
                 stream,
@@ -695,13 +736,10 @@ async fn answer_inner(
         }
         (true, Request::Clear { .. }) => dispatch_clear(control).await,
     };
-    let result = tokio::time::timeout(
-        CONTROL_TIMEOUT,
-        protocol::write_frame(stream.get_mut(), &response),
-    )
-    .await
-    .map_err(|_| unavailable())?
-    .map_err(|_| unavailable());
+    let result = tokio::time::timeout(CONTROL_TIMEOUT, write_frame(stream.get_mut(), &response))
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable());
     drop(send_finished);
     result
 }
@@ -843,7 +881,7 @@ async fn dispatch_clear(control: &Control) -> Response {
 }
 
 /// Ask the bridge to cancel the active turn of the bound conversation.
-pub(super) fn interrupt(context: &CliContext, record: &SessionRecord) -> Result<Outcome, Refusal> {
+pub(crate) fn interrupt(context: &CliContext, record: &SessionRecord) -> Result<Outcome, Refusal> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -859,19 +897,19 @@ pub(super) fn interrupt(context: &CliContext, record: &SessionRecord) -> Result<
 }
 
 /// A verified connection to the bridge of the record's runtime.
-pub(super) struct Connection {
-    pub(super) stream: BufReader<UnixStream>,
-    pub(super) binding: Binding,
-    pub(super) conversation_id: Option<String>,
+pub(crate) struct Connection {
+    pub(crate) stream: BufReader<UnixStream>,
+    pub(crate) binding: Binding,
+    pub(crate) conversation_id: Option<String>,
 }
 
 /// Why no connection exists: nothing was written to the bridge either way.
-pub(super) enum Unreachable {
+pub(crate) enum Unreachable {
     Unavailable,
     TargetChanged,
 }
 
-pub(super) async fn connect(
+pub(crate) async fn connect(
     context: &CliContext,
     record: &SessionRecord,
 ) -> Result<Connection, Unreachable> {
@@ -909,7 +947,7 @@ async fn interrupt_async(context: &CliContext, record: &SessionRecord) -> Result
         })?;
     tokio::time::timeout(
         CONTROL_TIMEOUT,
-        protocol::write_frame(
+        write_frame(
             stream.get_mut(),
             &Request::Interrupt {
                 binding,
@@ -923,7 +961,7 @@ async fn interrupt_async(context: &CliContext, record: &SessionRecord) -> Result
     // Once the request is written, the cancellation may have been dispatched.
     let response: Response = tokio::time::timeout(
         INTERRUPT_TIMEOUT + CONTROL_TIMEOUT,
-        protocol::read_frame(&mut stream, CONTROL_LIMIT),
+        read_frame(&mut stream, CONTROL_LIMIT),
     )
     .await
     .map_err(|_| Refusal::OutcomeUnknown)?
