@@ -14,6 +14,10 @@
 - The pane runs the held launch shell while the provider runs as its child.
   macOS can hide that shell's environment, so launch records now include the
   kernel start time in the existing optional field to distinguish PID reuse.
+- Graceful shutdown writes the live probe back to the session record. On
+  macOS the probe verifies a saved start time and preserves its absence on
+  records without one. Either dropping or inventing a time would change the
+  identity that the broker compares during resume.
 
 ### Evidence
 

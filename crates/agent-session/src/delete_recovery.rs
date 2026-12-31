@@ -142,7 +142,7 @@ fn capture_tmux_identity_once(
     let (pane_start_time_ticks, pane_pidfd) = pin_live_linux_process_incarnation(pane_pid)?;
     #[cfg(target_os = "linux")]
     let pane_start_time = Some(pane_start_time_ticks);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let pane_start_time = None;
 
     let expected_state_dir = display_path(&context.state_dir);
@@ -198,6 +198,8 @@ fn capture_tmux_identity_once(
     }
     #[cfg(target_os = "linux")]
     verify_pinned_linux_process_incarnation(pane_pid, pane_start_time_ticks, &pane_pidfd)?;
+    #[cfg(target_os = "macos")]
+    let pane_start_time = macos_recaptured_start(record, pane_pid)?;
     Ok(TmuxRuntimeProbe::Running(Box::new(TmuxRuntimeIdentity {
         macos_boot_id: capture_macos_boot_id(),
         launch_id,
@@ -213,6 +215,26 @@ fn capture_tmux_identity_once(
         cgroup_mount,
         pid_namespace,
     })))
+}
+
+// Graceful shutdown persists this probe directly. Keep the broker's launch
+// identity intact, including an absent start time, and reject a reused PID.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+fn macos_recaptured_start(
+    record: &SessionRecord,
+    pane_pid: libc::pid_t,
+) -> Result<Option<u64>, SessionTerminationFailure> {
+    let Some(start) = persisted_tmux_runtime_identity(record)?
+        .filter(|saved| saved.pane_pid == pane_pid)
+        .and_then(|saved| saved.pane_start_time)
+    else {
+        return Ok(None);
+    };
+    match coordination::process_start(pane_pid as u32) {
+        Some(current) if current == start => Ok(Some(start)),
+        Some(_) => Err(SessionTerminationFailure::RuntimeIdentityMismatch),
+        None => Err(SessionTerminationFailure::RuntimeIdentityUnavailable),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1612,6 +1634,28 @@ exit 1
         .unwrap();
         fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
         tmux
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn macos_recapture_preserves_launch_start_evidence() {
+        let (_tmp, _context, mut record) = session_fixture();
+        let pid = std::process::id();
+        let start = coordination::process_start(pid).unwrap();
+        let capture = |record: &SessionRecord| macos_recaptured_start(record, pid as libc::pid_t);
+        record.extra.insert(
+            DELETE_TMUX_IDENTITY_KEY.into(),
+            json!({"launch_id": record.launch_id(), "session_id": "$7", "pane_id": "%7", "pane_pid": pid}),
+        );
+        assert_eq!(capture(&record), Ok(None));
+        record.extra.get_mut(DELETE_TMUX_IDENTITY_KEY).unwrap()["pane_start_time"] = json!(start);
+        assert_eq!(capture(&record), Ok(Some(start)));
+        record.extra.get_mut(DELETE_TMUX_IDENTITY_KEY).unwrap()["pane_start_time"] =
+            json!(start + 1);
+        assert_eq!(
+            capture(&record),
+            Err(SessionTerminationFailure::RuntimeIdentityMismatch)
+        );
     }
 
     #[test]
