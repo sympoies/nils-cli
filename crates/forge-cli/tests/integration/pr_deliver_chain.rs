@@ -1413,7 +1413,7 @@ fn pr_deliver_zero_required_pending_visible_checks_eventually_succeed() {
     let tempdir = make_git_repo();
     let repo_path = tempdir.path().join("repo");
 
-    let stub = StubEnv::new();
+    let stub = StubEnv::new().with_delivery_poll_budget();
     let checks_calls = stub.tempdir.path().join("checks-calls");
     let gh_path = write_zero_required_checks_transition_stub(
         &stub,
