@@ -3,7 +3,7 @@ use super::*;
 
 pub(in crate::serve) type ProviderLastPromptTrackerOpener = dyn Fn(
         ProviderPromptSource,
-        Option<(u64, String, String)>,
+        crate::notice::launch::Lookup<crate::notice::launch::BoundRow>,
         Option<crate::conversation::clear_card::Receipt>,
     ) -> Option<ProviderLastPromptTracker>
     + Send
@@ -19,7 +19,7 @@ impl ProviderPromptDiscoveryRegistry {
         F: Fn(&crate::SessionRecord) -> Option<ProviderPromptSource> + Send + Sync + 'static,
         G: Fn(
                 ProviderPromptSource,
-                Option<(u64, String, String)>,
+                crate::notice::launch::Lookup<crate::notice::launch::BoundRow>,
                 Option<crate::conversation::clear_card::Receipt>,
             ) -> Option<ProviderLastPromptTracker>
             + Send
@@ -221,18 +221,20 @@ impl ProviderPromptDiscoveryRegistry {
                         return ProviderLastPromptRefresh::Invalidated;
                     };
                     if tracker.is_none() {
-                        let binding = task_state.as_deref().and_then(|state| {
-                            let provider = task_record.provider_resume.as_ref()?;
-                            crate::notice::launch::binding_for_source(
-                                state,
-                                &provider.provider,
-                                &provider.session_id,
-                                crate::session_agent_profile(&task_record),
-                                task_source.path(),
-                                std::time::Instant::now() + Duration::from_secs(2),
-                            )
-                            .found()
-                        });
+                        let binding = task_state
+                            .as_deref()
+                            .and_then(|state| {
+                                let provider = task_record.provider_resume.as_ref()?;
+                                Some(crate::notice::launch::binding_for_source(
+                                    state,
+                                    &provider.provider,
+                                    &provider.session_id,
+                                    crate::session_agent_profile(&task_record),
+                                    task_source.path(),
+                                    std::time::Instant::now() + Duration::from_secs(2),
+                                ))
+                            })
+                            .unwrap_or(crate::notice::launch::Lookup::Missing);
                         let card = task_state.as_deref().and_then(|state| {
                             let provider = task_record.provider_resume.as_ref()?;
                             crate::conversation::clear_card::receipt_of_session(
@@ -318,12 +320,16 @@ fn rebind_late_launch(
     } else {
         None
     };
-    let launch_ready = awaiting_launch
-        && state
-            .join("sessions")
-            .join(&record.id)
-            .join("launch-notice.json")
-            .is_file();
+    let incomplete = tracker
+        .as_ref()
+        .is_some_and(ProviderLastPromptTracker::is_incomplete_lookup);
+    let launch_ready = incomplete
+        || (awaiting_launch
+            && state
+                .join("sessions")
+                .join(&record.id)
+                .join("launch-notice.json")
+                .is_file());
     if !launch_ready && card.is_none() {
         return;
     }
@@ -334,9 +340,11 @@ fn rebind_late_launch(
         crate::session_agent_profile(record),
         source.path(),
         std::time::Instant::now() + Duration::from_secs(2),
-    )
-    .found();
-    if binding.is_none() && card.is_none() {
+    );
+    if !incomplete && matches!(binding, crate::notice::launch::Lookup::Missing) && card.is_none() {
+        return;
+    }
+    if incomplete && binding.is_incomplete() {
         return;
     }
     *tracker = opener(source.clone(), binding, card);

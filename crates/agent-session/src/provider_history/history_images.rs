@@ -443,7 +443,11 @@ fn push_incremental_message_with_notices(
         &value,
         notices.incomplete(),
     );
-    let id = if row_class.is_some() {
+    let incomplete_header = notices.incomplete()
+        && role == "user"
+        && row_class == Some(RowClass::Notice)
+        && crate::provider_prompt::row_classes::notice::is_header(&text);
+    let id = if row_class.is_some() && !incomplete_header {
         format!("{}-{line_offset}", session.id)
     } else {
         id

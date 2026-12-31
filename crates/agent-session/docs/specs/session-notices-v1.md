@@ -484,21 +484,22 @@ it.
 Paged, incremental and live History, as well as history previews, require
 producer evidence to classify a row as a notice: a confirmed native ledger
 receipt (live or archived), a launch receipt (including Claude explicit-session
-and Codex `start --notice-kind`), a post-clear card receipt, or a
-daemon-recorded mailbox read event. A `<!-- agent-notice:v1 ... -->` header
-alone is never evidence of a machine sender; an unbound user row with that
-header stays an ordinary `role: "user"` turn with no `row_class` and
-`author: "unknown"`, including in sessions with no prior receipts.
+and Codex `start --notice-kind`), a post-clear card receipt, a Codex terminal
+notice receipt, or a daemon-recorded mailbox read event. A
+`<!-- agent-notice:v1 ... -->` header alone is never evidence of a machine
+sender; an unbound user row with that header stays an ordinary `role: "user"`
+turn with no `row_class` and `author: "unknown"`, including in sessions with no
+prior receipts.
 
-Notices recorded before receipts existed, Codex terminal notices sent without
-app-server support, and Claude starts without an explicit session id therefore
-project as ordinary user turns with `author: "unknown"`. When a launch or
-clear-card receipt lookup cannot finish (for example at its deadline or entry
-cap), unbound header rows keep `row_class: "notice"`, `author: "unknown"`, and
-`human_prompt: false`, stay out of previews, and are never cached so a later
-complete lookup corrects the row. Existing receipt-store read failures still
-fail the History request. Semantic-memory and archive readers retain their
-content-only header classification.
+Notices recorded before receipts existed and Claude starts without an explicit
+session id therefore project as ordinary user turns with `author: "unknown"`.
+When a launch, clear-card, or Codex terminal notice receipt lookup cannot finish
+(for example at its deadline, entry cap, or scan bound), unbound header rows
+keep `row_class: "notice"`, `author: "unknown"`, and `human_prompt: false`, stay
+out of previews, and are never cached so a later complete lookup corrects the
+row. Existing receipt-store read failures still fail the History request.
+Semantic-memory and archive readers retain their content-only header
+classification.
 
 ### Native claim lifecycle
 

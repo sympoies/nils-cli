@@ -71,7 +71,8 @@ fn open(provider: ProviderKind, path: &Path, card: Option<Receipt>) -> ProviderL
         path: path.to_path_buf(),
     };
     let mut tracker =
-        ProviderLastPromptTracker::open_source_with_validation(source, false, None, card).unwrap();
+        ProviderLastPromptTracker::open_source_with_validation(source, false, None, card, false)
+            .unwrap();
     tracker.tail.claude_fallback_delay = Duration::ZERO;
     tracker
 }

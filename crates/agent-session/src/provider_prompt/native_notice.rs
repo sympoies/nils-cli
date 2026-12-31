@@ -32,7 +32,7 @@ pub(crate) enum CaptureError {
 pub(crate) struct Baseline {
     pub(crate) stamp: Stamp,
     pub(super) path: PathBuf,
-    pub(super) file: File,
+    pub(crate) file: File,
 }
 
 #[derive(Clone, Debug)]
@@ -148,7 +148,7 @@ impl Baseline {
         Self::pin(source).ok_or(CaptureError::Unavailable)
     }
 
-    pub(super) fn pin(path: PathBuf) -> Option<Self> {
+    pub(crate) fn pin(path: PathBuf) -> Option<Self> {
         let (mut file, metadata) = super::open_regular_file(&path).ok()?;
         let eof = metadata.len();
         if eof > 0 {

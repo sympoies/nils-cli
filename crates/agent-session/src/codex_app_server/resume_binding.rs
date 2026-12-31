@@ -79,7 +79,7 @@ pub(super) fn persist_bound_thread_resume(
             extra: BTreeMap::new(),
         });
         current.updated_at = captured_at.clone();
-        crate::notice::launch::bind_codex_session(context, current, thread_id);
+        crate::notice::launch::bind_codex_session(context, current, thread_id)?;
         Ok(())
     })
 }

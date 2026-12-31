@@ -5,6 +5,9 @@ use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+#[path = "user_notice_header_repairs.rs"]
+mod repairs;
+
 const SYNTHETIC_HEADER_TEXT: &str = "<!-- agent-notice:v1 kind=runtime.resume source=fixture -->\n\nSynthetic task\n# Resume card\n";
 const SYNTHETIC_PLAIN_TEXT: &str = "Synthetic task\n# Resume card\n";
 
@@ -349,7 +352,7 @@ fn codex_start_launch_notice_binds_first_user_row_only() {
     .unwrap();
     crate::ensure_private_dir(&crate::session_dir(&context, &record.id)).unwrap();
     crate::write_session_record(&context, &record).unwrap();
-    crate::notice::launch::bind_codex_session(&context, &record, launch_thread);
+    crate::notice::launch::bind_codex_session(&context, &record, launch_thread).unwrap();
     crate::notice::launch::save(&context, &record, SYNTHETIC_HEADER_TEXT).unwrap();
 
     // Later, the Codex thread id arrives via hook/app-server and binds provider_resume.
@@ -362,7 +365,7 @@ fn codex_start_launch_notice_binds_first_user_row_only() {
         extra: BTreeMap::new(),
     });
     crate::write_session_record(&context, &record).unwrap();
-    crate::notice::launch::bind_codex_session(&context, &record, launch_thread);
+    crate::notice::launch::bind_codex_session(&context, &record, launch_thread).unwrap();
 
     let dir = root.join("provider/project");
     fs::create_dir_all(&dir).unwrap();

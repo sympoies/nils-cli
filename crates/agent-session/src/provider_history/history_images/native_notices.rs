@@ -1,14 +1,17 @@
 //! Machine notice projection requires an immutable producer/physical-row join.
 use super::*;
+use crate::notice::launch::{BoundRow, Lookup, bound_paired_event, peek_codex_paired_event};
 use crate::send::claude_notice::{sha256, store};
 use std::cell::Cell;
 
 #[derive(Default)]
 pub(crate) struct Bindings {
     reader: Option<store::Reader>,
-    launch: Option<(u64, String, String)>,
-    /// The post-clear prompt row: offset, text and row digest.
-    clear_card: Option<(u64, String, String)>,
+    launch: Option<BoundRow>,
+    /// The post-clear prompt row: offset, text, row digest, and optional Codex paired event.
+    clear_card: Option<BoundRow>,
+    /// Codex terminal (tmux) notice rows confirmed by baseline scan.
+    terminal: Vec<BoundRow>,
     incomplete: bool,
     failed: Cell<bool>,
 }
@@ -36,22 +39,35 @@ impl Bindings {
             .map_err(|_| HistoryError::Io)?;
         let launch_lookup = crate::notice::launch::binding(state, session, deadline);
         let clear_card_lookup = clear_card_binding(state, session, deadline);
-        let incomplete = launch_lookup.is_incomplete() || clear_card_lookup.is_incomplete();
+        let terminal_lookup = crate::notice::terminal::bindings(
+            state,
+            &session.provider,
+            &session.provider_session_id,
+            deadline,
+        );
+        let incomplete = launch_lookup.is_incomplete()
+            || clear_card_lookup.is_incomplete()
+            || terminal_lookup.is_incomplete();
         Ok(Self {
             reader,
             launch: launch_lookup.found(),
             clear_card: clear_card_lookup.found(),
+            terminal: terminal_lookup.found().unwrap_or_default(),
             incomplete,
             failed: Cell::new(false),
         })
     }
 
-    pub(crate) fn launch_binding(&self) -> Option<&(u64, String, String)> {
+    pub(crate) fn launch_binding(&self) -> Option<&BoundRow> {
         self.launch.as_ref()
     }
 
-    pub(crate) fn clear_card_binding(&self) -> Option<&(u64, String, String)> {
+    pub(crate) fn clear_card_binding(&self) -> Option<&BoundRow> {
         self.clear_card.as_ref()
+    }
+
+    pub(crate) fn terminal_bindings_count(&self) -> usize {
+        self.terminal.len()
     }
 
     pub(crate) fn store_stamp(&self) -> Option<&store::StoreStamp> {
@@ -67,6 +83,73 @@ impl Bindings {
             || self.reader.is_some()
             || self.launch.is_some()
             || self.clear_card.is_some()
+            || !self.terminal.is_empty()
+    }
+
+    /// True when `line` at `offset` is the exact paired Codex `user_message` event of a bound notice.
+    pub(crate) fn is_bound_codex_event(
+        &self,
+        session: &HistorySession,
+        offset: u64,
+        line: &[u8],
+        value: &Value,
+    ) -> bool {
+        if session.provider != "codex"
+            || value["type"] != "event_msg"
+            || value["payload"]["type"] != "user_message"
+        {
+            return false;
+        }
+        if bound_paired_event(
+            self.launch.as_ref().and_then(|b| b.paired_event.as_ref()),
+            offset,
+            line,
+        ) || bound_paired_event(
+            self.clear_card
+                .as_ref()
+                .and_then(|b| b.paired_event.as_ref()),
+            offset,
+            line,
+        ) || self
+            .terminal
+            .iter()
+            .any(|b| bound_paired_event(b.paired_event.as_ref(), offset, line))
+        {
+            return true;
+        }
+        let Some(reader) = &self.reader else {
+            return false;
+        };
+        let hash = sha256(crate::provider_prompt::native_notice::payload(line));
+        if reader.live_codex_event_bound(offset, &hash) {
+            return true;
+        }
+        // For archived Codex proofs (including tail-only scans), check the preceding response_item.
+        let Ok(mut file) = fs::File::open(&session.transcript_path) else {
+            return false;
+        };
+        let start = offset.saturating_sub(64 * 1024);
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return false;
+        }
+        let mut buf = vec![0u8; (offset - start) as usize];
+        if file.read_exact(&mut buf).is_err() {
+            return false;
+        }
+        let mut cursor = start;
+        for segment in buf.split_inclusive(|b| *b == b'\n') {
+            let line_offset = cursor;
+            cursor += segment.len() as u64;
+            if let Ok(Some(Some(proof))) = reader.proof(line_offset)
+                && proof
+                    .codex
+                    .as_ref()
+                    .is_some_and(|c| c.event_offset == offset && c.event_payload_sha256 == hash)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub(crate) fn check(&self) -> Result<(), HistoryError> {
@@ -90,10 +173,16 @@ impl Bindings {
             .as_ref()
             .filter(|binding| crate::notice::launch::bound_row(binding, offset, line, value))
             .or_else(|| {
-                self.clear_card.as_ref().filter(|(at, _, hash)| {
-                    *at == offset
-                        && sha256(crate::provider_prompt::native_notice::payload(line)) == *hash
+                self.clear_card.as_ref().filter(|binding| {
+                    binding.offset == offset
+                        && sha256(crate::provider_prompt::native_notice::payload(line))
+                            == binding.row_sha256
                 })
+            })
+            .or_else(|| {
+                self.terminal
+                    .iter()
+                    .find(|binding| crate::notice::launch::bound_row(binding, offset, line, value))
             });
         if let Some(binding) = bound {
             return Decision::Notice(Box::new(HistoryMessage {
@@ -106,7 +195,7 @@ impl Bindings {
                 shell_command: None,
                 author: None,
                 role: "notice".into(),
-                text: binding.1.clone(),
+                text: binding.text.clone(),
                 timestamp: value
                     .get("timestamp")
                     .and_then(Value::as_str)
@@ -192,8 +281,7 @@ fn clear_card_binding(
     state: &Path,
     session: &HistorySession,
     deadline: Instant,
-) -> crate::notice::launch::Lookup<(u64, String, String)> {
-    use crate::notice::launch::Lookup;
+) -> Lookup<BoundRow> {
     let receipt = match crate::conversation::clear_card::receipt(
         state,
         &session.provider,
@@ -217,8 +305,19 @@ fn clear_card_binding(
         let Ok(read) = reader.read_until(b'\n', &mut line) else {
             return Lookup::Missing;
         };
-        if read == 0 || !line.ends_with(b"\n") {
-            return Lookup::Missing;
+        if read == 0 {
+            return if reader.get_ref().limit() == 0 {
+                Lookup::Incomplete
+            } else {
+                Lookup::Missing
+            };
+        }
+        if !line.ends_with(b"\n") {
+            return if reader.get_ref().limit() == 0 {
+                Lookup::Incomplete
+            } else {
+                Lookup::Missing
+            };
         }
         if let Ok(value) = serde_json::from_slice::<Value>(&line)
             && let Some((role, text, _, _)) = normalize_message(
@@ -241,8 +340,19 @@ fn clear_card_binding(
             if let Some(logical) =
                 crate::notice::launch::receipt_text(&text, receipt.bytes, &receipt.sha256)
             {
-                let digest = sha256(crate::provider_prompt::native_notice::payload(&line));
-                return Lookup::Found((offset, logical.to_owned(), digest));
+                let row_sha256 = sha256(crate::provider_prompt::native_notice::payload(&line));
+                let next_offset = offset + line.len() as u64;
+                let paired_event = if session.provider == "codex" {
+                    peek_codex_paired_event(&mut reader, next_offset, logical)
+                } else {
+                    None
+                };
+                return Lookup::Found(BoundRow {
+                    offset,
+                    text: logical.to_owned(),
+                    row_sha256,
+                    paired_event,
+                });
             }
             return Lookup::Missing;
         }

@@ -14,8 +14,8 @@
 ### Why / context
 
 - A person pasting a valid agent-notice header in a session without a receipt
-  cutoff should stay a user turn rather than becoming a machine notice (Refs
-  #4803).
+  cutoff should stay a user turn rather than becoming a machine notice
+  (Refs #4803).
 
 ### Evidence
 

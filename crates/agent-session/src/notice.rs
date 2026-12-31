@@ -6,6 +6,7 @@ pub mod labels;
 pub(crate) mod launch;
 pub(crate) mod start;
 mod start_delivery;
+pub(crate) mod terminal;
 pub(crate) use start_delivery::paste_start;
 mod summary;
 pub use batch::BatchArgs;

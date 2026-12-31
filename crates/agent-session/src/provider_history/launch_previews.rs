@@ -83,8 +83,6 @@ fn cutoff_preview_scan(
     let mut first = None;
     let mut last = None;
     let mut complete = true;
-    let mut card_echo_open = true;
-    let mut launch_echo_open = true;
     for _ in 0..max_lines {
         if Instant::now() >= deadline {
             break;
@@ -105,7 +103,8 @@ fn cutoff_preview_scan(
         if !matches!(
             notices.project(session, offset, &line, &value, false),
             history_images::native_notices::Decision::NotBound
-        ) {
+        ) || notices.is_bound_codex_event(session, offset, &line, &value)
+        {
             continue;
         }
         let Ok(text) = std::str::from_utf8(&line) else {
@@ -116,37 +115,7 @@ fn cutoff_preview_scan(
                 !notices.incomplete()
                     || !crate::provider_prompt::row_classes::notice::is_header(&prompt.text)
             });
-        // Codex also records the card or launch notice as one user-message event right after its row;
-        // the first prompt after that row is that echo only when it is such an event.
-        let card_echo = card_echo_open
-            && notices.clear_card_binding().is_some_and(|(at, card, _)| {
-                offset > *at
-                    && prompt.as_ref().is_some_and(|prompt| {
-                        value["type"] == "event_msg" && prompt.text.trim() == card.trim()
-                    })
-            });
-        let launch_echo = launch_echo_open
-            && notices.launch_binding().is_some_and(|(at, launch, _)| {
-                offset > *at
-                    && prompt.as_ref().is_some_and(|prompt| {
-                        value["type"] == "event_msg" && prompt.text.trim() == launch.trim()
-                    })
-            });
-        if prompt.is_some()
-            && notices
-                .clear_card_binding()
-                .is_some_and(|(at, _, _)| offset > *at)
-        {
-            card_echo_open = false;
-        }
-        if prompt.is_some()
-            && notices
-                .launch_binding()
-                .is_some_and(|(at, _, _)| offset > *at)
-        {
-            launch_echo_open = false;
-        }
-        if let Some(prompt) = prompt.filter(|_| !card_echo && !launch_echo) {
+        if let Some(prompt) = prompt {
             let text = truncate_chars(prompt.text.trim(), MAX_PREVIEW_CHARS);
             if first.is_none() {
                 first = Some(text.clone());
@@ -248,16 +217,20 @@ mod tests {
         let line = serde_json::json!({"type":"user", "sessionId":"fixture", "message":{"role":"user", "content":wrapped}}).to_string();
         fs::write(&path, format!("{line}\n")).unwrap();
         let source = ProviderPromptSource::for_history("claude", "fixture", path).unwrap();
-        let binding = (
-            0,
-            notice.to_owned(),
-            crate::send::claude_notice::sha256(line.as_bytes()),
-        );
+        let binding = crate::notice::launch::BoundRow {
+            offset: 0,
+            text: notice.to_owned(),
+            row_sha256: crate::send::claude_notice::sha256(line.as_bytes()),
+            paired_event: None,
+        };
         assert!(
             crate::provider_prompt::read_last_prompt_skipping_launch(&source, 65536, &binding)
                 .is_none()
         );
-        let unclaimed = (1, binding.1.clone(), binding.2.clone());
+        let unclaimed = crate::notice::launch::BoundRow {
+            offset: 1,
+            ..binding
+        };
         assert!(
             crate::provider_prompt::read_last_prompt_skipping_launch(&source, 65536, &unclaimed)
                 .is_some()

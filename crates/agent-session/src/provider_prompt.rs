@@ -300,6 +300,10 @@ pub struct ProviderPromptTail {
     disabled: bool,
     /// Receipt-bound launch notice text; its `last-prompt` and queue echoes are not prompts.
     launch_notice: Option<String>,
+    /// Exact launch row (and optional Codex paired event) excluded by offset and digest.
+    launch_binding: Option<crate::notice::launch::BoundRow>,
+    /// True when a launch/receipt lookup could not finish; header rows must stay out of prompts.
+    incomplete_lookup: bool,
 }
 
 #[derive(Debug)]
@@ -315,6 +319,7 @@ pub(crate) struct ProviderLastPromptTracker {
     tail: ProviderPromptTail,
     last_prompt: Option<LastPrompt>,
     awaiting_launch_binding: bool,
+    incomplete_lookup: bool,
     has_card: bool,
 }
 
@@ -375,6 +380,8 @@ impl ProviderPromptTail {
             claude_fallback_delay,
             disabled: false,
             launch_notice: None,
+            launch_binding: None,
+            incomplete_lookup: false,
         })
     }
 
@@ -566,14 +573,30 @@ impl ProviderPromptTail {
             self.messages.skipped_record(self.record_bytes);
             return;
         };
-        let projected = self.messages.observe(
-            &value,
-            self.source.provider,
-            &self.source.session_id,
-            self.record_bytes,
-            true,
-            line.len(),
-        );
+        let line_start = end.saturating_sub(self.record_bytes as u64);
+        if let Some(binding) = self.launch_binding.as_ref()
+            && (crate::notice::launch::bound_row(binding, line_start, line.as_bytes(), &value)
+                || crate::notice::launch::bound_paired_event(
+                    binding.paired_event.as_ref(),
+                    line_start,
+                    line.as_bytes(),
+                ))
+        {
+            return;
+        }
+        let projected = self
+            .messages
+            .observe(
+                &value,
+                self.source.provider,
+                &self.source.session_id,
+                self.record_bytes,
+                true,
+                line.len(),
+            )
+            .filter(|prompt| {
+                !self.incomplete_lookup || !row_classes::notice::is_header(&prompt.prompt)
+            });
         if self.messages.take_card_consumed()
             || self.display_only_partial
             || line.len() > MAX_PROVIDER_LINE_BYTES
@@ -671,35 +694,48 @@ impl ProviderPromptTail {
 impl ProviderLastPromptTracker {
     #[cfg(test)]
     pub(crate) fn open_source(source: ProviderPromptSource) -> Option<Self> {
-        Self::open_source_with_binding(source, None, None)
+        Self::open_source_with_binding(source, crate::notice::launch::Lookup::Missing, None)
     }
 
     /// For fixtures whose transcript is not a discovered provider source.
     #[cfg(test)]
     pub(crate) fn open_source_unvalidated(
         source: ProviderPromptSource,
-        binding: Option<(u64, String, String)>,
+        binding: crate::notice::launch::Lookup<crate::notice::launch::BoundRow>,
         card: Option<crate::conversation::clear_card::Receipt>,
     ) -> Option<Self> {
-        Self::open_source_with_validation(source, false, binding.as_ref(), card)
+        let incomplete = binding.is_incomplete();
+        let bound = binding.found();
+        let mut tracker =
+            Self::open_source_with_validation(source, false, bound.as_ref(), card, incomplete)?;
+        tracker.incomplete_lookup = incomplete;
+        tracker.awaiting_launch_binding = incomplete || bound.is_none();
+        Some(tracker)
     }
 
     pub(crate) fn open_source_with_binding(
         source: ProviderPromptSource,
-        binding: Option<(u64, String, String)>,
+        binding: crate::notice::launch::Lookup<crate::notice::launch::BoundRow>,
         card: Option<crate::conversation::clear_card::Receipt>,
     ) -> Option<Self> {
-        let awaiting = binding.is_none() && source.provider == ProviderKind::Claude;
-        let mut tracker = Self::open_source_with_validation(source, true, binding.as_ref(), card)?;
+        let incomplete = binding.is_incomplete();
+        let bound = binding.found();
+        let awaiting = incomplete
+            || (bound.is_none()
+                && matches!(source.provider, ProviderKind::Claude | ProviderKind::Codex));
+        let mut tracker =
+            Self::open_source_with_validation(source, true, bound.as_ref(), card, incomplete)?;
         tracker.awaiting_launch_binding = awaiting;
+        tracker.incomplete_lookup = incomplete;
         Some(tracker)
     }
 
     fn open_source_with_validation(
         source: ProviderPromptSource,
         validate_source_identity: bool,
-        binding: Option<&(u64, String, String)>,
+        binding: Option<&crate::notice::launch::BoundRow>,
         card: Option<crate::conversation::clear_card::Receipt>,
+        incomplete: bool,
     ) -> Option<Self> {
         // Establish the append offset before the cold read. Any bytes written
         // during recovery remain after this offset and are consumed by refresh.
@@ -715,11 +751,14 @@ impl ProviderLastPromptTracker {
             MAX_LAST_PROMPT_RECOVERY_BYTES,
             binding,
             card.as_ref(),
+            incomplete,
         );
         let has_card = card.is_some();
         tail.goal = goal;
         tail.messages = messages;
-        tail.launch_notice = binding.map(|binding| binding.1.clone());
+        tail.launch_notice = binding.map(|binding| binding.text.clone());
+        tail.launch_binding = binding.cloned();
+        tail.incomplete_lookup = incomplete;
         tail.restore_display_partial().ok()?;
         if validate_source_identity
             && (!source_still_matches(&source)
@@ -731,6 +770,7 @@ impl ProviderLastPromptTracker {
             tail,
             last_prompt,
             awaiting_launch_binding: false,
+            incomplete_lookup: incomplete,
             has_card,
         })
     }
@@ -747,7 +787,7 @@ impl ProviderLastPromptTracker {
             session_id: session_id.to_string(),
             path,
         };
-        let mut tracker = Self::open_source_with_validation(source, false, None, None)?;
+        let mut tracker = Self::open_source_with_validation(source, false, None, None, false)?;
         tracker.tail.claude_fallback_delay = claude_fallback_delay;
         Some(tracker)
     }
@@ -756,10 +796,15 @@ impl ProviderLastPromptTracker {
         self.has_card
     }
 
+    pub(crate) fn is_incomplete_lookup(&self) -> bool {
+        self.incomplete_lookup
+    }
+
     pub(crate) fn needs_launch_binding(&self) -> bool {
-        self.awaiting_launch_binding
-            && fs::metadata(&self.tail.source.path)
-                .is_ok_and(|metadata| metadata.len() > self.tail.offset)
+        self.incomplete_lookup
+            || (self.awaiting_launch_binding
+                && fs::metadata(&self.tail.source.path)
+                    .is_ok_and(|metadata| metadata.len() > self.tail.offset))
     }
 
     pub(crate) fn refresh(&mut self) -> ProviderLastPromptRefresh {
@@ -794,7 +839,7 @@ impl ProviderLastPromptTracker {
     /// Validate continuity and consume at most the existing incremental budget
     /// of warm appends. Cold recovery and remaining backlogs stay asynchronous.
     pub(crate) fn cached_refresh(&mut self) -> ProviderLastPromptRefresh {
-        if self.tail.disabled {
+        if self.tail.disabled || self.incomplete_lookup {
             return ProviderLastPromptRefresh::Invalidated;
         }
         let Ok((mut file, metadata)) = open_regular_file(&self.tail.source.path) else {
@@ -1504,7 +1549,7 @@ pub(crate) fn read_last_prompt(
 pub(crate) fn read_last_prompt_skipping_launch(
     source: &ProviderPromptSource,
     max_bytes: usize,
-    binding: &(u64, String, String),
+    binding: &crate::notice::launch::BoundRow,
 ) -> Option<LastPrompt> {
     let (mut buffer, start) = read_tail_window_with_start(&source.path, max_bytes).ok()?;
     mask_bound_launch(&mut buffer, start, binding);
@@ -1519,9 +1564,9 @@ pub(crate) fn read_last_prompt_skipping_launch(
     .map(LastPrompt::from)
 }
 
-fn mask_bound_launch(buffer: &mut [u8], start: u64, binding: &(u64, String, String)) {
+fn mask_bound_launch(buffer: &mut [u8], start: u64, binding: &crate::notice::launch::BoundRow) {
     if let Some(relative) = binding
-        .0
+        .offset
         .checked_sub(start)
         .and_then(|n| usize::try_from(n).ok())
         && relative < buffer.len()
@@ -1530,7 +1575,25 @@ fn mask_bound_launch(buffer: &mut [u8], start: u64, binding: &(u64, String, Stri
             .position(|byte| *byte == b'\n')
             .map(|n| relative + n + 1)
         && let Ok(value) = serde_json::from_slice::<Value>(&buffer[relative..end])
-        && crate::notice::launch::bound_row(binding, binding.0, &buffer[relative..end], &value)
+        && crate::notice::launch::bound_row(binding, binding.offset, &buffer[relative..end], &value)
+    {
+        buffer[relative..end - 1].fill(b' ');
+    }
+    // Mask the paired Codex user_message event strictly by offset and digest.
+    if let Some((paired_offset, _)) = binding.paired_event.as_ref()
+        && let Some(relative) = paired_offset
+            .checked_sub(start)
+            .and_then(|n| usize::try_from(n).ok())
+        && relative < buffer.len()
+        && let Some(end) = buffer[relative..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map(|n| relative + n + 1)
+        && crate::notice::launch::bound_paired_event(
+            binding.paired_event.as_ref(),
+            *paired_offset,
+            &buffer[relative..end],
+        )
     {
         buffer[relative..end - 1].fill(b' ');
     }
@@ -1545,8 +1608,24 @@ fn mask_bound_launch(buffer: &mut [u8], start: u64, binding: &(u64, String, Stri
         let line = &buffer[line_start..line_end];
         if line.windows(marker.len()).any(|window| window == marker)
             && serde_json::from_slice::<Value>(line)
-                .is_ok_and(|value| crate::notice::launch::echoes_notice(&value, &binding.1))
+                .is_ok_and(|value| crate::notice::launch::echoes_notice(&value, &binding.text))
         {
+            buffer[line_start..line_end].fill(b' ');
+        }
+        line_start = line_end + 1;
+    }
+}
+
+fn mask_incomplete_headers(buffer: &mut [u8]) {
+    let marker = b"agent-notice:v1";
+    let mut line_start = 0;
+    while line_start < buffer.len() {
+        let line_end = buffer[line_start..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(buffer.len(), |n| line_start + n);
+        let line = &buffer[line_start..line_end];
+        if line.windows(marker.len()).any(|window| window == marker) {
             buffer[line_start..line_end].fill(b' ');
         }
         line_start = line_end + 1;
@@ -1557,14 +1636,15 @@ fn read_preview(
     source: &ProviderPromptSource,
     max_bytes: usize,
 ) -> (Option<LastPrompt>, GoalPreviewState, PreviewMessages) {
-    read_preview_with_binding(source, max_bytes, None, None)
+    read_preview_with_binding(source, max_bytes, None, None, false)
 }
 
 fn read_preview_with_binding(
     source: &ProviderPromptSource,
     max_bytes: usize,
-    binding: Option<&(u64, String, String)>,
+    binding: Option<&crate::notice::launch::BoundRow>,
     card: Option<&crate::conversation::clear_card::Receipt>,
+    incomplete: bool,
 ) -> (Option<LastPrompt>, GoalPreviewState, PreviewMessages) {
     let Ok((mut buffer, start)) = read_tail_window_with_start(&source.path, max_bytes) else {
         return (
@@ -1578,6 +1658,9 @@ fn read_preview_with_binding(
     };
     if let Some(binding) = binding {
         mask_bound_launch(&mut buffer, start, binding);
+    }
+    if incomplete {
+        mask_incomplete_headers(&mut buffer);
     }
     let (parsed, goal, messages) = extract_preview(
         &buffer,

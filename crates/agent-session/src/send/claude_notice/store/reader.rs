@@ -35,6 +35,19 @@ impl Reader {
         &self.stamp
     }
 
+    pub(crate) fn live_codex_event_bound(&self, event_offset: u64, payload_sha256: &str) -> bool {
+        self.live.get(&self.history).is_some_and(|rows| {
+            rows.values().any(|entry| {
+                entry.as_ref().is_some_and(|proof| {
+                    proof.codex.as_ref().is_some_and(|codex| {
+                        codex.event_offset == event_offset
+                            && codex.event_payload_sha256 == payload_sha256
+                    })
+                })
+            })
+        })
+    }
+
     /// Outer None means unbound; inner None is an ambiguous physical row.
     pub(crate) fn proof(&self, offset: u64) -> io::Result<Option<Option<Confirmed>>> {
         lifecycle::check_time(self.deadline)?;
