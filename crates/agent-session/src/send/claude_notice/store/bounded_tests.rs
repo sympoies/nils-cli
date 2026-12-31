@@ -169,7 +169,9 @@ fn unchanged_history_polls_do_not_reread_live_notice_segment() {
         "unchanged notice ledger: four History pages read {read} bytes"
     );
 
-    use crate::provider_history::{HistoryError, HistoryMessageDirection};
+    use crate::provider_history::HistoryMessageDirection;
+    use crate::provider_history::history_images::author::{Author, TextAuthor};
+    use crate::provider_prompt::row_classes::RowClass;
     use std::os::unix::fs::FileExt;
     let ledger = root.path().join("history/claude-notices/ledger.jsonl");
     OpenOptions::new()
@@ -178,10 +180,15 @@ fn unchanged_history_polls_do_not_reread_live_notice_segment() {
         .unwrap()
         .write_all_at(b"?", 0)
         .unwrap();
-    assert!(matches!(
-        catalog.messages(&history, None, 10, HistoryMessageDirection::Latest),
-        Err(HistoryError::Io)
-    ));
+    let page = catalog
+        .messages(&history, None, 10, HistoryMessageDirection::Latest)
+        .unwrap();
+    assert_eq!(page.messages.len(), 1);
+    let row = &page.messages[0];
+    assert_eq!(row.role, "user");
+    assert_eq!(row.row_class, Some(RowClass::Notice));
+    assert_eq!(row.author, Some(Author::Uniform(TextAuthor::Unknown)));
+    assert!(!row.human_prompt);
 }
 
 #[cfg(target_os = "linux")]
