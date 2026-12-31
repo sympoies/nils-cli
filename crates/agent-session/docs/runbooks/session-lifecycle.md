@@ -840,6 +840,42 @@ Retired orchestration registries and sidecars are ignored. Session records
 retain unknown metadata through ordinary rewrites without projecting it or
 restoring mode authority. Retirement does not migrate or delete durable state.
 
+## Hand over a domain coordinator
+
+The [domain handover specification](../specs/domain-handover-v1.md)
+defines the managed command forms and refusal codes. They require the
+reviewed daemon and relay implementations. On a forward-only installation
+`rollback_available` is false and **mail cannot be returned**. Defer any
+move that requires rollback until all participants support it.
+
+Have the operator [designate the current coordinator](../specs/domain-handover-v1.md#current-coordinator)
+again after each coordinator resume. Save the handover ID, exact runtimes
+and each request ID before sending. Check the result after an interruption
+and retry an unanswered call with identical parameters. If evidence is
+missing, restore the affected peer or designation and reconcile before
+continuing. Never create a replacement just to retry.
+
+1. Verify the successor is ready. Stop the predecessor using existing
+   authority and retain its record. Preview `message transfer` and check
+   the pair, eligibility and rollback support.
+2. Apply with a fresh request ID and retry that ID to settle pending
+   deliveries. Resolve blocked or rejected rows. Move each listed direct
+   child with `lineage set-parent` and the supplied runtime and revision.
+3. Apply `message transfer --final` with a new request ID for late mail.
+   Repeat for new arrivals or remaining children. Require `complete: true`
+   and an empty `children` array together before considering guarded deletion.
+4. To undo before deletion, stop the successor and reconcile outstanding
+   deliveries. Resume the original predecessor and verify its new incarnation.
+   Swap endpoints, keep the handover ID, apply `message transfer --rollback`
+   once logically and use `lineage set-parent --rollback` for the listed
+   children. Replay the reverse pass to check both completion conditions.
+
+Replies to transferred copies go to the stopped predecessor. The final
+pass collects admitted replies, including the successor's own verified
+replies. After broker retirement a refused send stores nothing. Check
+remote delivery status and send a new message to `forwarding.original_sender`
+instead of replying to the copy.
+
 ## Delete a session
 
 Use `agent-session delete <ID> --request-id close:17` to supply an operation

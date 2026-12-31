@@ -212,6 +212,16 @@ registry-locked transaction that replaces the broker:
 
 ### Transfer from a stopped session
 
+The operator form below is unchanged. The proposed
+[domain handover](domain-handover-v1.md) binds a managed transfer to two
+exact domain coordinators. After the successor is ready and the predecessor
+stops, transfer unread mail, move direct children and transfer again.
+Replies target the predecessor. The final pass collects admitted replies,
+including verified successor replies. A retired broker refuses new ones.
+For rollback stop the successor, resume the same predecessor and use the
+[one-use return](domain-handover-v1.md#rollback-before-deletion) before
+returning children. Ordinary forwarding keeps its loop check.
+
 ```text
 agent-session message transfer --from <id> --from-incarnation <incarnation> \
   --to <id> --to-incarnation <incarnation> [--to-machine <machine>] \

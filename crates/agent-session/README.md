@@ -214,6 +214,8 @@ mutations; see
 mail to its successor, on the same machine or, with `--to-machine`, through
 federation; see
 [transfer from a stopped session](docs/specs/coordination-mailbox-v1.md#transfer-from-a-stopped-session).
+The proposed [domain handover contract](docs/specs/domain-handover-v1.md)
+defines the managed coordinator forms of transfer and parent change.
 `message audit` reads mailbox metadata without message bodies; see the
 [mail audit contract](docs/specs/mail-audit-v1.md).
 

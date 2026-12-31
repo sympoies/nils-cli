@@ -38,6 +38,11 @@ owning relay implementation; no additional daemon setting is required.
 
 ### Stopped-source transfer
 
+The proposed [domain handover](domain-handover-v1.md#federation-and-evidence)
+requires separate authenticated relay routes for runtime evidence,
+reconciliation and receipt-bound exceptions. An ordinary transfer envelope
+cannot authorize coordinator operations or a return to a prior participant.
+
 [`message transfer`](coordination-mailbox-v1.md#transfer-across-machines) uses
 schema `agent-session.remote-transfer.v1`. It has the fields and limits of
 `remote-message.v2`, always carries `forwarding`, names a session sender and has
