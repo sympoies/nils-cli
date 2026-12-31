@@ -411,6 +411,11 @@ test-first-evidence record-delta \
   --production-path src/parser.rs
 ```
 
+All record writers hold a lock on `test-first-evidence.json.lock` while
+reading and replacing the record. Leave the lock file in place. If a command
+returns `record-busy`, retry it after the other writer finishes. Writers
+replace the record atomically after the temporary file is complete.
+
 Final validation identity is `command + scope`. Re-recording the same identity
 with the opposite status appends a monotonically numbered attempt, so failed
 evidence and artifacts remain durable while only the latest attempt determines

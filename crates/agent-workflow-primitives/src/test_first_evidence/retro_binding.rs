@@ -34,6 +34,7 @@ where
     F: FnOnce(&mut EvidenceRecord) -> Result<T, CliError>,
 {
     let record_file = record_file_path(out_dir)?;
+    let writer = RecordWriter::lock(&record_file)?;
     let mut record = read_record(&record_file)?;
     if record.schema_version == super::V1_RECORD_SCHEMA_VERSION {
         return Err(v1_record_error(None));
@@ -51,7 +52,7 @@ where
             "record writer refused invalid or missing retro-binding provenance",
         ));
     }
-    write_record(&record_file, &record)?;
+    writer.replace(&record)?;
     Ok((record_result(record_file, record), item))
 }
 

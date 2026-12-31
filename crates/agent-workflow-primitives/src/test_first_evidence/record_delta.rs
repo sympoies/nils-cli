@@ -121,3 +121,90 @@ fn append(recorded: &mut Vec<String>, entries: Vec<String>) {
     let merged: BTreeSet<String> = recorded.drain(..).chain(entries).collect();
     recorded.extend(merged);
 }
+
+#[cfg(test)]
+mod writer_safety {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    // Start the competing command after the outer append reads its snapshot,
+    // and finish it before that snapshot is published. Retry a refused call
+    // only after the outer writer has released the record.
+    fn overlap(dir: &Path, competing: &[&str]) -> EvidenceRecord {
+        let run = || {
+            run_with_args(
+                ["test-first-evidence"]
+                    .into_iter()
+                    .chain(competing.iter().copied()),
+            )
+        };
+        let (_, status) = update_record_with_item(dir, |record| {
+            record.production_paths.push("outer.rs".into());
+            Ok(std::thread::scope(|scope| scope.spawn(run).join().unwrap()))
+        })
+        .unwrap();
+        if status != 0 {
+            assert_eq!(status, 1);
+            assert_eq!(run(), 0);
+        }
+        let record = read_record_result(dir).unwrap().record;
+        assert!(record.production_paths.iter().any(|p| p == "outer.rs"));
+        record
+    }
+
+    fn init(out: &str) {
+        assert_eq!(
+            run_with_args([
+                "test-first-evidence",
+                "init",
+                "--out",
+                out,
+                "--classification",
+                "bug-fix"
+            ]),
+            0
+        );
+    }
+
+    #[test]
+    fn overlapping_appends_keep_every_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().to_str().unwrap();
+        init(out);
+        let record = overlap(
+            dir.path(),
+            &[
+                "record-delta",
+                "--out",
+                out,
+                "--production-path",
+                "inner.rs",
+            ],
+        );
+        assert!(record.production_paths.iter().any(|p| p == "inner.rs"));
+    }
+
+    #[test]
+    fn overlapping_append_keeps_delivery_binding() {
+        let repo = nils_test_support::git::init_repo_main_with_initial_commit();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().to_str().unwrap();
+        init(out);
+        let mut args = [
+            "bind-baseline",
+            "--out",
+            out,
+            "--project-path",
+            repo.path().to_str().unwrap(),
+            "--repository-id",
+            "example/project",
+        ];
+        assert_eq!(
+            run_with_args(["test-first-evidence"].into_iter().chain(args)),
+            0
+        );
+        args[0] = "bind-delivery";
+        let record = overlap(dir.path(), &args);
+        assert_eq!(record.subject.unwrap().deliveries.len(), 1);
+    }
+}

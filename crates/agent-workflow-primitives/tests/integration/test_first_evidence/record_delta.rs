@@ -406,3 +406,41 @@ fn root_help_and_completions_name_record_delta() {
         assert!(contents.contains("record-delta"), "{}", path.display());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn writer_safety_failed_append_preserves_original_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().to_str().unwrap();
+    ok(
+        &run(
+            dir.path(),
+            &["init", "--out", out, "--classification", "feature"],
+        ),
+        "init",
+    );
+    let file = dir.path().join(RECORD_FILE);
+    let original = fs::read(&file).unwrap();
+    // Limit only the child and let write(2) return EFBIG after a partial write.
+    let output = std::process::Command::new("bash")
+        .args([
+            "-c",
+            r#"trap '' XFSZ && ulimit -f 1 && exec "$@""#,
+            "limited",
+        ])
+        .arg(nils_test_support::bin::resolve("test-first-evidence"))
+        .args([
+            "record-delta",
+            "--out",
+            out,
+            "--format",
+            "json",
+            "--added-behavior",
+            &"x".repeat(4096),
+        ])
+        .output()
+        .unwrap();
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["error"]["code"], "record-write-failed");
+    assert!(fs::read(file).unwrap() == original);
+}
