@@ -9,13 +9,6 @@ pub(super) struct Scopes {
 }
 
 impl Scopes {
-    /// Named scopes account for their own opening brace. Any additional
-    /// enclosing block makes a Rust item local to a function, expression or
-    /// macro body, outside the test harness's module traversal.
-    pub(super) fn in_local_block(&self) -> bool {
-        self.depth > self.stack.len()
-    }
-
     pub(super) fn key(&self, name: &str) -> String {
         let mut key = String::new();
         for (scope, _) in &self.stack {

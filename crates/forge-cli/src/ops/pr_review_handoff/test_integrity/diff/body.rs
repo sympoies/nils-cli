@@ -28,23 +28,25 @@ impl<'a> Source<'a> {
         // started. The final boundary also detects unterminated statements.
         let mut python_start = vec![0];
         let mut python_parent = Vec::new();
-        let mut classes = Vec::new();
+        let mut statements = Vec::new();
+        let mut lexical_start = Vec::with_capacity(raw.len());
         let mut start = 0;
         let mut brackets = Vec::new();
         let mut malformed = false;
         for (i, line) in raw.iter().enumerate() {
+            lexical_start.push(state.is_closed());
             let code = state.mask(line, image.language);
             if image.language == Language::Python {
                 let statement = code.trim_start();
                 let indent = code.len() - statement.len();
                 if i == start && !statement.is_empty() {
-                    while classes.last().is_some_and(|&(level, _)| level >= indent) {
-                        classes.pop();
+                    while statements.last().is_some_and(|&(level, _)| level >= indent) {
+                        statements.pop();
                     }
                 }
-                python_parent.push(classes.last().map(|&(_, line)| line));
-                if i == start && statement.starts_with("class ") {
-                    classes.push((indent, i));
+                python_parent.push(statements.last().map(|&(_, line)| line));
+                if i == start && !statement.is_empty() {
+                    statements.push((indent, i));
                 }
                 for byte in code.bytes() {
                     match byte {
@@ -66,7 +68,17 @@ impl<'a> Source<'a> {
             }
             masked.push(code);
         }
-        let disabled = disabled_scopes(&masked, image.language);
+        let mut disabled = if image.language == Language::Rust {
+            super::context::rust_tests(&masked)
+                .into_iter()
+                .map(|known| !known)
+                .collect()
+        } else {
+            disabled_scopes(&masked, image.language)
+        };
+        for (flag, closed) in disabled.iter_mut().zip(lexical_start) {
+            *flag |= !closed;
+        }
         Self {
             disabled,
             python_start,
@@ -77,19 +89,23 @@ impl<'a> Source<'a> {
         }
     }
 
-    fn decorators(&self, line: usize) -> usize {
+    fn decorators(&self, line: usize) -> Option<usize> {
         let mut start = line;
         let mut cursor = line;
         while cursor > 0 {
             cursor = self.python_start[cursor - 1];
             let previous = self.masked[cursor].trim();
             if previous.starts_with('@') {
+                let name = previous.split_once('(')?.0.trim();
+                if !matches!(name, "@pytest.mark.parametrize" | "@parametrize") {
+                    return None;
+                }
                 start = cursor;
             } else if !previous.is_empty() {
                 break;
             }
         }
-        start
+        Some(start)
     }
 
     pub fn body(&self, case: &Case, limit: usize) -> Option<Body> {
@@ -99,7 +115,7 @@ impl<'a> Source<'a> {
             if self.python_start[line] != line {
                 return None;
             }
-            start = self.decorators(line);
+            start = self.decorators(line)?;
         }
         while self.language != Language::Python && start > 0 {
             let prev = self.masked[start - 1].trim();
@@ -133,7 +149,7 @@ impl<'a> Source<'a> {
                 break;
             }
         }
-        if matches!(case.form, Form::Module | Form::Local) || self.disabled[line] {
+        if case.form == Form::Module || self.disabled[line] {
             return None;
         }
         let indent = self.raw[line].len() - self.raw[line].trim_start().len();
@@ -222,14 +238,6 @@ impl<'a> Source<'a> {
         {
             return None;
         }
-        if self.language == Language::Rust
-            && !code
-                .lines()
-                .take(line - start + 1)
-                .any(|line| scopes::rust_attributes(line.trim()).0)
-        {
-            return None;
-        }
         let name = if self.language == Language::JavaScript {
             let args = if case.form == Form::Each {
                 raw.split_once(")(")?.1
@@ -281,20 +289,21 @@ impl<'a> Source<'a> {
         // Class decorators affect every method, but their source lines
         // belong to the class and must never be consumed as a moved body.
         if self.language == Language::Python {
-            let mut parent = self.python_parent[line];
-            while let Some(class) = parent {
-                let attributes = self.decorators(class)..class;
-                if self.disabled[attributes.clone()]
-                    .iter()
-                    .any(|disabled| *disabled)
-                {
+            let mut child = line;
+            while let Some(class) = self.python_parent[child] {
+                let header = self.masked[class].trim_start();
+                if !header.starts_with("class ") || self.disabled[class] {
                     return None;
                 }
+                let attributes = self.decorators(class)?..class;
                 if !attributes.is_empty() {
                     raw.push('\0');
                     raw.push_str(&self.raw[attributes].join("\n"));
                 }
-                parent = self.python_parent[class];
+                child = class;
+            }
+            if self.masked[child].starts_with(char::is_whitespace) {
+                return None;
             }
         }
         Some(Body {
@@ -388,7 +397,6 @@ fn brace_depth(depth: usize, byte: u8) -> usize {
 /// A skip inside an unrelated test must not disable a later sibling.
 fn disabled_scopes(lines: &[String], language: Language) -> Vec<bool> {
     let mut pending = false;
-    let mut rust_prefix = "";
     let mut disabled_at = None;
     let mut depth = 0usize;
     lines
@@ -403,39 +411,7 @@ fn disabled_scopes(lines: &[String], language: Language) -> Vec<bool> {
             if python && disabled_at.is_some_and(|start| indentation <= start) {
                 disabled_at = None;
             }
-            let mut compact = scopes::compact(text);
-            // Attribute tokens can be separated by comments and newlines.
-            // Join only the opener, leaving braces on their original line.
-            if language == Language::Rust {
-                compact.insert_str(0, rust_prefix);
-                rust_prefix = if compact.ends_with("#!") {
-                    "#!"
-                } else if compact.ends_with('#') {
-                    "#"
-                } else {
-                    ""
-                };
-            }
-            // Inner attributes apply to the enclosing scope, including depth
-            // zero for the whole crate. Unknown conditions are not evidence
-            // that the test runs. cfg(test) itself is active in the harness.
-            let rust = language == Language::Rust;
-            let conditional = |prefix: &str| {
-                compact.match_indices(prefix).find_map(|(at, _)| {
-                    let rest = &compact[at + prefix.len()..];
-                    (rest.is_empty()
-                        || (rest.starts_with("cfg") && !rest.starts_with("cfg(test)]")))
-                    .then_some(at)
-                })
-            };
-            if rust
-                && disabled_at.is_none()
-                && let Some(at) = conditional("#![")
-            {
-                disabled_at = Some(compact[..at].bytes().fold(depth, brace_depth));
-            }
-            let marker = skip_marker(text, &compact, language)
-                || (rust && (compact.contains("#[ignore") || conditional("#[").is_some()));
+            let marker = skip_marker(text, &scopes::compact(text), language);
             let disabled = pending || disabled_at.is_some() || marker;
             if python {
                 if disabled && text.starts_with("class ") && disabled_at.is_none() {
@@ -446,9 +422,7 @@ fn disabled_scopes(lines: &[String], language: Language) -> Vec<bool> {
                 if disabled && text.contains('{') && disabled_at.is_none() {
                     disabled_at = Some(depth + 1);
                 }
-                pending = disabled
-                    && (compact.starts_with("#[") || text.starts_with('@') || (rust && pending))
-                    && !text.contains(['{', '}', ';']);
+                pending = disabled && text.starts_with('@') && !text.contains('{');
                 depth = text.bytes().fold(depth, brace_depth);
                 if disabled_at.is_some_and(|start| depth < start) {
                     disabled_at = None;

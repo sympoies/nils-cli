@@ -76,18 +76,34 @@ fn automatic_matches_preserve_the_entire_body() {
 
 #[test]
 fn python_literal_lines_are_not_comments() {
-    let old = "def test_old():\n    assert value == \"\"\"data\n#42\n\"\"\"";
-    for name in ["test_old", "test_new"] {
-        for changed in ["#0", "# 42"] {
-            let new = old.replace("#42", changed).replace("test_old", name);
-            let diff = patch("tests/test_values.py", old, &new);
-            let result = check(&diff, "", false);
-            assert!(result.is_err(), "asserted literal line disappeared");
-            let detail = declaration_tests::detail(result.unwrap_err());
-            assert!(detail.contains("assertion-change"), "{detail}");
-            assert_eq!(detail.contains("deleted-test:test_old"), name == "test_new");
+    let mut missing = Vec::new();
+    for (label, literal) in [
+        ("hash", "\"\"\"data\n#42\n\"\"\""),
+        ("indented", "\"\"\"data\n    #42\n\"\"\""),
+        ("single quotes", "'''data\n#42\n'''"),
+    ] {
+        let old = format!("def test_old():\n    assert value == {literal}");
+        let moved = old.replace("test_old", "test_new");
+        let diff =
+            patch("tests/test_values.py", &old, "") + &patch("tests/test_other.py", "", &moved);
+        assert!(check(&diff, "", false).is_ok(), "{label}");
+        for name in ["test_old", "test_new"] {
+            for changed in ["#0", "# 42"] {
+                let new = old.replace("#42", changed).replace("test_old", name);
+                let diff = patch("tests/test_values.py", &old, &new);
+                let detail = check(&diff, "", false)
+                    .err()
+                    .map(declaration_tests::detail)
+                    .unwrap_or_default();
+                if !detail.contains("assertion-change")
+                    || detail.contains("deleted-test:test_old") != (name == "test_new")
+                {
+                    missing.push((label, name, changed));
+                }
+            }
         }
     }
+    assert!(missing.is_empty(), "missed literal changes: {missing:?}");
     let comment = "def test_old():\n    assert (\n        #42\n        value\n    )";
     assert!(
         check(
@@ -121,8 +137,15 @@ fn renamed_python_test_must_keep_its_parameter_rows() {
     let err = result.unwrap_err();
     assert!(declaration_tests::detail(err).contains("deleted-test:test_old"));
     let class = "@pytest.mark.parametrize(\n    'x', [1, 2]\n)\nclass TestValues:\n    def test_old(self, x):\n        assert x > 0";
+    let mut missing = Vec::new();
     for (source, key) in [
         (class.to_owned(), "TestValues::test_old"),
+        (
+            class
+                .replace("    'x'", "    # inputs\n    'x'")
+                .replace("TestValues", "TestComment"),
+            "TestComment::test_old",
+        ),
         (
             class
                 .replace("    def", "    class TestNested:\n        def")
@@ -133,15 +156,60 @@ fn renamed_python_test_must_keep_its_parameter_rows() {
         let renamed = source.replace("test_old", "test_new");
         assert!(check(&patch("tests/test_rows.py", &source, &renamed), "", false).is_ok());
         let changed = renamed.replace("[1, 2]", "[1]");
-        let result = check(&patch("tests/test_rows.py", &source, &changed), "", false);
-        assert!(
-            result.is_err(),
-            "class parameters disappeared during a rename"
-        );
-        assert!(
-            declaration_tests::detail(result.unwrap_err()).contains(&format!("deleted-test:{key}"))
-        );
+        let detail = check(&patch("tests/test_rows.py", &source, &changed), "", false)
+            .err()
+            .map(declaration_tests::detail)
+            .unwrap_or_default();
+        if !detail.contains(&format!("deleted-test:{key}")) {
+            missing.push(key);
+        }
     }
+    assert!(
+        missing.is_empty(),
+        "missed class parameter changes: {missing:?}"
+    );
+}
+
+#[test]
+fn automatic_matches_require_a_known_execution_context() {
+    let mut missed = vec![];
+    for (path, original, destination) in [
+        (
+            "tests/test_api.py",
+            "def test_old():\n    assert ok",
+            "def wrapper():\n    def test_new():\n        assert ok",
+        ),
+        (
+            "tests/test_api.py",
+            "@custom\ndef test_old():\n    assert ok",
+            "@custom\ndef test_new():\n    assert ok",
+        ),
+        (
+            "tests/api.rs",
+            "#[test] fn old() {}",
+            "impl Wrapper {\n#[test] fn new() {}\n}",
+        ),
+        (
+            "tests/api.rs",
+            "#[custom]\n#[test] fn old() {}",
+            "#[custom]\n#[test] fn new() {}",
+        ),
+        (
+            "tests/api.rs",
+            "#[test] fn old() {}",
+            "#[custom]\nmod wrapped {\n#[test] fn new() {}\n}",
+        ),
+    ] {
+        let diff = patch(path, original, destination);
+        let detail = check(&diff, "", false)
+            .err()
+            .map(declaration_tests::detail)
+            .unwrap_or_default();
+        if !detail.contains("deleted-test:") {
+            missed.push(destination);
+        }
+    }
+    assert!(missed.is_empty(), "unverified contexts: {missed:?}");
 }
 
 #[test]
@@ -197,17 +265,24 @@ fn confirmed(diff: &str, body: &str) -> Result<(), ForgeError> {
     admit(metadata.clone(), metadata, diff, &report)
 }
 
-fn refused_table(target: &str, message: &str) {
-    let body = format!("## Test changes\n{ROW}");
-    let added = patch("tests/api.rs", "", target);
-    let replaced = patch("tests/api.rs", REMOVED, target);
-    assert!(diff::detect(&added).unwrap().is_empty());
-    let zero = check(&added, &body, false);
-    let declared = confirmed(&replaced, &body);
-    assert!(zero.is_err() && declared.is_err(), "{message}");
-    for err in [zero.unwrap_err(), declared.unwrap_err()] {
-        assert!(declaration_tests::detail(err).contains("consolidated-tests:table"));
+fn refused_tables(targets: &[String]) {
+    let mut missed = vec![];
+    for target in targets {
+        let body = format!("## Test changes\n{ROW}");
+        let added = patch("tests/api.rs", "", target);
+        let replaced = patch("tests/api.rs", REMOVED, target);
+        assert!(diff::detect(&added).unwrap().is_empty());
+        let zero = check(&added, &body, false);
+        let declared = confirmed(&replaced, &body);
+        for (path, result) in [("zero", zero), ("confirmed", declared)] {
+            if let Err(err) = result {
+                assert!(declaration_tests::detail(err).contains("consolidated-tests:table"));
+            } else {
+                missed.push((path, target.lines().next().unwrap()));
+            }
+        }
     }
+    assert!(missed.is_empty(), "admitted invalid targets: {missed:?}");
 }
 
 #[test]
@@ -215,10 +290,11 @@ fn rust_table_registration_requires_module_scope() {
     let table = TABLE.replace("check(value);", "assert!(value > 0);");
     let body = format!("## Test changes\n{ROW}");
     assert!(confirmed(&patch("tests/api.rs", REMOVED, &table), &body).is_ok());
-    refused_table(
-        &format!("fn wrapper() {{\n{table}\n}}"),
-        "local test was admitted",
-    );
+    refused_tables(&[
+        format!("fn wrapper() {{\n{table}\n}}"),
+        format!("const _: () = {{\n{table}\n}};"),
+        format!("const C: fn() = || {{\n{table}\n}};"),
+    ]);
     let nested = format!("mod suite {{\n{table}\n}}");
     assert!(
         confirmed(
@@ -324,16 +400,17 @@ fn a_consolidation_target_must_be_unique_enabled_and_present_at_head() {
         );
         assert!(check(&diff, &body, false).is_err(), "{new}");
     }
-    for opener in [
-        "#!\n[cfg(not(test))]",
-        "#\n!\n[cfg(not(test))]",
-        "#! /* configuration */\n[cfg(not(test))]",
-    ] {
-        refused_table(
-            &format!("{opener}\n{TABLE}"),
-            "split inner attribute was ignored",
-        );
-    }
+    let plain = TABLE.replace("table", "moved");
+    let moved = patch("tests/api.rs", TABLE, "") + &patch("tests/other.rs", "", &plain);
+    assert!(check(&moved, "", false).is_ok());
+    refused_tables(
+        &[
+            "#!\n[cfg(not(test))]",
+            "#\n!\n[cfg(not(test))]",
+            "#! /* configuration */\n[cfg(not(test))]",
+        ]
+        .map(|opener| format!("{opener}\n{TABLE}")),
+    );
     let scoped = body.replace(":table", ":inner::table");
     for attr in [
         "#![cfg(any())]",

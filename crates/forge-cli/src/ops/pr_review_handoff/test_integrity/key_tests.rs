@@ -221,21 +221,29 @@ fn python_decorator_changes_preserve_test_identity() {
         );
     }
     let renamed = "    def test_renamed(self):\n        assert True";
+    // An indented fragment alone cannot prove the enclosing scope. The
+    // same method in a visible class remains eligible for a rename.
+    assert_eq!(
+        deleted("tests/test_api.py", plain, renamed),
+        ["deleted-test:test_contract"]
+    );
+    let plain = format!("class Suite:\n{plain}");
+    let renamed = format!("class Suite:\n{renamed}");
     let metadata = subject(HEAD, BASE, "");
     admit(
         metadata.clone(),
         metadata.clone(),
-        &patch("tests/test_api.py", plain, renamed),
+        &patch("tests/test_api.py", &plain, &renamed),
         "",
     )
     .unwrap();
     let changed = patch(
         "tests/test_api.py",
-        plain,
+        &plain,
         &renamed.replace("assert True", "pass"),
     );
     let err = admit(metadata.clone(), metadata, &changed, "").unwrap_err();
-    assert!(detail(err).contains("deleted-test:test_contract"));
+    assert!(detail(err).contains("deleted-test:Suite::test_contract"));
 }
 
 #[test]
@@ -386,11 +394,23 @@ fn multi_hunk_deletions_use_both_immutable_images() {
             ComparisonRunner::new(&patch, [subject(HEAD, BASE, ""), subject(HEAD, BASE, "")]);
         runner.images.add(&mut runner.files[0], &before, &after);
         let (_, _, inspected) = comparison(&runner, &context(), 7, HEAD).unwrap();
-        assert!(
-            inspected.findings.is_empty(),
-            "{path}: {:?}",
-            inspected.findings
-        );
+        if first.starts_with("impl ") {
+            // The detector preserves the scoped key, but an associated
+            // function is not a module-level test registration.
+            assert_eq!(
+                inspected.findings,
+                [diff::Finding {
+                    path: path.into(),
+                    kind: format!("deleted-test:{expected}"),
+                }]
+            );
+        } else {
+            assert!(
+                inspected.findings.is_empty(),
+                "{path}: {:?}",
+                inspected.findings
+            );
+        }
         assert_eq!(inspected.before[path].cases[0].key, expected);
         assert_ne!(inspected.after[path].cases[0].key, expected);
         let changed = after.replace(assertion, replacement);

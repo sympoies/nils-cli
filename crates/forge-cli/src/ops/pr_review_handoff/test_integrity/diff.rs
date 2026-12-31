@@ -6,6 +6,7 @@ use super::{ForgeError, incomplete, limit};
 
 mod body;
 mod cases;
+mod context;
 mod coverage;
 mod evidence;
 mod movement;
@@ -362,14 +363,14 @@ fn signals<'a>(
     language: Language,
     test_path: bool,
 ) -> (Counts, Counts, Counts) {
-    scan(lines, language, test_path, |_, _, _, _, _, _| {})
+    scan(lines, language, test_path, |_, _, _, _, _| {})
 }
 
 fn scan<'a>(
     lines: impl IntoIterator<Item = &'a str>,
     language: Language,
     test_path: bool,
-    mut record: impl FnMut(&str, &str, usize, usize, usize, bool),
+    mut record: impl FnMut(&str, &str, usize, usize, usize),
 ) -> (Counts, Counts, Counts) {
     let mut tests = Counts::new();
     let mut begin = (0, 0);
@@ -377,14 +378,7 @@ fn scan<'a>(
         let key = scopes.key(name);
         let occurrence = tests.entry(key.clone()).or_default();
         *occurrence += 1;
-        record(
-            &key,
-            name,
-            *occurrence,
-            line,
-            column,
-            scopes.in_local_block(),
-        );
+        record(&key, name, *occurrence, line, column);
     };
     let mut assertions = Counts::new();
     let mut skips = Counts::new();
