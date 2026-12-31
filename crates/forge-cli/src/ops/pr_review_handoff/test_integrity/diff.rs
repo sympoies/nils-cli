@@ -362,14 +362,14 @@ fn signals<'a>(
     language: Language,
     test_path: bool,
 ) -> (Counts, Counts, Counts) {
-    scan(lines, language, test_path, |_, _, _, _, _| {})
+    scan(lines, language, test_path, |_, _, _, _, _, _| {})
 }
 
 fn scan<'a>(
     lines: impl IntoIterator<Item = &'a str>,
     language: Language,
     test_path: bool,
-    mut record: impl FnMut(&str, &str, usize, usize, usize),
+    mut record: impl FnMut(&str, &str, usize, usize, usize, bool),
 ) -> (Counts, Counts, Counts) {
     let mut tests = Counts::new();
     let mut begin = (0, 0);
@@ -377,7 +377,14 @@ fn scan<'a>(
         let key = scopes.key(name);
         let occurrence = tests.entry(key.clone()).or_default();
         *occurrence += 1;
-        record(&key, name, *occurrence, line, column);
+        record(
+            &key,
+            name,
+            *occurrence,
+            line,
+            column,
+            scopes.in_local_block(),
+        );
     };
     let mut assertions = Counts::new();
     let mut skips = Counts::new();
@@ -397,6 +404,7 @@ fn scan<'a>(
             test_attribute = false;
             continue;
         }
+        let in_python_literal = language == Language::Python && !lexical.is_closed();
         let masked = lexical.mask(raw, language);
         let code = masked.trim();
         let compact = scopes::compact(code);
@@ -404,7 +412,7 @@ fn scan<'a>(
         let trimmed = raw.trim_start();
         let comment = code.is_empty()
             && if language == Language::Python {
-                trimmed.starts_with('#')
+                !in_python_literal && trimmed.starts_with('#')
             } else {
                 ["//", "/*", "*"]
                     .iter()
@@ -472,7 +480,14 @@ fn scan<'a>(
                 || compact.contains("expect(")
                 || (test_path && compact.starts_with(".to")))
         {
-            assertion.push_str(&original);
+            // Inside a multiline literal both whitespace and a leading '#'
+            // are data. Keep physical boundaries, including empty lines.
+            if in_python_literal || (language == Language::Python && !lexical.is_closed()) {
+                assertion.push_str(raw);
+                assertion.push('\n');
+            } else {
+                assertion.push_str(&original);
+            }
             depth += compact
                 .chars()
                 .filter(|c| matches!(c, '(' | '[' | '{'))

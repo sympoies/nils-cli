@@ -75,6 +75,35 @@ fn automatic_matches_preserve_the_entire_body() {
 }
 
 #[test]
+fn python_literal_lines_are_not_comments() {
+    let old = "def test_old():\n    assert value == \"\"\"data\n#42\n\"\"\"";
+    for name in ["test_old", "test_new"] {
+        for changed in ["#0", "# 42"] {
+            let new = old.replace("#42", changed).replace("test_old", name);
+            let diff = patch("tests/test_values.py", old, &new);
+            let result = check(&diff, "", false);
+            assert!(result.is_err(), "asserted literal line disappeared");
+            let detail = declaration_tests::detail(result.unwrap_err());
+            assert!(detail.contains("assertion-change"), "{detail}");
+            assert_eq!(detail.contains("deleted-test:test_old"), name == "test_new");
+        }
+    }
+    let comment = "def test_old():\n    assert (\n        #42\n        value\n    )";
+    assert!(
+        check(
+            &patch(
+                "tests/test_values.py",
+                comment,
+                &comment.replace("#42", "#0")
+            ),
+            "",
+            false
+        )
+        .is_ok()
+    );
+}
+
+#[test]
 fn renamed_python_test_must_keep_its_parameter_rows() {
     let old = "@pytest.mark.parametrize(\n    'x', [1, 2]\n)\ndef test_old(x):\n    assert x > 0";
     let renamed = old.replace("test_old", "test_new");
@@ -91,6 +120,28 @@ fn renamed_python_test_must_keep_its_parameter_rows() {
     assert!(result.is_err(), "dropping a parameter row was admitted");
     let err = result.unwrap_err();
     assert!(declaration_tests::detail(err).contains("deleted-test:test_old"));
+    let class = "@pytest.mark.parametrize(\n    'x', [1, 2]\n)\nclass TestValues:\n    def test_old(self, x):\n        assert x > 0";
+    for (source, key) in [
+        (class.to_owned(), "TestValues::test_old"),
+        (
+            class
+                .replace("    def", "    class TestNested:\n        def")
+                .replace("        assert", "            assert"),
+            "TestValues::TestNested::test_old",
+        ),
+    ] {
+        let renamed = source.replace("test_old", "test_new");
+        assert!(check(&patch("tests/test_rows.py", &source, &renamed), "", false).is_ok());
+        let changed = renamed.replace("[1, 2]", "[1]");
+        let result = check(&patch("tests/test_rows.py", &source, &changed), "", false);
+        assert!(
+            result.is_err(),
+            "class parameters disappeared during a rename"
+        );
+        assert!(
+            declaration_tests::detail(result.unwrap_err()).contains(&format!("deleted-test:{key}"))
+        );
+    }
 }
 
 #[test]
@@ -113,6 +164,7 @@ fn matching_across_files_does_not_absorb_siblings_or_disabled_cases() {
     check(&mixed, body, true).unwrap();
     for after in [
         moved.replace("assert!(ok);", ""),
+        format!("fn wrapper() {{\n{moved}\n}}"),
         format!("#[ignore]\n{moved}"),
         moved.replace("#[test]", "#[test] #[ignore]"),
         format!("#[cfg(any())]\nmod disabled {{\n{moved}\n}}"),
@@ -131,6 +183,52 @@ const ROW: &str =
 const TABLE: &str = "#[test]\nfn table() {\n    for value in [1, 2] { check(value); }\n}";
 const REMOVED: &str = "#[test] fn one() {}\n#[test] fn two() {}";
 
+fn confirmed(diff: &str, body: &str) -> Result<(), ForgeError> {
+    // Bind the confirmation independently, even when preview rejects the target.
+    let metadata = subject(HEAD, BASE, body);
+    let runner = ComparisonRunner::new(diff, [metadata.clone(), metadata.clone()]);
+    let reviewed = read_subject(&runner, &context(), 7).unwrap();
+    let (binding, _) = provenance::ordinary_comparison(&runner, &context(), 7, &reviewed).unwrap();
+    let report = format!(
+        "Test changes confirmed: {} (forge-cli {})",
+        digest(&reviewed, &binding),
+        env!("CARGO_PKG_VERSION")
+    );
+    admit(metadata.clone(), metadata, diff, &report)
+}
+
+fn refused_table(target: &str, message: &str) {
+    let body = format!("## Test changes\n{ROW}");
+    let added = patch("tests/api.rs", "", target);
+    let replaced = patch("tests/api.rs", REMOVED, target);
+    assert!(diff::detect(&added).unwrap().is_empty());
+    let zero = check(&added, &body, false);
+    let declared = confirmed(&replaced, &body);
+    assert!(zero.is_err() && declared.is_err(), "{message}");
+    for err in [zero.unwrap_err(), declared.unwrap_err()] {
+        assert!(declaration_tests::detail(err).contains("consolidated-tests:table"));
+    }
+}
+
+#[test]
+fn rust_table_registration_requires_module_scope() {
+    let table = TABLE.replace("check(value);", "assert!(value > 0);");
+    let body = format!("## Test changes\n{ROW}");
+    assert!(confirmed(&patch("tests/api.rs", REMOVED, &table), &body).is_ok());
+    refused_table(
+        &format!("fn wrapper() {{\n{table}\n}}"),
+        "local test was admitted",
+    );
+    let nested = format!("mod suite {{\n{table}\n}}");
+    assert!(
+        confirmed(
+            &patch("tests/api.rs", REMOVED, &nested),
+            &body.replace(":table", ":suite::table")
+        )
+        .is_ok()
+    );
+}
+
 #[test]
 fn consolidation_covers_exact_keys_in_body_and_file() {
     let body = format!("## Test changes\n{ROW}");
@@ -140,17 +238,7 @@ fn consolidation_covers_exact_keys_in_body_and_file() {
         "#[cfg(test)] fn helper() { for v in [1, 2] { check(v); } }",
     );
     let helper_row = body.replace(":table", ":helper").replace(", `two`", "");
-    // Bind the confirmation independently, even when preview rejects the target.
-    let metadata = subject(HEAD, BASE, &helper_row);
-    let runner = ComparisonRunner::new(&helper, [metadata.clone(), metadata.clone()]);
-    let reviewed = read_subject(&runner, &context(), 7).unwrap();
-    let (binding, _) = provenance::ordinary_comparison(&runner, &context(), 7, &reviewed).unwrap();
-    let report = format!(
-        "Test changes confirmed: {} (forge-cli {})",
-        digest(&reviewed, &binding),
-        env!("CARGO_PKG_VERSION")
-    );
-    let result = admit(metadata.clone(), metadata, &helper, &report);
+    let result = confirmed(&helper, &helper_row);
     assert!(result.is_err(), "a cfg-only helper was admitted as a table");
     let err = result.unwrap_err();
     assert!(declaration_tests::detail(err).contains("consolidated-tests:helper"));
@@ -236,10 +324,21 @@ fn a_consolidation_target_must_be_unique_enabled_and_present_at_head() {
         );
         assert!(check(&diff, &body, false).is_err(), "{new}");
     }
+    for opener in [
+        "#!\n[cfg(not(test))]",
+        "#\n!\n[cfg(not(test))]",
+        "#! /* configuration */\n[cfg(not(test))]",
+    ] {
+        refused_table(
+            &format!("{opener}\n{TABLE}"),
+            "split inner attribute was ignored",
+        );
+    }
     let scoped = body.replace(":table", ":inner::table");
     for attr in [
         "#![cfg(any())]",
         "#![cfg(not(test))]",
+        "#!\n[cfg(not(test))]",
         "#![\n    cfg(any())\n]",
     ] {
         let before = format!("mod inner {{\n{attr}\n}}");

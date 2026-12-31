@@ -32,6 +32,7 @@ pub(crate) struct Case {
 pub(crate) enum Form {
     Function,
     Module,
+    Local,
     Call,
     Each,
 }
@@ -43,7 +44,7 @@ impl Image {
             source.lines(),
             language,
             test,
-            |key, name, occurrence, line, column| {
+            |key, name, occurrence, line, column, local| {
                 let form = match language {
                     Language::JavaScript
                         if name.starts_with("it.each(") || name.starts_with("test.each(") =>
@@ -51,6 +52,7 @@ impl Image {
                         Form::Each
                     }
                     Language::JavaScript => Form::Call,
+                    Language::Rust if local => Form::Local,
                     Language::Rust if name.ends_with(';') => Form::Module,
                     _ => Form::Function,
                 };

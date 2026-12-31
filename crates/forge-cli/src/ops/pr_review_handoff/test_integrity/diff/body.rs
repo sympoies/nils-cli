@@ -16,6 +16,7 @@ pub(super) struct Source<'a> {
     language: Language,
     disabled: Vec<bool>,
     python_start: Vec<usize>,
+    python_parent: Vec<Option<usize>>,
 }
 
 impl<'a> Source<'a> {
@@ -26,12 +27,25 @@ impl<'a> Source<'a> {
         // At each physical boundary, remember where its logical statement
         // started. The final boundary also detects unterminated statements.
         let mut python_start = vec![0];
+        let mut python_parent = Vec::new();
+        let mut classes = Vec::new();
         let mut start = 0;
         let mut brackets = Vec::new();
         let mut malformed = false;
         for (i, line) in raw.iter().enumerate() {
             let code = state.mask(line, image.language);
             if image.language == Language::Python {
+                let statement = code.trim_start();
+                let indent = code.len() - statement.len();
+                if i == start && !statement.is_empty() {
+                    while classes.last().is_some_and(|&(level, _)| level >= indent) {
+                        classes.pop();
+                    }
+                }
+                python_parent.push(classes.last().map(|&(_, line)| line));
+                if i == start && statement.starts_with("class ") {
+                    classes.push((indent, i));
+                }
                 for byte in code.bytes() {
                     match byte {
                         b'(' => brackets.push(b')'),
@@ -56,10 +70,26 @@ impl<'a> Source<'a> {
         Self {
             disabled,
             python_start,
+            python_parent,
             raw,
             masked,
             language: image.language,
         }
+    }
+
+    fn decorators(&self, line: usize) -> usize {
+        let mut start = line;
+        let mut cursor = line;
+        while cursor > 0 {
+            cursor = self.python_start[cursor - 1];
+            let previous = self.masked[cursor].trim();
+            if previous.starts_with('@') {
+                start = cursor;
+            } else if !previous.is_empty() {
+                break;
+            }
+        }
+        start
     }
 
     pub fn body(&self, case: &Case, limit: usize) -> Option<Body> {
@@ -69,16 +99,7 @@ impl<'a> Source<'a> {
             if self.python_start[line] != line {
                 return None;
             }
-            let mut cursor = line;
-            while cursor > 0 {
-                cursor = self.python_start[cursor - 1];
-                let previous = self.masked[cursor].trim();
-                if previous.starts_with('@') {
-                    start = cursor;
-                } else if !previous.is_empty() {
-                    break;
-                }
-            }
+            start = self.decorators(line);
         }
         while self.language != Language::Python && start > 0 {
             let prev = self.masked[start - 1].trim();
@@ -112,7 +133,7 @@ impl<'a> Source<'a> {
                 break;
             }
         }
-        if case.form == Form::Module || self.disabled[line] {
+        if matches!(case.form, Form::Module | Form::Local) || self.disabled[line] {
             return None;
         }
         let indent = self.raw[line].len() - self.raw[line].trim_start().len();
@@ -257,6 +278,25 @@ impl<'a> Source<'a> {
                 .join("\n");
             raw.push('\n');
         }
+        // Class decorators affect every method, but their source lines
+        // belong to the class and must never be consumed as a moved body.
+        if self.language == Language::Python {
+            let mut parent = self.python_parent[line];
+            while let Some(class) = parent {
+                let attributes = self.decorators(class)..class;
+                if self.disabled[attributes.clone()]
+                    .iter()
+                    .any(|disabled| *disabled)
+                {
+                    return None;
+                }
+                if !attributes.is_empty() {
+                    raw.push('\0');
+                    raw.push_str(&self.raw[attributes].join("\n"));
+                }
+                parent = self.python_parent[class];
+            }
+        }
         Some(Body {
             start,
             end: last + 1,
@@ -348,6 +388,7 @@ fn brace_depth(depth: usize, byte: u8) -> usize {
 /// A skip inside an unrelated test must not disable a later sibling.
 fn disabled_scopes(lines: &[String], language: Language) -> Vec<bool> {
     let mut pending = false;
+    let mut rust_prefix = "";
     let mut disabled_at = None;
     let mut depth = 0usize;
     lines
@@ -362,7 +403,19 @@ fn disabled_scopes(lines: &[String], language: Language) -> Vec<bool> {
             if python && disabled_at.is_some_and(|start| indentation <= start) {
                 disabled_at = None;
             }
-            let compact = scopes::compact(text);
+            let mut compact = scopes::compact(text);
+            // Attribute tokens can be separated by comments and newlines.
+            // Join only the opener, leaving braces on their original line.
+            if language == Language::Rust {
+                compact.insert_str(0, rust_prefix);
+                rust_prefix = if compact.ends_with("#!") {
+                    "#!"
+                } else if compact.ends_with('#') {
+                    "#"
+                } else {
+                    ""
+                };
+            }
             // Inner attributes apply to the enclosing scope, including depth
             // zero for the whole crate. Unknown conditions are not evidence
             // that the test runs. cfg(test) itself is active in the harness.
@@ -394,7 +447,7 @@ fn disabled_scopes(lines: &[String], language: Language) -> Vec<bool> {
                     disabled_at = Some(depth + 1);
                 }
                 pending = disabled
-                    && (text.starts_with("#[") || text.starts_with('@') || (rust && pending))
+                    && (compact.starts_with("#[") || text.starts_with('@') || (rust && pending))
                     && !text.contains(['{', '}', ';']);
                 depth = text.bytes().fold(depth, brace_depth);
                 if disabled_at.is_some_and(|start| depth < start) {
