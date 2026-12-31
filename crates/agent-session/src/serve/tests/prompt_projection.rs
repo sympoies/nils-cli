@@ -1234,3 +1234,189 @@ async fn s3_typed_header_prompt_does_not_reopen_without_new_evidence_and_preserv
         *opened_with_card.lock().unwrap()
     );
 }
+
+#[tokio::test]
+async fn t1_mismatched_launch_receipt_without_growth_skips_lookup() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let temp = tempfile::tempdir().expect("temp dir");
+    let state_dir = temp.path().join("state");
+    let sessions_dir = state_dir.join("sessions");
+    let transcript = temp.path().join("claude-t1.jsonl");
+    let record = provider_discovery_record("t1-claude", "hs-t1-claude", "launch-t1", 1);
+    let provider_id = record.provider_resume.as_ref().unwrap().session_id.clone();
+
+    // Write a launch-notice.json bound to a *different* conversation id (e.g., before /clear).
+    let session_dir = sessions_dir.join(&record.id);
+    crate::ensure_private_dir(&session_dir).unwrap();
+    let other_notice =
+        "<!-- agent-notice:v1 kind=dispatch.bootstrap source=agent-session -->\n\nOld launch\n";
+    crate::write_private_file(
+        &session_dir.join("launch-notice.json"),
+        json!({
+            "launch": {
+                "session_id": record.id,
+                "incarnation": "launch-t1",
+                "generation": 1,
+                "profile": null
+            },
+            "provider_session_id": "different-conversation-id",
+            "kind": "dispatch.bootstrap",
+            "source": "agent-session",
+            "bytes": other_notice.len(),
+            "sha256": crate::send::claude_notice::sha256(other_notice.as_bytes())
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+
+    let human = json!({"type":"user","sessionId":provider_id,"isSidechain":false,
+        "promptSource":"typed","uuid":"human-t1","message":{"role":"user","content":"real human"}});
+    std::fs::write(&transcript, format!("{human}\n")).unwrap();
+
+    let open_count = Arc::new(AtomicUsize::new(0));
+    let registry = Arc::new(
+        ProviderPromptDiscoveryRegistry::with_resolver_and_tracker_opener(
+            {
+                let transcript = transcript.clone();
+                let provider_id = provider_id.clone();
+                move |_| {
+                    Some(ProviderPromptSource::test_path(
+                        ProviderKind::Claude,
+                        provider_id.clone(),
+                        transcript.clone(),
+                    ))
+                }
+            },
+            {
+                let open_count = open_count.clone();
+                move |source, binding, card, state_dir, profile| {
+                    open_count.fetch_add(1, Ordering::SeqCst);
+                    ProviderLastPromptTracker::open_source_unvalidated(
+                        source, binding, card, state_dir, profile,
+                    )
+                }
+            },
+        ),
+    );
+
+    // Wait for initial cold recovery to settle on "real human".
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let projection = registry
+                .last_prompt_projection(&record, Some(&state_dir))
+                .await
+                .unwrap();
+            if projection.state == LastPromptState::Current
+                && projection.prompt.as_ref().map(|p| p.text.as_str()) == Some("real human")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("initial prompt");
+    let opens_after_initial = open_count.load(Ordering::SeqCst);
+    assert_eq!(opens_after_initial, 1);
+
+    // Mode 0o100 allows traversing sessions/<id>/launch-notice.json (is_file() == true)
+    // while failing read_dir(sessions/) if binding_for_source is erroneously called again.
+    std::fs::set_permissions(&sessions_dir, std::fs::Permissions::from_mode(0o100)).unwrap();
+    let mut results = Vec::new();
+    for _ in 0..4 {
+        results.push(
+            registry
+                .last_prompt_projection(&record, Some(&state_dir))
+                .await
+                .unwrap(),
+        );
+    }
+    let opens_after_polls = open_count.load(Ordering::SeqCst);
+    // Restore permissions before asserting so TempDir cleanup always succeeds.
+    std::fs::set_permissions(&sessions_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    for projection in results {
+        assert_eq!(
+            projection.state,
+            LastPromptState::Current,
+            "without transcript growth, binding_for_source must not run again"
+        );
+        assert_eq!(
+            projection.prompt.as_ref().map(|p| p.text.as_str()),
+            Some("real human")
+        );
+    }
+    assert_eq!(
+        opens_after_polls, opens_after_initial,
+        "repeated projection calls without transcript growth must not re-run lookup or reopen"
+    );
+}
+
+#[tokio::test]
+async fn t2_unreadable_ledger_does_not_blank_transcript_without_notice_header() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().expect("temp dir");
+    let state_dir = temp.path().join("state");
+    let transcript = temp.path().join("claude-t2.jsonl");
+    let record = provider_discovery_record("t2-claude", "hs-t2-claude", "launch-t2", 1);
+    let provider_id = record.provider_resume.as_ref().unwrap().session_id.clone();
+
+    let human = json!({"type":"user","sessionId":provider_id,"isSidechain":false,
+        "promptSource":"typed","uuid":"human-t2","message":{"role":"user","content":"ordinary prompt"}});
+    std::fs::write(&transcript, format!("{human}\n")).unwrap();
+
+    // Create an invalid-mode ledger (0o644) so store::Reader::open would return Err if called.
+    let ledger_dir = state_dir.join("history/claude-notices");
+    std::fs::create_dir_all(&ledger_dir).unwrap();
+    std::fs::set_permissions(&ledger_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let ledger = ledger_dir.join("ledger.jsonl");
+    std::fs::write(&ledger, b"").unwrap();
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let registry = Arc::new(
+        ProviderPromptDiscoveryRegistry::with_resolver_and_tracker_opener(
+            {
+                let transcript = transcript.clone();
+                let provider_id = provider_id.clone();
+                move |_| {
+                    Some(ProviderPromptSource::test_path(
+                        ProviderKind::Claude,
+                        provider_id.clone(),
+                        transcript.clone(),
+                    ))
+                }
+            },
+            ProviderLastPromptTracker::open_source_unvalidated,
+        ),
+    );
+
+    let settled = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let projection = registry
+                .last_prompt_projection(&record, Some(&state_dir))
+                .await
+                .unwrap();
+            if projection.state == LastPromptState::Current
+                && projection.prompt.as_ref().map(|p| p.text.as_str()) == Some("ordinary prompt")
+            {
+                break projection;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let projection = settled.expect(
+        "unreadable ledger must not blank a transcript that has no agent-notice:v1 marker",
+    );
+    assert_eq!(projection.state, LastPromptState::Current);
+    assert_eq!(
+        projection.prompt.as_ref().map(|p| p.text.as_str()),
+        Some("ordinary prompt")
+    );
+}

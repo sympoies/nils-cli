@@ -347,7 +347,7 @@ fn rebind_late_launch(
     let launch_ready = incomplete
         || pending_pair
         || (unbound_header && evidence_changed)
-        || (open.awaiting_launch_binding()
+        || (open.awaiting_launch_growth()
             && state
                 .join("sessions")
                 .join(&record.id)

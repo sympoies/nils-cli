@@ -875,8 +875,10 @@ impl ProviderLastPromptTracker {
         self.evidence_stamp = stamp;
     }
 
-    pub(crate) fn awaiting_launch_binding(&self) -> bool {
+    pub(crate) fn awaiting_launch_growth(&self) -> bool {
         self.awaiting_launch_binding
+            && fs::metadata(&self.tail.source.path)
+                .is_ok_and(|metadata| metadata.len() > self.tail.offset)
     }
 
     pub(crate) fn is_incomplete_lookup(&self) -> bool {
@@ -900,9 +902,7 @@ impl ProviderLastPromptTracker {
         self.incomplete_lookup
             || self.has_pending_pair()
             || self.has_unbound_header_prompt()
-            || (self.awaiting_launch_binding
-                && fs::metadata(&self.tail.source.path)
-                    .is_ok_and(|metadata| metadata.len() > self.tail.offset))
+            || self.awaiting_launch_growth()
     }
 
     pub(crate) fn refresh(&mut self) -> ProviderLastPromptRefresh {
@@ -1698,7 +1698,9 @@ fn read_preview_with_binding(
         mask_bound_launch(&mut buffer, start, binding);
     }
     let mut notices_incomplete = false;
-    if let Some(state) = state_dir {
+    let marker = b"agent-notice:v1";
+    let has_notice_marker = buffer.windows(marker.len()).any(|window| window == marker);
+    if has_notice_marker && let Some(state) = state_dir {
         match crate::provider_history::history_images::native_notices::Bindings::load_for_source(
             state,
             source.provider.as_str(),
