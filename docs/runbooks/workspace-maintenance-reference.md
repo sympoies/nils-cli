@@ -362,6 +362,7 @@ Help, plan-only inspection, and the explicit docs-only lane do not take a slot.
 | --- | --- | --- |
 | `NILS_CLI_GATE_SLOTS` | `1` | Maximum concurrent code gates for the user on this host. |
 | `NILS_CLI_GATE_TIMEOUT_SECONDS` | `3600` | Best-effort gate and contained-runner queue timeout in seconds. |
+| `NILS_CLI_GATE_UPGRADE_LOCK` | unset | Optional path to a shared lock that protects running gates during host tool upgrades on Linux and macOS. |
 | `NILS_CLI_GATE_PRIORITY` | `normal` | `urgent` tickets precede normal tickets; FIFO within each priority. Other values fail before queueing. |
 | `NILS_CLI_RUNNER_MAX` | `max(1, min(2, CPU count / 4, MemAvailable / 4 GiB))` | Host contained-runner slots and upper bound on nextest/libtest concurrency; integer division. |
 | `CARGO_BUILD_JOBS` | `1` | Cargo compilation concurrency, including coverage compilation; clamped to the runner maximum. |
@@ -377,6 +378,18 @@ the shared runner and gate limits together to permit additional concurrency.
 If the admission floor exceeds the host's total memory, the wrapper rejects it
 before joining the queue; lower the floor and memory caps together on a smaller
 dedicated host.
+
+When configured, the gate takes its slot first, then takes shared `flock` locks
+on the configured path with `.entry` appended and on the configured path itself,
+in that order. It releases the entry lock immediately and holds the main lock
+through workload cleanup. An upgrader takes both locks exclusively in the same
+order, so new gates wait behind a pending upgrade. The holder passes its PID in
+`NILS_CLI_UPGRADE_LOCK_HOLDER` to its children. Nested gates skip both locks
+while that PID is live.
+
+Both lock waits share a 2400-second limit, separate from the slot queue timeout.
+The gate reports contention at least once a minute and exits before starting work
+with status 75 on timeout or 2 if a lock file is unusable.
 
 For an explicitly prioritized invocation, set `NILS_CLI_GATE_PRIORITY=urgent`
 on the gate command (for example, `NILS_CLI_GATE_PRIORITY=urgent bash
