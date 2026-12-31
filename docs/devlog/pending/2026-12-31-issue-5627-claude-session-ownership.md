@@ -12,8 +12,8 @@
 
 - Two registered owners could receive opposite halves of one turn from a file:
   a self-proven answer claimed the input its parentUuid names across sessions,
-  and forward inheritance never compared sessions. The fix was reviewed in
-  #5621 and deferred here; the literal-marker cases stay with #5628.
+  and forward inheritance never compared sessions. The fix was reviewed
+  in #5621 and deferred here; the literal-marker cases stay with #5628.
 
 ### Evidence
 
