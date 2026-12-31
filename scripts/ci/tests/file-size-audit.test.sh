@@ -63,6 +63,7 @@ make_repo() {
   mkdir -p "$dir/scripts/ci/lib"
   cp "$script" "$dir/scripts/ci/file-size-audit.sh"
   cp "$helper" "$dir/scripts/ci/lib/rust_file_size.py"
+  cp "$repo_root/scripts/ci/lib/test_growth.py" "$dir/scripts/ci/lib/"
   git init -q "$dir"
   write_baseline "$dir"
   printf '%s' "$dir"
@@ -105,7 +106,9 @@ run_audit() {
 expect_status() {
   local label="$1" want="$2"
   if [[ "$status" -ne "$want" ]]; then
-    fail "$label: exit status $status, want $want"
+    echo "assertion failed: $label: exit status $status, want $want" >&2
+    echo "$audit_output" >&2
+    exit 1
   fi
 }
 
@@ -156,6 +159,60 @@ case_baselined_growth_fails() {
   run_audit "$dir" --strict
   expect_status "baselined growth" 1
   expect_contains "growth reported" "type=baselined-file-grew path=crates/demo/src/big.rs kind=impl baseline=2001 current=2002"
+  echo "ok"
+}
+
+case_crate_test_lines() {
+  echo "== listed test growth needs a strict decrease across the same crate =="
+  local dir loss want
+  dir="$(make_repo crate-tests)"
+  mkdir -p "$dir/crates/demo/tests" "$dir/crates/demo/src/child" "$dir/crates/other/benches"
+  gen_lines 3001 >"$dir/crates/demo/tests/api.rs"
+  printf '#[cfg(test)]\nmod child;\n' >"$dir/crates/demo/src/lib.rs"
+  printf 'mod nested;\n' >"$dir/crates/demo/src/child.rs"
+  gen_lines 20 >"$dir/crates/demo/src/child/nested.rs"
+  gen_lines 30 >"$dir/crates/other/benches/run.rs"
+  gen_lines 2001 >"$dir/crates/demo/src/big.rs"
+  gen_lines 3100 >"$dir/crates/demo/tests/old.rs"
+  git -C "$dir" add crates
+  run_audit "$dir" --update-baseline
+  expect_status "prepare base" 0
+  commit_all "$dir" base
+
+  gen_lines 3011 >"$dir/crates/demo/tests/api.rs"
+  gen_lines 1 >"$dir/crates/other/benches/run.rs"
+  for loss in 11 10 9; do
+    gen_lines "$((20 - loss))" >"$dir/crates/demo/src/child/nested.rs"
+    want=1
+    if (( loss > 10 )); then want=0; fi
+    git -C "$dir" show HEAD:scripts/ci/file-size-baseline.tsv >"$dir/scripts/ci/file-size-baseline.tsv"
+    run_audit "$dir" --strict
+    expect_status "loss $loss against original row" "$want"
+    run_audit "$dir" --update-baseline
+    expect_status "refresh after loss $loss" 0
+    run_audit "$dir" --strict
+    expect_status "loss $loss against refreshed row" "$want"
+  done
+
+  # A larger reduction cannot pay for a new oversized file or implementation.
+  gen_lines 1 >"$dir/crates/demo/src/child/nested.rs"
+  gen_lines 2002 >"$dir/crates/demo/src/big.rs"
+  run_audit "$dir" --strict
+  expect_status "implementation growth" 1
+  expect_contains "implementation growth" "type=baselined-file-grew path=crates/demo/src/big.rs kind=impl"
+  gen_lines 2001 >"$dir/crates/demo/src/big.rs"
+  gen_lines 3002 >"$dir/crates/demo/tests/new.rs"
+  git -C "$dir" add crates/demo/tests/new.rs
+  run_audit "$dir" --strict
+  expect_status "unlisted test" 1
+  expect_contains "new test file" "type=new-over-limit-file path=crates/demo/tests/new.rs kind=test"
+  # A smaller baseline total must not hide a refreshed row in a growing crate.
+  gen_lines 3010 >"$dir/crates/demo/tests/old.rs"
+  gen_lines 150 >"$dir/crates/demo/tests/new.rs"
+  run_audit "$dir" --update-baseline
+  run_audit "$dir" --strict
+  expect_status "refreshed growth with smaller listed total" 1
+  expect_contains "refreshed row" "type=baselined-file-grew path=crates/demo/tests/api.rs kind=test"
   echo "ok"
 }
 
@@ -474,6 +531,7 @@ case_unresolvable_base_fails_strict() {
 
 case_new_over_limit_impl_fails
 case_baselined_growth_fails
+case_crate_test_lines
 case_shrink_requires_baseline_update
 case_baseline_row_for_deleted_file_is_stale
 case_baseline_total_cannot_increase

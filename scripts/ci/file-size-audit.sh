@@ -12,10 +12,12 @@ Runs the per-file size ratchet over tracked crates/**/*.rs files. Limits:
 
 Regressions:
   - a file over a limit without a baseline row (new-over-limit-file)
-  - a baselined file that grew (baselined-file-grew)
+  - a baselined file that grew (baselined-file-grew), except an existing
+    test row when all measured test lines in its crate strictly decrease
+    against the merge base
   - a baseline row that is stale: the file is gone, is now within the limit,
     or shrank (stale-baseline-row); refresh with --update-baseline
-  - a per-kind baseline total larger than at the merge base with <ref>
+  - a per-kind baseline total, excluding eligible test growth, larger than at the merge base with <ref>
     (baseline-total-increased); when the change set modifies the measurement
     helper, the combined impl+test total is compared instead
 
@@ -154,6 +156,17 @@ if ! git rev-parse --verify --quiet "${base_ref}^{commit}" >/dev/null; then
   echo "WARN: base ref does not resolve to a commit: $base_ref; skipping baseline total check"
 fi
 
+growth="${tmp_dir}/test-growth.tsv"
+base_baseline="${tmp_dir}/base-baseline.tsv"
+: >"$growth"
+if [[ "$base_resolves" -eq 1 ]]; then
+  merge_base="$(git merge-base HEAD "$base_ref")"
+  if git cat-file -e "${merge_base}:${baseline_file}" 2>/dev/null; then
+    git show "${merge_base}:${baseline_file}" >"$base_baseline"
+    python3 -B scripts/ci/lib/test_growth.py "$merge_base" "$base_baseline" "$baseline" "$measured" >"$growth"
+  fi
+fi
+
 awk -F '\t' -v impl_limit="$impl_limit" -v test_limit="$test_limit" '
   function limit_for(kind) {
     return kind == "impl" ? impl_limit : test_limit
@@ -173,6 +186,12 @@ awk -F '\t' -v impl_limit="$impl_limit" -v test_limit="$test_limit" '
     rows[$1 SUBSEP $2] = $3 + 0
     next
   }
+  FILENAME == ARGV[4] {
+    key = $1 SUBSEP "test"
+    original[key] = $2 + 0
+    eligible[key] = $3 + 0
+    next
+  }
   END {
     for (key in over) {
       if (key in rows) {
@@ -187,6 +206,12 @@ awk -F '\t' -v impl_limit="$impl_limit" -v test_limit="$test_limit" '
       cur = (key in current) ? current[key] : 0
       base = rows[key]
       lim = limit_for(part[2])
+      if (key in original && cur >= base && base >= original[key]) {
+        if (eligible[key]) {
+          continue
+        }
+        base = original[key]
+      }
       if (cur > base) {
         printf "type=baselined-file-grew path=%s kind=%s baseline=%d current=%d limit=%d\n", \
           part[1], part[2], base, cur, lim
@@ -197,13 +222,10 @@ awk -F '\t' -v impl_limit="$impl_limit" -v test_limit="$test_limit" '
       }
     }
   }
-' "$tracked" "$measured" "$baseline" >"$regressions"
+' "$tracked" "$measured" "$baseline" "$growth" >"$regressions"
 
 if [[ "$base_resolves" -eq 1 ]]; then
-  merge_base="$(git merge-base HEAD "$base_ref")"
-  if git cat-file -e "${merge_base}:${baseline_file}" 2>/dev/null; then
-    base_baseline="${tmp_dir}/base-baseline.tsv"
-    git show "${merge_base}:${baseline_file}" >"$base_baseline"
+  if [[ -f "$base_baseline" ]]; then
     base_sums="$(awk -F '\t' 'NR > 1 { sum[$2] += $3 } END { print sum["impl"] + 0, sum["test"] + 0 }' "$base_baseline")"
     current_sums="$(awk -F '\t' 'NR > 1 { sum[$2] += $3 } END { print sum["impl"] + 0, sum["test"] + 0 }' "$baseline_file")"
     read -r base_impl base_test <<<"$base_sums"
@@ -220,7 +242,8 @@ if [[ "$base_resolves" -eq 1 ]]; then
       if (( current_impl > base_impl )); then
         echo "type=baseline-total-increased kind=impl base=${base_impl} current=${current_impl}" >>"$regressions"
       fi
-      if (( current_test > base_test )); then
+      test_credit="$(awk -F '\t' '{ sum += $4 } END { print sum + 0 }' "$growth")"
+      if (( current_test - test_credit > base_test )); then
         echo "type=baseline-total-increased kind=test base=${base_test} current=${current_test}" >>"$regressions"
       fi
     fi
