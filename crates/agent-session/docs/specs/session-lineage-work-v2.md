@@ -231,6 +231,15 @@ A session that resumes another keeps its parent, its opener and its role.
 
 ## Changing the parent
 
+The proposed [domain handover](domain-handover-v1.md) adds a scoped form
+for the current coordinator. Verify successor readiness and predecessor
+stop, transfer mail, then move each direct child with its current revision.
+Use the remote parent's own daemon for runtime evidence. Transfer again to
+collect late mail and admitted replies addressed to the stopped predecessor.
+Rollback stops the successor, resumes the predecessor, returns unread mail
+once and returns only children recorded as moved and still eligible.
+The ordinary forms below keep their existing permissions.
+
 When [lifecycle enforcement](lifecycle-decisions-v1.md#native-writes) is
 enabled, append `--request-id KEY` to each invocation. Retry with exactly
 the same key and revision. A transfer uses the child's session ID as its
