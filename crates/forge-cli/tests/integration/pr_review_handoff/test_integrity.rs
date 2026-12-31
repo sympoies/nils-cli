@@ -302,11 +302,16 @@ fn pre_review_test_changes_declares_a_read_only_operation_effect() {
 #[test]
 fn preview_accepts_large_cleanup_without_fetching_non_test_patches() {
     let stub = fixture(HEAD, &[], vec![]);
+    let sha = call_budget::write_image(
+        stub.tempdir.path(),
+        "head-content",
+        "def test_contract():\n    assert True",
+    );
     let files = (0..2500).map(|index| json!({
         "filename":format!("evidence/record{index}.json"), "status":"removed", "sha":OLD,
         "additions":0, "deletions":1, "patch":format!("@@ -1 +0,0 @@\n-{}", "x".repeat(1800))
     })).chain((0..4).map(|index| json!({
-        "filename":format!("tests/test_contract{index}.py"), "status":"added", "sha":HEAD,
+        "filename":format!("tests/test_contract{index}.py"), "status":"added", "sha":sha,
         "additions":2, "deletions":0, "patch":"@@ -0,0 +1,2 @@\n+def test_contract():\n+    assert True"
     }))).collect::<Vec<_>>();
     assert!(

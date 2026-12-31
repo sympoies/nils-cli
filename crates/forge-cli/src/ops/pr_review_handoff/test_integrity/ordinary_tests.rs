@@ -2,6 +2,14 @@ use super::*;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 
+pub(super) fn blob_id(text: &str) -> String {
+    use sha1::{Digest, Sha1};
+    let mut hash = Sha1::new();
+    hash.update(format!("blob {}\0", text.len()));
+    hash.update(text.as_bytes());
+    format!("{:x}", hash.finalize())
+}
+
 // Translate the small raw-diff fixtures into the PR-files API representation.
 pub(super) fn files(patch: &str) -> Vec<Value> {
     patch
@@ -24,6 +32,15 @@ pub(super) fn files(patch: &str) -> Vec<Value> {
             "additions": hunks.unwrap_or("").lines().filter(|line| line.starts_with('+')).count(),
             "deletions": hunks.unwrap_or("").lines().filter(|line| line.starts_with('-')).count(),
             "patch": hunks});
+            if status == "removed" {
+                let source = hunks
+                    .unwrap_or("")
+                    .lines()
+                    .filter_map(|line| line.strip_prefix('-'))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                file["sha"] = json!(blob_id(&source));
+            }
             if status == "renamed" {
                 file["previous_filename"] = json!(old);
             }
@@ -65,7 +82,6 @@ pub(super) struct Images(std::collections::BTreeMap<String, Value>);
 impl Images {
     pub(super) fn add(&mut self, file: &mut Value, before: &str, after: &str) {
         use base64::{Engine, engine::general_purpose::STANDARD};
-        use sha1::{Digest, Sha1};
         for (commit, source) in [(MERGE_BASE, before), (HEAD, after)] {
             let path = if commit == MERGE_BASE {
                 file["previous_filename"].as_str()
@@ -73,10 +89,7 @@ impl Images {
                 None
             }
             .unwrap_or_else(|| file["filename"].as_str().unwrap());
-            let mut hash = Sha1::new();
-            hash.update(format!("blob {}\0", source.len()));
-            hash.update(source);
-            let sha = format!("{:x}", hash.finalize());
+            let sha = blob_id(source);
             self.0.insert(
                 format!("repos/acme/widgets/contents/{path}?ref={commit}"),
                 json!({"type":"file", "sha":sha, "size":source.len()}),
@@ -248,11 +261,91 @@ fn incomplete_go_images_refuse_comparison() {
 }
 
 #[test]
+fn whole_file_evidence_rejects_a_truncated_final_line() {
+    let path = "api_test.go";
+    let partial = "func TestOne(t *testing.T) {";
+    let complete = format!("{partial} t.Skip() }}");
+    for status in ["added", "removed"] {
+        let diff = if status == "added" {
+            patch(path, "", partial)
+        } else {
+            patch(path, partial, "")
+        };
+        let metadata = subject(HEAD, BASE, "");
+        let mut runner = ComparisonRunner::new(&diff, [metadata.clone(), metadata]);
+        let file = &mut runner.files[0];
+        file["status"] = json!(status);
+        runner.images.add(file, &complete, &complete);
+        assert!(
+            comparison(&runner, &context(), 7, HEAD).is_err(),
+            "{status} accepted a partial image"
+        );
+    }
+}
+
+#[test]
+fn whole_file_evidence_preserves_the_blob_bytes() {
+    let path = "api_test.go";
+    for status in ["added", "removed"] {
+        for ending in ["\r\n", "\n", ""] {
+            let source = format!("func TestOne(t *testing.T) {{ t.Skip() }}{ending}");
+            for omitted in [true, false] {
+                let metadata = subject(HEAD, BASE, "");
+                let mut runner =
+                    ComparisonRunner::new(&patch(path, "", "one"), [metadata.clone(), metadata]);
+                let file = &mut runner.files[0];
+                file["status"] = json!(status);
+                let added = status == "added";
+                file["additions"] = json!(usize::from(added));
+                file["deletions"] = json!(usize::from(!added));
+                file["patch"] = if omitted {
+                    Value::Null
+                } else {
+                    let hunk = if added {
+                        "@@ -0,0 +1 @@\n+"
+                    } else {
+                        "@@ -1 +0,0 @@\n-"
+                    };
+                    json!(format!("{hunk}{}", source.trim_end_matches('\n')))
+                };
+                runner.images.add(file, &source, &source);
+                let (_, _, inspected) = comparison(&runner, &context(), 7, HEAD).unwrap();
+                let side = if added {
+                    &inspected.after
+                } else {
+                    &inspected.before
+                };
+                assert_eq!(side[path].source, source, "{status} omitted={omitted}");
+                if added {
+                    assert_eq!(inspected.findings[0].kind, "new-skip");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn unchanged_rename_pins_both_paths_and_preserves_scoped_occurrences() {
     let patch =
         "diff --git a/tests/a.rs b/tests/b.rs\nrename from tests/a.rs\nrename to tests/b.rs\n";
     let source = "mod suite {\n    #[test]\n    fn same() { assert_eq!(v, \"}\"); }\n    #[test]\n    fn same() {}\n}";
     let metadata = subject(HEAD, BASE, "");
+    let mut disabled = ComparisonRunner::new(
+        &patch.replace("tests/b.rs", "tests/a.rs.disabled"),
+        [metadata.clone(), metadata.clone()],
+    );
+    disabled.files[0]["patch"] = json!("");
+    disabled.images.add(&mut disabled.files[0], source, source);
+    let (_, _, disabled) = comparison(&disabled, &context(), 7, HEAD).unwrap();
+    assert_eq!(disabled.before["tests/a.rs"].cases[0].key, "suite::same");
+    assert_eq!(disabled.after["tests/a.rs.disabled"].source, source);
+    assert_eq!(
+        disabled.findings,
+        [diff::Finding {
+            path: "tests/a.rs".into(),
+            kind: "deleted-test".into()
+        }]
+    );
     let mut runner = ComparisonRunner::new(patch, [metadata.clone(), metadata]);
     runner.files[0]["patch"] = json!("");
     runner.images.add(&mut runner.files[0], source, source);

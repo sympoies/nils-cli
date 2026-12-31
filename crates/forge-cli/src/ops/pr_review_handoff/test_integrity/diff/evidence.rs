@@ -1,6 +1,6 @@
 //! Retain the exact source behind a scoped identity. Masked text and compact
 //! row keys lose literal values and cannot establish equivalent test bodies.
-use super::{Counts, Finding, Language, cases, scan};
+use super::{Counts, Finding, Language, scan};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Default)]
@@ -75,20 +75,9 @@ impl Image {
     }
 }
 
-/// A provider addition or deletion already carries all lines on its one
-/// present side. The provider's line totals are checked before inspection.
-pub(super) fn whole_side(lines: &[String]) -> String {
-    lines
-        .iter()
-        .filter(|line| *line != cases::HUNK)
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 pub(crate) enum Images {
     Both(String, String),
-    Added,
-    Removed,
+    Added(String),
+    Removed(String),
     PatchOnly,
 }

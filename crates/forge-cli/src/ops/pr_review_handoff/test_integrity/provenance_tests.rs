@@ -23,7 +23,7 @@ fn ordinary_cleanup_ignores_large_non_test_deletions() {
         .chain((0..4).map(|n| {
             json!({
                 "filename": format!("tests/contract{n}.rs"), "status": "added",
-                "sha": BLOB, "additions": 2, "deletions": 0,
+                "sha": ordinary_tests::blob_id("#[test]\nfn contract() { assert!(true); }"), "additions": 2, "deletions": 0,
                 "patch": "@@ -0,0 +1,2 @@\n+#[test]\n+fn contract() { assert!(true); }"
             })
         }))
@@ -296,7 +296,7 @@ fn complete_large_identical_import_is_admitted_only_after_independent_confirmati
 #[test]
 fn declared_adaptation_remains_visible_and_needs_normal_declaration() {
     let mut fixture = ImportFixture::new(625);
-    fixture.files[0]["sha"] = json!(HEAD);
+    fixture.files[0]["sha"] = json!(ordinary_tests::blob_id("test.skip('contract', () => {});"));
     fixture.files[0]["patch"] = json!("@@ -0,0 +1 @@\n+test.skip('contract', () => {});");
     fixture.body = fixture.body.replace(
         "\"adaptations\":[]",
@@ -385,11 +385,11 @@ fn provenance_keeps_residual_file_and_byte_limits() {
         &format!("\"adaptations\":{}", json!(paths)),
     );
     for file in &mut fixture.files {
-        file["sha"] = json!(HEAD);
+        file["sha"] = json!(ordinary_tests::blob_id(&"x".repeat(11_600)));
     }
     assert_limit(fixture.inspect().unwrap_err(), "file_count");
     let mut fixture = ImportFixture::new(1);
-    fixture.files[0]["sha"] = json!(HEAD);
+    fixture.files[0]["sha"] = json!(ordinary_tests::blob_id(&"x".repeat(4 * 1024 * 1024)));
     fixture.files[0]["patch"] = json!(format!("@@ -0,0 +1 @@\n+{}", "x".repeat(4 * 1024 * 1024)));
     fixture.body = fixture.body.replace(
         "\"adaptations\":[]",
@@ -428,7 +428,7 @@ fn existing_modified_and_deleted_tests_cannot_be_omitted_by_import_mappings() {
     fixture.files[0] = json!({"filename":"vendor/tests/import0.test.ts", "status":"modified",
         "sha":BLOB, "additions":1, "deletions":1, "patch":"@@ -1 +1 @@\n-assert(value === 42);\n+assert(value);"});
     fixture.files[1] = json!({"filename":"vendor/tests/import1.test.ts", "status":"removed",
-        "sha":BLOB, "additions":0, "deletions":1, "patch":"@@ -1 +0,0 @@\n-// shared test helper"});
+        "sha":ordinary_tests::blob_id("// shared test helper"), "additions":0, "deletions":1, "patch":"@@ -1 +0,0 @@\n-// shared test helper"});
     fixture.images.add(
         &mut fixture.files[0],
         "assert(value === 42);",
@@ -491,6 +491,7 @@ fn verified_blob_and_declaration_changes_expire_confirmation() {
 fn invalid_or_example_declarations_cannot_activate_an_import_exemption() {
     let mut fixture = ImportFixture::new(1);
     let original = fixture.body.clone();
+    fixture.files[0]["sha"] = json!(ordinary_tests::blob_id(&"x".repeat(11_600)));
     fixture.body = format!("```markdown\n{original}```\n");
     fixture.inspect().unwrap();
     assert!(
@@ -521,6 +522,10 @@ fn invalid_or_example_declarations_cannot_activate_an_import_exemption() {
 fn added_fixture(count: usize) -> ImportFixture {
     let mut fixture = ImportFixture::new(count);
     fixture.tree["tree"] = json!([]);
+    let sha = ordinary_tests::blob_id(&"x".repeat(11_600));
+    for file in &mut fixture.files {
+        file["sha"] = json!(sha);
+    }
     let paths: Vec<_> = fixture
         .files
         .iter()
@@ -536,6 +541,7 @@ fn added_fixture(count: usize) -> ImportFixture {
 #[test]
 fn declared_additions_retain_skip_detection_patch_completeness_and_residual_limits() {
     let mut fixture = added_fixture(1);
+    fixture.files[0]["sha"] = json!(ordinary_tests::blob_id("test.skip('contract', () => {});"));
     fixture.files[0]["patch"] = json!("@@ -0,0 +1 @@\n+test.skip('contract', () => {});");
     let (_, _, findings) = fixture.inspect().unwrap();
     assert_eq!(
@@ -556,6 +562,7 @@ fn declared_additions_retain_skip_detection_patch_completeness_and_residual_limi
         fixture.inspect().unwrap_err().kind(),
         "test_changes_incomplete"
     );
+    fixture.files[0]["sha"] = json!(ordinary_tests::blob_id(&"x".repeat(4 * 1024 * 1024)));
     fixture.files[0]["patch"] = json!(format!("@@ -0,0 +1 @@\n+{}", "x".repeat(4 * 1024 * 1024)));
     assert_limit(fixture.inspect().unwrap_err(), "diff_bytes");
     assert_limit(added_fixture(300).inspect().unwrap_err(), "file_count");
@@ -627,7 +634,7 @@ fn systemd_escaped_mount_deletion_alongside_deleted_test_requires_declaration() 
         }),
         json!({
             "filename": "tests/contract.test.ts", "status": "removed",
-            "sha": BLOB, "additions": 0, "deletions": 1,
+            "sha": ordinary_tests::blob_id("assert(value === 42);"), "additions": 0, "deletions": 1,
             "patch": "@@ -1 +0,0 @@\n-assert(value === 42);\n"
         }),
     ];

@@ -291,8 +291,12 @@ is `test_changes_incomplete`. Provider calls are bounded per run by the
 
 Inspection reads verified UTF-8 blobs at the merge base and head for scoped
 source files and Go test files (`*_test.go`), including renames without hunks.
-Whole-file additions and removals can use their complete patches. The backend
-response ceiling also applies to these image reads. The comparison retains
+For a whole-file addition or removal, the reconstructed bytes must match the
+provider blob ID, including line endings. A mismatch refuses the comparison.
+When a patch is omitted, the comparison keeps the exact verified blob bytes.
+A rename to an unsupported extension retains the original test identities
+and the file-level deletion finding. The backend response ceiling applies
+to these image reads. The comparison retains
 each scoped key, occurrence, source location and original text internally.
 These additional reads leave finding keys and confirmation inputs unchanged.
 

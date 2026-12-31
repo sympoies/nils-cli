@@ -253,9 +253,6 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
     } else {
         &file.new
     };
-    if path.is_empty() || !source(path) {
-        return;
-    }
     let test = test_path(&file.old) || test_path(&file.new);
     let old_language = Language::of(&file.old);
     let new_language = Language::of(&file.new);
@@ -272,8 +269,8 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
         && matches!(images, Images::Both(..));
     let (old, new) = match images {
         Images::Both(old, new) => (Some(old), Some(new)),
-        Images::Added => (None, Some(evidence::whole_side(&file.after))),
-        Images::Removed => (Some(evidence::whole_side(&file.before)), None),
+        Images::Added(text) => (None, Some(text)),
+        Images::Removed(text) => (Some(text), None),
         Images::PatchOnly => (None, None),
     };
     if let Some(old) = old {
@@ -291,6 +288,9 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
             new_skips = skips;
         }
         inspection.after.insert(file.new.clone(), image);
+    }
+    if !source(path) {
+        return;
     }
     let mut add = |kind: String| {
         found.insert(Finding {

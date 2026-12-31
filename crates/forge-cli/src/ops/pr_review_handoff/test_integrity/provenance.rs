@@ -265,6 +265,7 @@ pub(super) fn comparison<R: BackendRunner>(
     };
     let mut manifest = Vec::new();
     let mut residual = String::new();
+    let mut whole = BTreeMap::new();
     let mut adaptations = BTreeSet::new();
     let mut additions = BTreeSet::new();
     for file in &files {
@@ -299,24 +300,29 @@ pub(super) fn comparison<R: BackendRunner>(
                 adaptations.insert(file.filename.clone());
             }
         }
-        if file.patch.is_some() {
-            residual.push_str(&residual_patch(file)?);
-        } else {
-            residual.push_str(&residual::patch(
-                runner,
-                ctx,
-                subject,
-                merge_base.as_deref().unwrap_or(&subject.base),
-                file,
-            )?);
-        }
+        residual.push_str(&residual::patch(
+            runner,
+            ctx,
+            subject,
+            merge_base.as_deref().unwrap_or(&subject.base),
+            file,
+            &mut whole,
+        )?);
     }
     if adaptations != d.adaptations.iter().cloned().collect()
         || additions != d.additions.iter().cloned().collect()
     {
         return Err(mismatch());
     }
-    let mut inspection = inspect(runner, ctx, subject, &files, &mut merge_base, &residual)?;
+    let mut inspection = inspect(
+        runner,
+        ctx,
+        subject,
+        &files,
+        &mut merge_base,
+        &residual,
+        whole,
+    )?;
     inspection
         .findings
         .extend(adaptations.iter().map(|path| diff::Finding {
@@ -349,6 +355,7 @@ fn inspect<R: BackendRunner>(
     files: &[ChangedFile],
     merge_base: &mut Option<String>,
     patch: &str,
+    mut whole: BTreeMap<String, diff::Images>,
 ) -> Result<diff::Inspection, ForgeError> {
     let by_path: BTreeMap<_, _> = files
         .iter()
@@ -387,11 +394,8 @@ fn inspect<R: BackendRunner>(
     let wanted: BTreeSet<_> = wanted.iter().map(|file| file.filename.as_str()).collect();
     diff::detect_with_images(patch, |path| {
         let file = by_path.get(path).ok_or_else(incomplete)?;
-        match file.status.as_str() {
-            "added" => return Ok(diff::Images::Added),
-            "removed" => return Ok(diff::Images::Removed),
-            _ if !wanted.contains(path) => return Ok(diff::Images::PatchOnly),
-            _ => {}
+        if !wanted.contains(path) {
+            return Ok(whole.remove(path).unwrap_or(diff::Images::PatchOnly));
         }
         let (before, after) = match prefetched.remove(path) {
             Some(images) => images,
