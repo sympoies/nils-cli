@@ -7,10 +7,13 @@ use std::time::Duration;
 
 use super::turn::{Confirmation, Outcome};
 use super::{Readiness, SendRefusal, for_record};
+use crate::send_guard::key::{self, Composer, Evidence};
 use crate::{CliContext, CliError, SessionRecord};
 
 pub(crate) trait Fake: Sized {
     fn start() -> Self;
+    fn refuse_after_claim() -> Self;
+    fn recover(&self);
     fn context(&self) -> &CliContext;
     fn record(&self) -> SessionRecord;
     fn tmux(&self) -> &Path;
@@ -20,6 +23,82 @@ pub(crate) trait Fake: Sized {
     fn exit_on_interrupt(&self);
     fn second_bridge(&self) -> Result<(), CliError>;
     const RESTART_REFUSAL: &'static str;
+}
+
+fn refused<P: Fake>() -> P {
+    let fake = P::refuse_after_claim();
+    let failure = fake.guarded("retry").unwrap_err();
+    let details = failure.details().unwrap();
+    assert_eq!(details["stage"], "claimed");
+    assert_eq!(details["dispatched"], false);
+    assert_eq!(fake.writes(), 0);
+    assert!(matches!(
+        key::load(fake.context(), &fake.record(), "retry")
+            .unwrap()
+            .unwrap()
+            .evidence,
+        Evidence::NotSubmitted {
+            composer: Composer::Absent
+        }
+    ));
+    fake.recover();
+    fake
+}
+
+pub(crate) fn retry_after_refusal<P: Fake>() {
+    let fake = refused::<P>();
+    fake.guarded("retry").expect("a refused key is reusable");
+    assert_eq!(fake.writes(), 1);
+    assert!(matches!(
+        key::load(fake.context(), &fake.record(), "retry")
+            .unwrap()
+            .unwrap()
+            .evidence,
+        Evidence::Submitted
+    ));
+    assert_eq!(
+        fake.guarded("retry").unwrap_err().code(),
+        "send-idempotency-key-used"
+    );
+    assert_eq!(fake.writes(), 1);
+}
+
+pub(crate) fn concurrent_retries<P: Fake>() {
+    let fake = refused::<P>();
+    let (context, record, tmux) = (fake.context(), fake.record(), fake.tmux());
+    let barrier = Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let retry = || {
+            let mut args = crate::send::unguarded_args(
+                record.id.clone(),
+                Some("contract prompt".into()),
+                vec![crate::SpecialKey::Enter],
+                false,
+                tmux.to_owned(),
+            );
+            args.guards = crate::send_guard::GuardArgs {
+                require_idle: true,
+                require_empty_composer: true,
+                expect_runtime: Some(record.runtime.as_ref().unwrap().launch_id.clone()),
+                idempotency_key: Some("retry".into()),
+                ..Default::default()
+            };
+            barrier.wait();
+            crate::send::send_to_session(context, args).map(drop)
+        };
+        let other = scope.spawn(retry);
+        [retry(), other.join().unwrap()]
+    });
+    assert_eq!(
+        results.iter().filter(|result| result.is_ok()).count(),
+        1,
+        "{results:?}"
+    );
+    assert_eq!(
+        results.into_iter().find_map(Result::err).unwrap().code(),
+        "send-idempotency-key-used"
+    );
+    assert_eq!(fake.writes(), 1);
 }
 
 pub(crate) fn admission<P: Fake>() {

@@ -167,6 +167,8 @@ async fn dispatch_async(
         text: text.to_string(),
         wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
     };
+    // write_frame ends with the newline required by read_frame. A partial
+    // request cannot be dispatched. After the newline, require a send reply.
     tokio::time::timeout(
         CONTROL_TIMEOUT,
         protocol::write_frame(stream.get_mut(), &request),
@@ -185,6 +187,6 @@ async fn dispatch_async(
     match response {
         Response::Sent { confirmation } => Ok(confirmation),
         Response::SendRefused { refusal } => Err(refusal),
-        _ => Err(SendRefusal::TargetChanged),
+        _ => Err(SendRefusal::Unconfirmed),
     }
 }

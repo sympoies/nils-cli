@@ -70,6 +70,13 @@ pub(super) fn deliver(
         .saturating_duration_since(Instant::now())
         .min(evidence_budget)
         + preparation.evidence_budget;
+    // An interrupted send must leave Unknown. Only an explicit pre-write
+    // refusal can restore the negative evidence when the attempt drops.
+    delivery.dispatch();
+    let mut unwritten = |code| {
+        delivery.composer(send_guard::key::Composer::Absent);
+        Err(refused(&record, code, "claimed", false))
+    };
     match runtime.send(context, &record, &text, wait) {
         Ok(confirmation) => {
             delivery.submitted();
@@ -95,28 +102,17 @@ pub(super) fn deliver(
                 claude_ack: None,
             })
         }
-        // The bridge wrote nothing: the claim stays reusable.
-        Err(SendRefusal::LoginExpired) => {
-            Err(refused(&record, "agy-login-expired", "claimed", false))
-        }
-        Err(SendRefusal::WorkerUnsettled) => {
-            Err(refused(&record, "agy-worker-unsettled", "claimed", false))
-        }
-        Err(SendRefusal::Busy) => Err(refused(&record, "send-session-not-idle", "claimed", false)),
-        Err(SendRefusal::TargetChanged) => {
-            Err(refused(&record, "send-identity-mismatch", "claimed", false))
-        }
-        Err(SendRefusal::Unavailable) => {
-            Err(refused(&record, "agy-bridge-unavailable", "claimed", false))
-        }
+        Err(SendRefusal::LoginExpired) => unwritten("agy-login-expired"),
+        Err(SendRefusal::WorkerUnsettled) => unwritten("agy-worker-unsettled"),
+        Err(SendRefusal::Busy) => unwritten("send-session-not-idle"),
+        Err(SendRefusal::TargetChanged) => unwritten("send-identity-mismatch"),
+        Err(SendRefusal::Unavailable) => unwritten("agy-bridge-unavailable"),
         // A terminal response proves the prompt reached the provider.
         // Keep the claim even if the turn produced no agent work.
         Err(SendRefusal::NoProviderWork) => {
-            delivery.dispatch();
             Err(refused(&record, "agy-no-provider-work", "submit", true))
         }
         Err(SendRefusal::QuotaExhausted { resets_at }) => {
-            delivery.dispatch();
             let mut error = refused(&record, agy::QUOTA_EXHAUSTED, "submit", true);
             if let Some(details) = error.0.details.as_mut() {
                 details["resets_at"] = json!(resets_at.and_then(agy::epoch_text));
@@ -125,7 +121,6 @@ pub(super) fn deliver(
         }
         // The prompt may be in the provider; the consumed claim stays.
         Err(SendRefusal::Unconfirmed) => {
-            delivery.dispatch();
             Err(refused(&record, "send-native-unconfirmed", "submit", true))
         }
     }
