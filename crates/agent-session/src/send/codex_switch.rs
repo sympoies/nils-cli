@@ -78,6 +78,7 @@ pub(super) fn confirm(
             return Ok(send_submit::SubmitReport {
                 outcome: send_submit::SubmitOutcome::Submitted,
                 enter_presses: 1,
+                open_dialog: None,
             });
         }
         thread::sleep(Duration::from_millis(100));

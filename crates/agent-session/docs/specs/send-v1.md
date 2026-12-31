@@ -644,11 +644,16 @@ bundle provides control-plane classifications, not an RPC or hook-wait trace.
 ## Output and exit codes
 
 Unguarded sends keep their existing output, submission retry behavior, and
-exit codes. Guarded success adds `guards: { "atomic": false }` to JSON;
+exit codes, except that a positively recognized open selection menu refuses
+literal input with `send-dialog-open` before any pane write. Guarded success
+adds `guards: { "atomic": false }` to JSON;
 the native continuation profile also adds the optional `native` receipt above.
 Text output retains the existing rendering. No raw key or composer text is
 included in refusal output. Use `--format json` to consume `error.code` and
-`error.details` without parsing prose.
+`error.details` without parsing prose. When a positively recognized dialog is
+what the pane shows after the submitting Enter, the report adds
+`submission.open_dialog` (currently `"selection-menu"` for the Codex `/new`
+worktree menu), so an `unverified` outcome names the dialog that is open.
 
 | Exit | Meaning |
 | --- | --- |
@@ -671,6 +676,7 @@ included in refusal output. Use `--format json` to consume `error.code` and
 | `send-composer-not-empty` | A visible draft exists before paste. |
 | `send-composer-unobservable` | The composer cannot be read exactly. |
 | `send-composer-mismatch` | After paste, the composer differs from the submitted text. |
+| `send-dialog-open` | The pane shows a positively recognized selection menu (for example, the Codex `/new` worktree menu): literal text would be dropped and Enter would answer the highlighted entry. Refused before paste (`details.dialog = "selection-menu"`, `safe_to_retry: true`); answer with named special keys. |
 | `send-text-multiline` | Guarded multiline text is unsupported on this path or contains unsafe controls; refused before paste. |
 | `send-bracketed-paste-unavailable` | The pane has not enabled bracketed paste; enable it or send one line. |
 | `send-multiline-target-unverifiable` | The multiline paste target cannot be safely identified. |

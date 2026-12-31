@@ -1,6 +1,7 @@
 //! Exact composer observation, retaining dim styling for native empty hints.
 use super::{
     CLAUDE_QUEUED_HINT, DIALOG_HINTS, PASTE_PLACEHOLDERS, claude_composer, codex_composer, compact,
+    starts_with_numbered_choice,
 };
 use unicode_width::UnicodeWidthChar;
 
@@ -299,6 +300,35 @@ pub(crate) fn claude_composer_has_dialog(pane: &str) -> bool {
     // hints as the only readable evidence in the pane.
     let controls = claude_composer(&lines).map_or(lines.as_slice(), |(_, footer)| footer);
     footer_has_dialog(controls)
+}
+
+/// How many bottom pane lines can still carry a selection menu's own footer
+/// hint (`enter select · esc back`) below wrapped entry text.
+const SELECTION_MENU_HINT_WINDOW: usize = 6;
+
+/// Codex replaces its composer with a selection menu: the highlighted entry
+/// keeps the `›` composer glyph but is a numbered choice (`› 1. …`), exactly
+/// where `codex_composer` stops recognizing a composer, and the menu's own
+/// `enter select` / `esc back` hint sits at the bottom of the pane. Such a
+/// menu takes no typed text and its Enter answers the highlighted entry, so
+/// a caller that must refuse literal input needs this positive recognition
+/// instead of the generic unrecognized classification.
+pub(crate) fn codex_selection_menu_open(pane: &str) -> bool {
+    let Some((plain, _)) = styled_text(pane) else {
+        return false;
+    };
+    let lines: Vec<&str> = plain.lines().collect();
+    let Some(start) = lines.iter().rposition(|line| line.starts_with('›')) else {
+        return false;
+    };
+    if !starts_with_numbered_choice(&lines[start]['›'.len_utf8()..]) {
+        return false;
+    }
+    let bottom = lines.len().saturating_sub(SELECTION_MENU_HINT_WINDOW);
+    lines[bottom..].iter().any(|line| {
+        let lower = line.to_lowercase();
+        DIALOG_HINTS.iter().any(|hint| lower.contains(hint))
+    })
 }
 
 /// The same classification, naming the first observation step that failed.

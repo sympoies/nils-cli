@@ -27,9 +27,10 @@ pub(crate) use composer::placeholder::{
 };
 pub(crate) use composer::terminal_wrap::terminal_layout;
 pub(crate) use composer::{
-    Unobserved, claude_composer_has_dialog, composer_holds, direct_composer_observation,
-    exact_composer_input, exact_composer_observation, known_multiline_cursor_holds,
-    known_multiline_input, known_multiline_prompt_input, wrapped_composer_occupied,
+    Unobserved, claude_composer_has_dialog, codex_selection_menu_open, composer_holds,
+    direct_composer_observation, exact_composer_input, exact_composer_observation,
+    known_multiline_cursor_holds, known_multiline_input, known_multiline_prompt_input,
+    wrapped_composer_occupied,
 };
 pub(crate) use composer::{codex_notice_cursor_path, command_ui_observed};
 
@@ -132,6 +133,11 @@ impl SubmitOutcome {
 pub(crate) struct SubmitReport {
     pub(crate) outcome: SubmitOutcome,
     pub(crate) enter_presses: u32,
+    /// A positively recognized dialog the pane showed instead of a submitted
+    /// composer (for example a Codex `/new` selection menu), so an
+    /// `unverified` outcome names the dialog that is open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) open_dialog: Option<&'static str>,
 }
 
 /// What the composer must show while it still holds the sent text.
@@ -389,9 +395,13 @@ pub(crate) fn submit_and_confirm(
     let mut presses = 1;
     let started = Instant::now();
     let mut last_press = started;
-    let report = |outcome, presses| SubmitReport {
+    // The dialog named in the report is the one the last observed pane shows,
+    // so a send that later reaches a composer no longer claims an open menu.
+    let mut open_dialog: Option<&'static str> = None;
+    let report = |outcome, presses, open_dialog| SubmitReport {
         outcome,
         enter_presses: presses,
+        open_dialog,
     };
     if !observable {
         let outcome = if has_exited(remaining().min(CAPTURE_TIMEOUT)) {
@@ -399,7 +409,7 @@ pub(crate) fn submit_and_confirm(
         } else {
             SubmitOutcome::Unverified
         };
-        return Ok(report(outcome, presses));
+        return Ok(report(outcome, presses, open_dialog));
     }
     let mut unrecognized_polls = 0;
     // The verdict at the end of the budget rests on the last pane tmux actually
@@ -412,7 +422,7 @@ pub(crate) fn submit_and_confirm(
             } else {
                 SubmitOutcome::Unverified
             };
-            return Ok(report(outcome, presses));
+            return Ok(report(outcome, presses, open_dialog));
         }
         thread::sleep(POLL_INTERVAL);
         let pane = observe(remaining().min(CAPTURE_TIMEOUT));
@@ -420,11 +430,14 @@ pub(crate) fn submit_and_confirm(
         // remove the pane entirely. Verify the exact runtime before retrying
         // or trusting that stale observation. Unknown liveness is not exit.
         if has_exited(remaining().min(CAPTURE_TIMEOUT)) {
-            return Ok(report(SubmitOutcome::Submitted, presses));
+            return Ok(report(SubmitOutcome::Submitted, presses, open_dialog));
         }
         let Some(pane) = pane else {
             continue;
         };
+        if agent == "codex" {
+            open_dialog = codex_selection_menu_open(&pane).then_some("selection-menu");
+        }
         let current = classify(agent, &pane, probe);
         last_view = current;
         unrecognized_polls = if current == Composer::Unrecognized {
@@ -433,15 +446,15 @@ pub(crate) fn submit_and_confirm(
             0
         };
         match current {
-            Composer::Queued => return Ok(report(SubmitOutcome::Queued, presses)),
+            Composer::Queued => return Ok(report(SubmitOutcome::Queued, presses, open_dialog)),
             Composer::Clear if seen_pending => {
-                return Ok(report(SubmitOutcome::Submitted, presses));
+                return Ok(report(SubmitOutcome::Submitted, presses, open_dialog));
             }
             Composer::Pending => {
                 seen_pending = true;
                 if last_press.elapsed() >= RETRY_AFTER {
                     if presses >= MAX_ENTER_PRESSES || !may_press() {
-                        return Ok(report(SubmitOutcome::Stuck, presses));
+                        return Ok(report(SubmitOutcome::Stuck, presses, open_dialog));
                     }
                     press_enter()?;
                     presses += 1;
@@ -453,12 +466,12 @@ pub(crate) fn submit_and_confirm(
             Composer::Clear | Composer::Unrecognized
                 if !seen_pending && started.elapsed() >= RETRY_AFTER =>
             {
-                return Ok(report(SubmitOutcome::Unverified, presses));
+                return Ok(report(SubmitOutcome::Unverified, presses, open_dialog));
             }
             Composer::Unrecognized
                 if seen_pending && unrecognized_polls >= UNRECOGNIZED_POLLS_AFTER_PENDING =>
             {
-                return Ok(report(SubmitOutcome::Unverified, presses));
+                return Ok(report(SubmitOutcome::Unverified, presses, open_dialog));
             }
             Composer::Clear | Composer::Unrecognized => {}
         }
@@ -572,6 +585,34 @@ mod tests {
   No, and tell Codex what to do differently
   Press enter to confirm or esc to cancel
 ";
+    // The Codex `/new` worktree selection menu, sanitized captures from issue
+    // #5624 (Codex 0.180.0), including a narrow pane where entries wrap.
+    const CODEX_SELECTION_MENU: &str =
+        "› 1. Use current Git worktree  Keep using the current working directory
+  2. Create new Git worktree   Create a separate checkout of this repository in
+                              another directory
+  enter select · esc back
+";
+    const CODEX_SELECTION_MENU_NARROW: &str =
+        "› 1. Use current Git worktree  Keep using the current
+                              working directory
+  2. Create new Git worktree   Create a separate checkout
+                              of this repository in another
+                              directory
+  enter select · esc back
+";
+    // A transcript that quotes the menu above an ordinary empty composer.
+    const CODEX_MENU_QUOTED_ABOVE_COMPOSER: &str = "› /new
+
+› 1. Use current Git worktree  Keep using the current working directory
+  2. Create new Git worktree   Create a separate checkout of this repository in
+                              another directory
+  enter select · esc back
+
+› Ask Codex to do anything
+
+  GPT-6.1 high · Context 100% left · /tmp/probe
+";
 
     fn probe_of(text: &str) -> Probe {
         probe(text).expect("probe")
@@ -626,6 +667,72 @@ mod tests {
             Composer::Unrecognized,
             "a transcript echo above a dialog must not read as a pending composer"
         );
+    }
+
+    #[test]
+    fn codex_selection_menu_recognizes_positive_pane_images() {
+        assert!(codex_selection_menu_open(CODEX_SELECTION_MENU));
+        assert!(
+            codex_selection_menu_open(CODEX_SELECTION_MENU_NARROW),
+            "wrapped menu entries stay a menu"
+        );
+        assert!(
+            codex_selection_menu_open(CODEX_DIALOG),
+            "the credits selection dialog is the same menu family"
+        );
+    }
+
+    #[test]
+    fn codex_selection_menu_ignores_composers_and_quoted_menus() {
+        assert!(!codex_selection_menu_open(CODEX_SUBMITTED));
+        assert!(!codex_selection_menu_open(CODEX_MENU_QUOTED_ABOVE_COMPOSER));
+        assert!(!codex_selection_menu_open(
+            "› Ask Codex to do anything\n\n  GPT-6.1 high · Context 100% left · /tmp/probe\n"
+        ));
+        // A numbered typed line is only a menu with the menu's own footer.
+        assert!(!codex_selection_menu_open(
+            "› 1. buy milk\n\n  GPT-6.1 high · Context 100% left · /tmp/probe\n"
+        ));
+        assert!(!codex_selection_menu_open(
+            "› 1. Use current Git worktree  Keep using the current working directory\n  2. Create new Git worktree   Create a separate checkout\n"
+        ));
+    }
+
+    #[test]
+    fn a_codex_menu_opened_by_the_submitting_enter_names_the_open_dialog() {
+        let probe = probe_of("Scratch test: reply only OK.\nline two\nline three");
+        let observed = RefCell::new(0usize);
+        let pressed = RefCell::new(0u32);
+        let result = submit_and_confirm(
+            "codex",
+            &probe,
+            Instant::now() + HOLD_BUDGET,
+            |_| {
+                let index = *observed.borrow();
+                *observed.borrow_mut() += 1;
+                // The pending composer before the Enter, then the opened menu.
+                Some(if index == 0 {
+                    CODEX_PENDING.to_string()
+                } else {
+                    CODEX_SELECTION_MENU.to_string()
+                })
+            },
+            |_| false,
+            || true,
+            || {
+                *pressed.borrow_mut() += 1;
+                Ok(false)
+            },
+        );
+        assert_eq!(
+            result.unwrap(),
+            SubmitReport {
+                outcome: SubmitOutcome::Unverified,
+                enter_presses: 1,
+                open_dialog: Some("selection-menu")
+            }
+        );
+        assert_eq!(*pressed.borrow(), 1);
     }
 
     #[test]
@@ -761,7 +868,8 @@ mod tests {
             result.unwrap(),
             SubmitReport {
                 outcome: SubmitOutcome::Submitted,
-                enter_presses: 1
+                enter_presses: 1,
+                open_dialog: None
             }
         );
         assert_eq!(pressed, 1);
@@ -774,7 +882,8 @@ mod tests {
             result.unwrap(),
             SubmitReport {
                 outcome: SubmitOutcome::Stuck,
-                enter_presses: MAX_ENTER_PRESSES
+                enter_presses: MAX_ENTER_PRESSES,
+                open_dialog: None
             }
         );
         assert_eq!(pressed, MAX_ENTER_PRESSES);
@@ -787,7 +896,8 @@ mod tests {
             result.unwrap(),
             SubmitReport {
                 outcome: SubmitOutcome::Stuck,
-                enter_presses: 1
+                enter_presses: 1,
+                open_dialog: None
             }
         );
         assert_eq!(pressed, 1);
@@ -800,7 +910,8 @@ mod tests {
             result.unwrap(),
             SubmitReport {
                 outcome: SubmitOutcome::Unverified,
-                enter_presses: 1
+                enter_presses: 1,
+                open_dialog: None
             }
         );
         assert_eq!(pressed, 1);

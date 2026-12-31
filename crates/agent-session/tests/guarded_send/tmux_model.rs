@@ -237,6 +237,19 @@ impl Model {
         }
     }
 
+    /// A static selection-menu pane image. With `menu-after-enter` the menu
+    /// only replaces the composer once an Enter reached the pane, which models
+    /// a menu a submitted command opened.
+    fn menu_pane(&self) -> Option<String> {
+        if !self.on("menu-pane") {
+            return None;
+        }
+        if self.on("menu-after-enter") && !self.on("submissions") {
+            return None;
+        }
+        Some(self.text("menu-pane"))
+    }
+
     /// Outlast the production per-call timeout on each cleanup call whose
     /// number the `slow-cleanup-calls` marker lists.
     fn slow_cleanup_call(&self) {
@@ -829,6 +842,10 @@ impl Model {
             || self.on("capture-fails")
         {
             return 1;
+        }
+        if let Some(menu) = self.menu_pane() {
+            self.out += &menu;
+            return 0;
         }
         if self.on("capture-oversize") {
             if self.claude() {

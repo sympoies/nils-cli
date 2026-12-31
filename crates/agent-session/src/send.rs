@@ -260,6 +260,30 @@ fn send_observing(
         )
     {
         preflight(&args.guards, codex_switch::admit(&pane, "admission"))?;
+        // An open selection menu takes no typed text and its Enter answers
+        // the highlighted entry, so literal input is refused before any pane
+        // write. Named special keys stay admitted: they are how the menu is
+        // answered.
+        if carries_literal_text(text.as_deref()) && send_submit::codex_selection_menu_open(&pane) {
+            preflight(
+                &args.guards,
+                Err::<(), CliError>(CliError::runtime(
+                    "send-dialog-open",
+                    format!(
+                        "session {} shows an open selection menu; literal text would be dropped and Enter would answer the highlighted entry. Answer the menu with named special keys.",
+                        record.id
+                    ),
+                    Some(json!({
+                        "id": record.id,
+                        "stage": "admission",
+                        "dialog": "selection-menu",
+                        "pasted": false,
+                        "submitted": false,
+                        "safe_to_retry": true,
+                    })),
+                )),
+            )?;
+        }
     }
     // Idle-only terminal prompts need empty admission for wrapped proof.
     // Keep explicit empty-guard semantics (native dispatch, stale drafts and
@@ -513,6 +537,7 @@ fn confirm_prompt_submission(
         return Ok(send_submit::SubmitReport {
             outcome: send_submit::SubmitOutcome::Unverified,
             enter_presses: 1,
+            open_dialog: None,
         });
     };
     send_submit::submit_and_confirm(
@@ -1019,6 +1044,7 @@ fn guarded(
                 Ok(Some(send_submit::SubmitReport {
                     outcome: send_submit::SubmitOutcome::Unverified,
                     enter_presses: 1,
+                    open_dialog: None,
                 }))
             }
         } else {
