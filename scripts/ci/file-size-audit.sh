@@ -102,7 +102,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-git ls-files -- 'crates/*.rs' | LC_ALL=C sort >"$tracked"
+# Git quotes unusual paths in line-oriented output. Keep raw path bytes
+# through enumeration and refuse names that cannot be stored in the TSV.
+git ls-files -z -- 'crates/*.rs' | while IFS= read -r -d '' path; do
+  case "$path" in
+    *$'\t'*|*$'\r'*|*$'\n'*)
+      echo "error: cannot represent tracked Rust path in the file-size baseline" >&2
+      exit 1
+      ;;
+  esac
+  printf '%s\n' "$path"
+done | LC_ALL=C sort >"$tracked"
 python3 "$helper" <"$tracked" | LC_ALL=C sort >"$measured"
 
 awk -F '\t' -v impl_limit="$impl_limit" -v test_limit="$test_limit" '

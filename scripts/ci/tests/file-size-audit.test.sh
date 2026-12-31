@@ -168,6 +168,7 @@ case_crate_test_lines() {
   dir="$(make_repo crate-tests)"
   mkdir -p "$dir/crates/demo/tests" "$dir/crates/demo/src/child" "$dir/crates/other/benches"
   gen_lines 3001 >"$dir/crates/demo/tests/api.rs"
+  gen_lines 20 >"$dir/crates/demo/tests/example.rs"
   printf '#[cfg(test)]\nmod child;\n' >"$dir/crates/demo/src/lib.rs"
   printf 'mod nested;\n' >"$dir/crates/demo/src/child.rs"
   gen_lines 20 >"$dir/crates/demo/src/child/nested.rs"
@@ -181,7 +182,10 @@ case_crate_test_lines() {
 
   gen_lines 3011 >"$dir/crates/demo/tests/api.rs"
   gen_lines 1 >"$dir/crates/other/benches/run.rs"
-  for loss in 11 10 9; do
+  git -C "$dir" config core.quotePath true
+  git -C "$dir" mv crates/demo/tests/example.rs crates/demo/tests/exämple.rs
+  # A rename alone must not fund growth, including after a baseline refresh.
+  for loss in 0 11 10 9; do
     gen_lines "$((20 - loss))" >"$dir/crates/demo/src/child/nested.rs"
     want=1
     if (( loss > 10 )); then want=0; fi
@@ -193,6 +197,12 @@ case_crate_test_lines() {
     run_audit "$dir" --strict
     expect_status "loss $loss against refreshed row" "$want"
   done
+
+  git -C "$dir" mv crates/demo/tests/exämple.rs $'crates/demo/tests/bad\tname.rs'
+  run_audit "$dir" --strict
+  expect_status "unrepresentable path" 1
+  expect_contains "path refusal" "cannot represent tracked Rust path"
+  git -C "$dir" mv $'crates/demo/tests/bad\tname.rs' crates/demo/tests/exämple.rs
 
   # A larger reduction cannot pay for a new oversized file or implementation.
   gen_lines 1 >"$dir/crates/demo/src/child/nested.rs"
