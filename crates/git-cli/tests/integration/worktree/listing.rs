@@ -6,9 +6,7 @@ use super::{RemovalFixture, fs};
 pub(super) const FULL: usize = 8 * 1024 * 1024;
 
 pub(super) fn bound() -> usize {
-    // The scheduled Linux full-validation job runs the original fixtures.
-    if cfg!(target_os = "linux") && std::env::var("GITHUB_EVENT_NAME").as_deref() == Ok("schedule")
-    {
+    if nils_test_support::full_test_boundaries() {
         FULL
     } else {
         64 * 1024
