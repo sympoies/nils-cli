@@ -84,6 +84,7 @@ pub struct BackendCall {
     pub program: BackendProgram,
     pub argv: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
+    pub(crate) single_attempt: bool,
 }
 
 impl BackendCall {
@@ -98,6 +99,7 @@ impl BackendCall {
             program,
             argv,
             env: Vec::new(),
+            single_attempt: false,
         };
         match program {
             BackendProgram::Gh => {
@@ -112,6 +114,13 @@ impl BackendCall {
             BackendProgram::Local => {}
         }
         call
+    }
+
+    /// A write guarded by a fresh observation must never be retried or
+    /// scheduled for later execution after the observation has gone stale.
+    pub fn single_attempt(mut self) -> Self {
+        self.single_attempt = true;
+        self
     }
 
     /// Bind this call to the resolved provider authority. Process execution also

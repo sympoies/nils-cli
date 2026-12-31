@@ -481,7 +481,7 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         };
         if !self.should_gate(call) {
             return match run(call, timeout) {
-                Err(err) if err.kind() == RATE_LIMITED_KIND => {
+                Err(err) if !call.single_attempt && err.kind() == RATE_LIMITED_KIND => {
                     match self.read_fallback(call, err, started, timeout, &admit, &inner) {
                         reactive::Reaction::Unconfigured(err) => Err(err),
                         reactive::Reaction::Settled(result) => result,
@@ -496,6 +496,9 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         match run(call, call_timeout) {
             Err(err) if err.kind() == RATE_LIMITED_KIND => {
                 self.invalidate_cache(call, host);
+                if call.single_attempt {
+                    return Err(err);
+                }
                 if let reactive::Reaction::Settled(result) =
                     self.read_fallback(call, err, started, timeout, &admit, &inner)
                 {
@@ -893,6 +896,26 @@ mod tests {
             1,
             "still attempts the call after giving up"
         );
+    }
+
+    #[test]
+    fn single_attempt_preserves_admission_and_timeout_but_never_replays() {
+        for enabled in [true, false] {
+            let runner = FakeRunner::with_fail_once(vec![4821]);
+            let clock = FakeClock::new();
+            let gate = RateLimitedRunner::new(&runner, &clock, GateConfig { enabled, ..cfg() });
+            let timeout = Some(Duration::from_secs(10));
+            let call = BackendCall::new(
+                BackendProgram::Gh,
+                ["api", "graphql", "-f", "query=mutation Example{example}"],
+            )
+            .single_attempt();
+            let err = gate.run_with_timeout(&call, timeout).unwrap_err();
+            assert_eq!(err.kind(), RATE_LIMITED_KIND);
+            assert_eq!(runner.real_timeouts(), [timeout]);
+            assert_eq!(runner.probe_count(), usize::from(enabled));
+            assert_eq!(clock.sleep_count(), 0);
+        }
     }
 
     #[test]
