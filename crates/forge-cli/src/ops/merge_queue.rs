@@ -1,6 +1,7 @@
 //! Shared, read-only queue snapshot for PR lifecycle reads and queue callers.
 //! No enqueue/dequeue mutation is performed here.
 mod observation;
+pub(crate) use observation::response;
 pub use observation::{ObservedEntry, QueueObservation, observe};
 
 use serde::Serialize;

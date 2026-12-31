@@ -1,6 +1,19 @@
 use super::MergeMethodFlag;
 use clap::{ArgAction, Args};
 
+#[derive(Args, Debug, Clone)]
+pub struct PrDequeueArgs {
+    /// Number of the queued GitHub pull request.
+    #[arg(value_parser = clap::value_parser!(u64).range(1..))]
+    pub id: u64,
+    /// Full PR head SHA to check before and after removal.
+    #[arg(long, value_name = "SHA")]
+    pub expected_head: String,
+    /// Operator reason recorded in the receipt (1 to 2000 bytes).
+    #[arg(long, value_name = "TEXT")]
+    pub reason: String,
+}
+
 /// `pr merge` arguments. Maps to
 /// `forge-cli-ops-v1.yaml::operations.pr.merge` inputs.
 #[derive(Args, Debug, Clone)]

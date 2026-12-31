@@ -371,6 +371,11 @@ typed:
 - `merge_queue_method_mismatch`: an explicit `--method` differs from the
   queue's configured method.
 
+Use [`pr dequeue`](docs/specs/forge-merge-v1.md#pr-dequeue) to remove a
+queued PR for repair, a base conflict or release ordering. Supply the full
+PR head with `--expected-head` and an operator `--reason`. Preview with
+`--dry-run`. Save the receipt and check the outcome before pushing a repair.
+
 `pr review --submit-review` requires `--expected-head <sha>` and compares the
 provider head before any native review mutation. Summary-only reviews keep the
 pending-only ownership guard. Threaded reviews first append an immutable
