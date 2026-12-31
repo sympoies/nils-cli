@@ -55,8 +55,19 @@ pub(super) fn pane_status(
         return Stopped;
     }
     #[cfg(target_os = "macos")]
-    if crate::delete_recovery::macos_pane_matches(_target, identity.pane_pid) {
-        return Running;
+    {
+        // macOS can hide the held shell's environment. A saved kernel start
+        // time identifies the pane even when its launch markers are hidden.
+        if let Some(start) = identity.pane_start_time {
+            return match crate::coordination::process_start(identity.pane_pid as u32) {
+                Some(current) if current == start => Running,
+                Some(_) => Stopped,
+                None => Unknown,
+            };
+        }
+        if crate::delete_recovery::macos_pane_matches(_target, identity.pane_pid) {
+            return Running;
+        }
     }
     Unknown
 }

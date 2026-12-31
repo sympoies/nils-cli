@@ -1947,14 +1947,10 @@ fn live_codex_work_and_claude_startup_reject_inferred_exits() {
         let pid = pane.id() as libc::pid_t;
         let mut identity = crate::coordination::broker::test_support::process_group_identity(pid);
         identity["launch_id"] = json!(launch);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            identity["pane_start_time"] = json!(
-                crate::read_linux_process_identity(pid)
-                    .unwrap()
-                    .unwrap()
-                    .start_time
-            );
+            identity["pane_start_time"] =
+                json!(crate::coordination::process_start(pane.id()).unwrap());
         }
         record.extra.insert("delete_tmux_identity".into(), identity);
         crate::write_session_record(&context, record).unwrap();

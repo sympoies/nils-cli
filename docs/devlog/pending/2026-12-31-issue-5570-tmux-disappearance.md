@@ -11,6 +11,9 @@
 
 - The inventory belongs to one tmux server. An unrelated server can return a
   complete list that omits a live pane.
+- The pane runs the held launch shell while the provider runs as its child.
+  macOS can hide that shell's environment, so launch records now include the
+  kernel start time in the existing optional field to distinguish PID reuse.
 
 ### Evidence
 

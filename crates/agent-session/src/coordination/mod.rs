@@ -14,6 +14,8 @@ pub(crate) mod delegation;
 mod forwarding;
 mod heartbeat_state;
 mod lock_holder;
+#[cfg(any(test, not(target_os = "linux")))]
+pub(crate) use lock_holder::process_start;
 pub mod mailbox;
 mod mailbox_admission;
 mod mailbox_quota;
