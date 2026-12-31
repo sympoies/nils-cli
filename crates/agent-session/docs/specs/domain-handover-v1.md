@@ -37,9 +37,19 @@ The file is one UTF-8 JSON object with exactly `schema_version` equal to
 as defined below. Only the operator or its privileged configuration service
 writes it. Verify the intended live runtime on its owning daemon, write and
 sync a fresh file in the same directory, atomically rename over the target
-and sync the directory. Unlink and sync to revoke. A resume changes the
-incarnation. The old capability stays invalid. The resumed session needs both a new
-capability and explicit replacement of the designation.
+and sync the directory. Unlink and sync to revoke.
+
+The authority's service user must be able to traverse the directory and
+read each replacement. A root-owned file with mode `0644` works for a
+non-root reader. In a container mount the protected directory read-only
+at the system location. A single-file bind mount can pin the old inode
+after rename or unlink and is forbidden. Reopen the path for every check.
+Verify replacement and revocation from inside the running service before
+activation. Keep all ownership and path checks on a read-only root.
+
+A resume changes the incarnation. The old capability stays invalid.
+The resumed session needs both a new capability and explicit replacement
+of the designation.
 
 The origin daemon verifies the ordinary session capability against the exact
 current runtime and a fresh ready broker. The authority rereads the file and
@@ -133,12 +143,13 @@ policy uses whole seconds.
 
 ### Responses
 
-HTTP 200 returns `{"ok":true,"data":...}`. A refusal returns
+HTTP 200 returns `{"ok":true,"data":...}` for a result. HTTP 202 indicates
+[work in progress](#deadlines-and-limits) for either operation. A refusal returns
 `{"ok":false,"error":{"code":...,"message":...,"details":...}}`.
 `message` is a safe local diagnostic. CLI JSON adds `schema_version` of
 `cli.agent-session.message-transfer.v1` or `cli.agent-session.lineage-set-parent.v1`
-to that envelope. Text renders the same outcome, codes and authorized
-details, including scan errors. Success exits 0, including partial transfer.
+to the result or error envelope. Text renders the same outcome, codes
+and authorized details, including scan errors. HTTP 200 exits 0, including partial transfer.
 
 `details` is `{}` except for `current_revision` on an authorized revision
 conflict and the following evidence failure. After authenticating C,
@@ -153,9 +164,10 @@ key. Report the first failure in machine-key order when several are known.
 | --- | --- |
 | `unreachable` | Connection failed or timed out |
 | `stage-mismatch` | Missing route, incompatible schema or missing, unknown or different stage |
-| `incomplete-scan` | Skipped, unreadable or unverified participant records |
+| `incomplete-scan` | Skipped, unreadable, truncated, oversized or unverified participant scan |
 | `coverage-gap` | Missing placement proof, changed scope or excluded child host |
 | `policy-mismatch` | Inconsistent lifecycle enforcement |
+| `limit-exceeded` | Non-scan evidence or result exceeds a protocol bound |
 | `missing-evidence` | Other required proof, trusted transport or durable storage unavailable |
 
 Before those checks or if ownership of the failing machine is uncertain,
@@ -163,7 +175,7 @@ keep `details` empty. Never expose another owner's key. The relay and CLI
 must construct safe messages from codes and validated fields. Discard raw
 peer text, addresses, paths and transport errors.
 
-Both data objects echo the six common request members. Parent success adds
+Both HTTP 200 data objects echo the six common request members. Parent success adds
 `session_id` (CHILD) and the committed [lineage](session-lineage-work-v2.md#lineage).
 Transfer adds exactly the following fields.
 
@@ -220,15 +232,20 @@ before exclusion. For a machine never provisioned for this owner's sessions,
 the provisioning record and enforced isolation suffice. A missing grant,
 an offline board row or an operator list alone proves nothing.
 
-Enforce exclusion at the registry boundary. Before enabling any writer
-(including local or operator start, parent change, import or restore) that
-could introduce such a reference, invalidate the exclusion at the authority
-and enroll the machine. If that cannot be enforced, include the machine.
-Keep existing operator permissions. Serialize placement changes with
-completion and deletion. Reconcile coverage against the authoritative
-registry inventory at each scan. Unknown history, a new uncovered registry
-or evidence of a child outside the set blocks completion and deletion.
-Retain P, report `coverage-gap` and require enrollment and a new scan.
+Only the operator changes placement through protected configuration.
+There is no enrollment or invalidation route. Keep all writers capable of
+introducing a child fenced on an excluded machine, including local and
+operator start, parent change, import and restore. If any writer cannot
+be fenced, include the machine. Keep existing operator permissions.
+
+Before enabling those writers, revoke the designation, reconcile, remove
+the exclusion and add the machine in one configuration update. The authority
+durably records the expanded set and increased revision before reactivation
+and writer release. Serialize the update with completion and deletion.
+Reconcile coverage against the authoritative registry inventory at each
+scan. Unknown history, a new uncovered registry or evidence of a child
+outside the set blocks completion and deletion. Retain P, report
+`coverage-gap` and require enrollment and a new scan.
 A known outside child cannot be moved until its host is enrolled.
 Refuse an otherwise authorized request naming an unenrolled host with
 `handover-evidence-unavailable` and `coverage-gap`.
@@ -248,9 +265,9 @@ on S's host. The fourth host must return before H can finish.
 
 The relay owns the handover journal and routes each operation. Use the
 [succession transport](console-succession-stop-v1.md#routes-and-media-type)
-credential separation, configured protected peers and pinned routes. For
-this protocol use POST, the client JSON rules and a 15-second timeout per
-hop. The capability stays on C's host. No relay secret reaches a session.
+credential separation, configured protected peers and pinned routes.
+Use POST and the client JSON rules. The capability stays on C's host.
+No relay secret reaches a session.
 
 1. C's daemon posts the unchanged request to
    `/api/coordination/handover/{op}/v1` where `op` is `transfer` or `parent`.
@@ -330,6 +347,56 @@ machine ownership, ID, full creation time, incarnation, generation, role,
 display revision, readiness and management against the prepared
 operation. A lineage machine hint, a board row, a client-supplied
 generation or a local namesake cannot authorize the write.
+
+### Deadlines and limits
+
+Allow 15 seconds per relay-to-daemon call, 120 seconds for C's daemon to
+the relay and 135 seconds for the client to C's daemon. Use elapsed time
+from each call's start. Keep each binding valid for at most 15 seconds.
+A longer outer deadline never extends a proof.
+
+After 100 seconds of relay work, start no further steps. For an unfinished
+authorized apply or parent change return HTTP 202 by 115 seconds.
+Recheck current designation and ownership before disclosing progress. Use
+`{"ok":true,"data":...}` with exactly the six common request members and
+`state: "in-progress"` in `data`. The operation may already have effects.
+C's daemon passes 202 through. The CLI reports temporary failure to obtain
+a final result with exit 75, `ok: false`, code `handover-in-progress`
+and empty details. Never report a completed parent change on 202.
+
+Retry 202 or a lost outer response verbatim with K. Resume from durable
+decisions and reservations after fresh checks. Never start a duplicate
+effect. Unresolved decisions still require reconciliation. A preview
+timeout or unfinished scan follows the evidence failure rules below.
+A scan timeout after delivery preserves the batch result.
+
+| Bound | Maximum |
+| --- | ---: |
+| Client and origin-to-relay request body | 64 KiB |
+| Relay-to-daemon request body, including one delivery | 256 KiB |
+| Response body on any hop | 1 MiB |
+| Encoded caller and binding header values | 2 KiB and 8 KiB respectively |
+| Mail rows per batch | 256 |
+| Matching children per scan across all participants | 1024 |
+
+Measure encoded header values and uncompressed UTF-8 JSON bytes before
+parsing. Reject content encodings. Enforce the limits while reading and
+before sending. The internal request allowance covers a single JSON-escaped
+[16 KiB message](coordination-mailbox-v1.md#mailbox-limits-and-state-machine)
+and its proof. Other mailbox limits remain in force.
+
+Reject oversized requests before effects. An internal size refusal
+for a relay-built request is a proof failure for C. Plan batches against the row
+and encoded result limits before admission. If the batch or required
+non-scan proof cannot fit, refuse with `handover-evidence-unavailable`
+and `limit-exceeded`. Never silently drop rows.
+
+Treat excess children, scan byte overflow including the aggregate result,
+missing end of input or a truncated scan as `incomplete-scan` on the
+responsible host (the authority for aggregate overflow). Apply the
+[scan failure rules](#completion-and-missing-evidence).
+For an oversized or lost response after a possible mutation, recover by
+K as for a lost reply. Never infer non-delivery or send a partial payload.
 
 ### Mutation and recovery
 
@@ -628,12 +695,15 @@ designation, owner, request binding, required machines, stage, current
 roles, stopped and ready evidence, then operation preconditions. A request
 refusal authorizes no new mailbox, outbox or lineage effect. Uncertain
 prior effects require readback. Return the following HTTP status and
-CLI exit for the managed forms.
+CLI exit for the managed forms. The [202 retry](#deadlines-and-limits)
+is an interim result outside this refusal table.
 
 | HTTP / exit | Code | Condition |
 | --- | --- | --- |
 | 400 / 64 | `handover-invalid` | Bad media, shape, ID, option combination or identical endpoints |
 | 400 / 64 | `lineage-invalid`, `role-requires-root`, `lineage-depth-exceeded` | Native placement, cycle, root or depth failure |
+| 413 / 64 | `handover-invalid` | Request body exceeds its byte limit |
+| 431 / 64 | `handover-invalid` | Encoded caller or binding header exceeds its limit |
 | 401 / 65 | `coordination-unauthorized` | Missing, invalid, delegated or stale session capability |
 | 403 / 65 | `coordinator-not-current` | Designation differs, including an old incarnation |
 | 403 / 65 | `handover-owner-mismatch` | Incorrect machine, ingress binding, grant or owner |
@@ -693,8 +763,9 @@ all managed previews and writes. Existing operator commands stay available.
 
 ### Implementation split
 
-The companion relay owns participant coverage, scoped stage checks,
-third-host caller proof, policy comparison, scan aggregation, safe errors,
+The companion relay enforces the deadlines and size limits and owns
+participant coverage, scoped stage checks, third-host caller proof,
+policy comparison, scan aggregation, safe errors,
 resume continuity and carry validation alongside its decision journal.
 Part 1 must implement these with the daemon writers, forward delivery,
 reply collection and parent changes. Enforce placement before permitting
@@ -751,6 +822,12 @@ Verify refusal leaves domain state unchanged, every delivered item has one
 readable copy, child revisions advance once per direction and ordinary
 operator and forwarding behavior remains intact.
 
+- Delay each relay step on both routes. Retry 202 and lost responses
+  with the same K and check one effect. Test each size limit at and just
+  above the bound, including a truncated response and aggregate overflow.
+- Run the authority as a non-root reader with a read-only directory mount.
+  Replace and unlink the designation on the host. Verify the next request
+  observes each change without restarting the service.
 - Race enrollment, restore and an outside child against a scan and guarded
   deletion. Reject missing coverage, skipped records and attempts to shrink
   H. Exercise failed scans before and after delivery in both directions.

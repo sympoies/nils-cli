@@ -852,12 +852,15 @@ Managed handover starts disabled. The operator must
 [declare the participants](../specs/domain-handover-v1.md#participants-and-coverage)
 and prove that excluded machines cannot hold or acquire a child unnoticed.
 Follow the [activation sequence](../specs/domain-handover-v1.md#deployment-and-implementation-acceptance).
+For a container mount the designation directory read-only. Verify the
+service can read a replacement and observes revocation without restarting.
 Revoke before changing stage or expanding membership. Preserve the journal.
 Never remove an offline participant to finish.
 
 Have the operator [designate the current coordinator](../specs/domain-handover-v1.md#current-coordinator)
 again after each coordinator resume. Save the handover ID, exact runtimes
-and each request ID before sending. Retry unanswered calls unchanged.
+and each request ID before sending. Retry unanswered calls and
+`handover-in-progress` unchanged with the same request ID.
 If the successor resumes, reconcile outstanding effects and use its
 [verified new incarnation](../specs/domain-handover-v1.md#successor-resume)
 with fresh request IDs under the same handover. Never substitute a new session.
