@@ -1,13 +1,15 @@
 use anyhow::Result;
 use nils_common::fs;
 use nils_common::provider_runtime::persistence::{
-    SyncRefusal, SyncSecretsError, TimestampPolicy, sync_auth_to_matching_secrets,
+    CredentialLocks, SyncRefusal, SyncSecretsError, SyncSecretsResult, TimestampPolicy,
+    sync_auth_to_locked_secrets, sync_auth_to_matching_secrets,
 };
 use serde_json::json;
 
 use crate::auth::output::{self, AuthSyncRefusal, AuthSyncResult};
 use crate::paths;
 use crate::provider_profile::CODEX_PROVIDER_PROFILE;
+use std::path::Path;
 
 pub fn run() -> Result<i32> {
     run_with_json(false)
@@ -34,49 +36,49 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
         }
     };
 
-    let sync_result = match sync_auth_to_matching_secrets(
-        &CODEX_PROVIDER_PROFILE,
-        &auth_file,
-        fs::SECRET_FILE_MODE,
-        TimestampPolicy::Strict,
-    ) {
+    let result = match sync(&auth_file) {
         Ok(result) => result,
-        Err(SyncSecretsError::HashSecretFile { path, .. }) => {
-            if output_json {
-                output::emit_error(
-                    "auth sync",
+        Err(err) => {
+            let (code, message, details) = match &err {
+                SyncSecretsError::HashSecretFile { path, .. } => (
                     "hash-failed",
                     format!("failed to hash {}", path.display()),
-                    Some(json!({
-                        "path": path.display().to_string(),
-                    })),
-                )?;
-            } else {
-                eprintln!("codex: failed to hash {}", path.display());
-            }
-            return Ok(1);
+                    Some(json!({"path": path.display().to_string()})),
+                ),
+                _ => ("sync-failed", format!("codex: {err:#}"), None),
+            };
+            return output::account_output("auth sync", output_json)
+                .fail(code, message, details, 1);
         }
-        Err(err) => return Err(err.into()),
     };
+    report(&auth_file, result, output_json)
+}
 
-    if !sync_result.auth_file_present {
-        if output_json {
-            output::emit_result(
-                "auth sync",
-                AuthSyncResult {
-                    auth_file: auth_file.display().to_string(),
-                    synced: 0,
-                    skipped: 1,
-                    failed: 0,
-                    updated_files: Vec::new(),
-                    refused: Vec::new(),
-                },
-            )?;
-        }
-        return Ok(0);
-    }
+pub(crate) fn sync(auth_file: &Path) -> Result<SyncSecretsResult, SyncSecretsError> {
+    sync_auth_to_matching_secrets(
+        &CODEX_PROVIDER_PROFILE,
+        auth_file,
+        fs::SECRET_FILE_MODE,
+        TimestampPolicy::Strict,
+    )
+}
 
-    if !sync_result.auth_identity_present {
+pub(super) fn locked(auth_file: &Path, locks: &CredentialLocks) -> Result<SyncSecretsResult> {
+    Ok(sync_auth_to_locked_secrets(
+        &CODEX_PROVIDER_PROFILE,
+        auth_file,
+        fs::SECRET_FILE_MODE,
+        TimestampPolicy::Strict,
+        locks,
+    )?)
+}
+
+pub(super) fn report(
+    auth_file: &Path,
+    sync_result: SyncSecretsResult,
+    output_json: bool,
+) -> Result<i32> {
+    if !sync_result.auth_file_present || !sync_result.auth_identity_present {
         if output_json {
             output::emit_result(
                 "auth sync",

@@ -22,6 +22,7 @@ const MAX_ATTEMPTS: u32 = 200;
 #[derive(Debug)]
 pub struct SecretFileLock {
     _file: File,
+    pub(crate) path: PathBuf,
 }
 
 /// Resolve the credential's directory entry, even before its first write.
@@ -103,7 +104,10 @@ fn acquire(path: &Path, attempts: u32) -> io::Result<SecretFileLock> {
     for _ in 0..attempts {
         // SAFETY: the descriptor stays owned by `file` for the duration of the call.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(SecretFileLock { _file: file });
+            return Ok(SecretFileLock {
+                _file: file,
+                path: path.to_owned(),
+            });
         }
         let error = io::Error::last_os_error();
         if !matches!(

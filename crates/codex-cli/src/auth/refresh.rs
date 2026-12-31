@@ -1,9 +1,12 @@
 use anyhow::Result;
 use chrono::Utc;
 use nils_common::fs;
+use nils_common::provider_runtime::persistence::CredentialLocks;
+#[cfg(not(test))]
 use reqwest::blocking::Client;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+#[cfg(not(test))]
 use std::time::Duration;
 
 use crate::auth::output::{self, AuthRefreshResult};
@@ -12,14 +15,14 @@ use crate::json;
 use crate::paths;
 
 #[derive(Copy, Clone, Eq, PartialEq)]
-enum RefreshOutputMode {
+pub(super) enum RefreshOutputMode {
     Text,
     Json,
     Silent,
 }
 
 pub fn run(args: &[String]) -> Result<i32> {
-    run_with_mode(args, RefreshOutputMode::Text)
+    run_with_mode(args, RefreshOutputMode::Text, None)
 }
 
 pub fn run_with_json(args: &[String], output_json: bool) -> Result<i32> {
@@ -28,14 +31,39 @@ pub fn run_with_json(args: &[String], output_json: bool) -> Result<i32> {
     } else {
         RefreshOutputMode::Text
     };
-    run_with_mode(args, mode)
+    run_with_mode(args, mode, None)
 }
 
 pub fn run_silent(args: &[String]) -> Result<i32> {
-    run_with_mode(args, RefreshOutputMode::Silent)
+    run_with_mode(args, RefreshOutputMode::Silent, None)
 }
 
-fn run_with_mode(args: &[String], output_mode: RefreshOutputMode) -> Result<i32> {
+pub(crate) fn after_unauthorized(args: &[String], silent: bool, rejected: &str) -> Result<i32> {
+    let mode = if silent {
+        RefreshOutputMode::Silent
+    } else {
+        RefreshOutputMode::Text
+    };
+    run_with_mode(args, mode, Some(rejected))
+}
+
+fn failure(mode: RefreshOutputMode, code: &str, message: String, exit: i32) -> Result<i32> {
+    if mode == RefreshOutputMode::Silent {
+        return Ok(exit);
+    }
+    output::account_output("auth refresh", mode == RefreshOutputMode::Json).fail(
+        code,
+        format!("codex-refresh: {message}"),
+        None,
+        exit,
+    )
+}
+
+fn run_with_mode(
+    args: &[String],
+    output_mode: RefreshOutputMode,
+    rejected: Option<&str>,
+) -> Result<i32> {
     let output_json = output_mode == RefreshOutputMode::Json;
     let output_text = output_mode == RefreshOutputMode::Text;
 
@@ -77,6 +105,21 @@ fn run_with_mode(args: &[String], output_mode: RefreshOutputMode) -> Result<i32>
         return Ok(1);
     }
 
+    let locks = match super::writer::account(&target_file, None, true) {
+        Ok(locks) => locks,
+        Err(err) => return failure(output_mode, "lock-failed", format!("{err:#}"), 1),
+    };
+    local(target_file, output_mode, rejected, &locks)
+}
+
+pub(super) fn local(
+    target_file: PathBuf,
+    output_mode: RefreshOutputMode,
+    rejected: Option<&str>,
+    locks: &CredentialLocks,
+) -> Result<i32> {
+    let output_json = output_mode == RefreshOutputMode::Json;
+    let output_text = output_mode == RefreshOutputMode::Text;
     let value = match json::read_json(&target_file) {
         Ok(value) => value,
         Err(_) => {
@@ -102,6 +145,14 @@ fn run_with_mode(args: &[String], output_mode: RefreshOutputMode) -> Result<i32>
         }
     };
 
+    if let Some(rejected) = rejected
+        && json::string_at(&value, &["tokens", "access_token"])
+            .or_else(|| json::string_at(&value, &["access_token"]))
+            .as_deref()
+            != Some(rejected)
+    {
+        return Ok(0);
+    }
     let refresh_token = refresh_token_from_json(&value);
     let refresh_token = match refresh_token {
         Some(token) => token,
@@ -128,30 +179,8 @@ fn run_with_mode(args: &[String], output_mode: RefreshOutputMode) -> Result<i32>
         }
     };
 
-    let now_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-
-    let client_id = std::env::var("CODEX_OAUTH_CLIENT_ID")
-        .unwrap_or_else(|_| "app_EMoamEEZ73f0CkXaXp7hrann".to_string());
-
-    let connect_timeout = env_timeout("CODEX_REFRESH_AUTH_CURL_CONNECT_TIMEOUT_SECONDS", 2);
-    let max_time = env_timeout("CODEX_REFRESH_AUTH_CURL_MAX_TIME_SECONDS", 8);
-
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(connect_timeout))
-        .timeout(Duration::from_secs(max_time))
-        .build()?;
-
-    let response = client
-        .post("https://auth.openai.com/oauth/token")
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .form(&[
-            ("grant_type", "refresh_token"),
-            ("client_id", client_id.as_str()),
-            ("refresh_token", refresh_token.as_str()),
-        ])
-        .send();
-
-    let response = match response {
+    let response = exchange(&refresh_token);
+    let (status, body) = match response {
         Ok(resp) => resp,
         Err(_) => {
             if output_json {
@@ -175,9 +204,6 @@ fn run_with_mode(args: &[String], output_mode: RefreshOutputMode) -> Result<i32>
             return Ok(3);
         }
     };
-
-    let status = response.status();
-    let body = response.text().unwrap_or_default();
 
     if status.as_u16() != 200 {
         let summary = error_summary(&body);
@@ -215,9 +241,16 @@ fn run_with_mode(args: &[String], output_mode: RefreshOutputMode) -> Result<i32>
         return Ok(3);
     }
 
-    let response_json: Value = match serde_json::from_str(&body) {
-        Ok(value) => value,
-        Err(_) => {
+    let response_json: Value = match serde_json::from_str::<Value>(&body) {
+        Ok(value)
+            if value.is_object()
+                && ["access_token", "refresh_token"]
+                    .iter()
+                    .any(|key| value[*key].as_str().is_some_and(|s| !s.trim().is_empty())) =>
+        {
+            value
+        }
+        _ => {
             if output_json {
                 output::emit_error(
                     "auth refresh",
@@ -232,7 +265,26 @@ fn run_with_mode(args: &[String], output_mode: RefreshOutputMode) -> Result<i32>
         }
     };
 
-    let merged = match merge_tokens(&value, &response_json, &now_iso) {
+    // A nonparticipating writer may have replaced the file during HTTP.
+    // Preserve unrelated updates but never apply a response to another login.
+    let fresh = json::read_json(&target_file).ok().filter(|current| {
+        locks.contains(&target_file)
+            && crate::runtime::auth::identity_key_from_auth_json(current)
+                == crate::runtime::auth::identity_key_from_auth_json(&value)
+            && current["tokens"]["account_id"] == value["tokens"]["account_id"]
+            && current["account_id"] == value["account_id"]
+            && refresh_token_from_json(current).as_ref() == Some(&refresh_token)
+    });
+    let Some(fresh) = fresh else {
+        return failure(
+            output_mode,
+            "credential-changed",
+            "login changed during refresh".into(),
+            5,
+        );
+    };
+    let now_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let merged = match merge_tokens(&fresh, &response_json, &now_iso) {
         Ok(value) => value,
         Err(_) => {
             if output_json {
@@ -250,29 +302,41 @@ fn run_with_mode(args: &[String], output_mode: RefreshOutputMode) -> Result<i32>
     };
 
     let output = serde_json::to_vec(&merged)?;
-    fs::write_atomic(&target_file, &output, fs::SECRET_FILE_MODE)?;
-
-    if let Some(timestamp_path) = paths::resolve_secret_timestamp_path(&target_file) {
-        fs::write_timestamp(&timestamp_path, Some(&now_iso))?;
+    if let Err(err) = fs::write_atomic(&target_file, &output, fs::SECRET_FILE_MODE) {
+        return failure(
+            output_mode,
+            "write-failed",
+            format!("failed to save refreshed login: {err}"),
+            5,
+        );
+    }
+    if let Some(timestamp_path) = paths::resolve_secret_timestamp_path(&target_file)
+        && let Err(err) = fs::write_timestamp(&timestamp_path, Some(&now_iso))
+    {
+        return failure(
+            output_mode,
+            "timestamp-failed",
+            format!("login saved but timestamp update failed: {err}"),
+            6,
+        );
     }
 
-    let mut synced = false;
-    if is_auth_file(&target_file) {
-        let sync_rc = crate::auth::sync::run_with_json(false)?;
-        if sync_rc != 0 {
-            if output_json {
-                output::emit_error(
-                    "auth refresh",
-                    "sync-failed",
-                    "codex-refresh: failed to sync refreshed auth into matching secrets",
-                    Some(serde_json::json!({
-                        "target_file": target_file.display().to_string(),
-                    })),
-                )?;
+    let synced = is_auth_file(&target_file);
+    if synced {
+        match super::sync::locked(&target_file, locks) {
+            Ok(result) if output_text => {
+                super::sync::report(&target_file, result, false)?;
             }
-            return Ok(6);
+            Ok(_) => {}
+            Err(err) => {
+                return failure(
+                    output_mode,
+                    "sync-failed",
+                    format!("login saved but sync failed: {err}"),
+                    6,
+                );
+            }
         }
-        synced = true;
     }
 
     if output_json {
@@ -295,6 +359,41 @@ fn run_with_mode(args: &[String], output_mode: RefreshOutputMode) -> Result<i32>
         println!("codex: refreshed {} at {}", target_file.display(), now_iso);
     }
     Ok(0)
+}
+
+#[cfg(test)]
+use writer_tests::exchange;
+
+#[cfg(not(test))]
+fn exchange(refresh_token: &str) -> std::result::Result<(reqwest::StatusCode, String), ()> {
+    let client_id = std::env::var("CODEX_OAUTH_CLIENT_ID")
+        .unwrap_or_else(|_| "app_EMoamEEZ73f0CkXaXp7hrann".to_string());
+
+    let connect_timeout = env_timeout("CODEX_REFRESH_AUTH_CURL_CONNECT_TIMEOUT_SECONDS", 2);
+    let max_time = env_timeout("CODEX_REFRESH_AUTH_CURL_MAX_TIME_SECONDS", 8);
+
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(connect_timeout))
+        .timeout(Duration::from_secs(max_time))
+        .retry(reqwest::retry::never())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| ())?;
+
+    client
+        .post("https://auth.openai.com/oauth/token")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", client_id.as_str()),
+            ("refresh_token", refresh_token),
+        ])
+        .send()
+        .and_then(|response| {
+            let status = response.status();
+            response.text().map(|body| (status, body))
+        })
+        .map_err(|_| ())
 }
 
 fn run_remote_refresh(
@@ -382,7 +481,7 @@ fn resolve_target(args: &[String], output_json: bool) -> Result<Option<PathBuf>>
     Ok(Some(secret_dir.join(secret_name)))
 }
 
-fn refresh_token_from_json(value: &Value) -> Option<String> {
+pub(super) fn refresh_token_from_json(value: &Value) -> Option<String> {
     real_refresh_token_at(value, &["tokens", "refresh_token"])
         .or_else(|| real_refresh_token_at(value, &["refresh_token"]))
 }
@@ -475,6 +574,9 @@ fn is_auth_file(target: &Path) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod writer_tests;
 
 #[cfg(test)]
 mod tests {

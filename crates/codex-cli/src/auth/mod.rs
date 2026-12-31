@@ -10,6 +10,7 @@ pub mod save;
 pub mod status;
 pub mod sync;
 pub mod use_secret;
+mod writer;
 
 use anyhow::Result;
 use nils_common::provider_runtime::accounts;

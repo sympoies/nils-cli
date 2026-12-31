@@ -52,7 +52,7 @@ pub fn run_with_json(target: &str, output_json: bool) -> Result<i32> {
 
     match accounts::resolve_account(&JwtSecretDir::new(&secret_dir), target) {
         AccountResolution::Exact(name) => {
-            let (code, auth_file) = apply_secret(&secret_dir, &name, output_json)?;
+            let (code, auth_file) = apply_secret(&secret_dir, &name, target, output_json)?;
             if output_json && code == 0 {
                 output::emit_result(
                     "auth use",
@@ -90,6 +90,7 @@ pub fn run_with_json(target: &str, output_json: bool) -> Result<i32> {
 fn apply_secret(
     secret_dir: &Path,
     secret_name: &str,
+    target: &str,
     output_json: bool,
 ) -> Result<(i32, Option<String>)> {
     let source_file = secret_dir.join(secret_name);
@@ -105,13 +106,38 @@ fn apply_secret(
         None => return Ok((1, None)),
     };
 
+    let fail = |message: String| {
+        let code = output::account_output("auth use", output_json).fail(
+            "apply-failed",
+            message,
+            None,
+            1,
+        )?;
+        Ok((code, None))
+    };
+    if let Some(parent) = auth_file.parent()
+        && let Err(err) = std::fs::create_dir_all(parent)
+    {
+        return fail(format!(
+            "codex-use: failed to prepare credential lock directory: {err}"
+        ));
+    }
+    let locks = match auth::writer::account(&auth_file, Some(&source_file), false) {
+        Ok(locks) => locks,
+        Err(err) => return fail(format!("codex-use: {err:#}")),
+    };
+    if accounts::resolve_account(&JwtSecretDir::new(secret_dir), target)
+        != AccountResolution::Exact(secret_name.into())
+    {
+        return fail("codex-use: secret selection changed while waiting for lock".into());
+    }
     if auth_file.is_file() {
-        let sync_result = crate::auth::sync::run_with_json(false)?;
-        if sync_result != 0 {
-            if !output_json {
-                eprintln!("codex: failed to sync current auth before switching secrets");
+        match auth::sync::locked(&auth_file, &locks) {
+            Ok(result) if !output_json => {
+                auth::sync::report(&auth_file, result, false)?;
             }
-            return Ok((1, None));
+            Ok(_) => {}
+            Err(err) => return fail(format!("codex-use: failed to sync current auth: {err:#}")),
         }
     }
 

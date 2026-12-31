@@ -106,19 +106,27 @@ pub fn run_with_json(target: &str, yes: bool, force: bool, output_json: bool) ->
             "removed": false,
         }))
     };
-    let Ok(_target_lock) = nils_common::secret_file_lock::lock(&target_file) else {
-        return reporter.fail(
+    let acquire = || {
+        if force {
+            auth::writer::acquire(&[&target_file])
+        } else {
+            auth::writer::account(&target_file, None, false)
+        }
+    };
+    let lock_error = |err: anyhow::Error| {
+        reporter.fail(
             "remove-failed",
-            format!("codex-remove: failed to lock {}", target_file.display()),
+            format!("codex-remove: {err:#}"),
             details(),
             1,
-        );
+        )
     };
-    let protect_copy = || {
+    let protect_copy = |locks: &nils_common::provider_runtime::persistence::CredentialLocks| {
         auth::remove_guard::protect_copy(
             &target_file,
             &secret_dir,
             paths::resolve_auth_file().as_deref(),
+            locks,
         )
     };
     let refuse = || {
@@ -132,10 +140,15 @@ pub fn run_with_json(target: &str, yes: bool, force: bool, output_json: bool) ->
             1,
         )
     };
-    // Refuse unsafe requests before prompting. Drop this preliminary backup
-    // lock so the final check can lock the same file again.
-    if !yes && !force && protect_copy().is_err() {
-        return refuse();
+    // Do not keep a login locked across interactive input.
+    if !yes && !force {
+        let locks = match acquire() {
+            Ok(locks) => locks,
+            Err(err) => return lock_error(err),
+        };
+        if protect_copy(&locks).is_err() {
+            return refuse();
+        }
     }
 
     let action = ConfirmAction::Remove;
@@ -162,14 +175,13 @@ pub fn run_with_json(target: &str, yes: bool, force: bool, output_json: bool) ->
     }
 
     // The active login or target may have changed while awaiting confirmation.
-    let _backup_lock = if force {
-        None
-    } else {
-        match protect_copy() {
-            Ok(lock) => lock,
-            Err(_) => return refuse(),
-        }
+    let locks = match acquire() {
+        Ok(locks) => locks,
+        Err(err) => return lock_error(err),
     };
+    if !force && protect_copy(&locks).is_err() {
+        return refuse();
+    }
     if let Err(err) = std::fs::remove_file(&target_file) {
         if output_json {
             output::emit_error(
