@@ -64,8 +64,11 @@ pub(super) fn bind(context: &CliContext, id: &str, root: &Path, provider: &str) 
 }
 
 fn transcript(root: &Path, record: &SessionRecord) {
+    write_transcript(&path(root, &record.id), record);
+}
+
+fn write_transcript(transcript: &Path, record: &SessionRecord) {
     let provider = &record.provider_resume.as_ref().unwrap().session_id;
-    let transcript = path(root, &record.id);
     fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     fs::write(transcript, format!("{}\n", json!({"type":"session_meta","timestamp":"2026-01-01T00:00:00Z",
         "payload":{"id":provider,"cwd":record.cwd,"source":"cli","timestamp":"2026-01-01T00:00:00Z"}}))).unwrap();
@@ -83,6 +86,7 @@ pub(crate) struct Wake {
     pub(super) state: Arc<ServeState>,
     pub(crate) commands: tokio::sync::mpsc::Receiver<codex_app_server::ControlCommand>,
     pub(crate) writes: Vec<String>,
+    pub(super) first_rollout: Option<PathBuf>,
 }
 
 impl Wake {
@@ -111,6 +115,7 @@ impl Wake {
             state,
             commands,
             writes: Vec::new(),
+            first_rollout: None,
         };
         wake.idle();
         send_notification_fixture(&wake.state, &sender, "resume-wake").await;
@@ -145,11 +150,16 @@ impl Wake {
     }
 
     pub(crate) fn append(&self, text: &str, client: &str) {
-        append(
-            &path(&self.state.context.state_dir, "beta"),
-            text,
-            client,
-            "wake-turn",
-        );
+        let root = &self.state.context.state_dir;
+        let existing = path(root, "beta");
+        let target = if let Some(rollout) = &self.first_rollout {
+            // The provider creates its first rollout only after the native write.
+            let record = load_session_record(self.context(), "beta").unwrap();
+            write_transcript(rollout, &record);
+            rollout
+        } else {
+            &existing
+        };
+        append(target, text, client, "wake-turn");
     }
 }

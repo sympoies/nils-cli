@@ -450,7 +450,7 @@ async fn mailbox_notice_accepted_without_unique_row_proof_stays_unconfirmed() {
 
 #[tokio::test]
 async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states() {
-    quiet_wakes(&[
+    mailbox_wakes(&[
         ("idle", Case::Idle, true),
         ("idle-quote", Case::QuotedStatus, true),
         ("active-tool", Case::ActiveTool, false),
@@ -464,7 +464,7 @@ async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states
 
 #[tokio::test]
 async fn codex_quiet_mailbox_wake_busy_before_claim() {
-    quiet_wakes(&[
+    mailbox_wakes(&[
         ("busy", Case::Busy { clipped: false }, false),
         ("busy-clipped", Case::Busy { clipped: true }, false),
     ])
@@ -473,7 +473,7 @@ async fn codex_quiet_mailbox_wake_busy_before_claim() {
 
 #[tokio::test]
 async fn codex_quiet_mailbox_wake_busy_at_write() {
-    quiet_wakes(&[
+    mailbox_wakes(&[
         ("late-busy", Case::LateBusy { clipped: false }, false),
         ("late-clipped", Case::LateBusy { clipped: true }, false),
     ])
@@ -482,7 +482,7 @@ async fn codex_quiet_mailbox_wake_busy_at_write() {
 
 #[tokio::test]
 async fn codex_quiet_mailbox_wake_requires_terminal_turn_after_system_error() {
-    quiet_wakes(&[
+    mailbox_wakes(&[
         ("completed", Case::SystemError("completed"), true),
         ("failed", Case::SystemError("failed"), true),
         ("interrupted", Case::SystemError("interrupted"), true),
@@ -492,7 +492,7 @@ async fn codex_quiet_mailbox_wake_requires_terminal_turn_after_system_error() {
 
 #[tokio::test]
 async fn codex_quiet_mailbox_wake_refuses_unverified_turn() {
-    quiet_wakes(&[
+    mailbox_wakes(&[
         ("empty", Case::SystemError("empty"), false),
         ("unknown", Case::SystemError("unknown"), false),
         ("rpc", Case::SystemError("rpc"), false),
@@ -502,8 +502,18 @@ async fn codex_quiet_mailbox_wake_refuses_unverified_turn() {
     .await;
 }
 
+#[tokio::test]
+async fn codex_first_mailbox_wake_requires_idle_without_a_baseline() {
+    mailbox_wakes(&[
+        ("first-idle", Case::FirstWake("idle"), true),
+        ("first-error", Case::FirstWake("systemError"), false),
+    ])
+    .await;
+}
+
 #[derive(Clone, Copy)]
 enum Case {
+    FirstWake(&'static str),
     Idle,
     QuotedStatus,
     SystemError(&'static str),
@@ -516,7 +526,7 @@ enum Case {
     UnavailableProbe,
 }
 
-async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
+async fn mailbox_wakes(cases: &[(&str, Case, bool)]) {
     use futures_util::{SinkExt, StreamExt};
     let lock = GlobalStateLock::new();
     let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
@@ -538,40 +548,47 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
         );
         crate::write_session_record(&state.context, &record).unwrap();
 
-        // Turn started, progress observed, then silence past the 300s threshold.
-        for (id, kind) in [("quiet-start", "turn_started"), ("quiet-prog", "progress")] {
-            let event = serde_json::from_value(json!({
-                "schema_version": crate::activity::TURN_EVENT_VERSION,
-                "event_id": id,
-                "runtime_id": launch,
-                "provider": "codex",
-                "provider_session_id": "thread-capacity",
-                "provider_turn_id": "quiet-turn",
-                "kind": kind,
-                "confidence": "authoritative"
-            }))
+        let first_rollout = if matches!(case, Case::FirstWake(_)) {
+            assert!(crate::activity::settle_starting(&state.context, &record, None).unwrap());
+            fs::remove_file(fixture::path(tmp.path(), "beta")).unwrap();
+            Some(fixture::path(tmp.path(), "rollout-first-thread-capacity"))
+        } else {
+            // Turn started, progress observed, then silence past the 300s threshold.
+            for (id, kind) in [("quiet-start", "turn_started"), ("quiet-prog", "progress")] {
+                let event = serde_json::from_value(json!({
+                    "schema_version": crate::activity::TURN_EVENT_VERSION,
+                    "event_id": id,
+                    "runtime_id": launch,
+                    "provider": "codex",
+                    "provider_session_id": "thread-capacity",
+                    "provider_turn_id": "quiet-turn",
+                    "kind": kind,
+                    "confidence": "authoritative"
+                }))
+                .unwrap();
+                crate::activity::ingest_event(&state.context, "beta", event).unwrap();
+            }
+            let activity_path = tmp.path().join("sessions/beta/activity.json");
+            let mut activity: Value =
+                serde_json::from_slice(&fs::read(&activity_path).unwrap()).unwrap();
+            activity["state"]["phase_changed_at"] = json!("2000-01-01T00:00:00Z");
+            activity["state"]["current_turn"]["started_at"] = json!("2000-01-01T00:00:00Z");
+            activity["state"]["current_turn"]["last_progress_at"] = json!("2000-01-01T00:00:00Z");
+            if matches!(case, Case::OpenToolInActivity) {
+                activity["open_tool_calls"] = json!([{
+                    "turn_id": activity["state"]["current_turn"]["provider_turn_id"],
+                    "call_id": "tool-1",
+                    "started_at": "2000-01-01T00:00:00Z",
+                    "input_digest": "synthetic"
+                }]);
+            }
+            fs::write(
+                &activity_path,
+                serde_json::to_vec_pretty(&activity).unwrap(),
+            )
             .unwrap();
-            crate::activity::ingest_event(&state.context, "beta", event).unwrap();
-        }
-        let activity_path = tmp.path().join("sessions/beta/activity.json");
-        let mut activity: Value =
-            serde_json::from_slice(&fs::read(&activity_path).unwrap()).unwrap();
-        activity["state"]["phase_changed_at"] = json!("2000-01-01T00:00:00Z");
-        activity["state"]["current_turn"]["started_at"] = json!("2000-01-01T00:00:00Z");
-        activity["state"]["current_turn"]["last_progress_at"] = json!("2000-01-01T00:00:00Z");
-        if matches!(case, Case::OpenToolInActivity) {
-            activity["open_tool_calls"] = json!([{
-                "turn_id": activity["state"]["current_turn"]["provider_turn_id"],
-                "call_id": "tool-1",
-                "started_at": "2000-01-01T00:00:00Z",
-                "input_digest": "synthetic"
-            }]);
-        }
-        fs::write(
-            &activity_path,
-            serde_json::to_vec_pretty(&activity).unwrap(),
-        )
-        .unwrap();
+            None
+        };
 
         match case {
             Case::HumanDraft => fs::write(tmp.path().join("composer"), "unfinished draft").unwrap(),
@@ -593,6 +610,7 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
         );
 
         let probe_status = match case {
+            Case::FirstWake(status) => Some(status),
             Case::SystemError(_) | Case::Busy { .. } | Case::LateBusy { .. } => Some("systemError"),
             Case::ActiveTool => Some("active"),
             Case::UnavailableProbe => None,
@@ -601,6 +619,7 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
         // Hold the pre-claim answer stable across all probes until the controller receives the claim.
         let (claimed, after_claim) = tokio::sync::watch::channel(false);
         let (queries, mut turns) = tokio::sync::mpsc::unbounded_channel();
+        let rollout = first_rollout.clone();
         let probe_task = probe_status.map(|status| {
             let listener = tokio::net::UnixListener::bind(&socket).unwrap();
             tokio::spawn(async move {
@@ -620,7 +639,7 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
                             }
                             "thread/read" => {
                                 read = request["params"]["threadId"] == "thread-capacity";
-                                json!({"thread":{"id":"thread-capacity","status":{"type":status}}})
+                                json!({"thread":{"id":"thread-capacity","status":{"type":status},"path":rollout}})
                             }
                             "thread/turns/list"
                                 if read && request["params"]["threadId"] == "thread-capacity" =>
@@ -675,6 +694,7 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
             state,
             commands,
             writes: Vec::new(),
+            first_rollout,
         };
         let mut drain = wake.drain();
         let prompted = tokio::select! {
@@ -699,10 +719,14 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
             queried[usize::from(late)] = true;
         }
         let late = matches!(case, Case::LateBusy { .. });
-        let error = probe_status == Some("systemError");
+        let error = probe_status == Some("systemError") && wake.first_rollout.is_none();
         let expect_claim = late || expect_admitted;
         assert_eq!(queried, [error, error && expect_claim], "turn queries for {label}");
-        assert_eq!(prompted, expect_claim, "claim for {label}");
+        assert_eq!(
+            prompted, expect_claim,
+            "claim for {label}, writes={}, notified={}",
+            wake.writes.len(), receipt["notified_generation"]
+        );
         assert_eq!(
             receipt["attempted_generation"],
             if expect_claim { 3 } else { 0 },
@@ -714,6 +738,7 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
             assert_eq!(receipt["notified_generation"], 3, "case={label}");
         } else {
             assert!(wake.writes.is_empty(), "native write for {label}");
+            assert_eq!(receipt["notified_generation"], 0, "case={label}");
             assert_eq!(receipt["state"], "queued", "case={label}");
         }
         if matches!(case, Case::HumanDraft) {

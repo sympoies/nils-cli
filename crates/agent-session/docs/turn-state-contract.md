@@ -697,7 +697,9 @@ status text can be truncated and does not establish turn state. The quiet
 clock measures time since progress or turn start, so an error does not
 guarantee a new five-minute wait.
 
-Startup, clear and rebind recovery still require `idle`.
+When history supplies no baseline, the live rollout check requires `idle`,
+even for a first wake with no prior turn. Startup, clear and rebind
+recovery still require `idle`.
 This includes a resumed Codex runtime in `starting` with a retained last turn.
 When the native probe verifies the bound conversation `idle`, an unchanged,
 healthy startup with no open turn, attention, or pending evidence becomes
