@@ -696,14 +696,31 @@ fn unproven_answer(session: Option<&str>, text: &str, parent: Option<&str>) -> V
     row
 }
 
+/// A row that is not an input and states no `promptId`, of each kind that can
+/// stand between two answers of a turn.
+fn rows_between() -> [Value; 3] {
+    let attachment = row("attachment", "gap", "a");
+    let mut result = row("user", "gap", "a");
+    result["message"] = json!({"content":[{"type":"tool_result","content":"done"}]});
+    let mut note = row("user", "gap", "a");
+    note["isMeta"] = true.into();
+    note["message"] = json!({"content":[{"type":"text","text":"note"}]});
+    [attachment, result, note]
+}
+
 /// A proven prompt of `b`, its answer "early", a row that breaks the proof, and
 /// the answer "late" that continues the turn. The row in between is of another
 /// session, or states none.
-fn broken_turns() -> [Vec<Value>; 2] {
-    [Some("a"), None].map(|session| {
-        let mut gap = row("attachment", "gap", "a");
-        gap["sessionId"] = session.into();
-        gap["parentUuid"] = "early".into();
+fn broken_turns() -> Vec<Vec<Value>> {
+    let gaps = rows_between().into_iter().flat_map(|gap| {
+        [Some("a"), None].map(|session| {
+            let mut gap = gap.clone();
+            gap["sessionId"] = session.into();
+            gap["parentUuid"] = "early".into();
+            gap
+        })
+    });
+    gaps.map(|gap| {
         vec![
             prompt("b", "first", "question"),
             unproven_answer(Some("b"), "early", Some("question")),
@@ -711,6 +728,7 @@ fn broken_turns() -> [Vec<Value>; 2] {
             unproven_answer(Some("b"), "late", Some("gap")),
         ]
     })
+    .collect()
 }
 
 /// "late" is not stored, because nothing proves it. "early" did not end the
@@ -731,6 +749,18 @@ fn reconcile_does_not_store_the_answer_before_an_unproven_one() {
     check_broken_turns("reconcile");
 }
 
+/// The turn goes on after the row in between, so an answer that proves itself is
+/// still the answer of the turn.
+#[test]
+fn a_later_answer_that_proves_itself_is_stored() {
+    for capture in ["import", "reconcile"] {
+        for mut lines in broken_turns() {
+            lines[3]["session_id"] = "b".into();
+            check_session_link(capture, &lines, &[("b", "question"), ("b", "late")]);
+        }
+    }
+}
+
 /// The archive already holds "late", from a transcript that proved it.
 #[test]
 fn an_archive_with_the_later_answer_does_not_get_the_earlier_one() {
@@ -746,7 +776,8 @@ fn an_archive_with_the_later_answer_does_not_get_the_earlier_one() {
                 })
             };
             let mut proven = lines.clone();
-            proven[3]["session_id"] = "b".into();
+            proven.remove(2);
+            proven[2]["parentUuid"] = "early".into();
             let (rows, _) = run(&proven);
             assert_eq!(rows, stored(&[("b", "question"), ("b", "late")]));
             let before = archived(&home);
@@ -792,6 +823,32 @@ fn an_unproven_tool_call_leaves_the_answer_before_it_incomplete() {
         ];
         let rows = rows.map(|(text, incomplete)| (text.to_string(), incomplete));
         assert_eq!(parsed(&[&lines]), rows);
+    }
+}
+
+/// An input ends the turn before it, also when it is skipped. So does a row that
+/// states the `promptId` of another turn. A later answer is not of that turn.
+#[test]
+fn a_skipped_input_or_row_of_another_turn_ends_the_turn() {
+    let both = [turn("b", "one"), turn("b", "two")].concat();
+    let [_, mut other_turn, _] = rows_between();
+    other_turn["promptId"] = "p-one".into();
+    let input = |text: &str| {
+        let mut input = row("user", "gap", "a");
+        input["message"] = json!({"content":text});
+        input
+    };
+    let command = input("<command-name>/hello</command-name>");
+    for gap in [input("skipped"), command, other_turn] {
+        for session in [Some("a"), None] {
+            let mut gap = gap.clone();
+            gap["sessionId"] = session.into();
+            gap["parentUuid"] = "two answer".into();
+            let late = unproven_answer(Some("b"), "late", Some("gap"));
+            let lines = [&both[..], &[gap, late]].concat();
+            let rows = ["one", "one answer", "two", "two answer"].map(|text| ("b", text));
+            check_session_link("import", &lines, &rows);
+        }
     }
 }
 

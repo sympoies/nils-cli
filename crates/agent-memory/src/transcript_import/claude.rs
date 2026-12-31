@@ -100,13 +100,13 @@ pub(super) fn parse(
         let ts = row["timestamp"].as_str().unwrap_or_default();
         let prompt = prompt_text(&row);
         oldest = oldest.min(VersionRange::of(&row));
+        let own_row = back.map(|back| firsts[position - back]);
+        let in_turn = turn
+            .as_ref()
+            .is_some_and(|turn| own_row >= Some(turn.start));
         // An unproven answer is never stored. But when it continues the active
         // turn, that turn did not end with the answer before it.
-        let own_row = back.map(|back| firsts[position - back]);
-        let continues = row["type"] == "assistant"
-            && turn
-                .as_ref()
-                .is_some_and(|turn| own_row >= Some(turn.start));
+        let continues = in_turn && row["type"] == "assistant";
         let reason = match origin {
             Origin::Own => None,
             Origin::Unproven if continues => None,
@@ -115,9 +115,11 @@ pub(super) fn parse(
             Origin::Unproven => Some(&mut skipped.before_first_own_row),
         };
         if let Some(reason) = reason {
-            // The turn of an earlier file ends where another one starts.
+            // The turn of an earlier file ends where another one starts. A row
+            // such as a tool result does not start one, so the turn goes on.
+            let starts = row["promptId"].is_string() || prompt.is_some() || is_command(&row);
             let other = |turn: &Turn| row["promptId"].as_str() != Some(turn.id.as_str());
-            if row["type"] == "user" && turn.as_ref().is_some_and(other) {
+            if row["type"] == "user" && (starts || !in_turn) && turn.as_ref().is_some_and(other) {
                 flush(&mut turn, build, &mut rows);
             }
             let prompt = prompt.or_else(|| queued_text(&row));

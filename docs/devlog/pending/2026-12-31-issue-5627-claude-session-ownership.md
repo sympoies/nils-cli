@@ -10,6 +10,8 @@
 - An unproven answer that continues the active turn replaces the answer before
   it, so earlier text is not stored as the completed answer. An unproven answer
   that no parent chain links to the turn leaves a proven answer in place.
+- A skipped tool result or note without a promptId no longer ends the turn that
+  it follows, so a later answer that proves itself is stored.
 
 ### Why / context
 
@@ -22,7 +24,8 @@
 
 - Six synthetic session-boundary cases in claude_copies failed on the pre-fix
   baseline f512c9201, and seven cases for unproven answers failed at 24271a95.
-  All pass after the fix, and a replay of an unchanged archive writes zero rows.
+  With a tool result or note in between, five cases failed at 69794a12. All
+  pass after the fix, and a replay of an unchanged archive writes zero rows.
 
 ### Links
 
