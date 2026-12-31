@@ -1,10 +1,11 @@
-//! Recognition of current notice envelopes and provider context; it does not authorize delivery.
+//! Recognition of provider context frames and notice-header syntax; it does not authorize delivery.
 use serde_json::Value;
 
+pub(crate) fn is_header(text: &str) -> bool {
+    text.starts_with("<!-- agent-notice:") && crate::notice::parse_notice(text).is_some()
+}
+
 pub(crate) fn matches(provider: &str, text: &str, value: &Value) -> bool {
-    if text.starts_with("<!-- agent-notice:") {
-        return crate::notice::parse_notice(text).is_some();
-    }
     provider == "codex"
         && value
             .pointer("/payload/internal_chat_message_metadata_passthrough/content_item_kinds")

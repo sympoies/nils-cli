@@ -20,7 +20,8 @@ pub(crate) fn project(
         LaunchNotice::NotRequested
     } else if record.provider_resume.as_ref().is_some_and(|provider| {
         provider.provider == "claude" && provider.capture_method == "claude-explicit-session-id"
-    }) {
+    }) || (record.agent == "codex" && record.provider_resume.is_none())
+    {
         LaunchNotice::Written
     } else {
         LaunchNotice::Unavailable

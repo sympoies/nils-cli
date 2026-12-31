@@ -23,7 +23,7 @@ pub(super) fn enrich_launch_previews(
             Ok(notices) => notices,
             Err(_) => continue,
         };
-        if notices.has_cutoff() || notices.clear_card_binding().is_some() {
+        if notices.needs_preview_scan() {
             let previews = reads.cutoff_previews(session, &notices, budget, deadline, || {
                 read_cutoff_previews(session, &notices, budget, deadline)
             });
@@ -54,14 +54,11 @@ fn read_cutoff_previews(
     let start = metadata.len().saturating_sub(budget as u64);
     let (_, last, tail_complete) =
         cutoff_preview_scan(session, notices, start, usize::MAX, deadline);
-    previews.last_override = match last {
-        Some((last, true)) => Some(Some(last)),
-        None if notices.launch_binding().is_some() || notices.clear_card_binding().is_some() => {
-            Some(None)
-        }
-        _ => None,
-    };
-    (previews, head_complete && tail_complete)
+    previews.last_override = Some(last);
+    (
+        previews,
+        head_complete && tail_complete && !notices.incomplete(),
+    )
 }
 
 fn cutoff_preview_scan(
@@ -70,7 +67,7 @@ fn cutoff_preview_scan(
     start: u64,
     max_lines: usize,
     deadline: Instant,
-) -> (Option<String>, Option<(String, bool)>, bool) {
+) -> (Option<String>, Option<String>, bool) {
     let Ok(mut file) = fs::File::open(&session.transcript_path) else {
         return (None, None, false);
     };
@@ -87,6 +84,7 @@ fn cutoff_preview_scan(
     let mut last = None;
     let mut complete = true;
     let mut card_echo_open = true;
+    let mut launch_echo_open = true;
     for _ in 0..max_lines {
         if Instant::now() >= deadline {
             break;
@@ -113,30 +111,25 @@ fn cutoff_preview_scan(
         let Ok(text) = std::str::from_utf8(&line) else {
             continue;
         };
-        let prompt = if notices.legacy_header(offset) {
-            history_preview_prompt(&session.provider, &session.provider_session_id, text)
-        } else {
-            let parsed = crate::provider_prompt::parse_history_user_prompt(
-                &session.provider,
-                &session.provider_session_id,
-                text,
-            );
-            parsed.filter(|prompt| {
-                !crate::provider_prompt::row_classes::notice::matches(
-                    &session.provider,
-                    &prompt.text,
-                    &value,
-                ) || (prompt.text.starts_with("<!-- agent-notice:")
-                    && crate::notice::parse_notice(&prompt.text).is_some())
-            })
-        };
-        // Codex also records the card as one user-message event right after its row; the
-        // first prompt after the card is that echo only when it is such an event.
+        let prompt = history_preview_prompt(&session.provider, &session.provider_session_id, text)
+            .filter(|prompt| {
+                !notices.incomplete()
+                    || !crate::provider_prompt::row_classes::notice::is_header(&prompt.text)
+            });
+        // Codex also records the card or launch notice as one user-message event right after its row;
+        // the first prompt after that row is that echo only when it is such an event.
         let card_echo = card_echo_open
             && notices.clear_card_binding().is_some_and(|(at, card, _)| {
                 offset > *at
                     && prompt.as_ref().is_some_and(|prompt| {
                         value["type"] == "event_msg" && prompt.text.trim() == card.trim()
+                    })
+            });
+        let launch_echo = launch_echo_open
+            && notices.launch_binding().is_some_and(|(at, launch, _)| {
+                offset > *at
+                    && prompt.as_ref().is_some_and(|prompt| {
+                        value["type"] == "event_msg" && prompt.text.trim() == launch.trim()
                     })
             });
         if prompt.is_some()
@@ -146,15 +139,19 @@ fn cutoff_preview_scan(
         {
             card_echo_open = false;
         }
-        if let Some(prompt) = prompt.filter(|_| !card_echo) {
+        if prompt.is_some()
+            && notices
+                .launch_binding()
+                .is_some_and(|(at, _, _)| offset > *at)
+        {
+            launch_echo_open = false;
+        }
+        if let Some(prompt) = prompt.filter(|_| !card_echo && !launch_echo) {
             let text = truncate_chars(prompt.text.trim(), MAX_PREVIEW_CHARS);
             if first.is_none() {
                 first = Some(text.clone());
             }
-            let post_cutoff_header = !notices.legacy_header(offset)
-                && prompt.text.starts_with("<!-- agent-notice:")
-                && crate::notice::parse_notice(&prompt.text).is_some();
-            last = Some((text, post_cutoff_header));
+            last = Some(text);
         }
     }
     (first, last, complete)

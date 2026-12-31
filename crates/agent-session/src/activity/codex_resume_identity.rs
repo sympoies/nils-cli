@@ -195,6 +195,7 @@ pub(super) fn provider_resume_from_user_prompt_hook(
             resume_args,
             extra: BTreeMap::new(),
         });
+        crate::notice::launch::bind_codex_session(context, record, session_id);
         Ok(())
     })
 }

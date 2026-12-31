@@ -481,14 +481,23 @@ the provider session id and a working directory) returns
 `notice-native-unavailable`, because waiting for a turn cannot be assumed to fix
 it.
 
-Paged History accepts a header without a producer receipt only before the
-earliest confirmed live-ledger receipt for the same provider session, or the
-matching launch receipt, whichever is earlier. At or after that row, a header
-alone is ordinary user content; an exact producer-bound row remains a notice.
-When no matching live or launch receipt is found within the bound, including
-when the only receipts have been archived, the header-only fallback remains for
-the whole session. Existing receipt-store read failures still fail the History
-request. History previews, incremental History and semantic memory retain their
+Paged, incremental and live History, as well as history previews, require
+producer evidence to classify a row as a notice: a confirmed native ledger
+receipt (live or archived), a launch receipt (including Claude explicit-session
+and Codex `start --notice-kind`), a post-clear card receipt, or a
+daemon-recorded mailbox read event. A `<!-- agent-notice:v1 ... -->` header
+alone is never evidence of a machine sender; an unbound user row with that
+header stays an ordinary `role: "user"` turn with no `row_class` and
+`author: "unknown"`, including in sessions with no prior receipts.
+
+Notices recorded before receipts existed, Codex terminal notices sent without
+app-server support, and Claude starts without an explicit session id therefore
+project as ordinary user turns with `author: "unknown"`. When a launch or
+clear-card receipt lookup cannot finish (for example at its deadline or entry
+cap), unbound header rows keep `row_class: "notice"`, `author: "unknown"`, and
+`human_prompt: false`, stay out of previews, and are never cached so a later
+complete lookup corrects the row. Existing receipt-store read failures still
+fail the History request. Semantic-memory and archive readers retain their
 content-only header classification.
 
 ### Native claim lifecycle
@@ -658,14 +667,18 @@ agent-session start --agent claude --prompt-file prompt.txt \
 The same flags work with `--prompt` and `--prompt-stdin`, including
 `--via-console`. Encoding occurs before launch; ordinary start prompts remain
 unchanged. These flags classify only the supplied prompt, not native commands.
-For a fresh Claude launch, the runtime stores a private launch receipt on the
-target host. Console starts carry optional `notice_kind`, `notice_source`, and
-`notice_id` fields beside the already encoded `prompt`; the target validates
-the metadata and stages that prompt without encoding it again. Omitted notice
-fields mean an ordinary start, including requests from the preceding release.
-History uses it to identify the first user row by its exact prompt digest,
-including when Claude wraps the prompt in a single paste envelope.
-Keep `/compact` and other control actions in their existing command paths.
+For a fresh Claude explicit-session launch or fresh Codex launch, the runtime
+stores a private launch receipt on the target host (for Codex, pinning it to
+the launch's first bound conversation id once captured).
+
+Console starts carry optional `notice_kind`, `notice_source`, and `notice_id`
+fields beside the already encoded `prompt`; the target validates the metadata
+and stages that prompt without encoding it again. Omitted notice fields mean
+an ordinary start, including requests from the preceding release. History uses
+the receipt to identify the first human user row of that launch's conversation
+by its exact prompt digest, including when Claude wraps the prompt in a single
+paste envelope. Keep `/compact` and other control actions in their existing
+command paths.
 
 Successful fresh start JSON includes `launch_notice`: `written` when the
 private Claude launch receipt was saved, `not-requested` when no notice kind

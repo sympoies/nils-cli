@@ -260,7 +260,7 @@ pub(super) fn read_messages(
             &role,
             &text,
             &value,
-            notices.legacy_header(line_offset),
+            notices.incomplete(),
         );
         messages.push(HistoryMessage {
             id: format!("{}-{line_offset}", session.id),
@@ -441,7 +441,7 @@ fn push_incremental_message_with_notices(
         &role,
         &text,
         &value,
-        notices.legacy_header(line_offset),
+        notices.incomplete(),
     );
     let id = if row_class.is_some() {
         format!("{}-{line_offset}", session.id)
@@ -556,7 +556,7 @@ pub(super) fn push_reverse_message(
         &role,
         &text,
         &value,
-        notices.legacy_header(line_offset),
+        notices.incomplete(),
     );
     messages.push(HistoryMessage {
         id: format!("{}-{line_offset}", session.id),
@@ -748,6 +748,7 @@ pub(super) fn normalize_message(
                 && image_sources(value).is_empty()
                 && !crate::provider_prompt::row_classes::runtime_command("claude", &command)
                 && !crate::provider_prompt::row_classes::notice::matches("claude", &text, value)
+                && !crate::provider_prompt::row_classes::notice::is_header(&text)
                 && crate::provider_prompt::row_classes::shell_command::parse("claude", &text)
                     .is_none()
             {

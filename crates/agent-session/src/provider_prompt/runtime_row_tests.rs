@@ -290,15 +290,19 @@ fn codex_notice_submission_is_observable_without_a_human_prompt_event() {
         )
         .unwrap();
     }
-    assert_eq!(submissions.poll_submitted_prompts().unwrap(), vec![text]);
+    assert_eq!(
+        submissions.poll_submitted_prompts().unwrap(),
+        vec![text, text]
+    );
     assert!(submissions.poll_submitted_prompts().unwrap().is_empty());
-    assert!(human_events.poll().unwrap().is_empty());
+    // Without a producer receipt, an envelope header alone is treated as ordinary user input.
+    assert_eq!(human_events.poll().unwrap().len(), 2);
     let ProviderLastPromptRefresh::Current(Some(prompt)) = card.refresh() else {
         panic!("current")
     };
-    assert_eq!(prompt.text, "human prompt");
+    assert_eq!(prompt.text, text);
     let display = serde_json::to_value(card.last_message().unwrap()).unwrap();
-    assert_eq!(display["row_class"], "notice");
+    assert!(display.get("row_class").is_none());
     assert_eq!(display["text"], text);
     let internal = json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["goal.internal_context"]}}});
     writeln!(
@@ -311,7 +315,7 @@ fn codex_notice_submission_is_observable_without_a_human_prompt_event() {
 }
 
 #[test]
-fn notice_canonical_snapshot_does_not_replace_real_prompt() {
+fn unbound_notice_header_snapshot_stays_user_prompt() {
     let notice = "<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\nMailbox wake";
     let human = json!({"type":"user","sessionId":"synthetic","message":{"role":"user","content":"real prompt"}});
     let notice_row =
@@ -328,7 +332,7 @@ fn notice_canonical_snapshot_does_not_replace_real_prompt() {
         true,
         None,
     );
-    assert_eq!(prompt.unwrap().prompt, "real prompt");
+    assert_eq!(prompt.unwrap().prompt, notice);
 }
 
 #[test]

@@ -119,6 +119,9 @@ fn classify(
     if notice::matches(provider, text, value) {
         return Added;
     }
+    if notice::is_header(text) {
+        return Unknown;
+    }
     if provider == "codex" {
         match kind {
             Some(

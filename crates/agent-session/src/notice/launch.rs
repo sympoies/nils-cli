@@ -7,11 +7,32 @@ use std::path::Path;
 
 const FILE: &str = "launch-notice.json";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Lookup<T> {
+    Found(T),
+    Missing,
+    Incomplete,
+}
+
+impl<T> Lookup<T> {
+    pub(crate) fn found(self) -> Option<T> {
+        match self {
+            Self::Found(value) => Some(value),
+            Self::Missing | Self::Incomplete => None,
+        }
+    }
+
+    pub(crate) fn is_incomplete(&self) -> bool {
+        matches!(self, Self::Incomplete)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
     launch: Launch,
-    provider_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_session_id: Option<String>,
     kind: String,
     source: String,
     bytes: usize,
@@ -26,20 +47,24 @@ pub(crate) fn save(
     let parsed = super::parse_notice(text).ok_or_else(|| {
         CliError::runtime("launch-notice-invalid", "invalid initial notice", None)
     })?;
-    let provider = record
+    let provider_session_id = if let Some(provider) = record
         .provider_resume
         .as_ref()
         .filter(|p| p.provider == "claude" && p.capture_method == "claude-explicit-session-id")
-        .ok_or_else(|| {
-            CliError::runtime(
-                "launch-notice-unavailable",
-                "initial notice binding unavailable",
-                None,
-            )
-        })?;
+    {
+        Some(provider.session_id.clone())
+    } else if record.agent == "codex" && record.provider_resume.is_none() {
+        None
+    } else {
+        return Err(CliError::runtime(
+            "launch-notice-unavailable",
+            "initial notice binding unavailable",
+            None,
+        ));
+    };
     let receipt = Receipt {
         launch: Launch::from_record(record)?,
-        provider_session_id: provider.session_id.clone(),
+        provider_session_id,
         kind: parsed.metadata.kind().into(),
         source: parsed.metadata.source().into(),
         bytes: text.len(),
@@ -53,6 +78,37 @@ pub(crate) fn save(
         )
     })?;
     crate::write_private_file(&crate::session_dir(context, &record.id).join(FILE), &bytes)
+}
+
+/// Pin a pending Codex launch receipt to the launch's first bound conversation id.
+pub(crate) fn bind_codex_session(
+    context: &CliContext,
+    record: &SessionRecord,
+    provider_session_id: &str,
+) {
+    if record.agent != "codex" || provider_session_id.is_empty() {
+        return;
+    }
+    let path = crate::session_dir(context, &record.id).join(FILE);
+    let Ok(bytes) = crate::send::claude_notice::runtime::private_read(&path, 4096) else {
+        return;
+    };
+    let Ok(mut receipt) = serde_json::from_slice::<Receipt>(&bytes) else {
+        return;
+    };
+    if receipt.provider_session_id.is_some() {
+        return;
+    }
+    let Ok(launch) = Launch::from_record(record) else {
+        return;
+    };
+    if receipt.launch != launch {
+        return;
+    }
+    receipt.provider_session_id = Some(provider_session_id.to_owned());
+    if let Ok(updated) = serde_json::to_vec(&receipt) {
+        let _ = crate::write_private_file(&path, &updated);
+    }
 }
 
 /// The text a Claude paste wrapper encloses.
@@ -90,10 +146,36 @@ fn unwrap_paste(text: &str) -> Option<&str> {
     Some(inner)
 }
 
+fn codex_user_text(value: &Value) -> Option<String> {
+    if value["type"] != "response_item"
+        || value["payload"]["type"] != "message"
+        || value["payload"]["role"] != "user"
+    {
+        return None;
+    }
+    let content = value.pointer("/payload/content")?;
+    if let Some(text) = content.as_str() {
+        return Some(text.to_owned());
+    }
+    let items = content.as_array()?;
+    let mut parts = Vec::new();
+    for item in items {
+        if let Some(text) = item
+            .get("text")
+            .and_then(Value::as_str)
+            .or_else(|| item.get("content").and_then(Value::as_str))
+        {
+            parts.push(text);
+        }
+    }
+    Some(parts.join("\n"))
+}
+
 pub(crate) fn matches_row(value: &Value, text: &str) -> bool {
-    value["type"] == "user"
+    (value["type"] == "user"
         && value["message"]["role"] == "user"
-        && value["message"]["content"].as_str().and_then(unwrap_paste) == Some(text)
+        && value["message"]["content"].as_str().and_then(unwrap_paste) == Some(text))
+        || codex_user_text(value).as_deref() == Some(text)
 }
 
 const MIN_PLAIN_ECHO_PREFIX: usize = 100;
@@ -151,7 +233,7 @@ pub(crate) fn binding(
     state: &Path,
     session: &crate::provider_history::HistorySession,
     deadline: std::time::Instant,
-) -> Option<(u64, String, String)> {
+) -> Lookup<(u64, String, String)> {
     binding_for_source(
         state,
         &session.provider,
@@ -169,21 +251,31 @@ pub(crate) fn binding_for_source(
     agent_profile: Option<&str>,
     transcript_path: &Path,
     deadline: std::time::Instant,
-) -> Option<(u64, String, String)> {
-    if provider != "claude" {
-        return None;
+) -> Lookup<(u64, String, String)> {
+    if !matches!(provider, "claude" | "codex") {
+        return Lookup::Missing;
     }
     let context = CliContext {
         state_dir: state.to_path_buf(),
         host: None,
     };
+    let entries = match std::fs::read_dir(state.join("sessions")) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Lookup::Missing,
+        Err(_) => return Lookup::Incomplete,
+    };
     let mut found = None;
-    for (index, entry) in std::fs::read_dir(state.join("sessions")).ok()?.enumerate() {
+    for (index, entry) in entries.enumerate() {
         if index >= 10_000 || std::time::Instant::now() >= deadline {
-            return None;
+            return Lookup::Incomplete;
         }
-        let entry = entry.ok()?;
-        if !entry.file_type().ok()?.is_dir() {
+        let Ok(entry) = entry else {
+            return Lookup::Incomplete;
+        };
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
             continue;
         }
         let Ok(bytes) =
@@ -194,70 +286,147 @@ pub(crate) fn binding_for_source(
         let Ok(receipt) = serde_json::from_slice::<Receipt>(&bytes) else {
             continue;
         };
-        if receipt.provider_session_id != provider_session_id {
-            continue;
-        }
-        let id = entry.file_name();
-        let id = id.to_str()?;
-        let Ok(record) = crate::load_session_record(&context, id) else {
+        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if record.agent != "claude"
-            || crate::session_agent_profile(&record) != agent_profile
-            || record.provider_resume.as_ref().is_none_or(|p| {
-                p.provider != "claude"
-                    || p.session_id != provider_session_id
-                    || p.capture_method != "claude-explicit-session-id"
-            })
-        {
+        let Ok(record) = crate::load_session_record(&context, &id) else {
+            continue;
+        };
+        if record.agent != provider || crate::session_agent_profile(&record) != agent_profile {
             continue;
         }
-        if receipt.launch != Launch::from_record(&record).ok()? {
+        let Ok(launch) = Launch::from_record(&record) else {
+            continue;
+        };
+        if receipt.launch != launch {
+            continue;
+        }
+        let matches_session = match provider {
+            "claude" => {
+                receipt.provider_session_id.as_deref() == Some(provider_session_id)
+                    && record.provider_resume.as_ref().is_some_and(|p| {
+                        p.provider == "claude"
+                            && p.session_id == provider_session_id
+                            && p.capture_method == "claude-explicit-session-id"
+                    })
+            }
+            "codex" => {
+                receipt.provider_session_id.as_deref() == Some(provider_session_id)
+                    || (receipt.provider_session_id.is_none()
+                        && record.provider_resume.as_ref().is_some_and(|p| {
+                            p.provider == "codex" && p.session_id == provider_session_id
+                        })
+                        && crate::conversation::clear_card::receipt_of_session(
+                            state,
+                            &id,
+                            "codex",
+                            provider_session_id,
+                        )
+                        .is_none())
+            }
+            _ => false,
+        };
+        if !matches_session {
             continue;
         }
         if found.is_some() {
-            return None;
+            return Lookup::Missing;
         }
         found = Some(receipt);
     }
-    let receipt = found?;
+    let Some(receipt) = found else {
+        return Lookup::Missing;
+    };
     use std::io::{BufRead, Read};
-    let file = std::fs::File::open(transcript_path).ok()?;
+    let Ok(file) = std::fs::File::open(transcript_path) else {
+        return Lookup::Missing;
+    };
     let mut reader = std::io::BufReader::new(file.take(1024 * 1024 + 1));
     let mut line = Vec::new();
     let mut offset = 0u64;
     loop {
         line.clear();
-        if std::time::Instant::now() >= deadline
-            || reader.read_until(b'\n', &mut line).ok()? == 0
-            || line.len() > 1024 * 1024
-            || offset > 1024 * 1024
-            || !line.ends_with(b"\n")
-        {
-            return None;
+        if std::time::Instant::now() >= deadline {
+            return Lookup::Incomplete;
         }
-        let value: Value = serde_json::from_slice(&line).ok()?;
-        if value["type"] == "user" && value["message"]["role"] == "user" {
-            if value["sessionId"].as_str()? != provider_session_id
-                || value["isSidechain"].as_bool() != Some(false)
-            {
-                return None;
+        let Ok(read) = reader.read_until(b'\n', &mut line) else {
+            return Lookup::Missing;
+        };
+        if read == 0 || line.len() > 1024 * 1024 || offset > 1024 * 1024 || !line.ends_with(b"\n") {
+            return Lookup::Missing;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+            offset += line.len() as u64;
+            continue;
+        };
+        match provider {
+            "claude" => {
+                if value["type"] == "user" && value["message"]["role"] == "user" {
+                    if value["sessionId"].as_str() != Some(provider_session_id)
+                        || value["isSidechain"].as_bool() != Some(false)
+                    {
+                        return Lookup::Missing;
+                    }
+                    let Some(inner) = value["message"]["content"].as_str().and_then(unwrap_paste)
+                    else {
+                        return Lookup::Missing;
+                    };
+                    let Some(parsed) = super::parse_notice(inner) else {
+                        return Lookup::Missing;
+                    };
+                    if inner.len() != receipt.bytes
+                        || sha256(inner.as_bytes()) != receipt.sha256
+                        || parsed.metadata.kind() != receipt.kind
+                        || parsed.metadata.source() != receipt.source
+                    {
+                        return Lookup::Missing;
+                    }
+                    return Lookup::Found((
+                        offset,
+                        inner.to_owned(),
+                        sha256(crate::provider_prompt::native_notice::payload(&line)),
+                    ));
+                }
             }
-            let text = value["message"]["content"].as_str()?;
-            let inner = unwrap_paste(text)?;
-            let parsed = super::parse_notice(inner)?;
-            if inner.len() != receipt.bytes
-                || sha256(inner.as_bytes()) != receipt.sha256
-                || parsed.metadata.kind() != receipt.kind
-                || parsed.metadata.source() != receipt.source
-            {
-                return None;
+            "codex" => {
+                if let Some(text) = codex_user_text(&value) {
+                    let classified_non_human = value
+                        .pointer(
+                            "/payload/internal_chat_message_metadata_passthrough/content_item_kinds",
+                        )
+                        .and_then(Value::as_array)
+                        .is_some_and(|kinds| {
+                            !kinds.iter().any(|kind| {
+                                matches!(kind.as_str(), Some("user.text" | "user.image"))
+                            })
+                        });
+                    if classified_non_human
+                        || !crate::provider_prompt::row_classes::human_user_text("codex", &text)
+                        || crate::provider_prompt::row_classes::notice::matches(
+                            "codex", &text, &value,
+                        )
+                    {
+                        offset += line.len() as u64;
+                        continue;
+                    }
+                    let Some(parsed) = super::parse_notice(&text) else {
+                        return Lookup::Missing;
+                    };
+                    if text.len() != receipt.bytes
+                        || sha256(text.as_bytes()) != receipt.sha256
+                        || parsed.metadata.kind() != receipt.kind
+                        || parsed.metadata.source() != receipt.source
+                    {
+                        return Lookup::Missing;
+                    }
+                    return Lookup::Found((
+                        offset,
+                        text,
+                        sha256(crate::provider_prompt::native_notice::payload(&line)),
+                    ));
+                }
             }
-            return Some((
-                offset,
-                inner.to_owned(),
-                sha256(crate::provider_prompt::native_notice::payload(&line)),
-            ));
+            _ => return Lookup::Missing,
         }
         offset += line.len() as u64;
     }

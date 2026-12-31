@@ -116,21 +116,17 @@ pub(super) fn text_with_receipts(
     role: &str,
     text: &str,
     value: &Value,
-    legacy_header: bool,
+    incomplete_lookup: bool,
 ) -> (
     String,
     Option<classes::RowClass>,
     Option<classes::shell_command::ShellCommand>,
 ) {
-    let (text, class, shell) = self::text(provider, role, text, value);
-    if !legacy_header
-        && class == Some(classes::RowClass::Notice)
-        && text.starts_with("<!-- agent-notice:")
-        && crate::notice::parse_notice(&text).is_some()
-    {
-        (truncate_chars(&text, MAX_MESSAGE_CHARS), None, None)
+    let (projected, class, shell) = self::text(provider, role, text, value);
+    if incomplete_lookup && role == "user" && class.is_none() && classes::notice::is_header(text) {
+        (text.to_owned(), Some(classes::RowClass::Notice), None)
     } else {
-        (text, class, shell)
+        (projected, class, shell)
     }
 }
 

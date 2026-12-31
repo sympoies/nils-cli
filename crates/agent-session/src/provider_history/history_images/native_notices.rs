@@ -9,7 +9,7 @@ pub(crate) struct Bindings {
     launch: Option<(u64, String, String)>,
     /// The post-clear prompt row: offset, text and row digest.
     clear_card: Option<(u64, String, String)>,
-    cutoff: Option<u64>,
+    incomplete: bool,
     failed: Cell<bool>,
 }
 
@@ -34,23 +34,14 @@ impl Bindings {
         }
         let reader = store::Reader::open(state, &session.id, deadline, cache)
             .map_err(|_| HistoryError::Io)?;
-        let launch = crate::notice::launch::binding(state, session, deadline);
-        let clear_card = clear_card_binding(state, session, deadline);
-        let live = reader.as_ref().and_then(|reader| {
-            reader.earliest_live_offset(
-                &session.provider_session_id,
-                session.agent_profile.as_deref(),
-            )
-        });
-        let cutoff = live
-            .into_iter()
-            .chain(launch.as_ref().map(|binding| binding.0))
-            .min();
+        let launch_lookup = crate::notice::launch::binding(state, session, deadline);
+        let clear_card_lookup = clear_card_binding(state, session, deadline);
+        let incomplete = launch_lookup.is_incomplete() || clear_card_lookup.is_incomplete();
         Ok(Self {
             reader,
-            launch,
-            clear_card,
-            cutoff,
+            launch: launch_lookup.found(),
+            clear_card: clear_card_lookup.found(),
+            incomplete,
             failed: Cell::new(false),
         })
     }
@@ -67,12 +58,15 @@ impl Bindings {
         self.reader.as_ref().map(store::Reader::stamp)
     }
 
-    pub(crate) fn has_cutoff(&self) -> bool {
-        self.cutoff.is_some()
+    pub(crate) fn incomplete(&self) -> bool {
+        self.incomplete
     }
 
-    pub(crate) fn legacy_header(&self, offset: u64) -> bool {
-        self.cutoff.is_none_or(|cutoff| offset < cutoff)
+    pub(crate) fn needs_preview_scan(&self) -> bool {
+        self.incomplete
+            || self.reader.is_some()
+            || self.launch.is_some()
+            || self.clear_card.is_some()
     }
 
     pub(crate) fn check(&self) -> Result<(), HistoryError> {
@@ -198,26 +192,33 @@ fn clear_card_binding(
     state: &Path,
     session: &HistorySession,
     deadline: Instant,
-) -> Option<(u64, String, String)> {
-    let receipt = crate::conversation::clear_card::receipt(
+) -> crate::notice::launch::Lookup<(u64, String, String)> {
+    use crate::notice::launch::Lookup;
+    let receipt = match crate::conversation::clear_card::receipt(
         state,
         &session.provider,
         &session.provider_session_id,
         deadline,
-    )?;
-    let mut reader = BufReader::new(
-        fs::File::open(&session.transcript_path)
-            .ok()?
-            .take(CARD_SCAN_BYTES),
-    );
+    ) {
+        Lookup::Found(receipt) => receipt,
+        Lookup::Missing => return Lookup::Missing,
+        Lookup::Incomplete => return Lookup::Incomplete,
+    };
+    let Ok(file) = fs::File::open(&session.transcript_path) else {
+        return Lookup::Missing;
+    };
+    let mut reader = BufReader::new(file.take(CARD_SCAN_BYTES));
     let (mut line, mut offset) = (Vec::new(), 0u64);
     loop {
         line.clear();
-        if Instant::now() >= deadline
-            || reader.read_until(b'\n', &mut line).ok()? == 0
-            || !line.ends_with(b"\n")
-        {
-            return None;
+        if Instant::now() >= deadline {
+            return Lookup::Incomplete;
+        }
+        let Ok(read) = reader.read_until(b'\n', &mut line) else {
+            return Lookup::Missing;
+        };
+        if read == 0 || !line.ends_with(b"\n") {
+            return Lookup::Missing;
         }
         if let Ok(value) = serde_json::from_slice::<Value>(&line)
             && let Some((role, text, _, _)) = normalize_message(
@@ -241,9 +242,9 @@ fn clear_card_binding(
                 crate::notice::launch::receipt_text(&text, receipt.bytes, &receipt.sha256)
             {
                 let digest = sha256(crate::provider_prompt::native_notice::payload(&line));
-                return Some((offset, logical.to_owned(), digest));
+                return Lookup::Found((offset, logical.to_owned(), digest));
             }
-            return None;
+            return Lookup::Missing;
         }
         offset += line.len() as u64;
     }

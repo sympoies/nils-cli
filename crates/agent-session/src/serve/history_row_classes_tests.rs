@@ -799,7 +799,7 @@ async fn unmarked_notices_match_history_paging_and_card() {
 }
 
 #[tokio::test]
-async fn notice_preserves_admission_and_stays_out_of_human_previews() {
+async fn unbound_notice_header_stays_user_row_with_unknown_author_in_history_and_previews() {
     let marked = crate::notice::NoticeEnvelope::new("mailbox.wake", "agent-session", None)
         .unwrap()
         .encode("Mailbox: 1 report; agent-session message inbox\nRead: /opt/bin/agent-session message inbox --session recipient --format json\nShow: /opt/bin/agent-session message show --session recipient --message MESSAGE_ID --format json")
@@ -830,10 +830,11 @@ async fn notice_preserves_admission_and_stays_out_of_human_previews() {
             .unwrap();
         }
         let rows = f.all(false, false).await;
-        let notice = rows.iter().find(|row| row["text"] == marked).unwrap();
-        assert_eq!(notice["row_class"], "notice");
-        assert_eq!(notice["author"], "added");
-        assert_eq!(notice["text"], marked);
+        let row = rows.iter().find(|row| row["text"] == marked).unwrap();
+        assert_eq!(row["role"], "user");
+        assert!(row.get("row_class").is_none());
+        assert_eq!(row["author"], "unknown");
+        assert_eq!(row["text"], marked);
         let response = f
             .app
             .clone()
@@ -859,7 +860,17 @@ async fn notice_preserves_admission_and_stays_out_of_human_previews() {
             .find(|s| s["id"] == f.history)
             .unwrap();
         for field in ["first_user_prompt_preview", "prompt_preview"] {
-            assert_eq!(session[field], "actual human", "{provider}: {field}");
+            if provider == "claude" {
+                assert_eq!(session[field], "actual human", "{provider}: {field}");
+            } else {
+                assert!(
+                    session[field]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("<!-- agent-notice:v1 kind=mailbox.wake"),
+                    "{provider}: {field}"
+                );
+            }
         }
         let source = crate::provider_prompt::ProviderPromptSource::for_history(
             provider,
@@ -871,8 +882,15 @@ async fn notice_preserves_admission_and_stays_out_of_human_previews() {
             crate::provider_prompt::ProviderLastPromptTracker::open_source(source).unwrap();
         tracker.refresh();
         let card = serde_json::to_value(tracker.last_message().unwrap()).unwrap();
-        assert_eq!(card["text"], marked);
-        assert_eq!(card["row_class"], "notice");
+        assert_eq!(
+            card["text"],
+            if provider == "claude" {
+                "actual human"
+            } else {
+                marked.as_str()
+            }
+        );
+        assert!(card.get("row_class").is_none());
     }
 }
 

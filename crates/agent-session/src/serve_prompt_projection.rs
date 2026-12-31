@@ -231,6 +231,7 @@ impl ProviderPromptDiscoveryRegistry {
                                 task_source.path(),
                                 std::time::Instant::now() + Duration::from_secs(2),
                             )
+                            .found()
                         });
                         let card = task_state.as_deref().and_then(|state| {
                             let provider = task_record.provider_resume.as_ref()?;
@@ -333,7 +334,8 @@ fn rebind_late_launch(
         crate::session_agent_profile(record),
         source.path(),
         std::time::Instant::now() + Duration::from_secs(2),
-    );
+    )
+    .found();
     if binding.is_none() && card.is_none() {
         return;
     }

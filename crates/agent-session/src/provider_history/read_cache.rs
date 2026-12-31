@@ -23,6 +23,9 @@ struct ProjectionStamp {
 
 impl ProjectionStamp {
     fn read(session: &HistorySession, notices: &Bindings) -> Option<Self> {
+        if notices.incomplete() {
+            return None;
+        }
         Some(Self {
             transcript: FileStamp::from_metadata(&fs::metadata(&session.transcript_path).ok()?)?,
             store: notices.store_stamp().cloned(),

@@ -77,7 +77,7 @@ pub(super) fn seed(root: &Path, count: usize, width: usize) -> CliContext {
 }
 
 #[test]
-fn archived_only_receipt_keeps_header_fallback_in_history_readers() {
+fn archived_only_receipt_keeps_unbound_header_as_user_turn_in_history_readers() {
     use crate::provider_history::HistoryMessageDirection;
     use std::io::Write;
     let root = tempfile::tempdir().unwrap();
@@ -102,23 +102,19 @@ fn archived_only_receipt_keeps_header_fallback_in_history_readers() {
     let page = catalog
         .messages(&history, None, 10, HistoryMessageDirection::Forward)
         .unwrap();
-    assert_eq!(
-        page.messages.last().unwrap().row_class,
-        Some(crate::provider_prompt::row_classes::RowClass::Notice)
-    );
+    assert_eq!(page.messages.last().unwrap().row_class, None);
+    assert!(page.messages.last().unwrap().human_prompt);
     let incremental = catalog.incremental_messages(&history, None, 65536).unwrap();
-    assert_eq!(
-        incremental.messages.last().unwrap().row_class,
-        Some(crate::provider_prompt::row_classes::RowClass::Notice)
-    );
+    assert_eq!(incremental.messages.last().unwrap().row_class, None);
     let page = catalog.list("test", None, None, None, 25).unwrap();
-    assert!(
+    assert_eq!(
         page.sessions
             .iter()
             .find(|session| session.id == history)
             .unwrap()
             .last_user_prompt_preview
-            .is_none()
+            .as_deref(),
+        Some("<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\nhuman")
     );
 }
 
