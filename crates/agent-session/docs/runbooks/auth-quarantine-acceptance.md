@@ -295,7 +295,7 @@ tested versions.
 | Ubuntu x86-64 | 26.04, systemd 259, Python 3.14, Bubblewrap 0.11, OpenSSL 3.5 |
 | tmux | 3.6 with per-pane systemd scopes |
 | Claude Code | 2.1.354 |
-| agent-session and agent-hook | 1.47.19 from the same release |
+| agent-session and agent-hook | 1.47.20 from the same release |
 | Resources | Four vCPUs, 16 GiB guest memory, one run at a time. The repository gate requires 8 GiB available, caps the slice at 6 GiB and disables swap. |
 
 Install the three release binaries in `/usr/local/bin`. Include Bash, coreutils,
@@ -383,19 +383,17 @@ Inspect the session read-only, retain no input, and exit zero for success.
 
 #### Installed results
 
-With the pinned versions, `idle` and `busy` passed in 22 and 41 seconds
-including setup and cleanup. Allow about four minutes each for `draft` and
-`release`. Quarantine, guarded refusals, verified publication, draft
-preservation and cleanup passed. A second setup was refused while the
-first was active. Interrupting the first also passed cleanup.
+The [1.47.20 run](https://github.com/sympoies/nils-cli/issues/2954#issuecomment-8249641819)
+passed `idle` in 38 seconds, `busy` in 54 seconds, `draft` in 244 seconds
+and `release` in 263 seconds, including setup and cleanup. An unsent draft
+deferred restart. With no draft entered, operator Re-verify restarted once
+and the same conversation received a fresh answer. The native failure hint
+had blocked release on [1.47.19](https://github.com/sympoies/nils-cli/issues/5505).
+Do not clear the hint or bypass the guard.
 
-**FAIL** — [#5505](https://github.com/sympoies/nils-cli/issues/5505) blocks
-operator release. With no draft entered, the installed client displayed a
-native failure hint. The guarded PUT returned HTTP 422
-`claude-account-recheck-refused`, `restart_deferred`, `composer_not_empty`.
-The fixture exits nonzero. On this row the replacement, conversation
-continuity, renewed admission and fresh answer remain **UNRUN** because
-there was no restart. Do not clear the hint or bypass the guard.
+In the [earlier run](https://github.com/sympoies/nils-cli/issues/2954#issuecomment-8192735859),
+a second setup was refused while the first was active. Interrupting the
+first also passed cleanup.
 
 #### Cleanup and evidence
 

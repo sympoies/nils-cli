@@ -177,3 +177,21 @@ pub(in crate::worktree) fn removal_probe(command: &mut Command) -> Result<std::p
         8 * 1024 * 1024,
     )
 }
+
+/// Restoration after a cut-off destructive removal runs only on the failure
+/// path, and the work it rescues — materializing a several-thousand-file tree
+/// on the slow filesystem that exhausted the removal bound — can itself
+/// outlast the default budget in the injected reproduction (#5591). The
+/// original incident remains unexplained. Recovery therefore runs under the
+/// maximum budget a legitimate probe may request. The budget is a deadline,
+/// not a wait, so a fast restoration is unaffected, and exceeding it still
+/// fails closed.
+pub(in crate::worktree) fn recovery_probe(command: &mut Command) -> Result<std::process::Output> {
+    output_with_aggregate_limit_until(
+        command,
+        Instant::now() + MAX_REMOVAL_PROBE_BUDGET,
+        8 * 1024 * 1024,
+        1024 * 1024,
+        8 * 1024 * 1024,
+    )
+}

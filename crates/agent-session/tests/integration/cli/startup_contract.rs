@@ -293,6 +293,58 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
     );
 }
 
+#[test]
+fn promptless_codex_start_waits_only_on_an_idle_composer() {
+    for (pane, phase) in [
+        (
+            "Working (1s • esc to interrupt)\n› \n\n  status\n",
+            "starting",
+        ),
+        ("› draft\n\n  status\n", "starting"),
+        ("› \n", "starting"),
+        (
+            "› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  status\n",
+            "waiting",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (tmux, log) = fake_tmux(dir);
+        let codex = fake_agent(dir, "codex");
+        let output = run(
+            dir,
+            &[
+                "start",
+                "--agent",
+                "codex",
+                "--cwd",
+                dir.to_str().unwrap(),
+                "--state-dir",
+                dir.join("state").to_str().unwrap(),
+                "--tmux-bin",
+                tmux.to_str().unwrap(),
+                "--agent-bin",
+                codex.to_str().unwrap(),
+                "--format",
+                "json",
+            ],
+            &[
+                ("AGENT_SESSION_FAKE_TMUX_LOG", log.to_str().unwrap()),
+                ("AGENT_SESSION_FAKE_TMUX_CAPTURE", pane),
+                ("AGENT_SESSION_CODEX_CAPTURE_TIMEOUT_MS", "100"),
+            ],
+        );
+        assert_eq!(output.code, 0, "{}", output.stderr_text());
+        let value = output.stdout_json();
+        let result = data(&value);
+        assert_eq!(result["startup"]["state"], "ready");
+        let state = &result["turn_state"];
+        assert_eq!(state["phase"], phase);
+        assert!(state["current_turn"].is_null());
+        assert!(state["last_turn"].is_null());
+    }
+}
+
 pub(super) fn start_captures_stable_codex_session_meta_before_full_timeout() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let state_dir = tmp.path().join("state");

@@ -4,6 +4,16 @@ Part of [Serve API v1](serve-api-v1.md). Its scope and shared rules also apply h
 
 ## Session creation
 
+Creation and history resume accept `request_id`, `work_id` and
+`lifecycle_managed` as [lifecycle inputs](lifecycle-decisions-v1.md#native-writes).
+Use a new operation key for every independent creation and the original key
+when retrying after a lost response. Setting `lifecycle_managed` to true opts
+in under an unmanaged host default. A request cannot override a managed
+default to false. The Start key is a canonical UUIDv7. Console forwards its
+`operation_id` as `request_id`. The server generates a UUIDv7 when the key
+is absent. Supply one before the call to make a lost reply recoverable.
+Provider conversation identifiers are independent.
+
 [Attested Console creation](console-attested-create-v1.md) defines the
 separate admission path on `POST /sessions` selected by its dedicated media
 type or an attestation header. It requires the machine bearer, a

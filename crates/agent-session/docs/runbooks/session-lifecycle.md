@@ -697,9 +697,11 @@ implicitly.
 
 On Linux, `session-termination-failed` with reason `process-still-running`
 means resume kept the session metadata and refused to launch over its old
-process boundary. The error includes the recorded cgroup and the PID, command
-name, and keg when available for visible survivors. A process can occupy this
-boundary without carrying the session ID in its command or environment.
+process boundary. The error includes the recorded cgroup and each visible
+survivor's PID and executable name when available. A detached member belongs
+to a different POSIX session from the verified pane. An incomplete process
+inventory cannot establish that the boundary is empty. A process can occupy
+this boundary without carrying the session ID in its command or environment.
 
 1. Confirm tmux is stopped with `agent-session glance <id>`. Have the runtime
    owner inspect the reported cgroup from the original host and process
@@ -707,10 +709,12 @@ boundary without carrying the session ID in its command or environment.
    including `cgroup.procs` in its child cgroups. If the scope is populated
    with no visible members, have the owner inspect it from the namespace
    that manages the scope.
-2. Verify each survivor's current PID, start time, command, and membership
-   against the error. Use the owning service's normal shutdown to stop a
-   session-owned leftover. The owner of an unrelated occupant can move it to
-   its own scope. Leave unidentified processes alone. Keep the session
+2. Verify each survivor's current PID, start time, executable, and membership
+   before acting. For an SSH connection-sharing master, ask its owner to run
+   `ssh -O stop -S <socket> x` and wait for existing connections to finish.
+   Use the owning service's normal shutdown to stop a session-owned leftover.
+   The owner of an unrelated occupant can move it to its own scope.
+   Leave unidentified processes alone. Keep the session
    record and its boundary metadata for the retry.
 3. Once the scope reports `populated 0` or its trusted removal can be
    verified, run `agent-session resume <id> --format json`. Resume checks
@@ -1580,3 +1584,118 @@ and starts again to pick it up.
 - For Claude sessions, provider identity/resume flags such as `--session-id`,
   `--resume`/`-r`, `--continue`/`-c`, `--fork-session`, and `--from-pr` are
   reserved for agent-session so the stored resume identity stays exact.
+
+## Lifecycle enforcement
+
+Keep enforcement off until every host has the released binary, all
+consumers send operation keys, and the authority can handle all required
+Start identifiers, including work without an issue. Verify the authority
+against the shared vectors and measure its per-host p95 response time
+before choosing the deadline. Rehearse rollback in isolated state first.
+
+### Upgrade receivers and forwarders before senders
+
+Keep enforcement disabled throughout the upgrade. Upgrade every destination
+daemon first, then the Console relays and any other forwarding services.
+Upgrade CLI, Console and service senders last. An older create receiver
+ignores `request_id`, while older archive and maintenance receivers reject
+the field. An older relay can drop the Start key and cause even an upgraded
+destination to generate a different UUID.
+
+Before activation, use isolated test state and a recording authority fixture
+to check each route. Send a known UUIDv7 through direct Start and both
+Console start paths. Compare the caller's key with the destination's
+`request_id` and the authority's `items[].request_id` on every query.
+Check parent change, delete, archive and destructive maintenance with
+distinct keys. Replay each request after a restart and verify that no effect
+runs twice. A successful response alone cannot establish key preservation.
+Keep enforcement off if any hop drops, replaces or rejects a key.
+
+### Prepare each host
+
+Only the host operator should install these files. Use either
+`/etc/agent-session` (physical `/private/etc/agent-session` on macOS) or
+`.config/agent-session` under the effective user's OS account home.
+Never install the same file in both locations. Files, the authority program
+and their containing directories must belong to root or the effective user
+and must not be writable by group or others. Use regular files, no symlinks,
+and an absolute executable path. Neither the caller's environment nor the
+session state directory selects configuration.
+
+Install `lifecycle-policy.json` with enforcement disabled. Substitute the
+host's trusted operator identity and choose the default for new sessions.
+The operator creation time is in Unix seconds.
+
+```json
+{
+  "enabled": false,
+  "managed_by_default": false,
+  "operator": {
+    "machine": "example",
+    "session_id": "operator",
+    "created_at": 1767225600,
+    "incarnation": "operator-1"
+  }
+}
+```
+
+Install `lifecycle-authority.json` with `command` set to the absolute
+executable path and `timeout_seconds` between 1 and 10 (default 5).
+The following checks are read-only and never execute the authority.
+
+```sh
+agent-session lifecycle-policy --check --format json
+agent-session lifecycle-policy --check --check-authority --format json
+```
+
+Inspect `policy` even if the count of unclassified records makes the check
+exit nonzero. `missing` means no policy is installed, `disabled` means an
+explicit switch-off and `enabled` means enforcement is on. Unreadable,
+ambiguous, unsafe or malformed policy blocks writes with `EvidenceNeeded`.
+New sessions receive the configured marker even while disabled. Without
+the policy they stay unclassified.
+
+### Classify records and verify activation
+
+Quiesce writers. Outside a session, prepare a private JSON array with one
+entry per mutable record. Use each exact stored `id` and `created_at` and an
+operator-reviewed boolean `managed`. Do not infer the choice from roles,
+lineage or a session's environment. Run this sequence separately on every
+host and state directory, with `MANIFEST` pointing to that file.
+
+```sh
+agent-session lifecycle-policy --check --manifest "$MANIFEST" --format json
+agent-session lifecycle-policy --apply --manifest "$MANIFEST" --format json
+agent-session lifecycle-policy --check --manifest "$MANIFEST" --check-authority --format json
+```
+
+Proceed to apply only when the first check reports the expected missing
+classifications. Investigate conflicts, stale creation times, duplicates
+and omissions before applying. Apply validates the whole set under locks
+and writes only missing classifications. After interruption, inspect the
+same manifest and repeat. Require a successful final check, zero
+unclassified records and verified authority configuration everywhere.
+Only then may the operator atomically replace the policy with
+`enabled` set to true. Repeat the read-only check and confirm `enabled`.
+
+### Roll back or close a broken session offline
+
+Stop accepting new requests. Keep the policy file and operator identity in
+place. Atomically change only `enabled` to false and confirm `disabled` on
+each host with the first read-only command. Drain all in-flight writers,
+including forwarded requests, then inspect outstanding receipts. An uncertain
+attempt requires exact readback before another destructive operation.
+No marker rewrite, migration or authority call is needed.
+
+For a binary downgrade, roll back senders first, then forwarding services,
+then receivers. Keep writers stopped until every route is consistent.
+Never resend an uncertain operation through an older peer.
+
+For offline recovery with the current binary, leave enforcement disabled.
+Check the target's exact incarnation and local children. Use the existing
+termination recovery procedure or [delete a session](#delete-a-session)
+with its normal conditions and explicit orphan acknowledgement as needed.
+Thaw remains available independently of destructive recovery. A managed
+recovery without its original key or proof returns `Reconcile` while
+enforcement is on. Reconcile local and external state and repeat the
+activation checks before reenabling.

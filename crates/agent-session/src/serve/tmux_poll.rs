@@ -49,7 +49,16 @@ pub(super) fn discover_codex_controls(context: &CliContext, tmux: &Path) -> Vec<
 }
 
 pub(super) async fn auth_incident_loop(state: Arc<ServeState>) {
-    let mut interval = tokio::time::interval(Duration::from_secs(15));
+    let patrol = Duration::from_secs(15);
+    #[cfg(debug_assertions)]
+    let patrol = if std::env::args_os().next().as_deref()
+        == Some(std::ffi::OsStr::new("agent-session-test-short-patrol"))
+    {
+        Duration::from_millis(500)
+    } else {
+        patrol
+    };
+    let mut interval = tokio::time::interval(patrol);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sampled = HashMap::<String, PaneSample>::new();
     loop {

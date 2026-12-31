@@ -193,7 +193,10 @@ Every Console start success and operational failure includes a canonical time-be
 must recover even if its own CLI response is lost. The CLI and relay daemon use
 the same identifier; the daemon also sends it as the
 `X-Agent-Session-Operation-Id` HTTP header to the aggregator. This header is
-correlation metadata, not an upstream idempotency guarantee.
+correlation metadata. The relay sets `session.request_id` to the same
+UUIDv7 on each session or service creation. Forward that field intact to
+the destination for [lifecycle enforcement](lifecycle-decisions-v1.md#native-writes).
+A reconciliation uses the existing receipt without a second create.
 
 `diagnostics.coordination_lock_wait_ms` measures time spent acquiring
 coordination file locks in the CLI and relay daemon, including timed-out

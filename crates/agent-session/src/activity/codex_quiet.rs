@@ -74,6 +74,9 @@ pub(crate) fn notification_maybe_idle(state: &TurnState) -> bool {
                     }))))
         || (matches!(state.phase, TurnPhase::Working | TurnPhase::Unknown)
             && state.source.confidence == Confidence::Inferred
+            && state.current_turn.as_ref().is_none_or(|turn| {
+                turn.attention.is_none() && !turn.extra.contains_key("in_flight_tool")
+            })
             && state.diagnostic.as_ref().is_some_and(|diagnostic| {
                 diagnostic.reason == REASON && metadata(diagnostic).is_some()
             }))
@@ -94,7 +97,7 @@ pub(super) fn project(record: &SessionRecord, state: &mut TurnState, at: &str) {
     let Some(current) = state
         .current_turn
         .as_ref()
-        .filter(|turn| turn.attention.is_none())
+        .filter(|turn| turn.attention.is_none() && !turn.extra.contains_key("in_flight_tool"))
     else {
         return;
     };

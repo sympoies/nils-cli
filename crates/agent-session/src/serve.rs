@@ -1434,10 +1434,7 @@ fn router(state: Arc<ServeState>) -> Router {
             post(upload_attachment_handler),
         )
         .route("/sessions/{id}/attach", get(attach_handler))
-        .route(
-            "/sessions/{id}",
-            patch(update_session_handler).delete(lifecycle_request::delete_handler),
-        )
+        .merge(lifecycle_request::session_routes())
         .merge(crate::activity_ingress::router(
             state.context.clone(),
             state.machine.clone(),
@@ -3184,6 +3181,7 @@ struct HistoryListQuery {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ArchiveBody {
+    request_id: Option<String>,
     expected_session_incarnation: String,
     /// Star the archived session as it lands in history. Older clients omit it.
     #[serde(default)]
@@ -4782,25 +4780,17 @@ async fn history_list_handler(
     }
 }
 
-async fn history_resume_handler(
-    State(state): State<Arc<ServeState>>,
-    headers: HeaderMap,
-    AxPath(id): AxPath<String>,
-) -> Response {
-    lifecycle_request::run(
-        &state,
-        &headers,
-        &id,
-        "history-resume",
-        history_resume_handler_inner(State(state.clone()), AxPath(id.clone())),
-    )
-    .await
-}
+use lifecycle_request::history_resume_handler;
 
 async fn history_resume_handler_inner(
     State(state): State<Arc<ServeState>>,
     AxPath(id): AxPath<String>,
+    body: Bytes,
 ) -> Response {
+    let creation = match lifecycle_request::history_creation(&body) {
+        Ok(options) => options,
+        Err(error) => return envelope_err(error),
+    };
     let context = state.context.clone();
     let tmux_bin = state.tmux_bin.clone();
     let catalog = state.history_catalog.clone();
@@ -4827,7 +4817,7 @@ async fn history_resume_handler_inner(
         }
         let restored = history_resume_identity(&context, &machine, &history)?;
         match history.provider.as_str() {
-            "agy" => history_resume::start_agy(&context, tmux_bin, history, restored),
+            "agy" => history_resume::start_agy(&context, tmux_bin, history, restored, creation),
             "dsh" => Err(history_resume_not_supported(
                 "DSH history resume is no longer supported",
             )),
@@ -4843,15 +4833,12 @@ async fn history_resume_handler_inner(
                 let profile =
                     history_resume::resolve_profile(&profiles, history.agent_profile.as_deref())?;
                 let known = !restored.account.is_unknown();
-                let history_account = crate::history_archive::ResumeAccount::prepare(
-                    agent,
-                    restored.account,
-                    profile.and_then(|p| p.provider_config_dir.as_deref()),
-                )?;
                 start_provider_resume_session(
                     &context,
+                    Some(restored.account),
                     ProviderResumeImportArgs {
-                        history_account,
+                        lifecycle: creation,
+                        history_account: None,
                         ordinary_start: None,
                         replaces: None,
                         launch_env: crate::launch_env::LaunchEnv::new(),
@@ -7401,7 +7388,12 @@ async fn archive_handler_inner(
     let mutation = tmux_cache::Mutation(state.tmux_cache.clone());
     match tokio::task::spawn_blocking(move || {
         let _mutation = mutation;
-        let _owner = crate::lifecycle::archived(&context, &id, &tmux, "archive");
+        let _scope = body.lifecycle(&context, &id, &tmux)?;
+        let _owner = if _scope.active() {
+            crate::lifecycle::ServeGuard::enter("archive")
+        } else {
+            crate::lifecycle::archived(&context, &id, &tmux, "archive")
+        };
         let children =
             crate::lineage::guard_children(&context, &machine, &id, body.orphan_children)?;
         let (archive, mut deleted) = archive_session_with_expected_incarnation(

@@ -41,6 +41,7 @@ fn worktree_lifecycle_blocks_provider_import_and_existing_resume() {
     )
     .unwrap();
     let args = ProviderResumeImportArgs {
+        lifecycle: Default::default(),
         history_account: None,
         ordinary_start: None,
         replaces: None,
@@ -139,6 +140,7 @@ fn padded_import_id_refuses_a_live_canonical_writer_before_creation() {
     let record_path = session_dir(&context, &source.id).join("session.json");
     let before = fs::read(&record_path).unwrap();
     let args = ProviderResumeImportArgs {
+        lifecycle: Default::default(),
         history_account: None,
         ordinary_start: None,
         replaces: None,
@@ -166,7 +168,7 @@ fn padded_import_id_refuses_a_live_canonical_writer_before_creation() {
         },
         format: OutputFormat::Json,
     };
-    let error = start_provider_resume_session(&context, args).unwrap_err();
+    let error = start_provider_resume_session(&context, None, args).unwrap_err();
     assert_eq!(error.code(), "resume-source-live");
     assert!(!context.state_dir.join("sessions/replacement").exists());
     assert!(

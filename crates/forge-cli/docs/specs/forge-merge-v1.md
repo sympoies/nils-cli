@@ -118,6 +118,31 @@ validation rules, and output schema versions.
   `latest_activity_at`, `quiet_until`, `quiet_period_ms`, `timeout_ms`,
   `waited_ms`, and the resolved `bots`. It is absent while the feature is off.
 
+### Assigned review depth
+
+For active, enrolled medium and high PRs, direct merge and queue entry
+require [assigned review evidence](forge-review-state-v1.md#review-depth-and-reverse-checks)
+covering the admitted comparison. Missing coverage fails with
+`review_scope_required`. High requires a reverse check
+(`review_reverse_check_required`) unless the complete comparison proves no
+production path changed and no changed test survives. Both routes verify
+this exemption and require the assigned reviewer to account for each
+deleted test file.
+
+The merge provider verifies the original comparison. It reads the named
+production and test files at the checked
+revision, subsequent ledger heads and current head. For production deletions
+and old rename paths it verifies the merge-base blob and continued absence.
+A restored path, incomplete read, content or mode change, rename or
+unexpected deletion fails with
+`review_reverse_check_stale`. Repeat the check on the new head. Unrelated
+repairs retain the check.
+
+Both routes repeat the file checks at final admission, including with
+`--review-convergence=false`. The writer's reads only give early errors.
+Removing the section disables depth enforcement. Existing records retain
+their original digests.
+
 ### Review exceptions
 
 With trusted risk policy, use `pr deliver --no-review` for an eligible

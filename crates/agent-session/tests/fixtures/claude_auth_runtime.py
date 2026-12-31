@@ -29,7 +29,7 @@ TMUX = str(HOME / "private-tmux")
 BROKER = [sys.executable, "-IB", str(HERE / "auth-publication/broker.py"),
           "--root", str(HOME), "--live"]
 DRAFT = "SyntheticDraft"
-VERSIONS = {"agent-session": "1.47.19", "agent-hook": "1.47.19", "claude": "2.1.354"}
+VERSIONS = {"agent-session": "1.47.20", "agent-hook": "1.47.20", "claude": "2.1.354"}
 
 
 def require(condition, reason):

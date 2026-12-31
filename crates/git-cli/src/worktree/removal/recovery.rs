@@ -42,9 +42,11 @@ enum Recovery {
     Restored(usize),
     /// Restored, but omitted paths are missing and cannot be rewritten.
     Partial(usize),
-    /// Recovery could not run or finish; `started` is true when deletion is proven.
+    /// Recovery could not run or finish; `started` is true when deletion is
+    /// proven. Only a verified checkout can receive in-place instructions.
     Failed {
         started: bool,
+        usable: bool,
     },
 }
 
@@ -139,9 +141,9 @@ fn incomplete(target: &Path, plan: &Plan, reason: String) -> CliError {
             "partial",
             count,
         ),
-        Recovery::Failed { started } => (
+        Recovery::Failed { started, usable } => (
             "worktree removal did not complete and restoration was not possible; tracked content may be missing",
-            manual_route(plan),
+            failed_route(plan, usable),
             if started { "started" } else { "unknown" },
             "failed",
             0,
@@ -159,19 +161,26 @@ fn incomplete(target: &Path, plan: &Plan, reason: String) -> CliError {
     in_phase(error, "remove", mutation)
 }
 
+// A private index selects missing paths from the saved tree, including
+// unstaged content. Without --force checkout-index refuses existing entries
+// even if they appeared after ls-files ran.
+fn failed_route(plan: &Plan, usable: bool) -> String {
+    if !usable || !plan.omissions.is_empty() {
+        return manual_route(plan);
+    }
+    format!(
+        "Run (d=$(mktemp -d) && export GIT_INDEX_FILE=\"$d/index\" && \
+         trap 'unlink \"$GIT_INDEX_FILE\"; rmdir \"$d\"' EXIT && \
+         git read-tree {} && git ls-files --deleted -z | git checkout-index -z --stdin) \
+         inside the target root, then verify the files before you retry the removal",
+        nils_common::shell::quote_posix_single(&plan.source)
+    )
+}
+
 fn manual_route(plan: &Plan) -> String {
-    plan.backup_ref.as_ref().map_or_else(
-        || {
-            format!(
-                "Recreate the worktree from {} with git-cli worktree add",
-                plan.source
-            )
-        },
-        |backup| {
-            format!(
-                "Run git-cli worktree restore {backup}, or git checkout -- . inside the target if it remains"
-            )
-        },
+    format!(
+        "Run git worktree list --porcelain from the main checkout to inspect registration; verify the target's .git pointer and review any omissions before recovering missing files from {}",
+        plan.source
     )
 }
 
@@ -179,7 +188,10 @@ fn recover(target: &Path, plan: &Plan) -> Recovery {
     // The administrative directory is deleted last; without it the index and
     // registration no longer exist to restore into.
     if !plan.git_dir.is_dir() {
-        return Recovery::Failed { started: true };
+        return Recovery::Failed {
+            started: true,
+            usable: false,
+        };
     }
     let registered = fs::canonicalize(target).is_ok_and(|real| {
         fs::read(plan.git_dir.join("gitdir"))
@@ -189,13 +201,22 @@ fn recover(target: &Path, plan: &Plan) -> Recovery {
         || identity(target).ok() != Some(plan.target_identity)
         || identity(&plan.git_dir).ok() != Some(plan.git_dir_identity)
     {
-        return Recovery::Failed { started: false };
+        // An identity mismatch leaves the target untrustworthy even when the
+        // registration still verifies, so the in-place route stays reserved.
+        return Recovery::Failed {
+            started: false,
+            usable: false,
+        };
     }
     match restore_missing(target, plan) {
         Ok((0, 0)) => Recovery::NoneNeeded,
         Ok((count, 0)) => Recovery::Restored(count),
         Ok((count, _)) => Recovery::Partial(count),
-        Err(_) => Recovery::Failed { started: true },
+        Err(_) => Recovery::Failed {
+            started: true,
+            usable: git(target, &["rev-parse", "--absolute-git-dir"])
+                .is_ok_and(|dir| Path::new(&dir) == plan.git_dir),
+        },
     }
 }
 
@@ -293,7 +314,7 @@ fn bounded(
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
-    let output = lease::removal_probe(&mut command)?;
+    let output = lease::recovery_probe(&mut command)?;
     anyhow::ensure!(
         output.status.success(),
         "recovery Git operation failed: {}",

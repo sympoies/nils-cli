@@ -69,6 +69,13 @@ impl PathSignals {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReverseRole {
+    Production,
+    Test,
+    Document,
+}
+
 impl TierPolicy {
     pub fn parse(source: &str) -> Result<Self, &'static str> {
         let policy: Self = toml::from_str(source).map_err(|_| "invalid review risk policy")?;
@@ -111,6 +118,66 @@ impl TierPolicy {
             generated,
             medium,
             high: unlisted || high_path(path) || matches_any(&self.high, path),
+        }
+    }
+
+    /// Reverse checks must still cover runnable and configuration inputs
+    /// even when excluded from production line accounting.
+    pub fn reverse_role(&self, path: &str) -> ReverseRole {
+        let signals = self.signals(path);
+        // Fold reserved inputs only. Policy globs match the original Git path.
+        let folded = path.to_ascii_lowercase();
+        let (directories, name) = folded.rsplit_once('/').unwrap_or(("", &folded));
+        let extension = name.rsplit_once('.').map(|(_, ext)| ext);
+        if signals.production()
+            || matches!(
+                name,
+                "agents.md" | "build.rs" | "makefile" | "dockerfile" | "jenkinsfile"
+            )
+            || [".github/", "scripts/", ".config/", ".cargo/", "release/"]
+                .iter()
+                .any(|prefix| folded.starts_with(prefix))
+            || matches!(
+                extension,
+                Some(
+                    "toml"
+                        | "yaml"
+                        | "yml"
+                        | "json"
+                        | "jsonc"
+                        | "ini"
+                        | "cfg"
+                        | "conf"
+                        | "lock"
+                        | "xml"
+                )
+            )
+        {
+            return ReverseRole::Production;
+        }
+        if signals.test {
+            return ReverseRole::Test;
+        }
+
+        let reserved_dir = directories
+            .split('/')
+            .any(|dir| dir.starts_with('.') || matches!(dir, "scripts" | "release"));
+        let instructions = name.strip_suffix(".md").is_some_and(|stem| {
+            matches!(stem, "skill" | "copilot-instructions")
+                || ["agents", "claude", "gemini"]
+                    .iter()
+                    .any(|prefix| stem.starts_with(prefix))
+        });
+        if !reserved_dir
+            && !instructions
+            && [".md", ".rst", ".adoc"]
+                .iter()
+                .any(|suffix| path.ends_with(suffix))
+        {
+            ReverseRole::Document
+        } else {
+            // Ambiguous generated or documentation paths can be tool inputs.
+            ReverseRole::Production
         }
     }
 

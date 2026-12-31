@@ -23,6 +23,7 @@ comma-separated route segments below are exact alternatives, not wildcards.
 | `DELETE /shells/{owner}` | Bearer + incarnation body | [Emergency shells](serve-api-v1.md#emergency-shells) |
 | `GET /shells/{owner}/attach?incarnation=...` | Bearer + incarnation query | [Emergency shells](serve-api-v1.md#emergency-shells) |
 | `GET /sessions` | Open; the `resume_move` lineage field only for Bearer requests | [Observation](serve-observation-v1.md); [context usage v1](session-context-usage-v1.md); [Console resume-move v1](console-resume-move-v1.md#destination-admission-and-lineage) |
+| `POST /sessions/{id}/lineage/parent/v1` | Bearer | [Changing the parent](session-lineage-work-v2.md#changing-the-parent) |
 | `POST /sessions` | Bearer for ordinary creation. Attested creation also requires its dedicated credential and binding. | [Session creation](serve-session-create-v1.md), [attested Console creation](console-attested-create-v1.md) |
 | `GET /sessions/{caller}/console-resume-move/v1` | Current caller session capability | [Console resume-move discovery](console-resume-move-transport-v1.md#capability-discovery) |
 | `POST /sessions/{caller}/console-resume-move/v1` | Current caller session capability | [Console resume-move start](console-resume-move-v1.md) |

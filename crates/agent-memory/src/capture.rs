@@ -266,6 +266,8 @@ pub(crate) fn imported(
     };
     let mut row = if draft.cls == "human" {
         builder.human(draft.text)?
+    } else if draft.stop_reason == Some("cancelled") {
+        builder.interrupt(draft.text)?
     } else {
         builder.last(draft.text, draft.stop_reason)?
     };

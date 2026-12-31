@@ -554,6 +554,18 @@ fn send_target(record: &Value, local_machine: &str) -> Option<String> {
     ))
 }
 
+fn phase_label(turn: &Value) -> String {
+    if turn["phase"].as_str() == Some("working")
+        && turn["diagnostic"]["reason"].as_str() == Some("codex_progress_quiet")
+        && let Some(since) = turn["diagnostic"]["quiet_since"]
+            .as_str()
+            .filter(|raw| raw.parse::<jiff::Timestamp>().is_ok())
+    {
+        return field(&Value::String(format!("quiet(since {since})")), TITLE_WIDTH);
+    }
+    field(&turn["phase"], REPO_WIDTH)
+}
+
 /// Mode, then one line per unavailable machine, then one line per record.
 /// The caller's own session is marked, and a peer that can currently receive
 /// a remote message carries its `message send` target. `summary` is never
@@ -607,7 +619,7 @@ fn render_text(data: &Value, caller: Option<&Caller>, local_machine: &str) -> St
             field(&record["machine"], REPO_WIDTH),
             field(&record["session_id"], TITLE_WIDTH),
             field(&record["repo_name"], REPO_WIDTH),
-            field(&turn["phase"], REPO_WIDTH),
+            phase_label(turn),
             age(progress, now),
             field(&record["title"], TITLE_WIDTH),
         ));
@@ -949,5 +961,55 @@ mod tests {
         assert_eq!(lines.len(), 4);
         assert!(!text.contains("never printed"));
         assert!(!text.contains("http-status"));
+    }
+
+    #[test]
+    fn codex_progress_quiet_renders_quiet_state_and_start_time() {
+        let data = json!({
+            "mode": "local",
+            "board": {
+                "generated_at": "2026-12-30T12:55:00Z",
+                "machines": [{"machine": "host-a", "available": true, "last_seen_at": "2026-12-30T12:55:00Z"}],
+                "records": [{
+                    "state": "live",
+                    "machine": "host-a",
+                    "session_id": "s-quiet",
+                    "repo_name": "repo",
+                    "title": "quiet session",
+                    "turn_state": {
+                        "phase": "working",
+                        "phase_changed_at": "2026-12-30T10:52:01Z",
+                        "current_turn": {"last_progress_at": "2026-12-30T10:58:38Z"},
+                        "diagnostic": {
+                            "reason": "codex_progress_quiet",
+                            "quiet_threshold_seconds": 300,
+                            "quiet_since": "2026-12-30T10:58:38Z",
+                            "quiet_signal": "current_turn.last_progress_at"
+                        }
+                    }
+                }, {
+                    "state": "live",
+                    "machine": "host-a",
+                    "session_id": "s-active",
+                    "repo_name": "repo",
+                    "title": "active session",
+                    "turn_state": {
+                        "phase": "working",
+                        "phase_changed_at": "2026-12-30T12:50:00Z",
+                        "current_turn": {"last_progress_at": "2026-12-30T12:54:00Z"}
+                    }
+                }]
+            }
+        });
+        let text = render_text(&data, None, "host-a");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1],
+            "live  host-a  s-quiet  repo  quiet(since 2026-12-30T10:58:38Z)  1h  quiet session"
+        );
+        assert_eq!(
+            lines[2],
+            "live  host-a  s-active  repo  working  1m  active session"
+        );
     }
 }

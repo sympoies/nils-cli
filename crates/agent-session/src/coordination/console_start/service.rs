@@ -31,7 +31,7 @@ const MAX_LISTED: usize = 64;
 const MAX_LIFETIME_SECONDS: u64 = 86400;
 /// The members a service may set in `session`; lineage, work, role, resume and
 /// origin belong to the daemon or are not available to a service.
-const SESSION_MEMBERS: [&str; 17] = [
+const SESSION_MEMBERS: [&str; 19] = [
     "agent",
     "cwd",
     "workspace",
@@ -39,6 +39,8 @@ const SESSION_MEMBERS: [&str; 17] = [
     "title_mode",
     "session_mode",
     "replaces",
+    "lifecycle_managed",
+    "work_id",
     "title",
     "prompt",
     "notice_kind",

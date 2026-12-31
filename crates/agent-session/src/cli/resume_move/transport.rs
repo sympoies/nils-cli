@@ -22,6 +22,7 @@ pub(crate) fn start_wire(
     context: &CliContext,
     tmux: &Path,
     machine: &str,
+    operation_id: String,
     session: Session,
 ) -> Result<Value, Failure> {
     if !configured() {
@@ -31,6 +32,8 @@ pub(crate) fn start_wire(
         ));
     }
     let Session {
+        work_id,
+        lifecycle_managed,
         move_id,
         agent,
         resume,
@@ -38,6 +41,13 @@ pub(crate) fn start_wire(
         cwd,
     } = session;
     let args = cli::StartArgs {
+        lifecycle: crate::lifecycle::writer::start::Creation {
+            serve: true,
+            request_id: Some(operation_id),
+            work_id,
+            lifecycle_managed,
+            ..Default::default()
+        },
         session_mode: None,
         replaces: None,
         agy_account: None,

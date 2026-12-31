@@ -15,6 +15,8 @@ mod history_lineage_tests;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct CreateBody {
+    #[serde(flatten)]
+    pub(super) lifecycle: crate::lifecycle::writer::start::Creation,
     // Decode new metadata in the handler so malformed shapes use its envelope.
     #[serde(default = "default_origin")]
     origin: Value,

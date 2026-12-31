@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 pub mod bin;
+mod boundaries;
+pub use boundaries::full_test_boundaries;
 pub mod cmd;
 pub mod credential;
 pub mod fixture;

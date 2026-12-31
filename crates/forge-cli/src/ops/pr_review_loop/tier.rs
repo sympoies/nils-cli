@@ -69,7 +69,7 @@ pub(super) fn observation<R: BackendRunner>(
         .transpose()?;
     // Preserve receipt replay state. An enrolled replacement also records
     // its own comparison so the new stop cannot use the old approval tier.
-    let Some(mut evidence) = crate::ops::review_risk::assess(
+    let Some((mut evidence, snapshot)) = crate::ops::review_risk::assess(
         runner,
         &resolved,
         args.id,
@@ -87,6 +87,19 @@ pub(super) fn observation<R: BackendRunner>(
         && let Some(input) = input
     {
         input.check_evidence(previous)?;
+        if !is_receipt
+            && evidence.effective >= RiskTier::Medium
+            && let Some(raw) = input.review.as_ref()
+        {
+            evidence.review = Some(crate::ops::review_risk::depth::observe(
+                runner,
+                &resolved,
+                &view.chain,
+                &snapshot,
+                evidence.effective,
+                raw,
+            )?);
+        }
     }
     if is_receipt
         && !(view.chain.enrolled() && input.is_some_and(ObservationInput::is_supersession))

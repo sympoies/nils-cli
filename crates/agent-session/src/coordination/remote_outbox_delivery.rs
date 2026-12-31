@@ -11,8 +11,17 @@ use crate::{CliContext, CliError};
 
 /// One bounded federation relay POST. No guard may span this call.
 pub(super) fn relay_post(config: &Config, envelope: &Envelope<Origin>) -> Result<Value, CliError> {
-    client()?
-        .post(format!("{}/api/coordination/relay/v1", config.url))
+    let request = client()?.post(format!("{}/api/coordination/relay/v1", config.url));
+    // The subprocess fixture names only its first source daemon this way.
+    #[cfg(debug_assertions)]
+    let request = if std::env::args_os().next().as_deref()
+        == Some(std::ffi::OsStr::new("agent-session-test-short-relay"))
+    {
+        request.timeout(std::time::Duration::from_secs(2))
+    } else {
+        request
+    };
+    request
         .bearer_auth(&config.token)
         .json(envelope)
         .send()

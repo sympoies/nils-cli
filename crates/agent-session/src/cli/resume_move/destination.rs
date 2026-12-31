@@ -380,6 +380,22 @@ pub(super) fn check(
         .map(|verified| verified.entry.created.is_some())
 }
 
+pub(super) fn initial_lineage(
+    context: &CliContext,
+    verifier: &Verifier,
+    request: AdmissionRequest<'_>,
+    now: i64,
+) -> Result<crate::InitialLineage, CliError> {
+    let moves = read_moves(context)?;
+    let verified = verify_admission(context, &moves, verifier, request, now)?;
+    verified
+        .proof
+        .ok_or_else(proof_missing)?
+        .record()
+        .lineage
+        .restore(&crate::board::machine_identity(None, context))
+}
+
 pub(super) fn admit(
     context: &CliContext,
     verifier: &Verifier,

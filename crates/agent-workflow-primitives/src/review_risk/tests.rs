@@ -1,6 +1,42 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+#[test]
+fn reverse_roles_reserve_tool_inputs_without_folding_policy_globs() {
+    use ReverseRole::{Document, Production, Test};
+    let policy = TierPolicy::parse(
+        "docs = ['docs/**']\ngenerated = ['generated/**']\ntests = ['**/tests/**']",
+    )
+    .unwrap();
+    for (path, expected) in [
+        ("docs/guide.md", Document),
+        ("docs/read.rst", Document),
+        ("generated/api.adoc", Document),
+        ("Docs/guide.md", Production),
+        ("generated/input.txt", Production),
+        ("docs/deep/agents.override.md", Production),
+        ("docs/CLAUDE.md", Production),
+        ("docs/gEmInI.local.md", Production),
+        ("generated/skill.md", Production),
+        ("docs/Copilot-Instructions.md", Production),
+        ("docs/.rules/sub/guide.md", Production),
+        ("docs/sub/SCRIPTS/guide.md", Production),
+        ("generated/Release/guide.md", Production),
+        ("docs/scripts-guide.md", Document),
+        ("docs/tests/example.txt", Test),
+        ("tests/nested/.tools/example.md", Test),
+        ("tests/scripts/run.sh", Test),
+        ("tests/agents.MD", Production),
+        ("tests/mAkEfIlE", Production),
+        ("tests/BUILD.RS", Production),
+        ("tests/settings.YmL", Production),
+        (".GitHub/tests/run.sh", Production),
+        ("Scripts/tests/run.sh", Production),
+    ] {
+        assert_eq!(policy.reverse_role(path), expected, "{path}");
+    }
+}
+
 fn policy() -> TierPolicy {
     TierPolicy::parse(
         r#"

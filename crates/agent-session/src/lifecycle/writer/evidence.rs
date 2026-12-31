@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, fs, path::Path, process::Command, time::Duratio
 /// locks, pending event and activity, then the observational registry read.
 /// Never wait on a session already held by a competing native writer.
 pub(super) struct Gates {
+    _lineage: fs::File,
     _admission: Option<fs::File>,
     _records: Vec<crate::SessionRecordLock>,
     _pending: Option<fs::File>,
@@ -23,9 +24,10 @@ impl Gates {
         } else {
             None
         };
+        let lineage = super::policy::mutation_lock(context)?;
         let mut ids = vec![&op.target.session_id];
-        if let Some((id, _)) = &op.parent {
-            ids.push(id)
+        if let Some(parent) = &op.parent {
+            ids.push(&parent.session_id)
         }
         if let Change::Reparent { successor, .. } = &op.change {
             ids.push(&successor.session_id)
@@ -54,6 +56,7 @@ impl Gates {
             (None, None)
         };
         Ok(Self {
+            _lineage: lineage,
             _admission: admission,
             _records: records,
             _pending: pending,
@@ -221,9 +224,38 @@ impl Native {
     }
 }
 
+// Only a missing directory or a different creation time means the linked
+// session is absent. A broken record cannot establish absence.
+fn parent_present(context: &CliContext, op: &Operation) -> Result<bool> {
+    let Some(link) = &op.parent else {
+        return Ok(false);
+    };
+    let id = &link.session_id;
+    crate::validate_id(id).map_err(|_| changed())?;
+    let present = match fs::symlink_metadata(crate::session_dir(context, id)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Err(changed()),
+        Ok(_) => {
+            let record = crate::load_session_record(context, id).map_err(|_| changed())?;
+            // The general loader also accepts unique prefixes.
+            if record.id != *id {
+                return Err(changed());
+            }
+            record.created_at == link.session_created_at
+        }
+    };
+    // Existing orphans can be detached. Only a new local link requires
+    // its parent to exist, and the label is a hint only after lookup.
+    if !present && matches!(op.change, Change::Start { .. }) && link.machine == op.target.machine {
+        return Err(changed());
+    }
+    Ok(present)
+}
+
 pub(super) struct Snapshot {
     pub managed: Vec<Target>,
     records: Vec<Native>,
+    pub parent_present: bool,
 }
 
 impl Snapshot {
@@ -233,12 +265,7 @@ impl Snapshot {
             target: op.target.clone(),
             rows: BTreeMap::new(),
         };
-        if let Some((id, created)) = &op.parent {
-            let parent = crate::load_session_record(context, id).map_err(|_| changed())?;
-            if parent.created_at != *created {
-                return Err(changed());
-            }
-        }
+        let parent_present = parent_present(context, op)?;
         let mut records = Vec::new();
         if op.steps()[position] == Step::Reserve {
             let path = crate::session_dir(context, &op.target.session_id);
@@ -246,7 +273,13 @@ impl Snapshot {
             {
                 return Err(changed());
             }
-            let slots = crate::admission::writer_slots(context).ok();
+            let capacity = op.capacity.as_ref();
+            let slots = crate::admission::writer_slots(
+                context,
+                capacity.map(|(path, _)| path.as_path()),
+                capacity.and_then(|(_, replaces)| replaces.as_deref()),
+            )
+            .ok();
             primary.add(
                 Field::Slots,
                 "capacity",
@@ -261,9 +294,32 @@ impl Snapshot {
                 return Err(changed());
             }
             match &op.change {
-                Change::Close { .. } => primary.close(context, &record, op.managed),
+                Change::Close { .. } => {
+                    // A fresh close cannot inherit a previous transaction.
+                    // Startup can still thaw it. At Delete a marker may have
+                    // been written by our own locked Freeze.
+                    if position == 0
+                        && op.managed
+                        && record
+                            .extra
+                            .contains_key(crate::DELETE_TMUX_TERMINATION_STATE_KEY)
+                    {
+                        return Err(uncertain());
+                    }
+                    primary.close(context, &record, op.managed)
+                }
                 Change::Start { .. } => {
                     primary.add(Field::Slots, "reservation", Some((1, revision(&op.target))))
+                }
+                Change::ClearParent { .. } => {
+                    let rev = op.parent_revision;
+                    primary.add(
+                        Field::ParentRevision,
+                        "lineage",
+                        rev.try_into()
+                            .ok()
+                            .map(|n| (n, revision(&(parent(&record), rev)))),
+                    );
                 }
                 Change::Reparent { successor, .. } => {
                     let other = load(context, successor)?;
@@ -293,7 +349,11 @@ impl Snapshot {
             }
         }
         records.insert(0, primary);
-        Ok(Self { managed, records })
+        Ok(Self {
+            managed,
+            records,
+            parent_present,
+        })
     }
 
     pub(super) fn evaluate(
@@ -380,7 +440,7 @@ fn checks(change: &Change, managed: bool) -> (BTreeMap<Field, Rule>, Vec<Field>)
             checks.insert(Slots, AtLeast(1));
             vec![Outstanding(Work)]
         }
-        Change::Reparent { .. } => {
+        Change::Reparent { .. } | Change::ClearParent { .. } => {
             checks.insert(ParentRevision, AtLeast(0));
             vec![RouteRevision, Outstanding(Job)]
         }

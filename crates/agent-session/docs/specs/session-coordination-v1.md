@@ -562,14 +562,18 @@ As with federated messaging, the CLI reads the private
 `POST /sessions/{id}/console-start/v1` with the current session capability. It
 never reads relay secrets. The daemon authenticates the exact current
 incarnation, then calls `POST {AGENT_SESSION_RELAY_URL}/api/coordination/sessions/v1`
-with the relay token as bearer and this body:
+with the relay token as bearer. The daemon sets both the
+`X-Agent-Session-Operation-Id` header and `session.request_id` in the body
+to the same UUIDv7. The aggregator forwards the key unchanged to the
+destination, including when the caller selects an account or profile.
 
 ```json
 {
   "source_session_id": "caller",
   "source_incarnation": "caller launch UUID",
   "machine": "optional target machine",
-  "session": {"agent": "claude", "cwd": "/abs/path", "title": "...", "prompt": "...",
+  "session": {"request_id": "01976f8a-5581-7a46-937d-000000000001",
+              "agent": "claude", "cwd": "/abs/path", "title": "...", "prompt": "...",
               "lineage": {"…": "…"}, "work": {"…": "…"}}
 }
 ```
@@ -785,14 +789,16 @@ The CLI can also emit `console-start-unavailable` before contacting the daemon; 
 ### Aggregator contract
 
 The daemon creates with `POST {AGENT_SESSION_RELAY_URL}/api/coordination/sessions/v1`, the relay
-token as bearer and `x-agent-session-operation-id`, and this body. It has no `source_session_id` or
-`source_incarnation`:
+token as bearer and the same UUIDv7 in `X-Agent-Session-Operation-Id` and
+`session.request_id`. The aggregator must preserve the key when forwarding the
+session. The service request omits `source_session_id` and `source_incarnation`.
 
 ```json
 {
   "source_service_id": "integration", "source_service_generation": "generation-1",
   "owner": "owner-a", "machine": "host-a",
-  "session": {"agent": "claude", "cwd": "/abs/path", "lineage": {"…": "…"}}
+  "session": {"request_id": "01976f8a-5581-7a46-937d-000000000002",
+              "agent": "claude", "cwd": "/abs/path", "lineage": {"…": "…"}}
 }
 ```
 
