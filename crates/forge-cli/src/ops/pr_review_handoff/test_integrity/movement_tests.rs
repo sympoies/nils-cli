@@ -75,6 +75,92 @@ fn automatic_matches_preserve_the_entire_body() {
 }
 
 #[test]
+fn multiline_assertions_preserve_comment_markers_in_literals() {
+    let mut missed = Vec::new();
+    for (path, template) in [
+        (
+            "tests/test_api.py",
+            "def test_old():\n    assert value == \"\"\"\nDATA\n\"\"\"",
+        ),
+        (
+            "tests/api.rs",
+            "#[test]\nfn old() {\n    assert_eq!(value, r#\"\nDATA\n\"#);\n}",
+        ),
+        (
+            "tests/message.rs",
+            "#[test]\nfn old() {\n    assert_eq!(value, \"\nDATA\n\");\n}",
+        ),
+        (
+            "api.test.ts",
+            "test('old', () => {\n    expect(value).toBe(`\nDATA\n`);\n});",
+        ),
+        (
+            "ApiTest.java",
+            "@Test void old() {\n    assertEquals(\"\"\"\nDATA\n\"\"\", value);\n}",
+        ),
+        (
+            "api_test.go",
+            "func TestOld(t *testing.T) {\n    assert.Equal(t, `\nDATA\n`, value)\n}",
+        ),
+    ] {
+        for marker in ["//", "/*", "*"] {
+            let old = template.replace("DATA", &format!("{marker} 42"));
+            let renamed = old.replace("old", "new").replace("Old", "New");
+            assert!(
+                check(&patch(path, &old, &renamed), "", false).is_ok(),
+                "{path}"
+            );
+            for (rename, text) in [(false, &old), (true, &renamed)] {
+                for value in ["0", " 42"] {
+                    let changed = text.replace("42", value);
+                    let detail = check(&patch(path, &old, &changed), "", false)
+                        .err()
+                        .map(declaration_tests::detail)
+                        .unwrap_or_default();
+                    if !detail.contains("assertion-change")
+                        || detail.contains("deleted-test:") != rename
+                    {
+                        missed.push((path, marker, rename, value));
+                    }
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "lost literal changes: {missed:?}");
+    let comment = "#[test]\nfn old() {\n    assert_eq!(\n        /* note\n         * 42\n         */\n        value, 42);\n}";
+    assert!(
+        check(
+            &patch("tests/api.rs", comment, &comment.replace("* 42", "* 0")),
+            "",
+            false
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn literal_openers_outside_the_diff_hunk_still_protect_assertions() {
+    let path = "tests/api.rs";
+    let before =
+        "#[test]\nfn value() {\n    assert_eq!(actual, r##\"\na\nb\nc\nd\n// 42\n\"##);\n}";
+    let change = patch(path, "// 42", "// 0").replace("-1,1 +1,1", "-8,1 +8,1");
+    let inspected = diff::detect_with_images(&change, |_| {
+        Ok(diff::Images::Both(
+            before.into(),
+            before.replace("// 42", "// 0"),
+        ))
+    })
+    .unwrap();
+    assert!(
+        inspected
+            .findings
+            .iter()
+            .any(|finding| finding.kind == "assertion-change"),
+        "missing full-image assertion change"
+    );
+}
+
+#[test]
 fn python_literal_lines_are_not_comments() {
     let mut missing = Vec::new();
     for (label, literal) in [
@@ -291,6 +377,9 @@ fn rust_table_registration_requires_module_scope() {
     let body = format!("## Test changes\n{ROW}");
     assert!(confirmed(&patch("tests/api.rs", REMOVED, &table), &body).is_ok());
     refused_tables(&[
+        format!("drop_tests!(\nconst _GUARD: () = ();\n{table}\n);"),
+        format!("drop_tests![\nconst _GUARD: () = ();\n{table}\n];"),
+        format!("drop_tests!({{}} [(); 2];\n{table}\n);"),
         format!("fn wrapper() {{\n{table}\n}}"),
         format!("const _: () = {{\n{table}\n}};"),
         format!("const C: fn() = || {{\n{table}\n}};"),
@@ -303,6 +392,36 @@ fn rust_table_registration_requires_module_scope() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn macro_tokens_cannot_receive_a_moved_test() {
+    let old = TABLE
+        .replace("table", "original")
+        .replace("check(value);", "assert!(value > 0);");
+    let moved = old.replace("original", "table");
+    let mut missed = vec![];
+    for (open, close) in [("(", ");"), ("[", "];"), ("{", "}"), ("([", "]);")] {
+        for guard in ["", "const _GUARD: () = ();", "nested!([{}]);"] {
+            let prefix = format!("drop_tests!{open}\n{guard}");
+            let control = format!("{prefix}\n{close}\n{moved}");
+            assert!(
+                check(&patch("tests/api.rs", &old, &control), "", false).is_ok(),
+                "{open} {guard}"
+            );
+            for (name, target) in [("original", &old), ("table", &moved)] {
+                let wrapped = format!("{prefix}\n{target}\n{close}");
+                let detail = check(&patch("tests/api.rs", &old, &wrapped), "", false)
+                    .err()
+                    .map(declaration_tests::detail)
+                    .unwrap_or_default();
+                if !detail.contains("deleted-test:original") {
+                    missed.push((open, guard, name));
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "admitted moves into macros: {missed:?}");
 }
 
 #[test]

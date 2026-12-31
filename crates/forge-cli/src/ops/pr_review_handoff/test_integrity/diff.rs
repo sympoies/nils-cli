@@ -306,8 +306,13 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
         Images::Removed(text) => (Some(text), None),
         Images::PatchOnly => (None, None),
     };
+    // A diff hunk can begin inside a literal, past its assertion and opener.
+    // Keep the hunk findings and check the complete comparison when available.
+    let mut assertion_change = removed(&before.1, &after.1);
+    let mut old_assertions = Counts::new();
     if let Some(old) = old {
-        let (image, cases, skips) = evidence::Image::read(old, old_language, test);
+        let (image, cases, assertions, skips) = evidence::Image::read(old, old_language, test);
+        old_assertions = assertions;
         if scoped {
             old_cases = cases;
             old_skips = skips;
@@ -315,9 +320,29 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
         inspection.before.insert(file.old.clone(), image);
     }
     if let Some(new) = new {
-        let (image, cases, skips) = evidence::Image::read(new, new_language, test);
+        let (image, cases, assertions, skips) = evidence::Image::read(new, new_language, test);
+        assertion_change |= removed(&old_assertions, &assertions);
         if scoped {
             new_cases = cases;
+            // A scoped name can survive in macro input after the registered
+            // test is gone. Keep discovering those names for deletion checks.
+            if new_language == Language::Rust
+                && let Some(before) = inspection.before.get(&file.old)
+            {
+                let registered = before
+                    .cases
+                    .iter()
+                    .filter(|case| case.registration == context::Registration::Registered)
+                    .map(|case| &case.key)
+                    .collect::<BTreeSet<_>>();
+                for case in &image.cases {
+                    if case.registration == context::Registration::Nested
+                        && registered.contains(&case.key)
+                    {
+                        new_cases.remove(&case.key);
+                    }
+                }
+            }
             new_skips = skips;
         }
         inspection.after.insert(file.new.clone(), image);
@@ -339,7 +364,7 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
             add(format!("deleted-test:{key}"));
         }
     }
-    if removed(&before.1, &after.1) {
+    if assertion_change {
         add("assertion-change".into());
     }
     if removed(&new_skips, &old_skips) {
@@ -363,22 +388,23 @@ fn signals<'a>(
     language: Language,
     test_path: bool,
 ) -> (Counts, Counts, Counts) {
-    scan(lines, language, test_path, |_, _, _, _, _| {})
+    scan(lines, language, test_path, |_, _, _, _, _, _| {})
 }
 
 fn scan<'a>(
     lines: impl IntoIterator<Item = &'a str>,
     language: Language,
     test_path: bool,
-    mut record: impl FnMut(&str, &str, usize, usize, usize),
+    mut record: impl FnMut(&str, &str, usize, usize, usize, context::Registration),
 ) -> (Counts, Counts, Counts) {
     let mut tests = Counts::new();
-    let mut begin = (0, 0);
-    let mut add = |scopes: &scopes::Scopes, name: &str, (line, column)| {
+    let mut begin = (0, 0, context::Registration::Unknown);
+    let mut rust = context::Rust::default();
+    let mut add = |scopes: &scopes::Scopes, name: &str, (line, column, registration)| {
         let key = scopes.key(name);
         let occurrence = tests.entry(key.clone()).or_default();
         *occurrence += 1;
-        record(&key, name, *occurrence, line, column);
+        record(&key, name, *occurrence, line, column, registration);
     };
     let mut assertions = Counts::new();
     let mut skips = Counts::new();
@@ -395,18 +421,20 @@ fn scan<'a>(
             }
             scopes = scopes::Scopes::default();
             lexical = syntax::LexicalState::default();
+            rust = context::Rust::default();
             test_attribute = false;
             continue;
         }
-        let in_python_literal = language == Language::Python && !lexical.is_closed();
+        let in_literal = lexical.in_literal();
         let masked = lexical.mask(raw, language);
         let code = masked.trim();
         let compact = scopes::compact(code);
         let original = scopes::compact(raw);
         let trimmed = raw.trim_start();
-        let comment = code.is_empty()
+        let comment = !in_literal
+            && code.is_empty()
             && if language == Language::Python {
-                !in_python_literal && trimmed.starts_with('#')
+                trimmed.starts_with('#')
             } else {
                 ["//", "/*", "*"]
                     .iter()
@@ -430,6 +458,11 @@ fn scan<'a>(
                 }
             }
         }
+        let registration = if language == Language::Rust {
+            rust.line(&masked)
+        } else {
+            context::Registration::Unknown
+        };
         let (case_source, case_code) = scopes.enter(raw, &masked, language);
         // An attribute on a scope header (`#[cfg(test)] mod tests {`) belongs to that scope.
         if case_code.len() < masked.len() {
@@ -443,7 +476,11 @@ fn scan<'a>(
                 let source = scopes::compact(case_source);
                 let code = scopes::compact(case_code);
                 if javascript_case(&code, &source) {
-                    begin = (index + 1, raw.len() - case_source.trim_start().len());
+                    begin = (
+                        index + 1,
+                        raw.len() - case_source.trim_start().len(),
+                        registration,
+                    );
                     match cases::javascript(&source) {
                         Some(cases::Step::Wait(open)) => pending = Some(open),
                         Some(cases::Step::Done(key) | cases::Step::Untitled(key)) => {
@@ -461,7 +498,11 @@ fn scan<'a>(
                 add(
                     &scopes,
                     &name,
-                    (index + 1, raw.len() - case_source.trim_start().len()),
+                    (
+                        index + 1,
+                        raw.len() - case_source.trim_start().len(),
+                        registration,
+                    ),
                 );
             }
         }
@@ -474,9 +515,9 @@ fn scan<'a>(
                 || compact.contains("expect(")
                 || (test_path && compact.starts_with(".to")))
         {
-            // Inside a multiline literal both whitespace and a leading '#'
+            // Inside a multiline literal whitespace and comment markers
             // are data. Keep physical boundaries, including empty lines.
-            if in_python_literal || (language == Language::Python && !lexical.is_closed()) {
+            if in_literal || lexical.in_literal() {
                 assertion.push_str(raw);
                 assertion.push('\n');
             } else {
@@ -491,7 +532,7 @@ fn scan<'a>(
                 .filter(|c| matches!(c, ')' | ']' | '}'))
                 .count() as i32;
             let continued =
-                language == Language::Python && (!lexical.is_closed() || code.ends_with('\\'));
+                lexical.in_literal() || (language == Language::Python && code.ends_with('\\'));
             if depth <= 0 && !continued {
                 *assertions
                     .entry(std::mem::take(&mut assertion))

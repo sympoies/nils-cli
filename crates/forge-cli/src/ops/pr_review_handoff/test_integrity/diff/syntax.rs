@@ -44,6 +44,10 @@ enum Literal {
 }
 
 impl LexicalState {
+    pub(super) fn in_literal(&self) -> bool {
+        self.literal.is_some()
+    }
+
     pub(super) fn is_closed(&self) -> bool {
         self.literal.is_none() && self.block_depth == 0
     }

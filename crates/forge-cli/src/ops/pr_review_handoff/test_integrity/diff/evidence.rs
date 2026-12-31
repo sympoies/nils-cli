@@ -26,6 +26,7 @@ pub(crate) struct Case {
     pub line: usize,
     pub column: usize,
     pub form: Form,
+    pub(super) registration: super::context::Registration,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -37,13 +38,17 @@ pub(crate) enum Form {
 }
 
 impl Image {
-    pub(super) fn read(source: String, language: Language, test: bool) -> (Self, Counts, Counts) {
+    pub(super) fn read(
+        source: String,
+        language: Language,
+        test: bool,
+    ) -> (Self, Counts, Counts, Counts) {
         let mut cases = Vec::new();
-        let (tests, _, skips) = scan(
+        let (tests, assertions, skips) = scan(
             source.lines(),
             language,
             test,
-            |key, name, occurrence, line, column| {
+            |key, name, occurrence, line, column, registration| {
                 let form = match language {
                     Language::JavaScript
                         if name.starts_with("it.each(") || name.starts_with("test.each(") =>
@@ -61,6 +66,7 @@ impl Image {
                     line,
                     column,
                     form,
+                    registration,
                 });
             },
         );
@@ -71,6 +77,7 @@ impl Image {
                 cases,
             },
             tests,
+            assertions,
             skips,
         )
     }

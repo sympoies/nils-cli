@@ -69,10 +69,7 @@ impl<'a> Source<'a> {
             masked.push(code);
         }
         let mut disabled = if image.language == Language::Rust {
-            super::context::rust_tests(&masked)
-                .into_iter()
-                .map(|known| !known)
-                .collect()
+            vec![false; raw.len()]
         } else {
             disabled_scopes(&masked, image.language)
         };
@@ -149,7 +146,11 @@ impl<'a> Source<'a> {
                 break;
             }
         }
-        if case.form == Form::Module || self.disabled[line] {
+        if case.form == Form::Module
+            || self.disabled[line]
+            || (self.language == Language::Rust
+                && case.registration != super::context::Registration::Registered)
+        {
             return None;
         }
         let indent = self.raw[line].len() - self.raw[line].trim_start().len();

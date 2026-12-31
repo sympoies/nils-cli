@@ -40,46 +40,90 @@ impl Item {
     }
 }
 
-/// Only an explicit inline module opener can introduce another eligible scope.
-/// Function bodies, closures, impls, macros and anonymous blocks cannot.
-pub(super) fn rust_tests(lines: &[String]) -> Vec<bool> {
-    let mut modules = vec![true];
-    let mut item = Item::default();
-    let mut eligible = vec![false; lines.len()];
-    for (line, code) in lines.iter().enumerate() {
-        for piece in code.split_inclusive(['{', '}', ';']) {
-            let Some(module) = modules.last_mut() else {
-                return eligible;
-            };
-            let text = item.attributes(piece.trim(), module);
-            let declaration = strip_rust_visibility(text);
-            let known = *module && !item.unknown;
-            let function = declaration.strip_prefix("async ").unwrap_or(declaration);
-            if known && item.registered && function.starts_with("fn ") {
-                eligible[line] = true;
-            }
-            match piece.as_bytes().last() {
-                Some(b'{') => {
-                    let inline = declaration.strip_prefix("mod ").is_some_and(|rest| {
-                        let rest = rest.trim_start();
-                        identifier(rest).is_some_and(|name| rest[name.len()..].trim() == "{")
-                    });
-                    modules.push(known && inline && !item.registered);
-                }
-                Some(b'}') => {
-                    modules.pop();
-                }
-                Some(b';') => {}
-                _ => {
-                    // Do not attach a pending attribute to an unrelated item.
-                    if !text.is_empty() {
-                        item.unknown = true;
-                    }
-                    continue;
-                }
-            }
-            item = Item::default();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Registration {
+    Registered,
+    Nested,
+    Unknown,
+}
+
+enum Scope {
+    Module(bool),
+    Group(u8),
+}
+
+#[derive(Default)]
+pub(super) struct Rust {
+    stack: Vec<Scope>,
+    item: Item,
+    invalid: bool,
+}
+
+impl Rust {
+    /// A module may contain items. Every other delimiter opens a token
+    /// group, where even a semicolon or a complete item is just input.
+    pub(super) fn line(&mut self, code: &str) -> Registration {
+        use Scope::{Group, Module};
+        if self.invalid {
+            return Registration::Unknown;
         }
+        if self.stack.is_empty() {
+            self.stack.push(Module(true));
+        }
+        let mut result = if matches!(self.stack.last(), Some(Group(_))) {
+            Registration::Nested
+        } else {
+            Registration::Unknown
+        };
+        for piece in code.split_inclusive(['{', '}', ';']) {
+            let mut inline = None;
+            if let Some(Module(module)) = self.stack.last_mut() {
+                let text = self.item.attributes(piece.trim(), module);
+                let declaration = strip_rust_visibility(text);
+                let known = *module && !self.item.unknown;
+                let function = declaration.strip_prefix("async ").unwrap_or(declaration);
+                if known && self.item.registered && function.starts_with("fn ") {
+                    result = Registration::Registered;
+                }
+                if let Some(rest) = declaration.strip_prefix("mod ") {
+                    let rest = rest.trim_start();
+                    if identifier(rest).is_some_and(|name| rest[name.len()..].trim() == "{") {
+                        inline = Some(known && !self.item.registered);
+                    }
+                }
+                if !text.is_empty() {
+                    self.item.unknown = true;
+                }
+            }
+            for byte in piece.bytes() {
+                match byte {
+                    b'(' => self.stack.push(Group(b')')),
+                    b'[' => self.stack.push(Group(b']')),
+                    b'{' => {
+                        self.stack.push(inline.map_or(Group(b'}'), Module));
+                        self.item = Item::default();
+                    }
+                    b')' | b']' | b'}' => {
+                        let matched = match self.stack.pop() {
+                            Some(Group(close)) => close == byte,
+                            Some(Module(_)) => byte == b'}' && !self.stack.is_empty(),
+                            None => false,
+                        };
+                        if !matched {
+                            self.invalid = true;
+                            return Registration::Unknown;
+                        }
+                        if byte == b'}' {
+                            self.item = Item::default();
+                        }
+                    }
+                    b';' if matches!(self.stack.last(), Some(Module(_))) => {
+                        self.item = Item::default();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        result
     }
-    eligible
 }
