@@ -30,6 +30,7 @@ pub mod pr_close;
 pub mod pr_comment;
 pub mod pr_comments;
 pub mod pr_create;
+pub mod pr_dequeue;
 pub mod pr_edit;
 pub(crate) mod pr_hold;
 pub mod pr_lifecycle;

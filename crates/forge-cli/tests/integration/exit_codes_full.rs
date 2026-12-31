@@ -228,3 +228,42 @@ fn merge_policy_unavailable_kinds_map_to_unavailable_69() {
         assert_eq!(err.kind(), kind);
     }
 }
+
+#[test]
+fn dequeue_distinguishes_refusal_from_an_unverified_result() {
+    use super::support::{StubEnv, parse_envelope, run_forge_cli};
+    for (reply, kind, code) in [
+        (
+            r#"{"errors":[{"type":"FORBIDDEN"}]}"#,
+            "github_permission_denied",
+            exit::DATA,
+        ),
+        (
+            r#"{"data":{"repository":null}}"#,
+            "dequeue_unknown",
+            exit::UNAVAILABLE,
+        ),
+    ] {
+        let stub = StubEnv::new().gh_stub(&format!("#!/bin/sh\necho '{reply}'\n"));
+        let out = run_forge_cli(
+            &stub,
+            &[
+                "pr",
+                "dequeue",
+                "7",
+                "--repo",
+                "org/project",
+                "--provider",
+                "github",
+                "--expected-head",
+                &"a".repeat(40),
+                "--reason",
+                "base conflict",
+                "--format",
+                "json",
+            ],
+        );
+        assert_eq!(out.code, code, "{out:?}");
+        assert_eq!(parse_envelope(&out.stdout)["error"]["code"], kind);
+    }
+}

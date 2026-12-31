@@ -1781,7 +1781,7 @@ fn start_session_inner_unjournaled(
     startup::check_stopped(context, &mut created.record, &status, &tmux_bin)?;
     reconcile_owned_startup_projection(context, &mut created.record, &status);
     let mut result = session_view(context, &created.record, Some(status), Some(&tmux_bin));
-    notice::start::project(&args.notice, &created.record, &mut result);
+    notice::start::project(context, &args.notice, &created.record, &mut result);
     let mut view = StartView::new(args.format, result, prompt_delivery_observation);
     let await_binding =
         args.lifecycle.serve && args.move_id.is_none() && args.initial_codex_account.is_some();
@@ -3353,8 +3353,8 @@ fn capture_and_persist_provider_resume_after_launch(
     };
     let persisted_before_capture = record.clone();
     record.provider_resume = Some(provider_resume);
-
     if write_session_record(context, record).is_ok() {
+        notice::launch::bind_codex_record(context, record);
         return Ok(());
     }
     *record = load_session_record(context, &record.id).unwrap_or(persisted_before_capture);

@@ -184,8 +184,7 @@ impl HistoryCatalog {
             &session,
             Instant::now() + MESSAGE_SCAN_MAX_DURATION,
             &self.history_reads.live_notices,
-        )
-        .ok()?;
+        );
         let mut rows = Vec::new();
         push_reverse_message(
             &session,
@@ -195,7 +194,6 @@ impl HistoryCatalog {
             false,
             &notices,
         );
-        notices.check().ok()?;
         let message = rows.pop().filter(eligible)?;
         Some((session, message))
     }

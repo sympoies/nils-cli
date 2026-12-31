@@ -140,19 +140,32 @@ fn request_daemon(
             .map_err(|_| super::super::unauthorized())?,
     )
     .map_err(|_| super::super::unauthorized())?;
-    let url = daemon_url(context)?;
-    let client = build_client()?;
+    let (url, _) = read_daemon_endpoint(context).map_err(request_error)?;
+    let client = build_client().map_err(|_| request_error("client-build"))?;
     let request = match body {
         Some(body) => client
             .post(format!("{}{path}", url.as_str().trim_end_matches('/')))
             .json(&body),
         None => client.get(format!("{}{path}", url.as_str().trim_end_matches('/'))),
     };
-    response_json(
-        request
-            .bearer_auth(token.trim())
-            .send()
-            .map_err(|_| unavailable())?,
-        Responder::LocalDaemon,
-    )
+    let response = request.bearer_auth(token.trim()).send().map_err(|error| {
+        request_error(if error.is_timeout() {
+            "request-timeout"
+        } else if error.is_connect() {
+            "request-connect"
+        } else {
+            "request-send"
+        })
+    })?;
+    response_json(response, Responder::CliDaemon)
 }
+
+pub(super) fn request_error(reason: &'static str) -> CliError {
+    let mut error = unavailable();
+    *error.details_mut() = Some(json!({"reason": reason}));
+    error
+}
+
+#[cfg(test)]
+#[path = "remote_cli_tests.rs"]
+mod tests;

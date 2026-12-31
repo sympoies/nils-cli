@@ -175,6 +175,7 @@ Parity matrix (v1):
 | `pr review-dismiss <id> --review-id …`                                  | PR view + REST review read + designated-PASS admission + `gh api user` + `PUT …/reviews/{id}/dismissals`                                                                      | unsupported (no review dismissal)                                      | GitHub-only governed dismissal of one configured automated CHANGES_REQUESTED review                                                                                      |
 | `pr tasks <id>`                                                         | `gh pr view <id> --json number,url,body`                                                                                                                                      | `glab mr view <id> -F json` (`description`)                            | normalized task-list state                                                                                                                                               |
 | `pr merge <id>`                                                         | `gh pr merge <id> --squash --delete-branch`                                                                                                                                   | `glab api --method PUT .../merge` after gates                          | exact (method honoured per repo cfg)                                                                                                                                     |
+| `pr dequeue <id>`                                                       | GitHub GraphQL `dequeuePullRequest` with a queue read before and after                                                                                                        | unsupported                                                            | [Guarded queue removal](forge-merge-v1.md#pr-dequeue)                                                                                                                    |
 | `pr close <id>`                                                         | `gh pr close <id>`                                                                                                                                                            | `glab mr close <id>`                                                   | exact                                                                                                                                                                    |
 | `pr reopen <id> --expected-head <sha>`                                  | `gh pr reopen <id>`                                                                                                                                                           | `glab mr reopen <id>`                                                  | exact                                                                                                                                                                    |
 | `pr checks <id>`                                                        | `gh pr checks <id> --json …` plus `--required` for gating                                                                                                                     | `glab mr view -F json` + `glab api .../pipelines/<id>/jobs`            | emulated on GitLab                                                                                                                                                       |
@@ -702,6 +703,11 @@ See [review publication and thread writes](forge-review-publication-v1.md#pr-rev
 ### `pr merge`
 
 See [pull request merge](forge-merge-v1.md#pr-merge) for this contract.
+
+### `pr dequeue`
+
+See [guarded queue removal](forge-merge-v1.md#pr-dequeue) for the required
+head, reason, receipt, race window and non-success outcomes.
 
 ### `label audit` / `label ensure`
 

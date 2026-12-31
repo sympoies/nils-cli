@@ -793,6 +793,12 @@ fn guarded(
     let mut delivery = send_guard::key::Attempt::default();
     let mut stranded = None;
     let mut claude_ack = None;
+    let mut codex_terminal_baseline = (record.agent == "codex"
+        && args.guards.notice_envelope
+        && literal.is_some()
+        && args.keys == [SpecialKey::Enter])
+    .then(|| crate::provider_prompt::codex_notice::capture(&record))
+    .flatten();
     if let Some(text) = literal {
         let recovery_fence = if args.guards.idempotency_key.is_some()
             && args.guards.require_empty_composer
@@ -1041,6 +1047,15 @@ fn guarded(
                 )?;
                 if command_ui.get() {
                     admission.identity("submit")?;
+                }
+                if let Some(baseline) = codex_terminal_baseline.as_mut() {
+                    crate::notice::terminal::confirm_and_save(
+                        context,
+                        &record,
+                        baseline,
+                        text,
+                        admission.deadline,
+                    );
                 }
                 Ok(Some(report))
             } else {

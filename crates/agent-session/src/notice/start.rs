@@ -12,15 +12,14 @@ pub(crate) enum LaunchNotice {
 
 /// Called only after release_start succeeded, including the private receipt write.
 pub(crate) fn project(
+    context: &crate::CliContext,
     notice: &StartNoticeArgs,
     record: &SessionRecord,
     view: &mut crate::SessionView,
 ) {
     view.launch_notice = Some(if notice.notice_kind.is_none() {
         LaunchNotice::NotRequested
-    } else if record.provider_resume.as_ref().is_some_and(|provider| {
-        provider.provider == "claude" && provider.capture_method == "claude-explicit-session-id"
-    }) {
+    } else if super::launch::has_receipt(context, record) {
         LaunchNotice::Written
     } else {
         LaunchNotice::Unavailable

@@ -1579,8 +1579,7 @@
       "expected": {
         "id": "marked-input",
         "role": "user",
-        "text": "<!-- agent-notice:v1 kind=schedule.pulse source=scheduler -->\n\nPulse: Synthetic summary",
-        "row_class": "notice"
+        "text": "<!-- agent-notice:v1 kind=schedule.pulse source=scheduler -->\n\nPulse: Synthetic summary"
       }
     },
     {
@@ -1593,8 +1592,7 @@
       "expected": {
         "id": "unknown-marked-kind",
         "role": "user",
-        "text": "<!-- agent-notice:v1 kind=example.unknown source=scheduler -->\n\nUnusual body",
-        "row_class": "notice"
+        "text": "<!-- agent-notice:v1 kind=example.unknown source=scheduler -->\n\nUnusual body"
       }
     },
     {
