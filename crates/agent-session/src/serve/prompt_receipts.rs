@@ -545,8 +545,8 @@ async fn dispatch_observing(
     }
     // agy has no unkeyed structured route: only a claimed keyed attempt (which
     // carries `proof`) reaches the guarded bridge send.
-    let agy_session = is_agy_session(&state, &id).await;
-    if agy_session {
+    let runtime = structured_session(&state, &id).await;
+    if runtime.is_some() {
         body.require_idle = true;
         if proof.is_none() || expected_idle_ready_boundary.is_some() || owner_command.is_some() {
             return status_json(
@@ -609,7 +609,7 @@ async fn dispatch_observing(
         Ok(record) => record,
         Err(response) => return response,
     };
-    if agy_session && !crate::agy::text_fits(&body.text) {
+    if runtime.is_some_and(|runtime| !runtime.text_fits(&body.text)) {
         return status_json(
             StatusCode::PAYLOAD_TOO_LARGE,
             "prompt-too-large",
@@ -618,7 +618,7 @@ async fn dispatch_observing(
     }
     if !crate::claude_structured_prompt_supported(&record)
         && !codex_app_server::runtime_is_supported(&record)
-        && !agy_session
+        && runtime.is_none()
     {
         return status_json(
             StatusCode::CONFLICT,
@@ -771,13 +771,20 @@ async fn dispatch_observing(
     }
 }
 
-async fn is_agy_session(state: &ServeState, id: &str) -> bool {
+async fn structured_session(
+    state: &ServeState,
+    id: &str,
+) -> Option<crate::structured_runtime::Runtime> {
     let (context, id) = (state.context.clone(), id.to_string());
     tokio::task::spawn_blocking(move || {
-        load_session_record(&context, &id).is_ok_and(|record| crate::agy::is_ours(&record))
+        load_session_record(&context, &id)
+            .ok()
+            .as_ref()
+            .and_then(crate::structured_runtime::for_record)
     })
     .await
-    .unwrap_or(false)
+    .ok()
+    .flatten()
 }
 
 async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {

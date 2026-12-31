@@ -152,6 +152,7 @@ cd "$repo_root"
 source "$repo_root/scripts/ci/test-env.sh"
 
 verify_script="./scripts/ci/nils-cli-verification.sh"
+local_fast_script="./scripts/ci/nils-cli-local-fast.sh"
 if [[ ! -f "$verify_script" ]]; then
   echo "error: missing required checks script: $verify_script" >&2
   exit 2
@@ -174,6 +175,11 @@ run() {
   else
     local code=$?
     echo "error: check failed (exit $code): ${cmd[*]}" >&2
+    # Local-fast performs its own gate admission after planning.
+    if [[ "${2:-}" == "$local_fast_script" && ( "$code" -eq 75 ||
+          ( "$code" -eq 2 && -v NILS_CLI_GATE_UPGRADE_LOCK ) ) ]]; then
+      exit "$code"
+    fi
     exit 1
   fi
 }
@@ -191,7 +197,6 @@ if [[ "$local_fast" -eq 1 ]]; then
     echo "error: --local-fast cannot be used with --docs-only" >&2
     exit 2
   fi
-  local_fast_script="./scripts/ci/nils-cli-local-fast.sh"
   if [[ ! -f "$local_fast_script" ]]; then
     echo "error: missing local fast checks script: $local_fast_script" >&2
     exit 2

@@ -1,5 +1,4 @@
 //! Terminal input delivery and guarded provider submission.
-mod agy_send;
 pub(crate) mod attempt;
 pub(crate) mod claude_notice;
 pub(crate) mod codex_notice;
@@ -10,6 +9,7 @@ pub(crate) mod input_origin;
 #[cfg(test)]
 mod input_origin_tests;
 pub(crate) mod stranded;
+mod structured_send;
 use crate::serve::prompt_receipts::reply_delivery;
 
 mod multiline_paste;
@@ -71,9 +71,9 @@ pub(crate) fn guarded_hold_budget(record: &SessionRecord, terminal_command: bool
     // The agy guard-observation phase keeps the production budget: a slow
     // hosted-runner tmux probe would otherwise consume a short test budget and
     // surface the intended outcome as send-guard-observation-timeout. The agy
-    // test budget shortens only the provider-evidence wait (agy_send::deliver).
+    // test budget shortens only the provider-evidence wait (structured_send::deliver).
     #[cfg(test)]
-    if !crate::agy::is_ours(record)
+    if crate::structured_runtime::for_record(record).is_none()
         && let Some(budget) = test_budget::current()
     {
         return budget;
@@ -187,16 +187,19 @@ fn send_observing(
         &args.guards,
         ensure_same_session_identity(&observed, &record),
     )?;
-    preflight(
-        &args.guards,
-        crate::agy::refuse_send(
-            &record,
-            text.as_deref(),
-            &args.keys,
+    let structured = crate::structured_runtime::for_record(&record);
+    if let Some(runtime) = structured {
+        preflight(
             &args.guards,
-            owner_command.is_some() || notification.is_some_and(|wake| !wake.is_agy_wake()),
-        ),
-    )?;
+            runtime.validate_send(
+                &record,
+                text.as_deref(),
+                &args.keys,
+                &args.guards,
+                owner_command.is_some() || notification.is_some_and(|wake| !wake.is_agy_wake()),
+            ),
+        )?;
+    }
     if let Some(label) = expected_label {
         label.check(&record)?;
     }
@@ -260,6 +263,30 @@ fn send_observing(
         )
     {
         preflight(&args.guards, codex_switch::admit(&pane, "admission"))?;
+        // An open selection menu takes no typed text and its Enter answers
+        // the highlighted entry, so literal input is refused before any pane
+        // write. Named special keys stay admitted: they are how the menu is
+        // answered.
+        if carries_literal_text(text.as_deref()) && send_submit::codex_selection_menu_open(&pane) {
+            preflight(
+                &args.guards,
+                Err::<(), CliError>(CliError::runtime(
+                    "send-dialog-open",
+                    format!(
+                        "session {} shows an open selection menu; literal text would be dropped and Enter would answer the highlighted entry. Answer the menu with named special keys.",
+                        record.id
+                    ),
+                    Some(json!({
+                        "id": record.id,
+                        "stage": "admission",
+                        "dialog": "selection-menu",
+                        "pasted": false,
+                        "submitted": false,
+                        "safe_to_retry": true,
+                    })),
+                )),
+            )?;
+        }
     }
     // Idle-only terminal prompts need empty admission for wrapped proof.
     // Keep explicit empty-guard semantics (native dispatch, stale drafts and
@@ -365,6 +392,7 @@ fn send_observing(
             &tmux_bin,
             manual_input,
             native::Attempt {
+                structured,
                 started: guard_started,
                 acknowledged,
                 terminal_command: owner_command.is_some(),
@@ -513,6 +541,7 @@ fn confirm_prompt_submission(
         return Ok(send_submit::SubmitReport {
             outcome: send_submit::SubmitOutcome::Unverified,
             enter_presses: 1,
+            open_dialog: None,
         });
     };
     send_submit::submit_and_confirm(
@@ -719,12 +748,12 @@ fn guarded(
         .as_ref()
         .expect("input holds record lock");
     reply_delivery::checked(context, &record, &args.guards, lock, check_empty())?;
-    if crate::agy::is_ours(&record) {
-        // Eligibility was fixed by the earlier agy refusal.
-        return agy_send::deliver(
+    if attempt.structured.is_some() {
+        // The runtime validated the literal text before the claim.
+        return structured_send::deliver(
             context,
             args,
-            text.expect("literal agy input"),
+            text.expect("literal structured input"),
             record,
             tmux_bin,
             &mut manual_input,
@@ -1019,6 +1048,7 @@ fn guarded(
                 Ok(Some(send_submit::SubmitReport {
                     outcome: send_submit::SubmitOutcome::Unverified,
                     enter_presses: 1,
+                    open_dialog: None,
                 }))
             }
         } else {

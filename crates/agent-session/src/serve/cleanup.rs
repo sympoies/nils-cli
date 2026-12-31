@@ -86,6 +86,7 @@ async fn start_boot_recovery(
 }
 
 async fn tmp_maintenance(context: CliContext, tmux_bin: PathBuf) {
+    let mut receipts = crate::start_resume::deleted_codex::storage::Sweep::default();
     let mut interval = tokio::time::interval(TMP_SWEEP_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -95,11 +96,21 @@ async fn tmp_maintenance(context: CliContext, tmux_bin: PathBuf) {
         let tmux_bin = tmux_bin.clone();
         let result = tokio::task::spawn_blocking(move || {
             use crate::runtime_environment::session_tmp as tmp;
-            tmp::sweep(&context, &tmux_bin, tmp::grace_from_env(), None)
+            receipts.cleanup(&context, crate::coordination::now_epoch());
+            (
+                receipts,
+                tmp::sweep(&context, &tmux_bin, tmp::grace_from_env(), None),
+            )
         })
         .await;
+        let Ok((cursor, result)) = result else {
+            receipts = Default::default();
+            eprintln!("warning: session-tmp-sweep-failed");
+            continue;
+        };
+        receipts = cursor;
         match result {
-            Ok(Ok(report)) => eprintln!(
+            Ok(report) => eprintln!(
                 "session-tmp-sweep: removed={} retained={}",
                 report.removed,
                 report.retained.values().sum::<usize>()

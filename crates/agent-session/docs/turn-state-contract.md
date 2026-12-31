@@ -576,14 +576,15 @@ reports `turn_started` at dispatch, `progress` as provider updates and
 permission denials arrive, and `turn_completed` or `turn_failed`
 from the matching response only.
 
-- When an `ask_question` tool call of kind `other` becomes `pending`, the
-  bridge reports `attention_requested` immediately. The open turn shows
-  `needs_input` with `current_turn.attention.kind` set to `clarification`.
-  The bridge correlates updates by tool call ID. Text and other pending
-  tools cannot trigger this signal. A return to `in_progress`, `completed`
-  or `failed` clears only that call's attention. The bridge sends no answer.
-  An interrupt can still send `session/cancel` while admission is open.
-  Sending it proves neither cancellation nor idle.
+When an `ask_question` tool call of kind `other` becomes `pending`, the
+bridge reports `attention_requested` immediately. The open turn shows
+`needs_input` with `current_turn.attention.kind` set to `clarification`.
+The bridge correlates updates by tool call ID. Text and other pending
+tools cannot trigger this signal. A return to `in_progress`, `completed`
+or `failed` clears only that call's attention. The bridge sends no answer.
+An interrupt can still send `session/cancel` while admission is open.
+Sending it proves neither cancellation nor idle.
+
 - `current_turn.restricted_denial_count` counts rejected permission requests of
   the open turn (saturating at 9999) and is retained as
   `last_turn.restricted_denial_count`, with `last_turn.stop_reason`
@@ -622,6 +623,7 @@ from the matching response only.
   outside a turn close admission for the bridge. When the closing evidence
   arrives before a terminal response is accepted, no completion is reported
   and the view keeps its open phase (`working` or `needs_input`).
+
   Provider work that arrives after an accepted
   completion leaves the view at `waiting`, but closes bridge control. In every
   closed case interrupt answers `agy-interrupt-unavailable`. Transport loss

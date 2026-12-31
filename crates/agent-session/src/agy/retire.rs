@@ -12,7 +12,7 @@ use super::{CliContext, CliError, SessionRecord, shell};
 use crate::TmuxProcessIdentity;
 
 /// Published by a launch whose bridge can hold its idle state for a deletion.
-pub(super) const CAPABILITY: &str = "agy_retire_v1";
+pub(crate) const CAPABILITY: &str = "agy_retire_v1";
 
 pub(crate) fn supported(record: &SessionRecord) -> bool {
     shell::advertised(record, CAPABILITY)

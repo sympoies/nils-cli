@@ -328,6 +328,6 @@ fn prove_caller(record: &SessionRecord) -> Result<(), CliError> {
 
 #[cfg(not(target_os = "linux"))]
 fn prove_caller(_record: &SessionRecord) -> Result<(), CliError> {
-    // Current non-Linux launch records do not persist the pane birth identity.
+    // A pane start time alone cannot prove the caller's ancestry.
     Err(refused("owner-recovery-platform-unverified"))
 }

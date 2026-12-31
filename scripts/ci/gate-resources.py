@@ -16,6 +16,7 @@ import time
 import uuid
 
 GIB = 1024 ** 3
+UPGRADE_WAIT_SECONDS = 2400
 SYSTEMD_RUN = '/usr/bin/systemd-run'
 SYSTEMCTL = '/usr/bin/systemctl'
 SELF_CGROUP = Path('/proc/self/cgroup')
@@ -696,6 +697,49 @@ def run_workload(command, directories, throttle_seconds, high_gib, poll_seconds=
             stop_process_group(worker)
 
 
+class UpgradeLockTimeout(TimeoutError):
+    pass
+
+
+def wait_shared(file, path, deadline):
+    notice = 0
+    while (now := time.monotonic()) < deadline:
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if now >= notice:
+                print(f'gate waiting for upgrade lock {path} (shared)', file=sys.stderr, flush=True)
+                notice = now + 30
+            time.sleep(min(1, deadline - now))
+    raise UpgradeLockTimeout(f'timed out after {UPGRADE_WAIT_SECONDS}s waiting for upgrade lock {path}')
+
+
+@contextlib.contextmanager
+def upgrade_lock():
+    path = os.environ.get('NILS_CLI_GATE_UPGRADE_LOCK')
+    holder = os.environ.get('NILS_CLI_UPGRADE_LOCK_HOLDER', '')
+    # Only positive pid_t values identify a process. Zero and negative values
+    # would probe process groups, and an oversized integer can overflow kill().
+    pid = int(holder) if re.fullmatch('[1-9][0-9]{0,9}', holder) else 0
+    if path is None or (0 < pid < 2**31 and not holder_gone(pid)):
+        yield ()
+        return
+
+    if not path:
+        raise ValueError('NILS_CLI_GATE_UPGRADE_LOCK must name a lock file')
+    deadline = time.monotonic() + UPGRADE_WAIT_SECONDS
+    with contextlib.ExitStack() as locks:
+        # A waiting upgrader owns entry exclusively. Release our shared entry
+        # as soon as main is held so it can queue ahead of subsequent gates.
+        with lock_file(path + '.entry') as entry:
+            wait_shared(entry, path + '.entry', deadline)
+            main = locks.enter_context(lock_file(path))
+            wait_shared(main, path, deadline)
+        os.environ['NILS_CLI_UPGRADE_LOCK_HOLDER'] = str(os.getpid())
+        yield (main.fileno(),)
+
+
 def run_gate(command, linux):
     maximum = positive('NILS_CLI_GATE_MEMORY_MAX_GIB', 16, 1048576)
     high = positive('NILS_CLI_GATE_MEMORY_HIGH_GIB', max(1, maximum * 3 // 4), maximum)
@@ -725,7 +769,10 @@ def run_gate(command, linux):
     ready = (lambda: available_memory() >= minimum * GIB) if linux else (lambda: True)
     slice_name = f'nilsgate{uuid.uuid4().hex}.slice' if linux else None
     with contextlib.closing(GateSemaphore(state_directory(), slots).acquire(
-            timeout, ready, slice_name, priority)) as lease:
+            timeout, ready, slice_name, priority)) as lease, upgrade_lock() as upgrade_fds:
+        # Only the foreground worker inherits these descriptors. Its workload
+        # closes them before it can start long-lived background helpers.
+        pass_fds = (lease.slot.fileno(), *upgrade_fds)
         print(f'gate admitted: slots={slots} priority={priority} runners={threads} build_jobs={jobs} '
               f'memory_high={high}GiB memory_max={maximum}GiB', file=sys.stderr, flush=True)
         os.environ['NILS_CLI_GATE_ACTIVE'] = '1'
@@ -736,10 +783,8 @@ def run_gate(command, linux):
         if not linux:
             print('gate: memory cgroup cap is a no-op on macOS; admission and concurrency limits remain active',
                   file=sys.stderr)
-            # Retain crash ownership in the foreground worker only. Its child
-            # command closes unrelated FDs before background helpers can fork.
             foreground = subprocess.Popen(worker, start_new_session=True,
-                                          pass_fds=(lease.slot.fileno(),))
+                                          pass_fds=pass_fds)
             try:
                 return foreground.wait()
             except BaseException:
@@ -749,7 +794,7 @@ def run_gate(command, linux):
         os.environ['NILS_CLI_GATE_SLICE'] = slice_name
         scoped = scope_command(worker, slice_name, high, maximum)
         try:
-            return subprocess.call(scoped, pass_fds=(lease.slot.fileno(),))
+            return subprocess.call(scoped, pass_fds=pass_fds)
         finally:
             # Keep admission through cleanup, including services outside the scope.
             subprocess.run([SYSTEMCTL, '--user', 'stop', slice_name], check=True, timeout=30)
@@ -789,6 +834,9 @@ if __name__ == '__main__':
     try:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
         sys.exit(main(sys.argv[1:]))
+    except UpgradeLockTimeout as error:
+        print(f'error: {error}', file=sys.stderr)
+        sys.exit(75)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         print(f'error: gate resource admission failed: {error}', file=sys.stderr)
         sys.exit(2)

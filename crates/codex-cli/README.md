@@ -164,18 +164,26 @@ Agent flag notes:
 - `sync` copies `CODEX_AUTH_FILE` to matching secrets. To replace a refresh token, the active login needs a real refresh token and
   a later `last_refresh`. Equal times allow an update only when the token is the same. Missing, blank or invalid times on either side
   and ties with different tokens report `refresh-order-unknown`. Check the active login before explicitly replacing a stored login
-  with `auth save --yes <name>`. Sync reads the active login once. If a matching secret changes between the initial read and
+  with `auth save --yes <name>`. Sync discovers matching files, locks them with the active login, and uses one fresh active
+  snapshot for the comparison and copy. If a matching secret changes between the initial read and
   the digest check, sync reports `secret-changed` and leaves the secret and timestamp untouched. Run sync again to compare
   the current files.
+- Local credential writers wait for the affected logins before updating them. A lock failure stops the write. After a failed
+  token exchange, check the login before retrying because the server may already have rotated the token.
 - `remote pull --ssh <host> --name <secret> --access-only --write-active [--refresh]`: Pull access-only auth from a remote token authority
   over SSH and write it to `CODEX_AUTH_FILE`. The local file never receives `refresh_token`; the remote authority remains the only
   refresh-token writer. `--refresh` explicitly asks the remote authority to refresh the named secret before export; without it, pull only
-  exports the authority's current access/id/account fields.
+  exports the authority's current access/id/account fields. SSH finishes before pull locks and rereads the local login.
+  **Save an unsaved active login first** with `codex-cli auth save <name>`. An explicit pull replaces the active login
+  even when no stored copy exists, which can remove the only local refresh token.
 - `remote export --name <secret> --access-only [--refresh]`: Print a stored secret's access-only payload for the SSH transport. This is the
   authority half of `remote pull` and is hidden from `--help`. The payload carries live access tokens, so a terminal stdout is refused: no
   payload is printed on either stream, the command exits `64`, and stderr names the refusal and `--allow-tty`. The refusal precedes
   `--refresh`, so a refused export renews and writes nothing. Redirect stdout to a file or pipe it, or pass `--allow-tty` when the
   operator really means the terminal. `remote pull` runs the export over SSH with a piped stdout, so it is unaffected.
+  Export locks the stored login through payload capture. With `--refresh`, the same lock set protects the exchange and
+  sync to matching active auth. If the refreshed secret cannot safely replace the active refresh token under the sync
+  rules above, stderr explains why. The active login and timestamp stay unchanged and export still returns the payload.
 
 Auth examples:
 
@@ -294,8 +302,8 @@ Auth examples:
 - `CODEX_AUTH_LOCK_DIR` selects an existing private directory for [credential locks](../nils-common/README.md#credential-locks).
   By default, `alpha.json` uses the sibling `alpha.json.lock`. With the override, the filename is the lowercase SHA-256 hex digest
   of the absolute credential path bytes followed by `.lock`. Resolve the parent directory and keep the filename unchanged.
-  With the override, `auth remove` requires the exact filename spelling listed in the secret directory, even on
-  case-insensitive filesystems. Other writers do not yet participate.
+  With the override, use the exact filename spelling listed in the directory, even on case-insensitive filesystems.
+  External writers must follow the same protocol. The upstream login program does not automatically participate.
 - `CODEX_SECRET_DIR`: secret directory path (default: `~/.config/codex_secrets`).
 - `CODEX_AUTH_FILE`: active auth file path (default: `~/.agents/auth.json`).
 - `CODEX_SECRET_CACHE_DIR`: secret timestamp cache directory. If unset, resolver order is:

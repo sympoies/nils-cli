@@ -1,5 +1,6 @@
 //! Reconstruct omitted residual text patches from immutable provider blobs.
-use std::{process::Command, time::Duration};
+use super::diff;
+use std::{collections::BTreeMap, process::Command, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -123,13 +124,55 @@ pub(super) fn images<R: BackendRunner>(
     Ok((before, after))
 }
 
+/// Provider hunks do not always distinguish a missing final newline. Try
+/// both exact byte strings, preserving carriage returns on every line.
+fn verified_side(patch: &str, prefix: char, expected: &str) -> Result<String, ForgeError> {
+    let mut source = patch
+        .split_terminator('\n')
+        .filter_map(|line| line.strip_prefix(prefix))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for _ in 0..2 {
+        let mut hash = Sha1::new();
+        hash.update(format!("blob {}\0", source.len()));
+        hash.update(source.as_bytes());
+        if format!("{:x}", hash.finalize()) == expected {
+            return Ok(source);
+        }
+        source.push('\n');
+    }
+    Err(incomplete())
+}
+
 pub(super) fn patch<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     subject: &Subject,
     comparison_base: &str,
     file: &ChangedFile,
+    whole: &mut BTreeMap<String, diff::Images>,
 ) -> Result<String, ForgeError> {
+    let added = file.status == "added";
+    let one_sided = (added || file.status == "removed") && diff::source(&file.filename);
+    let mut save = |text| {
+        let image = if added {
+            diff::Images::Added(text)
+        } else {
+            diff::Images::Removed(text)
+        };
+        whole.insert(file.filename.clone(), image);
+    };
+    if let Some(patch) = &file.patch {
+        let result = super::residual_patch(file)?;
+        if one_sided {
+            save(verified_side(
+                patch,
+                if added { '+' } else { '-' },
+                &file.sha,
+            )?);
+        }
+        return Ok(result);
+    }
     let (before, after) = images(runner, ctx, subject, comparison_base, file)?;
     if [&before, &after]
         .iter()
@@ -197,5 +240,9 @@ pub(super) fn patch<R: BackendRunner>(
     reconstructed.additions = hunks.lines().filter(|line| line.starts_with('+')).count();
     reconstructed.deletions = hunks.lines().filter(|line| line.starts_with('-')).count();
     reconstructed.patch = Some(hunks);
+    if one_sided {
+        let bytes = if added { after } else { before };
+        save(String::from_utf8(bytes).map_err(|_| incomplete())?);
+    }
     super::residual_patch(&reconstructed)
 }

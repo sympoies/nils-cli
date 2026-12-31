@@ -489,7 +489,7 @@ impl Native {
 }
 
 fn native_binding(record: &SessionRecord) -> Option<String> {
-    if crate::agy::is_ours(record) {
+    if crate::structured_runtime::for_record(record).is_some() {
         Some(runtime_binding(record))
     } else {
         reconcile::identity(record)

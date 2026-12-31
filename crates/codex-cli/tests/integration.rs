@@ -43,6 +43,8 @@ mod auth_remove;
 mod auth_save;
 #[path = "integration/auth_use.rs"]
 mod auth_use;
+#[path = "integration/auth_writer_lock.rs"]
+mod auth_writer_lock;
 #[path = "integration/completion_contract.rs"]
 mod completion_contract;
 #[path = "integration/completion_flags_contract.rs"]

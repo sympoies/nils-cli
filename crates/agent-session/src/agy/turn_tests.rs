@@ -484,6 +484,34 @@ fn pending_question_signals_attention_and_keeps_interrupt_available() {
 }
 
 #[test]
+fn question_attention_clears_with_its_own_key_on_resume_and_failure() {
+    use super::clear::Conversation;
+    use super::turn::{Tracker, View};
+    use crate::activity::TurnEventKind::{AttentionCleared, AttentionRequested};
+
+    let view = std::sync::Arc::new(Mutex::new(View::Idle));
+    let mut tracker = Tracker::new(Conversation::new("conversation"), view);
+    tracker.begin().unwrap();
+    let mut observe = |update| {
+        tracker
+            .observe(&json!({"method":"session/update",
+                "params":{"sessionId":"conversation","update":update}}))
+            .map(|event| (event.kind, event.question.unwrap()))
+    };
+    let [start, pending, _] = question_updates("ask_question");
+    assert_eq!(observe(start), None);
+    let mut keys = Vec::new();
+    for end in ["in_progress", "failed"] {
+        let (kind, key) = observe(pending.clone()).unwrap();
+        assert_eq!(kind, AttentionRequested);
+        let ended = json!({"sessionUpdate":"tool_call_update","toolCallId":"q1","status":end});
+        assert_eq!(observe(ended), Some((AttentionCleared, key)), "{end}");
+        keys.push(key);
+    }
+    assert_ne!(keys[0], keys[1]);
+}
+
+#[test]
 fn open_question_projects_clarification_and_receives_cancel() {
     let h = harness();
     let frames: String = question_updates("ask_question")

@@ -1854,7 +1854,7 @@ Two mechanisms harden this:
   (which consumes no quota) and wait, bounded by
   `FORGE_CLI_RATE_LIMIT_MAX_WAIT_SECS`, for `resources.graphql.remaining` to
   recover before issuing the call; a `backend_rate_limited` failure then
-  triggers one wait-and-retry. Centralizing runner construction keeps the
+  normally triggers one wait-and-retry. Centralizing runner construction keeps the
   budget classifier and the wiring from drifting: a newly-added op cannot ship
   ungated, and a guard test rejects an op that constructs a bare runner. REST
   calls (`gh api repos/…`), the probe itself, and non-GitHub backends are never
@@ -1870,7 +1870,11 @@ Two mechanisms harden this:
   error unchanged. Writes and `pr review-handoff inspect` never use the fallback.
   Inspection keeps the same viewer across the entire read. Without
   `read_fallback`, read behaviour is unchanged.
-- Under an enforced identity policy, a write that fails with `backend_rate_limited`
+- Calls marked for a single attempt retain quota admission, timeout and identity
+  checks. A throttle ends the call immediately, with no retry, fallback identity
+  or deferred job, even when the proactive gate is off. A later attempt would
+  act on a stale observation.
+- Under an enforced identity policy, an ordinary write that fails with `backend_rate_limited`
   is never retried in place. It becomes a durable job under
   `<state>/forge-cli/write-queue/` (directories `0700`, files `0600`; symlinks,
   foreign owners and wrong modes are refused) and the caller gets a

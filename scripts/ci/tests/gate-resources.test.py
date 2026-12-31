@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Resource admission regressions; fake workloads, no compiler or systemd."""
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
@@ -626,7 +627,8 @@ class GateUnits(unittest.TestCase):
                 'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], '
                 'close_fds=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); '
                 'Path(sys.argv[1]).write_text(str(child.pid))')
-            env = dict(os.environ, NILS_CLI_RESOURCE_STATE_DIR=str(state))
+            env = dict(os.environ, NILS_CLI_RESOURCE_STATE_DIR=str(state),
+                       NILS_CLI_GATE_UPGRADE_LOCK=str(root / 'upgrade'))
             try:
                 result = subprocess.run([sys.executable, str(helper), '--', sys.executable,
                                          '-c', foreground, str(pid_file)], env=env,
@@ -634,6 +636,8 @@ class GateUnits(unittest.TestCase):
                                         timeout=5)
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
                 os.kill(int(pid_file.read_text()), 0)  # helper remains alive
+                with resources.lock_file(root / 'upgrade') as main:
+                    self.assertTrue(resources.try_lock(main), 'helper holds the upgrade lock')
                 with patch.object(resources.time, 'sleep', side_effect=AssertionError('helper holds the slot')):
                     lease = resources.GateSemaphore(state, 1).acquire(SLOW_HOST_SECONDS)
                 lease.close()
@@ -763,8 +767,11 @@ class GateUnits(unittest.TestCase):
     def test_gate_holds_admission_until_slice_cleanup_returns(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            env = {'XDG_STATE_HOME': directory, 'NILS_CLI_RUNNER_MAX': '2'}
+            env = {'XDG_STATE_HOME': directory, 'NILS_CLI_RUNNER_MAX': '2',
+                   'NILS_CLI_GATE_UPGRADE_LOCK': str(root / 'upgrade')}
             def cleanup(*args, **kwargs):
+                with resources.lock_file(root / 'upgrade') as main:
+                    self.assertFalse(resources.try_lock(main))
                 with self.cancelled_wait():
                     resources.GateSemaphore(resources.state_directory(), 1).acquire(SLOW_HOST_SECONDS)
             with patch.dict(os.environ, env, clear=True), \
@@ -800,6 +807,149 @@ class GateUnits(unittest.TestCase):
         self.assertEqual(resources.runner_limit(8, 4 * resources.GIB), 1)
 
 
+class UpgradeLock(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.lock = self.root / 'upgrade'
+        self.entry = self.root / 'upgrade.entry'
+        self.state = self.root / 'state'
+        self.env = dict(os.environ, NILS_CLI_GATE_UPGRADE_LOCK=str(self.lock),
+                        NILS_CLI_RESOURCE_STATE_DIR=str(self.state), NILS_CLI_GATE_SLOTS='2')
+        self.helper = self.root / 'gate-resources.py'
+        self.helper.write_text('import sys\nsys.platform = "darwin"\n' +
+                               (ROOT / 'scripts/ci/gate-resources.py').read_text())
+        self.command = [sys.executable, str(self.helper), '--', sys.executable, '-c']
+
+    def run_command(self, code, **settings):
+        return subprocess.run([*self.command, code], env=dict(self.env, **settings),
+                              capture_output=True, text=True, timeout=10)
+
+    def test_unset_is_silent_and_does_not_mark_a_holder(self):
+        del self.env['NILS_CLI_GATE_UPGRADE_LOCK']
+        result = self.run_command('import os; print(os.getenv("NILS_CLI_UPGRADE_LOCK_HOLDER"))')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'None')
+        self.assertNotIn('upgrade', result.stderr)
+        self.assertEqual(list(self.root.glob('upgrade*')), [])
+
+    def test_unusable_path_fails_before_work(self):
+        self.lock.mkdir()
+        result = self.run_command('print("ran")')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(str(self.lock), result.stderr)
+        self.assertEqual(result.stdout, '')
+
+    @contextlib.contextmanager
+    def running_gate(self):
+        started = self.root / 'started'
+        code = ('import os, sys; from pathlib import Path; '
+                'Path(sys.argv[1]).write_text(str(os.getenv("NILS_CLI_UPGRADE_LOCK_HOLDER"))); '
+                'sys.stdin.read()')
+        with subprocess.Popen([*self.command, code, str(started)], stdin=subprocess.PIPE,
+                              env=self.env) as gate:
+            try:
+                self.assertTrue(wait_until(lambda: started.exists() and started.read_text()))
+                self.assertEqual(started.read_text(), str(gate.pid))
+                yield gate
+            finally:
+                gate.stdin.close()
+
+    def test_queued_gate_does_not_touch_either_lock(self):
+        self.state.mkdir()
+        self.env['NILS_CLI_GATE_SLOTS'] = '1'
+        slot = resources.GateSemaphore(self.state, 1).acquire(5)
+        with subprocess.Popen([*self.command, 'pass'], env=self.env) as gate:
+            try:
+                self.assertTrue(wait_until(lambda: list(self.state.glob('queue-*.lock'))))
+                self.assertFalse(self.entry.exists())
+                self.assertFalse(self.lock.exists())
+            finally:
+                slot.close()
+            self.assertEqual(gate.wait(timeout=5), 0)
+
+    def test_waiting_upgrader_precedes_new_gate_but_not_nested_gate(self):
+        with self.running_gate() as first, resources.lock_file(self.entry) as entry, \
+                resources.lock_file(self.lock) as main:
+            fcntl.flock(main, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(main, fcntl.LOCK_UN)
+            self.assertTrue(resources.try_lock(entry))
+            self.assertFalse(resources.try_lock(main))
+            nested = self.run_command('print("nested")', NILS_CLI_UPGRADE_LOCK_HOLDER=str(first.pid))
+            self.assertEqual(nested.returncode, 0, nested.stderr)
+            self.assertEqual(nested.stdout.strip(), 'nested')
+
+            notice = self.root / 'notice'
+            with notice.open('w') as log, subprocess.Popen(
+                    [*self.command, 'print("ran")'], env=self.env,
+                    stdout=subprocess.PIPE, stderr=log, text=True) as new:
+                def waiting_on(path):
+                    self.assertTrue(wait_until(lambda: f'waiting for upgrade lock {path} ' in notice.read_text()
+                                               or new.poll() is not None))
+                    self.assertIsNone(new.poll(), notice.read_text())
+
+                try:
+                    waiting_on(self.entry)
+                    first.stdin.close()
+                    self.assertEqual(first.wait(timeout=5), 0)
+                    self.assertTrue(resources.try_lock(main))
+                    entry.close()
+                    waiting_on(self.lock)
+                    main.close()
+                    self.assertEqual(new.communicate(timeout=5)[0].strip(), 'ran')
+                    self.assertEqual(new.returncode, 0)
+                finally:
+                    if new.poll() is None:
+                        new.terminate()
+
+    def test_timeout_and_invalid_holders(self):
+        # Advance the copied gate's clock instead of waiting for 40 minutes.
+        self.helper.write_text('import time\nnow = 0\ntime.monotonic = lambda: now\n'
+                               'def advance(seconds):\n    global now\n    now += seconds\n'
+                               'time.sleep = advance\n' + self.helper.read_text())
+        with subprocess.Popen([sys.executable, '-c', 'pass']) as stale:
+            stale.wait()
+        with resources.lock_file(self.lock) as main:
+            self.assertTrue(resources.try_lock(main))
+            for holder in ('', str(stale.pid), 'bad', '0', '-1', '9999999999'):
+                with self.subTest(holder=holder):
+                    result = self.run_command('print("ran")', NILS_CLI_UPGRADE_LOCK_HOLDER=holder)
+                    self.assertEqual(result.returncode, 75, result.stderr)
+                    self.assertEqual(result.stdout, '')
+                    self.assertIn('2400', result.stderr)
+                    self.assertIn('timed out', result.stderr)
+                    self.assertGreaterEqual(result.stderr.count('waiting'), 40)
+
+    def test_waits_share_one_deadline(self):
+        now = 0
+        with resources.lock_file(self.entry) as entry, resources.lock_file(self.lock) as main:
+            self.assertTrue(resources.try_lock(entry))
+            self.assertTrue(resources.try_lock(main))
+
+            def advance(seconds):
+                nonlocal now
+                now += seconds
+                if now >= 1200:
+                    entry.close()
+                self.assertLessEqual(now, 2400)
+
+            with patch.dict(os.environ, self.env, clear=True), \
+                 patch.object(resources.time, 'monotonic', lambda: now), \
+                 patch.object(resources.time, 'sleep', advance), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaisesRegex(TimeoutError, 'timed out'):
+                    resources.run_gate(['true'], False)
+            self.assertEqual(now, 2400)
+
+    def test_foreground_retains_lock_after_supervisor_kill(self):
+        with self.running_gate() as supervisor, resources.lock_file(self.lock) as main:
+            supervisor.kill()
+            supervisor.wait(timeout=5)
+            self.assertFalse(resources.try_lock(main))
+            supervisor.stdin.close()
+            self.assertTrue(wait_until(lambda: resources.try_lock(main)))
+
+
 class GateIntegration(unittest.TestCase):
     def make_repository(self, root):
         ci = root / 'scripts/ci'
@@ -821,6 +971,31 @@ class GateIntegration(unittest.TestCase):
         subprocess.run(['git', 'init', '-q', str(root)], check=True)
         return dict(os.environ, NILS_CLI_GATE_ACTIVE='0',
                     GATE_CALLED=str(root / 'gate-called'), DOCS_CALLED=str(root / 'docs-called'))
+
+    def test_upgrade_timeout_reaches_each_gate_caller(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self.make_repository(root)
+            ci = root / 'scripts/ci'
+            shutil.copy(ROOT / 'scripts/ci/nils-cli-verification.sh', ci)
+            env['NILS_CLI_GATE_UPGRADE_LOCK'] = str(root / 'upgrade')
+            binaries = root / 'bin'
+            binaries.mkdir()
+            for name in ('cargo', 'cargo-nextest', 'node', 'npx', 'rg', 'zsh'):
+                tool = binaries / name
+                tool.write_text('#!/bin/sh\necho \'{"packages":[],"workspace_members":[],'
+                                '"resolve":{"nodes":[]}}\'\n')
+                tool.chmod(0o755)
+            env.update(PATH=str(binaries) + os.pathsep + env['PATH'], NILS_CLI_TEST_RUNNER='nextest')
+            changed = ['--changed-file', 'Cargo.toml']
+            for status in (75, 2):
+                (ci / 'gate-resources.py').write_text(f'raise SystemExit({status})\n')
+                for script, args in [('verification', []), ('checks-entrypoint', []),
+                                     ('local-fast', changed), ('checks-entrypoint', ['--local-fast', *changed])]:
+                    with self.subTest(script=script, args=args, status=status):
+                        result = subprocess.run(['bash', f'scripts/ci/nils-cli-{script}.sh', *args],
+                                                cwd=root, env=env, capture_output=True, text=True, timeout=10)
+                        self.assertEqual(result.returncode, status, result.stderr)
 
     def test_local_fast_noncode_modes_and_usage_error_bypass_admission(self):
         cases = [(['--changed-file', 'README.md'], 0, 'docs-only'),
@@ -933,6 +1108,12 @@ class GateIntegration(unittest.TestCase):
                     (root / 'release').touch()
                     if first.poll() is None:
                         first.terminate()
+
+
+def setUpModule():
+    # Never use an operator's lock or inherit its nesting exemption in fixtures.
+    os.environ.pop('NILS_CLI_GATE_UPGRADE_LOCK', None)
+    os.environ.pop('NILS_CLI_UPGRADE_LOCK_HOLDER', None)
 
 
 if __name__ == '__main__':

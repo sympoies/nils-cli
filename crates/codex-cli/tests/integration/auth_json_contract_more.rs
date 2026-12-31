@@ -306,3 +306,69 @@ fn auth_json_contract_refresh_request_failure_is_structured() {
     assert_eq!(payload["ok"], false);
     assert_eq!(payload["error"]["code"], "token-endpoint-request-failed");
 }
+
+#[test]
+fn local_writers_fail_closed_when_lock_directory_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let active = dir.path().join("auth.json");
+    let secrets = dir.path().join("secrets");
+    let cache = dir.path().join("cache");
+    fs::create_dir(&secrets).unwrap();
+    fs::create_dir(&cache).unwrap();
+    let stored = secrets.join("a.json");
+    let current = auth_json(
+        PAYLOAD_ALPHA,
+        "account",
+        "synthetic-current",
+        "2026-02-01T00:00:00Z",
+    );
+    let old = auth_json(
+        PAYLOAD_ALPHA,
+        "account",
+        "synthetic-old",
+        "2026-01-01T00:00:00Z",
+    );
+    fs::write(&active, &current).unwrap();
+    fs::write(&stored, &old).unwrap();
+    for (action, args) in [
+        ("sync", &[][..]),
+        ("use", &["a"][..]),
+        ("save", &["--yes", "a"][..]),
+        ("remove", &["--yes", "--force", "a"][..]),
+        ("refresh", &[][..]),
+        ("auto-refresh", &[][..]),
+    ] {
+        let mut command = vec!["auth", action, "--json"];
+        command.extend_from_slice(args);
+        let result = run_with(
+            &command,
+            &[
+                ("CODEX_AUTH_FILE", &active),
+                ("CODEX_SECRET_DIR", &secrets),
+                ("CODEX_SECRET_CACHE_DIR", &cache),
+                ("CODEX_AUTH_LOCK_DIR", &dir.path().join("missing")),
+            ],
+            &[
+                ("CODEX_AUTO_REFRESH_ENABLED", "true"),
+                ("HTTPS_PROXY", "http://127.0.0.1:9"),
+                ("https_proxy", "http://127.0.0.1:9"),
+            ],
+        );
+        assert_eq!(result.code, 1, "{action}");
+        let payload = json(&result);
+        assert_eq!(payload["command"], format!("auth {action}"));
+        assert_eq!(payload["ok"], false);
+        assert!(
+            payload["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("lock")
+        );
+        assert!(!stdout(&result).contains("synthetic-"));
+        assert!(result.stderr.is_empty());
+        assert!(fs::read(&active).unwrap() == current.as_bytes());
+        assert!(fs::read(&stored).unwrap() == old.as_bytes());
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+        assert!(!secrets.join("a.json.lock").exists());
+    }
+}

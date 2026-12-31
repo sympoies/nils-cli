@@ -40,6 +40,41 @@ impl Drop for Runtime {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn live_pane_requires_matching_start_time() {
+    use crate::ProcessGroupStatus::{Running, Stopped, Unknown};
+    use std::os::unix::process::CommandExt;
+
+    let root = nils_test_support::tempdir::ScopedTempDir::new();
+    let (_, mut record) = fixture(root.path());
+    let pane = Runtime(
+        Command::new("cat")
+            .env_clear()
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
+    let pid = pane.0.id();
+    let start = crate::coordination::process_start(pid).unwrap();
+    let saved = record.extra.get_mut("delete_tmux_identity").unwrap();
+    saved["pane_pid"] = json!(pid);
+    saved["process_group_id"] = json!(pid);
+    let status = |record: &SessionRecord| {
+        let identity = crate::persisted_tmux_runtime_identity(record)
+            .unwrap()
+            .unwrap();
+        disappearance::pane_status(record, &identity)
+    };
+    assert_eq!(status(&record), Unknown);
+    record.extra.get_mut("delete_tmux_identity").unwrap()["pane_start_time"] = json!(start);
+    assert_eq!(status(&record), Running);
+    // A different birth time with the same live PID and group means PID reuse.
+    record.extra.get_mut("delete_tmux_identity").unwrap()["pane_start_time"] = json!(start + 1);
+    assert_eq!(status(&record), Stopped);
+}
+
 #[test]
 fn launch_observation_does_not_hide_real_exit() {
     let root = nils_test_support::tempdir::ScopedTempDir::new();

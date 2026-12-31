@@ -2,6 +2,7 @@ use crate::*;
 
 #[cfg(target_os = "linux")]
 pub(crate) mod cgroup_membership;
+pub(crate) mod restart;
 pub(crate) mod split_scope;
 #[cfg(all(test, target_os = "linux"))]
 mod vanished_cgroup_tests;

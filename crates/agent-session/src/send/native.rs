@@ -9,6 +9,7 @@ pub(crate) struct Receipt {
 }
 
 pub(super) struct Attempt<'a> {
+    pub(super) structured: Option<crate::structured_runtime::Runtime>,
     pub(super) started: Instant,
     pub(super) acknowledged: &'a mut dyn FnMut(&SessionRecord, &str),
     pub(super) terminal_command: bool,
@@ -212,6 +213,7 @@ pub(super) fn deliver(
         submission: Some(send_submit::SubmitReport {
             outcome: send_submit::SubmitOutcome::Submitted,
             enter_presses: 0,
+            open_dialog: None,
         }),
         guards: Some(send_guard::GuardReport { atomic: false }),
         native: Some(Receipt {

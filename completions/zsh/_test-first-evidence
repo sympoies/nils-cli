@@ -61,6 +61,20 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(record-delta)
+_arguments "${_arguments_options[@]}" : \
+'--out=[Evidence artifact directory containing \`test-first-evidence.json\`]:DIR:_files -/' \
+'--format=[Output format]:FORMAT:(text json)' \
+'*--production-path=[Production path affected by the change. Repeat for multiple paths]:PATH:_files' \
+'*--retained-behavior=[Existing behavior or invariant that must remain unchanged. Repeatable]:TEXT:_default' \
+'*--changed-behavior=[Existing behavior intentionally changed by this work. Repeatable]:TEXT:_default' \
+'*--removed-behavior=[Existing behavior intentionally removed by this work. Repeatable]:TEXT:_default' \
+'*--added-behavior=[New behavior added by this work. Repeatable]:TEXT:_default' \
+'*--invariant=[Cross-change invariant that must continue to hold. Repeatable]:TEXT:_default' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
 (record-impact)
 _arguments "${_arguments_options[@]}" : \
 '--out=[Evidence artifact directory containing \`test-first-evidence.json\`]:DIR:_files -/' \
@@ -225,6 +239,7 @@ _test-first-evidence_commands() {
     local commands; commands=(
 'init:Create a deterministic evidence record' \
 'record-failing:Record the expected assertion failure before the fix' \
+'record-delta:Append contract delta entries or production paths to an existing record' \
 'record-impact:Record one materially affected test target or declare none exist' \
 'record-waiver:Record an explicit waiver when failing evidence is not practical' \
 'record-final:Record final validation after the implementation' \
@@ -264,6 +279,11 @@ _test-first-evidence__subcmd__completion_commands() {
 _test-first-evidence__subcmd__init_commands() {
     local commands; commands=()
     _describe -t commands 'test-first-evidence init commands' commands "$@"
+}
+(( $+functions[_test-first-evidence__subcmd__record-delta_commands] )) ||
+_test-first-evidence__subcmd__record-delta_commands() {
+    local commands; commands=()
+    _describe -t commands 'test-first-evidence record-delta commands' commands "$@"
 }
 (( $+functions[_test-first-evidence__subcmd__record-failing_commands] )) ||
 _test-first-evidence__subcmd__record-failing_commands() {

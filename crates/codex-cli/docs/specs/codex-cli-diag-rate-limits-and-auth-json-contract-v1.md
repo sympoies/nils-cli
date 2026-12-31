@@ -115,6 +115,10 @@ Stable (safe for strict parsing):
   - `auth refresh`: `target_file`, `refreshed`, `synced`, `refreshed_at`
     - remote-authority mode may additionally include `remote_sync`, `remote_ssh`, and `remote_name`
   - `auth auto-refresh`: `enabled`, `refreshed`, `skipped`, `failed`, `min_age_days`, `targets[*]`
+  - `auth use`, `auth refresh` and `auth auto-refresh` also include `result.refused` when a nested sync keeps a stored login
+    unchanged. Each entry has the same `file` and `reason` as `auth sync`. Auto-refresh includes refusals from both its initial
+    sync and the sync after refreshing the active login. A successful command can still have refusals. The array is omitted
+    when empty.
   - `auth status`: `authenticated`, `prompt_segment_authenticated`, `auth_kind`,
     `reason`, `exists`, `readable`, `parse_ok`, credential presence booleans
   - `auth current`: `auth_file`, `matched`, `matched_secret`, `match_mode`, and optional `email` from the matched stored login's identity claims
@@ -687,6 +691,15 @@ material, writes the sanitized payload to `CODEX_AUTH_FILE`, and emits only
 metadata in the JSON envelope. Pull exports the remote authority's current
 payload by default; callers must pass `--refresh` to ask the authority to
 refresh before exporting.
+
+After SSH and any fallback finish, pull takes the [credential locks](../../../nils-common/README.md#credential-locks),
+rechecks the active login and holds the locks through replacement and timestamp update. A lock error exits `1` with
+`active-auth-write-failed`, `details.phase` set to `auth-file` and `details.auth_written` set to `false`.
+Save an unsaved active login before pulling. Pull replaces it even without a matching stored copy.
+
+The authority refuses terminal output before refresh. It captures the access-only payload under the same locks as the
+refresh and matching active sync, then releases them before writing stdout. If refresh ordering prevents that sync,
+stderr reports the reason and the payload still succeeds. The active login and timestamp stay unchanged.
 
 ```json
 {

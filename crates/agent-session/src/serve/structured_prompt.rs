@@ -644,8 +644,8 @@ pub(super) async fn submit_structured_prompt_handler(
             Ok(record) => record,
             Err(response) => return response,
         };
-    if crate::agy::is_ours(&record) {
-        return envelope_err(crate::agy::send_unsupported());
+    if let Some(runtime) = crate::structured_runtime::for_record(&record) {
+        return envelope_err(runtime.unsupported_send());
     }
     let Some(launch_id) = record
         .runtime

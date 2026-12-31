@@ -6,11 +6,11 @@
 //! startup, failover and automatic resume keep going through
 //! `validate_resume_metadata`, which still refuses agy.
 
-use crate::{SessionRecord, agy, validate_resume_metadata};
+use crate::{SessionRecord, structured_runtime, validate_resume_metadata};
 
 pub(crate) fn is_resumable(record: &SessionRecord) -> bool {
-    if agy::is_ours(record) {
-        agy::resume::resumable(record)
+    if let Some(runtime) = structured_runtime::for_record(record) {
+        runtime.resume_plan(record).is_ok()
     } else {
         validate_resume_metadata(record).is_ok()
     }

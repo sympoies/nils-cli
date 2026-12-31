@@ -178,7 +178,7 @@ pub(super) fn restart_locked(
         .and_then(|()| {
             crate::auto_resume::cancel_for_account_switch_locked(context, &record.id, &stopping_at)
         })
-        .and_then(|()| crate::stop_session_runtime_locked(context, record, tmux));
+        .and_then(|()| crate::runtime_teardown::restart::stop_locked(context, record, tmux));
     if let Err(error) = result {
         // Stop may have persisted termination evidence. Retain that evidence
         // when adding the reason, rather than writing the pre-stop snapshot.

@@ -252,7 +252,7 @@ pub(super) fn comparison<R: BackendRunner>(
     number: u64,
     subject: &Subject,
     d: &Declaration,
-) -> Result<(String, Vec<diff::Finding>), ForgeError> {
+) -> Result<(String, diff::Inspection), ForgeError> {
     let files = files(runner, ctx, number, subject, false)?;
     let tree = upstream(runner, ctx, d)?;
     let mut merge_base = if files
@@ -265,6 +265,7 @@ pub(super) fn comparison<R: BackendRunner>(
     };
     let mut manifest = Vec::new();
     let mut residual = String::new();
+    let mut whole = BTreeMap::new();
     let mut adaptations = BTreeSet::new();
     let mut additions = BTreeSet::new();
     for file in &files {
@@ -299,33 +300,42 @@ pub(super) fn comparison<R: BackendRunner>(
                 adaptations.insert(file.filename.clone());
             }
         }
-        if file.patch.is_some() {
-            residual.push_str(&residual_patch(file)?);
-        } else {
-            residual.push_str(&residual::patch(
-                runner,
-                ctx,
-                subject,
-                merge_base.as_deref().unwrap_or(&subject.base),
-                file,
-            )?);
-        }
+        residual.push_str(&residual::patch(
+            runner,
+            ctx,
+            subject,
+            merge_base.as_deref().unwrap_or(&subject.base),
+            file,
+            &mut whole,
+        )?);
     }
     if adaptations != d.adaptations.iter().cloned().collect()
         || additions != d.additions.iter().cloned().collect()
     {
         return Err(mismatch());
     }
-    let mut findings = inspect(runner, ctx, subject, &files, &mut merge_base, &residual)?;
-    findings.extend(adaptations.iter().map(|path| diff::Finding {
-        path: path.clone(),
-        kind: "import-adaptation".into(),
-    }));
-    findings.extend(additions.iter().map(|path| diff::Finding {
-        path: path.clone(),
-        kind: "import-addition".into(),
-    }));
-    findings.sort();
+    let mut inspection = inspect(
+        runner,
+        ctx,
+        subject,
+        &files,
+        &mut merge_base,
+        &residual,
+        whole,
+    )?;
+    inspection
+        .findings
+        .extend(adaptations.iter().map(|path| diff::Finding {
+            path: path.clone(),
+            kind: "import-adaptation".into(),
+        }));
+    inspection
+        .findings
+        .extend(additions.iter().map(|path| diff::Finding {
+            path: path.clone(),
+            kind: "import-addition".into(),
+        }));
+    inspection.findings.sort();
     let mut binding = json!({"repository":d.repository, "commit":d.commit,
         "file_count":files.len(), "verified_files":manifest.len(),
         "manifest_digest":sha256_digest(&serde_json::to_vec(&manifest).unwrap()),
@@ -335,7 +345,7 @@ pub(super) fn comparison<R: BackendRunner>(
     if let Some(base) = merge_base {
         binding["merge_base"] = json!(base);
     }
-    Ok((format!("{PREFIX}{binding}"), findings))
+    Ok((format!("{PREFIX}{binding}"), inspection))
 }
 
 fn inspect<R: BackendRunner>(
@@ -345,59 +355,51 @@ fn inspect<R: BackendRunner>(
     files: &[ChangedFile],
     merge_base: &mut Option<String>,
     patch: &str,
-) -> Result<Vec<diff::Finding>, ForgeError> {
+    mut whole: BTreeMap<String, diff::Images>,
+) -> Result<diff::Inspection, ForgeError> {
     let by_path: BTreeMap<_, _> = files
         .iter()
         .map(|file| (file.filename.as_str(), file))
         .collect();
-    // Modified source files whose base and head images the detector reads.
-    let needs_images = |file: &ChangedFile| {
-        !(matches!(file.status.as_str(), "added" | "removed")
-            || (file.additions == 0 && file.deletions == 0)
-            || !(diff::scoped_source(&file.filename)
-                || file
-                    .previous_filename
-                    .as_deref()
-                    .is_some_and(diff::scoped_source)))
-    };
-    // List the files the detector will ask for, so their images arrive in
-    // batches (sympoies/nils-cli#4592). A patch the detector rejects is
-    // rejected again below before any image read.
+    // Validate the entire patch before any batched image read.
     let mut wanted = Vec::new();
-    if diff::detect_with_images(patch, |path| {
-        if let Some(file) = by_path.get(path).filter(|file| needs_images(file)) {
-            wanted.push(*file);
+    let mut bind_base = false;
+    for path in diff::paths(patch)? {
+        let file = *by_path.get(path.as_str()).ok_or_else(incomplete)?;
+        if matches!(file.status.as_str(), "added" | "removed") {
+            continue;
         }
-        Ok(None)
-    })
-    .is_err()
-    {
-        wanted.clear();
+        let old = file.previous_filename.as_deref().unwrap_or(&path);
+        let scoped = diff::scoped_source(old) || diff::scoped_source(&path);
+        if scoped || old.ends_with("_test.go") || path.ends_with("_test.go") {
+            // Additional evidence reads must not change the confirmation digest.
+            bind_base |= scoped && (file.additions != 0 || file.deletions != 0);
+            if file.status == "renamed" || file.additions != 0 || file.deletions != 0 {
+                wanted.push(file);
+            }
+        }
     }
+    let mut base = merge_base.clone();
     let mut prefetched = image_batch::Images::new();
     if !wanted.is_empty() {
-        if merge_base.is_none() {
-            *merge_base = Some(residual::merge_base(runner, ctx, subject)?);
+        if base.is_none() {
+            base = Some(residual::merge_base(runner, ctx, subject)?);
         }
-        prefetched = image_batch::prefetch(
-            runner,
-            ctx,
-            subject,
-            merge_base.as_deref().unwrap(),
-            &wanted,
-        )?;
+        if bind_base {
+            *merge_base = base.clone();
+        }
+        prefetched =
+            image_batch::prefetch(runner, ctx, subject, base.as_deref().unwrap(), &wanted)?;
     }
+    let wanted: BTreeSet<_> = wanted.iter().map(|file| file.filename.as_str()).collect();
     diff::detect_with_images(patch, |path| {
         let file = by_path.get(path).ok_or_else(incomplete)?;
-        if !needs_images(file) {
-            return Ok(None);
-        }
-        if merge_base.is_none() {
-            *merge_base = Some(residual::merge_base(runner, ctx, subject)?);
+        if !wanted.contains(path) {
+            return Ok(whole.remove(path).unwrap_or(diff::Images::PatchOnly));
         }
         let (before, after) = match prefetched.remove(path) {
             Some(images) => images,
-            None => residual::images(runner, ctx, subject, merge_base.as_deref().unwrap(), file)?,
+            None => residual::images(runner, ctx, subject, base.as_deref().unwrap(), file)?,
         };
         let text = |bytes: Vec<u8>| {
             if bytes.contains(&0) {
@@ -405,7 +407,7 @@ fn inspect<R: BackendRunner>(
             }
             String::from_utf8(bytes).map_err(|_| incomplete())
         };
-        Ok(Some((text(before)?, text(after)?)))
+        Ok(diff::Images::Both(text(before)?, text(after)?))
     })
 }
 

@@ -7,7 +7,7 @@ use std::path::Path;
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::UnixStream;
 
-pub(super) const CAPABILITY: &str = "agy_shell_v1";
+pub(crate) const CAPABILITY: &str = "agy_shell_v1";
 
 pub(crate) fn capabilities(record: &SessionRecord, status: &str) -> Vec<&'static str> {
     if status == "running" && supported(record) {
@@ -51,6 +51,16 @@ pub(crate) fn workspace(
         .map_err(|_| control::invalid_binding())
 }
 
+/// A directory replaced at the same path must never receive a command
+/// intended for the workspace where the bridge started.
+pub(crate) fn verify_workspace(device: u64, inode: u64) -> Result<(), CliError> {
+    let cwd = std::fs::metadata(".").map_err(|_| control::invalid_binding())?;
+    if (cwd.dev(), cwd.ino()) != (device, inode) {
+        return Err(control::invalid_binding());
+    }
+    Ok(())
+}
+
 struct Reservation<'a>(&'a SharedView);
 
 impl Drop for Reservation<'_> {
@@ -65,7 +75,7 @@ impl Drop for Reservation<'_> {
 
 // The control listener polls connections alongside ACP. Dropping the client
 // (including a daemon exit) releases the reservation without an unlock RPC.
-pub(super) async fn hold(
+pub(crate) async fn hold(
     view: &SharedView,
     status: &BridgeStatus,
     mut stream: BufReader<UnixStream>,

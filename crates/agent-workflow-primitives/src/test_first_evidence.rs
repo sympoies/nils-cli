@@ -1,9 +1,12 @@
 mod cli;
 mod failing_evidence;
+mod record_delta;
 mod retro_binding;
 mod verification;
+mod writer;
 pub use retro_binding::RetroBinding;
 use verification::run_verify;
+use writer::RecordWriter;
 mod final_validation;
 pub use final_validation::{FinalResolution, final_resolution_summary};
 
@@ -90,6 +93,7 @@ fn dispatch(cli: Cli) -> i32 {
     match cli.command {
         Command::Init(args) => run_init(args),
         Command::RecordFailing(args) => failing_evidence::run_record_failing(args),
+        Command::RecordDelta(args) => record_delta::run(args),
         Command::RecordImpact(args) => run_record_impact(args),
         Command::RecordWaiver(args) => run_record_waiver(args),
         Command::RecordFinal(args) => final_validation::run_record_final(args),
@@ -650,6 +654,17 @@ fn run_show(args: CommonArgs) -> i32 {
 fn init_record(args: &InitArgs) -> Result<RecordResult, CliError> {
     let out_dir = absolute_path(&args.common.out_dir)?;
     let record_file = out_dir.join(RECORD_FILE_NAME);
+    if let Some(parent) = record_file.parent() {
+        fs::create_dir_all(parent).map_err(|err| {
+            CliError::runtime(
+                "record-dir-create-failed",
+                format!("failed to create {}: {err}", parent.display()),
+                Some(json!({ "out_dir": display_path(parent) })),
+            )
+        })?;
+    }
+
+    let writer = RecordWriter::lock(&record_file)?;
     if record_file.exists() && !args.force {
         return Err(CliError::runtime(
             "record-exists",
@@ -685,7 +700,7 @@ fn init_record(args: &InitArgs) -> Result<RecordResult, CliError> {
         gap_declarations: Vec::new(),
         subject: None,
     };
-    write_record(&record_file, &record)?;
+    writer.replace(&record)?;
     Ok(record_result(record_file, record))
 }
 
@@ -750,14 +765,18 @@ fn read_record_result(out_dir: &Path) -> Result<RecordResult, CliError> {
     Ok(record_result(record_file, record))
 }
 
+fn missing_record(record_file: &Path) -> CliError {
+    CliError::runtime(
+        "missing-record",
+        format!("evidence record not found: {}", record_file.display()),
+        Some(json!({ "record_file": display_path(record_file) })),
+    )
+}
+
 fn read_record(record_file: &Path) -> Result<EvidenceRecord, CliError> {
     let contents = fs::read_to_string(record_file).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
-            CliError::runtime(
-                "missing-record",
-                format!("evidence record not found: {}", record_file.display()),
-                Some(json!({ "record_file": display_path(record_file) })),
-            )
+            missing_record(record_file)
         } else {
             CliError::runtime(
                 "record-read-failed",
@@ -778,34 +797,6 @@ fn read_record(record_file: &Path) -> Result<EvidenceRecord, CliError> {
     retro_binding::validate_record_schema(&record.schema_version, record_file)?;
 
     Ok(record)
-}
-
-fn write_record(record_file: &Path, record: &EvidenceRecord) -> Result<(), CliError> {
-    if let Some(parent) = record_file.parent() {
-        fs::create_dir_all(parent).map_err(|err| {
-            CliError::runtime(
-                "record-dir-create-failed",
-                format!("failed to create {}: {err}", parent.display()),
-                Some(json!({ "out_dir": display_path(parent) })),
-            )
-        })?;
-    }
-
-    let mut contents = serde_json::to_string_pretty(record).map_err(|err| {
-        CliError::runtime(
-            "record-render-failed",
-            format!("failed to render record JSON: {err}"),
-            Some(json!({ "record_file": display_path(record_file) })),
-        )
-    })?;
-    contents.push('\n');
-    fs::write(record_file, contents).map_err(|err| {
-        CliError::runtime(
-            "record-write-failed",
-            format!("failed to write {}: {err}", record_file.display()),
-            Some(json!({ "record_file": display_path(record_file) })),
-        )
-    })
 }
 
 fn record_file_path(out_dir: &Path) -> Result<PathBuf, CliError> {

@@ -99,7 +99,11 @@ pub(super) fn wait_journal_row(h: &Harness, id: &str, kind: &str) -> Value {
     let path = crate::session_dir(&h.context, id).join("activity.journal.jsonl");
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let journal = fs::read_to_string(&path).unwrap();
+        let journal = match fs::read_to_string(&path) {
+            Ok(journal) => journal,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => panic!("failed to read {}: {err}", path.display()),
+        };
         let row = journal
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
@@ -439,4 +443,67 @@ fn every_other_withheld_form_is_refused_by_eligibility() {
     let mut queued = guarded();
     queued.expected_idle_ready_boundary = Some("00000000-0000-4000-8000-000000000000".into());
     assert_eq!(check(&queued, false), Err("agy-send-unsupported".into()));
+}
+
+#[test]
+fn list_from_another_tmux_server_preserves_the_next_turn() {
+    use super::tests::Tmux;
+    use std::process::Command;
+
+    let h = harness();
+    let id = "agy-private";
+    h.start_idle(id);
+
+    // The harness pins the provider to its own socket. Give the inventory
+    // client a different, populated default server under a private directory.
+    let other = Tmux(h.home().join("other-tmux"));
+    let tmux = nils_common::process::find_in_path("tmux").unwrap();
+    executable(
+        &other.0,
+        &format!(
+            "#!/bin/sh\nexport TMUX_TMPDIR={}\nexec {} -f /dev/null \"$@\"\n",
+            shell_words::quote(h.home().to_str().unwrap()),
+            shell_words::quote(tmux.to_str().unwrap()),
+        ),
+    );
+    assert!(
+        Command::new(&other.0)
+            .args(["new-session", "-d", "-s", "unrelated", "/bin/sleep", "60"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let views = crate::session_views::list_sessions(&h.context, Some(&other.0)).unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].id, id);
+
+    send(&h, id, "synthetic body", &[]).unwrap();
+    h.wait_file(
+        crate::session_dir(&h.context, id)
+            .join("activity.journal.jsonl")
+            .to_str()
+            .unwrap(),
+    );
+    wait_journal_row(&h, id, "turn_started");
+    let state = h.turn_state(id);
+    assert_eq!(state["phase"], "working", "{state}");
+    assert!(state["current_turn"].is_object());
+    assert_eq!(views[0].status, "unknown");
+    assert!(views[0].runtime_exit.is_none());
+    let journal = crate::lifecycle::read(&h.context, id, 1000).unwrap();
+    assert!(
+        journal["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["operation"] != "exit-observed")
+    );
+    assert!(
+        !h.context
+            .state_dir
+            .join("lifecycle")
+            .join(id)
+            .join("exit-observed.json")
+            .exists()
+    );
 }

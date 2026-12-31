@@ -217,7 +217,27 @@ The credential itself can be absent. Two paths through aliases of the same direc
   before hashing, even on case-insensitive filesystems. For a missing credential, use the intended filename.
   A spelling mismatch, resolution error or open error aborts acquisition.
 
-For external writers, resolve all lock paths, remove duplicates and sort by absolute lock path bytes in ascending order.
-Open each lock file without following a final symlink, create it with mode `0600` if absent and take an exclusive `flock`.
-Hold all descriptors from before the read through the last write. Close them to release the locks and never unlink the files.
-`lock_many` waits about ten seconds per contended lock. On any error or timeout, release all acquired locks and abort the write.
+### Protocol for external writers
+
+All writers must use the same path configuration and a filesystem with shared advisory `flock` semantics.
+Coordinate any change to the override while writers are stopped. Lock files are permanent. **Never delete a lock file**,
+even after a crash. A new file at the same name would let two writers lock different inodes.
+
+1. Discover the active login and stored profiles involved in the update. Include every destination of a dependent sync.
+   Resolve their lock paths as above, deduplicate them, then sort by ascending absolute **lock path bytes**.
+2. Start one ten-second monotonic deadline for the entire acquisition. Open each lock file in order with
+   `O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC` and mode `0600`, without truncation. Try
+   `flock(fd, LOCK_EX | LOCK_NB)` immediately. On contention or interruption, wait up to 50 ms or the remaining
+   budget, whichever is shorter. Check the deadline before retrying. On timeout or any other error, close every
+   descriptor acquired so far and abort without writing.
+3. Recheck paths, identities and the matching set under the locks. Read the current credentials again. Abort if a
+   required path falls outside the set. Reuse the held descriptors in nested operations. Never extend the set or
+   acquire a lock twice. Keep the locks through the token exchange, reread, merge, atomic replacement, timestamp
+   and any dependent sync. Check identity and refresh input again before applying a response.
+4. Close all lock descriptors to release the locks, including on errors. Fetch over SSH before acquiring local locks.
+   On the authority, capture the access-only payload before releasing locks and write it to stdout after release.
+
+For example, suppose `/srv/example` is already canonical and the active login is `/srv/example/auth.json`.
+The default lock is `/srv/example/auth.json.lock`. With `CODEX_AUTH_LOCK_DIR=/srv/locks`, the input to SHA-256
+is exactly the 22 bytes of `/srv/example/auth.json`. The lock is
+`/srv/locks/fd6d07d6b6c1d609404e7a0c15c242b3e92b7ea0e2994b5b23b2570e6ef6169a.lock`.

@@ -1,6 +1,6 @@
 //! Hide literal and comment contents while retaining source offsets.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Language {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Language {
     Rust,
     Python,
     JavaScript,

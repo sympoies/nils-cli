@@ -35,8 +35,8 @@ pub(super) async fn handler(
         Ok(record) => record,
         Err(response) => return response,
     };
-    if crate::agy::is_ours(&record) {
-        return agy_interrupt(&state, record, launch_id).await;
+    if let Some(runtime) = crate::structured_runtime::for_record(&record) {
+        return structured_interrupt(runtime, &state, record, launch_id).await;
     }
     if !codex_app_server::runtime_is_supported(&record) {
         return refusal(Error::Unsupported);
@@ -94,12 +94,17 @@ fn refusal(error: Error) -> Response {
 }
 
 /// Cancel only the active turn through the bridge that owns the child's stdio.
-async fn agy_interrupt(state: &ServeState, record: SessionRecord, launch_id: &str) -> Response {
+async fn structured_interrupt(
+    runtime: crate::structured_runtime::Runtime,
+    state: &ServeState,
+    record: SessionRecord,
+    launch_id: &str,
+) -> Response {
     let context = state.context.clone();
     let id = record.id.clone();
-    let outcome = tokio::task::spawn_blocking(move || crate::agy::interrupt(&context, &record))
+    let outcome = tokio::task::spawn_blocking(move || runtime.interrupt(&context, &record))
         .await
-        .unwrap_or(Err(crate::agy::Refusal::Unavailable));
+        .unwrap_or(Err(crate::structured_runtime::Refusal::Unavailable));
     match outcome {
         Ok(outcome) => envelope_ok(json!({
             "machine": state.machine,
@@ -111,8 +116,8 @@ async fn agy_interrupt(state: &ServeState, record: SessionRecord, launch_id: &st
     }
 }
 
-fn agy_refusal(refusal: crate::agy::Refusal) -> Response {
-    use crate::agy::Refusal;
+fn agy_refusal(refusal: crate::structured_runtime::Refusal) -> Response {
+    use crate::structured_runtime::Refusal;
     match refusal {
         Refusal::Unsupported => status_json(
             StatusCode::CONFLICT,
