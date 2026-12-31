@@ -582,29 +582,43 @@ pub(super) fn invalid() -> CliError {
 enum Responder {
     Relay,
     LocalDaemon,
+    CliDaemon,
 }
+
+impl Responder {
+    fn unavailable(self, reason: &'static str) -> CliError {
+        match self {
+            Self::CliDaemon => cli_requests::request_error(reason),
+            Self::LocalDaemon | Self::Relay => unavailable(),
+        }
+    }
+}
+
 fn response_json(
     response: reqwest::blocking::Response,
     responder: Responder,
 ) -> Result<Value, CliError> {
     let status = response.status();
-    let bytes = response.bytes().map_err(|_| unavailable())?;
+    let bytes = response
+        .bytes()
+        .map_err(|_| responder.unavailable("response-read"))?;
     if bytes.len() > 1024 * 1024 {
-        return Err(unavailable());
+        return Err(responder.unavailable("response-too-large"));
     }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| responder.unavailable("response-invalid-json"))?;
     if status.is_success() {
         return Ok(value);
     }
     Err(match responder {
         Responder::Relay => relay_error(&value),
-        Responder::LocalDaemon => local_daemon_error(&value),
+        Responder::LocalDaemon | Responder::CliDaemon => local_daemon_error(&value, responder),
     })
 }
 pub(super) fn local_response(response: reqwest::blocking::Response) -> Result<Value, CliError> {
     response_json(response, Responder::LocalDaemon)
 }
-fn local_daemon_error(value: &Value) -> CliError {
+fn local_daemon_error(value: &Value, responder: Responder) -> CliError {
     let text = |pointer| {
         value
             .pointer(pointer)
@@ -615,7 +629,7 @@ fn local_daemon_error(value: &Value) -> CliError {
         code.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     }) else {
-        return unavailable();
+        return responder.unavailable("response-invalid-error");
     };
     let details = value
         .pointer("/error/details")
@@ -1815,22 +1829,29 @@ pub(crate) fn daemon_url(context: &CliContext) -> Result<reqwest::Url, CliError>
 pub(crate) fn daemon_endpoint(
     context: &CliContext,
 ) -> Result<(reqwest::Url, Option<String>), CliError> {
-    let endpoint: Value = serde_json::from_slice(
-        &super::read_private_file(
-            &context.state_dir.join("coordination/daemon-endpoint.json"),
-            4096,
-        )
-        .map_err(|_| unavailable())?,
+    read_daemon_endpoint(context).map_err(|_| unavailable())
+}
+
+fn read_daemon_endpoint(
+    context: &CliContext,
+) -> Result<(reqwest::Url, Option<String>), &'static str> {
+    let bytes = super::read_private_file(
+        &context.state_dir.join("coordination/daemon-endpoint.json"),
+        4096,
     )
-    .map_err(|_| unavailable())?;
-    let url = reqwest::Url::parse(endpoint["url"].as_str().ok_or_else(unavailable)?)
-        .map_err(|_| unavailable())?;
+    .map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => "endpoint-missing",
+        _ => "endpoint-unreadable",
+    })?;
+    let endpoint: Value = serde_json::from_slice(&bytes).map_err(|_| "endpoint-invalid")?;
+    let url = reqwest::Url::parse(endpoint["url"].as_str().ok_or("endpoint-invalid")?)
+        .map_err(|_| "endpoint-invalid")?;
     if url.scheme() != "http"
         || !matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err(unavailable());
+        return Err("endpoint-invalid");
     }
     Ok((url, endpoint["machine"].as_str().map(str::to_owned)))
 }
@@ -3818,7 +3839,7 @@ mod tests {
     #[test]
     fn local_daemon_refusal_keeps_diagnostics_and_relay_keeps_only_quota_fields() {
         let refusal = json!({"ok":false,"error":{"code":"quota-exceeded","message":"federation outbox has too many undelivered messages","details":{"quota":"federation-pending","count":256,"limit":256,"host":"host-a","side":"source"}}});
-        let local = local_daemon_error(&refusal);
+        let local = local_daemon_error(&refusal, Responder::LocalDaemon);
         assert_eq!(local.code(), "quota-exceeded");
         assert_eq!(
             local.message(),
@@ -3840,7 +3861,11 @@ mod tests {
         assert_eq!(relay_error(&unknown).code(), "remote-messaging-unavailable");
         assert_eq!(relay_error(&unknown).details(), None);
         assert_eq!(
-            local_daemon_error(&json!({"error":{"code":"Bad Code"}})).code(),
+            local_daemon_error(
+                &json!({"error":{"code":"Bad Code"}}),
+                Responder::LocalDaemon
+            )
+            .code(),
             "remote-messaging-unavailable"
         );
     }
