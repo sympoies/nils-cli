@@ -73,7 +73,7 @@ impl Prepared {
                         record,
                         tmux,
                         deadline,
-                        first_wake::Check::IdlePane,
+                        first_wake::Check::Composer,
                     )?;
                 }
                 Origin::Existing {
@@ -136,7 +136,7 @@ impl Prepared {
             Origin::Existing {
                 live_rollout: false,
                 ..
-            } => first_wake::Check::IdlePane,
+            } => first_wake::Check::Composer,
         }
     }
 

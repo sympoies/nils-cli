@@ -453,7 +453,6 @@ async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states
     quiet_wakes(&[
         ("idle", Case::Idle, true),
         ("idle-quote", Case::QuotedStatus, true),
-        ("system-error", Case::SystemError, true),
         ("active-tool", Case::ActiveTool, false),
         ("open-tool-in-activity", Case::OpenToolInActivity, false),
         ("unavailable-capture", Case::UnavailableCapture, false),
@@ -466,17 +465,8 @@ async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states
 #[tokio::test]
 async fn codex_quiet_mailbox_wake_busy_before_claim() {
     quiet_wakes(&[
-        ("busy", Case::Busy(""), false),
-        (
-            "busy-background",
-            Case::Busy(" · 1 background terminal running\nConversation interrupted"),
-            false,
-        ),
-        (
-            "busy-interrupted",
-            Case::Busy("\nConversation interrupted"),
-            false,
-        ),
+        ("busy", Case::Busy { clipped: false }, false),
+        ("busy-clipped", Case::Busy { clipped: true }, false),
     ])
     .await;
 }
@@ -484,17 +474,30 @@ async fn codex_quiet_mailbox_wake_busy_before_claim() {
 #[tokio::test]
 async fn codex_quiet_mailbox_wake_busy_at_write() {
     quiet_wakes(&[
-        ("late-busy", Case::LateBusy(""), false),
-        (
-            "late-busy-background",
-            Case::LateBusy(" · 1 background terminal running · /ps to …\nConversation interrupted"),
-            false,
-        ),
-        (
-            "late-busy-interrupted",
-            Case::LateBusy("\nConversation interrupted"),
-            false,
-        ),
+        ("late-busy", Case::LateBusy { clipped: false }, false),
+        ("late-clipped", Case::LateBusy { clipped: true }, false),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn codex_quiet_mailbox_wake_requires_terminal_turn_after_system_error() {
+    quiet_wakes(&[
+        ("completed", Case::SystemError("completed"), true),
+        ("failed", Case::SystemError("failed"), true),
+        ("interrupted", Case::SystemError("interrupted"), true),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn codex_quiet_mailbox_wake_refuses_unverified_turn() {
+    quiet_wakes(&[
+        ("empty", Case::SystemError("empty"), false),
+        ("unknown", Case::SystemError("unknown"), false),
+        ("rpc", Case::SystemError("rpc"), false),
+        ("missing", Case::SystemError("missing"), false),
+        ("timeout", Case::SystemError("timeout"), false),
     ])
     .await;
 }
@@ -503,9 +506,9 @@ async fn codex_quiet_mailbox_wake_busy_at_write() {
 enum Case {
     Idle,
     QuotedStatus,
-    SystemError,
-    Busy(&'static str),
-    LateBusy(&'static str),
+    SystemError(&'static str),
+    Busy { clipped: bool },
+    LateBusy { clipped: bool },
     ActiveTool,
     OpenToolInActivity,
     UnavailableCapture,
@@ -580,7 +583,7 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
         }
 
         mail(&state, &sender).await;
-        let (handle, mut commands) = codex_app_server::control_channel();
+        let (handle, commands) = codex_app_server::control_channel();
         state.codex_controls.lock().unwrap().insert(
             "beta".into(),
             CodexControlEntry {
@@ -590,182 +593,134 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
         );
 
         let probe_status = match case {
-            Case::QuotedStatus => Some("idle"),
-            Case::Idle | Case::UnavailableCapture | Case::HumanDraft | Case::OpenToolInActivity => {
-                Some("idle")
-            }
-            Case::SystemError | Case::Busy(_) | Case::LateBusy(_) => Some("systemError"),
+            Case::SystemError(_) | Case::Busy { .. } | Case::LateBusy { .. } => Some("systemError"),
             Case::ActiveTool => Some("active"),
             Case::UnavailableProbe => None,
+            _ => Some("idle"),
         };
+        // Hold the pre-claim answer stable across all probes until the controller receives the claim.
+        let (claimed, after_claim) = tokio::sync::watch::channel(false);
+        let (queries, mut turns) = tokio::sync::mpsc::unbounded_channel();
         let probe_task = probe_status.map(|status| {
             let listener = tokio::net::UnixListener::bind(&socket).unwrap();
             tokio::spawn(async move {
-                // Handle up to 2 probe connections (precheck + fenced_eligible).
-                for _ in 0..2 {
-                    let Ok(Ok((stream, _))) =
-                        tokio::time::timeout(Duration::from_secs(2), listener.accept()).await
-                    else {
-                        break;
-                    };
+                while let Ok((stream, _)) = listener.accept().await {
                     let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let mut read = false;
                     while let Some(Ok(message)) = ws.next().await {
                         let request: Value =
                             serde_json::from_str(message.to_text().unwrap()).unwrap();
                         let method = request["method"].as_str().unwrap();
-                        if method == "initialized" {
-                            continue;
-                        }
+                        let id = &request["id"];
                         let result = match method {
+                            "initialized" => continue,
                             "initialize" => json!({}),
                             "thread/loaded/list" => {
                                 json!({"data":["thread-capacity"],"nextCursor":null})
                             }
                             "thread/read" => {
+                                read = request["params"]["threadId"] == "thread-capacity";
                                 json!({"thread":{"id":"thread-capacity","status":{"type":status}}})
+                            }
+                            "thread/turns/list"
+                                if read && request["params"]["threadId"] == "thread-capacity" =>
+                            {
+                                let late = *after_claim.borrow();
+                                queries.send(late).unwrap();
+                                let turn = match case {
+                                    Case::SystemError(reply) => reply,
+                                    Case::LateBusy { .. } if !late => "completed",
+                                    _ => "inProgress",
+                                };
+                                match turn {
+                                    "empty" => json!({"data":[]}),
+                                    "timeout" => continue,
+                                    "rpc" | "missing" => {
+                                        let code = if turn == "missing" { -32601 } else { -32603 };
+                                        let error = json!({"id":id,"error":{"code":code,"message":"unavailable"}});
+                                        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+                                            error.to_string().into(),
+                                        )).await.unwrap();
+                                        break;
+                                    }
+                                    _ => json!({"data":[{"id":"quiet-turn","status":turn}]}),
+                                }
                             }
                             _ => panic!("unexpected probe method: {method}"),
                         };
                         ws.send(tokio_tungstenite::tungstenite::Message::Text(
-                            json!({"id":request["id"],"result":result})
-                                .to_string()
-                                .into(),
+                            json!({"id":id,"result":result}).to_string().into(),
                         ))
                         .await
                         .unwrap();
-                        if method == "thread/read" {
-                            break;
-                        }
                     }
                 }
             })
         });
 
-        let path = fixture::path(tmp.path(), "beta");
-        if let Case::Busy(extra) | Case::LateBusy(extra) = case {
-            codex_app_server::replace_thread_binding(&record, "thread-capacity").unwrap();
-            let corpus: Value = serde_json::from_str(include_str!(
-                "../../send_submit/composer/codex-native-captures.json"
-            ))
-            .unwrap();
-            let busy = corpus["fixtures"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|entry| entry["case"] == "busy-0")
-                .unwrap()["capture"]
-                .as_str()
-                .unwrap();
-            let (status, prompt) = busy.rsplit_once("to interrupt)").unwrap();
-            let busy = format!("{status}to interrupt){extra}{prompt}");
-            let show_busy = || fs::write(tmp.path().join("busy-pane"), &busy).unwrap();
-            if matches!(case, Case::Busy(_)) {
-                show_busy();
-            }
-            let mut wake = fixture::Wake {
-                state,
-                commands,
-                writes: Vec::new(),
-            };
-            let mut drain = wake.drain();
-            let prompted = tokio::select! {
-                result = &mut drain => { result.unwrap(); false },
-                command = wake.commands.recv() => {
-                    if matches!(case, Case::LateBusy(_)) {
-                        show_busy();
-                    }
-                    wake.receive(command.unwrap()).await;
-                    drain.await.unwrap();
-                    true
-                }
-            };
-            let receipt = wake.receipt();
-            if matches!(case, Case::Busy(_)) {
-                assert_eq!(receipt["attempted_generation"], 0);
-                assert!(!prompted && wake.commands.try_recv().is_err());
-            } else {
-                assert!(prompted, "must reach the locked write check");
-            }
-            assert!(wake.writes.is_empty(), "busy pane allowed a native write");
-            assert_eq!(receipt["state"], "queued");
-        } else if matches!(case, Case::QuotedStatus) {
-            // Keep the quote adjacent through both admission and the locked write.
-            codex_app_server::replace_thread_binding(&record, "thread-capacity").unwrap();
-            fs::write(
-                tmp.path().join("busy-pane"),
+        codex_app_server::replace_thread_binding(&record, "thread-capacity").unwrap();
+        // At 33 columns the interrupt hint is truncated inside its final word.
+        let clipped = "• Working (2m 17s • esc to inter…\n\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n  status\n";
+        let pane = tmp.path().join("busy-pane");
+        match case {
+            Case::Busy { clipped: true } => fs::write(&pane, clipped).unwrap(),
+            Case::QuotedStatus => fs::write(
+                &pane,
                 "> • Working (10s • esc to interrupt)\n› \n\n  status\n",
             )
-            .unwrap();
-            let mut wake = fixture::Wake {
-                state,
-                commands,
-                writes: Vec::new(),
-            };
-            wake.attempt().await;
-            assert_eq!(wake.writes, vec!["thread-capacity"], "{}", wake.receipt());
-            assert_eq!(wake.receipt()["notified_generation"], 3);
-        } else if expect_admitted {
-            let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
-            let responder = tokio::spawn(async move {
-                let command = tokio::select! {
-                    cmd = commands.recv() => cmd,
-                    _ = done_rx => None,
-                };
-                match command {
-                    Some(codex_app_server::ControlCommand::Prompt {
-                        message,
-                        client_message_id,
-                        response,
-                        ..
-                    }) => {
-                        fixture::append(
-                            &path,
-                            &message,
-                            client_message_id.as_deref().unwrap(),
-                            "quiet-continued-turn",
-                        );
-                        response.send(Ok("quiet-continued-turn".into())).unwrap();
-                        Some(message)
-                    }
-                    Some(_) => panic!("expected Prompt command for quiet wake"),
-                    None => None,
+            .unwrap(),
+            _ => {}
+        }
+        let mut wake = fixture::Wake {
+            state,
+            commands,
+            writes: Vec::new(),
+        };
+        let mut drain = wake.drain();
+        let prompted = tokio::select! {
+            result = &mut drain => { result.unwrap(); false },
+            command = wake.commands.recv() => {
+                let command = command.unwrap();
+                if let codex_app_server::ControlCommand::Prompt { message, .. } = &command {
+                    assert_notice(message);
                 }
-            });
-            drain_coordination_notifications(state.clone()).await;
-            let _ = done_tx.send(());
-            let message = tokio::time::timeout(Duration::from_secs(5), responder)
-                .await
-                .unwrap_or_else(|_| panic!("case={label} responder timed out"))
-                .unwrap();
-            assert!(
-                message.is_some(),
-                "case={label} expected admitted wake prompt, got receipt={}",
-                notification_fixture(tmp.path())
-            );
-            assert_notice(message.as_deref().unwrap());
-            assert_eq!(
-                notification_fixture(tmp.path())["notified_generation"],
-                3,
-                "case={label}"
-            );
+                claimed.send_replace(true);
+                if matches!(case, Case::LateBusy { clipped: true }) {
+                    fs::write(&pane, clipped).unwrap();
+                }
+                wake.receive(command).await;
+                drain.await.unwrap();
+                true
+            }
+        };
+        let receipt = wake.receipt();
+        let mut queried = [false; 2];
+        while let Ok(late) = turns.try_recv() {
+            queried[usize::from(late)] = true;
+        }
+        let late = matches!(case, Case::LateBusy { .. });
+        let error = probe_status == Some("systemError");
+        let expect_claim = late || expect_admitted;
+        assert_eq!(queried, [error, error && expect_claim], "turn queries for {label}");
+        assert_eq!(prompted, expect_claim, "claim for {label}");
+        assert_eq!(
+            receipt["attempted_generation"],
+            if expect_claim { 3 } else { 0 },
+            "case={label}"
+        );
+        if expect_admitted {
+            assert_eq!(wake.writes, vec!["thread-capacity"], "case={label}");
+            assert_eq!(receipt["state"], "prompt_submitted", "case={label}");
+            assert_eq!(receipt["notified_generation"], 3, "case={label}");
         } else {
-            drain_coordination_notifications(state.clone()).await;
-            assert!(
-                commands.try_recv().is_err(),
-                "refused case={label} must send no prompt"
-            );
-            let receipt = notification_fixture(tmp.path());
-            assert_eq!(receipt["state"], "queued", "case={label}: {receipt}");
-            assert_eq!(
-                receipt["attempted_generation"], 0,
-                "case={label}: {receipt}"
-            );
-            if matches!(case, Case::HumanDraft) {
-                assert_eq!(receipt["last_reason"], "recipient-composer-not-empty");
-            }
-            if matches!(case, Case::UnavailableCapture) {
-                assert_eq!(receipt["last_reason"], "recipient-composer-unobservable");
-            }
+            assert!(wake.writes.is_empty(), "native write for {label}");
+            assert_eq!(receipt["state"], "queued", "case={label}");
+        }
+        if matches!(case, Case::HumanDraft) {
+            assert_eq!(receipt["last_reason"], "recipient-composer-not-empty");
+        }
+        if matches!(case, Case::UnavailableCapture) {
+            assert_eq!(receipt["last_reason"], "recipient-composer-unobservable");
         }
         assert!(
             !tmp.path().join("terminal-write").exists(),

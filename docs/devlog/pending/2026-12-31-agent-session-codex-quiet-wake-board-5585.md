@@ -3,26 +3,25 @@
 
 ### Result
 
-- Aligned quiet Codex mailbox wake probing with guarded send so
-  codex_progress_quiet admits bound conversations verified idle or systemError
-  at an empty composer while continuing to refuse active turns, open tool
-  calls, busy panes, unsent drafts, and unavailable probes.
-- Updated agent-session board text rendering to display quiet(since
-  <quiet_since>) instead of plain working for codex_progress_quiet sessions,
-  and updated turn-state-contract.md and session-board-v1.md.
+- Quiet Codex mailbox wakes now verify the bound thread before claiming a
+  notice and again under the native write lock. A `systemError` requires a
+  terminal latest turn on the same connection. An empty composer is still
+  required. Unverified notices stay queued.
+- Board text shows `quiet(since <quiet_since>)` for a valid quiet diagnostic.
 
 ### Why / context
 
-- Daemon mailbox records for #5585 showed quiet wake attempts refusing with
-  prompt-submission-refused:coordination-notification-superseded before
-  claiming a generation while a guarded send succeeded one second later, and
-  board text output hid the quiet diagnostic behind plain working.
+- A thread error can leave a turn running. Codex can truncate the interrupt
+  hint anywhere in a narrow pane, so the provider supplies turn state.
+- The five-minute threshold measures inactivity since progress or turn
+  start. It provides no separate delay after an error.
 
 ### Evidence
 
-- Pre-fix red recorded with test-first-evidence (3/3 new tests failed);
-  post-fix targeted nextest passed (12/12); local-fast validation gate run on
-  final tree.
+- Four mailbox tests failed on `134eed32`. Plain and 33-column captures both
+  allowed writes during a running turn. The corrected tests verify zero
+  writes for those cases and one write for each terminal status.
+- All 16 focused tests passed with retries disabled.
 
 ### Links
 

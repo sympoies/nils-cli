@@ -5,7 +5,7 @@ use serde_json::Value;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Check {
-    IdlePane,
+    Composer,
     LiveIdle,
     NeverUsed,
 }
@@ -65,7 +65,7 @@ pub(crate) fn check(
         return Err(claude_notice::runtime::baseline_unavailable(record));
     }
     let args = send_guard::GuardArgs {
-        require_idle: !matches!(check, Check::IdlePane),
+        require_idle: !matches!(check, Check::Composer),
         require_empty_composer: true,
         expect_runtime: record
             .runtime
@@ -86,7 +86,7 @@ pub(crate) fn check(
         verify_composer: true,
         deadline,
     }
-    .check_idle_mailbox()
+    .check_preserving_draft("admission")
 }
 
 fn never_used(context: &CliContext, record: &SessionRecord) -> bool {

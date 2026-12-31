@@ -73,7 +73,8 @@ pub(super) fn eligible(
         codex_app_server::idle_probe::probe_idle_conversation_for_notification(
             context,
             record,
-            Some(&resume.session_id),
+            &resume.session_id,
+            None,
         )
     };
     if !probed.is_ok_and(|thread| thread == resume.session_id) {
@@ -333,6 +334,9 @@ mod tests {
                                 assert_eq!(request["params"]["includeTurns"], false);
                                 json!({"thread":{"id":"session-1","status":{"type":status}}})
                             }
+                            "thread/turns/list" if expected => {
+                                json!({"data":[{"id":"turn-1","status":"failed"}]})
+                            }
                             _ => panic!("unexpected side effect: {method}"),
                         };
                         ws.send(tokio_tungstenite::tungstenite::Message::Text(
@@ -342,7 +346,7 @@ mod tests {
                         ))
                         .await
                         .unwrap();
-                        if method == "thread/read" {
+                        if method == "thread/turns/list" || (method == "thread/read" && !expected) {
                             break;
                         }
                     }

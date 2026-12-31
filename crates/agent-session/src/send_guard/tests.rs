@@ -122,31 +122,3 @@ mod identity_reads;
 mod stopped_idle;
 
 mod transaction;
-
-#[test]
-fn codex_busy_survives_intervening_rows() {
-    for (row, busy) in [
-        ("Thinking (10s • esc to interrupt)", true),
-        (
-            "• Working (esc to interrupt) · 1 background terminal running",
-            true,
-        ),
-        (
-            "• Working (2m 17s • esc to interrupt) · 1 background terminal running · /ps to …",
-            true,
-        ),
-        ("> • Working (10s • esc to interrupt)", false),
-        ("The hint says ‘esc to interrupt’.", false),
-    ] {
-        for gap in ["", "Conversation interrupted\n"] {
-            let pane = format!("{row}\n{gap}› \n");
-            assert_eq!(composer::codex_busy(&pane), busy, "{pane:?}");
-        }
-    }
-    assert!(composer::codex_busy(
-        "• Working (esc to interrupt)\n  queued follow-up\n› \n"
-    ));
-    assert!(!composer::codex_busy(
-        "• Working (esc to interrupt)\n› Next request\nDone.\n› \n"
-    ));
-}

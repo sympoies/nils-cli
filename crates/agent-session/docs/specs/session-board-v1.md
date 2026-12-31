@@ -971,6 +971,9 @@ text truncates for width and never prints `summary` or `console_owner`.
 When `turn_state.phase` is `working` and `turn_state.diagnostic.reason` is
 `codex_progress_quiet` with a valid `quiet_since`, text output renders the
 turn phase column as `quiet(since <quiet_since>)` instead of plain `working`.
+The timestamp marks the last progress or turn start. Mailbox delivery
+checks the provider turn and empty composer separately, as described in
+[Codex quiet projection](../turn-state-contract.md#codex-completion-recovery-and-quiet-projection).
 
 Usage errors exit 64, data and contract errors use the workspace data exit
 code, and runtime, storage, and relay failures use the runtime exit code, as

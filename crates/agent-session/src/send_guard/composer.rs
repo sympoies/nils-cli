@@ -5,28 +5,6 @@ use send_submit::Unobserved;
 use serde_json::json;
 use std::{path::Path, time::Duration};
 
-// A stale interruption or queued text can separate the status from the prompt.
-// Codex can append a terminal summary after the parenthesized hint.
-// An unmarked verbatim status is indistinguishable from a live one, so refuse.
-pub(super) fn codex_busy(pane: &str) -> bool {
-    use nils_common::shell::{AnsiStripMode, strip_ansi};
-
-    let plain = strip_ansi(pane, AnsiStripMode::CsiSgrOnly);
-    let mut rows = plain.lines().rev();
-    rows.any(|row| row.starts_with('›'))
-        && rows
-            .take_while(|row| !row.starts_with('›'))
-            .map(str::trim)
-            .filter(|row| !row.starts_with('>'))
-            .any(|row| {
-                row.split('(').skip(1).any(|group| {
-                    group.split_once(')').is_some_and(|(hint, _)| {
-                        hint.to_ascii_lowercase().ends_with("esc to interrupt")
-                    })
-                })
-            })
-}
-
 pub(super) fn draft_text<'a>(
     agent: &str,
     input: &'a str,

@@ -14,15 +14,15 @@ pub(crate) fn probe_idle_conversation(
     probe_idle_conversation_with_policy(context, record, candidate, None, false)
 }
 
-/// Quiet mailbox wake probe: matches `guarded::Client::idle_thread` by also
-/// accepting `systemError` (a loaded thread that is not running and has no
-/// pending request after an error event, until its next turn starts).
+/// A quiet notification may recover from a thread error only when the
+/// same connection also confirms that the latest turn is terminal.
 pub(crate) fn probe_idle_conversation_for_notification(
     context: &CliContext,
     record: &SessionRecord,
-    candidate: Option<&str>,
+    thread_id: &str,
+    deadline: Option<Instant>,
 ) -> Result<String, CliError> {
-    probe_idle_conversation_with_policy(context, record, candidate, None, true)
+    probe_idle_conversation_with_policy(context, record, Some(thread_id), deadline, true)
 }
 
 pub(crate) fn probe_idle_conversation_until(
@@ -99,15 +99,33 @@ fn probe_idle_conversation_with_policy(
         let result =
             receive_response_with_timeout(&mut websocket, 3, None, None, CONTROL_RESPONSE_TIMEOUT)
                 .await?;
-        let status = result
+        if result.pointer("/thread/id").and_then(Value::as_str) != Some(thread_id.as_str()) {
+            return Err("live provider conversation identity changed".to_string());
+        }
+        match result
             .pointer("/thread/status/type")
-            .and_then(Value::as_str);
-        let status_idle = matches!(status, Some("idle"))
-            || (allow_system_error && matches!(status, Some("systemError")));
-        if result.pointer("/thread/id").and_then(Value::as_str) != Some(thread_id.as_str())
-            || !status_idle
+            .and_then(Value::as_str)
         {
-            return Err("live provider conversation is not verified idle".to_string());
+            Some("idle") => {}
+            Some("systemError") if allow_system_error => {
+                // A rejected steer can set systemError without ending the active turn.
+                send_json(&mut websocket, latest_turn_request(4, &thread_id)).await?;
+                let turns = receive_response_with_timeout(
+                    &mut websocket,
+                    4,
+                    None,
+                    None,
+                    CONTROL_RESPONSE_TIMEOUT,
+                )
+                .await?;
+                if !matches!(
+                    latest_turn_state(&turns),
+                    Some(LatestTurnState::Idle(Some(_)))
+                ) {
+                    return Err("latest provider turn is not verified terminal".to_string());
+                }
+            }
+            _ => return Err("live provider conversation is not verified idle".to_string()),
         }
         Ok(thread_id)
     };

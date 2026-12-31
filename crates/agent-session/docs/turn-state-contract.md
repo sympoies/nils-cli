@@ -683,11 +683,21 @@ diagnostic for a quiet projection:
 ```
 
 Quiet is a possibly-idle scheduling hint, not completion or input authority.
-Native notification candidates must recheck the exact bound conversation's
-idle status (`idle`, or `systemError` for a quiet turn with no open tool call
-or pending attention), without reading turns, and verify an empty composer
-before input admission. Busy, active, drafted or unavailable providers stay
-queued; terminal recipients with unknown phase keep their existing refusal.
+For a quiet mailbox wake, check the bound conversation before claiming the
+notice and again under the session record lock before the native write.
+Each check accepts `thread/read` status `idle`. For `systemError`, request the
+latest turn on the same connection with `thread/turns/list` (descending,
+limit one, items omitted). Only a present `completed`, `failed` or
+`interrupted` turn qualifies. A running turn, missing or unknown result,
+RPC error, unavailable method or timeout leaves the notice queued.
+
+An open tool call or pending attention blocks a quiet wake. Both checks
+require an observable, empty composer and preserve unsent drafts. Pane
+status text can be truncated and does not establish turn state. The quiet
+clock measures time since progress or turn start, so an error does not
+guarantee a new five-minute wait.
+
+Startup, clear and rebind recovery still require `idle`.
 This includes a resumed Codex runtime in `starting` with a retained last turn.
 When the native probe verifies the bound conversation `idle`, an unchanged,
 healthy startup with no open turn, attention, or pending evidence becomes
