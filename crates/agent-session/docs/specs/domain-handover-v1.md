@@ -52,7 +52,9 @@ is in seconds. Substituting it would lose the caller and creation precision.
 The [succession grant](console-succession-stop-v1.md#delegation-and-receiver-proof)
 delegates one acknowledged stop to its successor. It neither identifies
 the current coordinator nor authorizes mail or lineage. Reuse its authenticated
-transport boundary only.
+transport boundary only. The handover routes neither depend on nor
+replace the stop grant, its issuer or its activation. They work with
+succession stop disabled.
 
 ### Rejected alternatives
 
@@ -358,6 +360,11 @@ The source settles only against that exact persisted receipt, relayed as
 `receipt` on source commit. A queued or uncertain row stays reserved and
 unread. Prevent a resume carry from exposing an unsettled duplicate.
 
+The ordinary [destination exclusion](coordination-federation-v1.md#destination-exclusion)
+request requires a live sender. A stopped source cannot use it. Keep
+the same exact receipt checks but use handover `inspect` and `abort`
+under the original effect binding to prove delivery or durable exclusion.
+
 On a lost response, inspect the destination by effect and copy ID. Settle
 from matching proof or obtain durable exclusion of that attempt before
 retrying a rejected row. Never mint a new copy for an uncertain result.
@@ -510,6 +517,29 @@ write. Until reversal ships, return `rollback_available: false`, refuse
 the runbook that **mail cannot be returned**. Keep deployments requiring
 reversibility on hold. Security review is required for the specification
 before implementation and for each implementation change.
+
+### Cross-machine acceptance
+
+Use only disposable sessions and a dedicated test relay isolated from
+production. Never send test traffic through the production relay. Provision
+the relay for the test window with its own storage, test credentials,
+protected routes and one test owner. Register every machine and exact
+session grant, install the test designation and configure lifecycle
+authority evidence for managed participants. Exercise enforcement on and off.
+
+- Use two daemon hosts. Put P and a child on the first, S and another
+  child on the second. Run with C on each host in turn. Add a third
+  daemon host for C to verify that neither endpoint must be local.
+  The relay can run separately on one test host.
+- Use matching handover v1 daemon and relay builds. Record their exact
+  revisions. Check disabled and mixed-stage refusal, then run `forward`
+  on all peers. Upgrade the same test installation to `reversible`
+  with its journal intact and return mail moved under `forward`.
+- Reserve about four hours for the two-host forward run and six to eight
+  hours for rollback, retries and coordinator rotation. Schedule the
+  third-host placement separately.
+
+### Implementation checks
 
 Capture failing-first coordinator and reverse-transfer assertions before
 production edits. Exercise real HTTP with C on either endpoint and a third
