@@ -1,5 +1,7 @@
 use super::*;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod inventory;
 mod survivors;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

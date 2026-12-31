@@ -697,9 +697,11 @@ implicitly.
 
 On Linux, `session-termination-failed` with reason `process-still-running`
 means resume kept the session metadata and refused to launch over its old
-process boundary. The error includes the recorded cgroup and the PID, command
-name, and keg when available for visible survivors. A process can occupy this
-boundary without carrying the session ID in its command or environment.
+process boundary. The error includes the recorded cgroup and each visible
+survivor's PID and executable name when available. A detached member belongs
+to a different POSIX session from the verified pane. An incomplete process
+inventory cannot establish that the boundary is empty. A process can occupy
+this boundary without carrying the session ID in its command or environment.
 
 1. Confirm tmux is stopped with `agent-session glance <id>`. Have the runtime
    owner inspect the reported cgroup from the original host and process
@@ -707,10 +709,12 @@ boundary without carrying the session ID in its command or environment.
    including `cgroup.procs` in its child cgroups. If the scope is populated
    with no visible members, have the owner inspect it from the namespace
    that manages the scope.
-2. Verify each survivor's current PID, start time, command, and membership
-   against the error. Use the owning service's normal shutdown to stop a
-   session-owned leftover. The owner of an unrelated occupant can move it to
-   its own scope. Leave unidentified processes alone. Keep the session
+2. Verify each survivor's current PID, start time, executable, and membership
+   before acting. For an SSH connection-sharing master, ask its owner to run
+   `ssh -O stop -S <socket> x` and wait for existing connections to finish.
+   Use the owning service's normal shutdown to stop a session-owned leftover.
+   The owner of an unrelated occupant can move it to its own scope.
+   Leave unidentified processes alone. Keep the session
    record and its boundary metadata for the retry.
 3. Once the scope reports `populated 0` or its trusted removal can be
    verified, run `agent-session resume <id> --format json`. Resume checks

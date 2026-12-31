@@ -1,5 +1,6 @@
 //! Read-only diagnostics. The stop verdict comes from the original probe.
 use super::*;
+#[cfg(target_os = "macos")]
 use delete_recovery::command_name;
 
 pub(super) fn describe(observation: Observation, record: &SessionRecord, root: &Path) -> String {
@@ -35,17 +36,27 @@ fn describe_cgroups(record: &SessionRecord, root: &Path, scope: Option<(u64, u64
     let report: String = current
         .iter()
         .chain(&prior)
-        .filter_map(|identity| identity.control_group.as_ref())
-        .filter(|group| scope.is_none_or(|scope| scope == (group.device, group.inode)))
-        .filter(|group| seen.insert((group.device, group.inode)))
-        .map(|group| {
-            let members = cgroup_members(group, root).unwrap_or_default();
-            let description = if members.is_empty() {
-                "no live member could be identified".into()
-            } else {
-                members.join("; ")
-            };
-            format!("; cgroup {:?}: {description}", group.path)
+        .filter_map(|identity| Some((identity, identity.control_group.as_ref()?)))
+        .filter(|(_, group)| scope.is_none_or(|scope| scope == (group.device, group.inode)))
+        .filter(|(_, group)| seen.insert((group.device, group.inode)))
+        .map(|(identity, group)| {
+            let inventory = inventory::scan(group, root);
+            let session = inventory.pane_session(identity);
+            let mut descriptions = Vec::new();
+            for member in &inventory.members {
+                let mut description = member.describe();
+                if session.is_some_and(|sid| member.detached_from(sid)) {
+                    description.push_str(" (detached)");
+                }
+                descriptions.push(description);
+            }
+            if descriptions.is_empty() {
+                descriptions.push("no live member could be identified".into());
+            }
+            if !inventory.complete {
+                descriptions.push("incomplete process inventory".into());
+            }
+            format!("; cgroup {:?}: {}", group.path, descriptions.join("; "))
         })
         .collect();
     if report.is_empty() {
@@ -56,67 +67,8 @@ fn describe_cgroups(record: &SessionRecord, root: &Path, scope: Option<(u64, u64
 }
 
 #[cfg(target_os = "linux")]
-fn cgroup_members(group: &TmuxControlGroupIdentity, root: &Path) -> Option<Vec<String>> {
-    use delete_recovery::codex_daemons::{proven_pid, scope_pids};
-
-    if let Some(boot_id) = &group.boot_id
-        && linux_boot_id().ok().as_ref() != Some(boot_id)
-    {
-        return None;
-    }
-    let path = linux_control_group_full_path_at_root(Path::new(&group.path), root).ok()?;
-    let matches_group = || {
-        fs::metadata(&path).is_ok_and(|meta| {
-            meta.is_dir() && meta.dev() == group.device && meta.ino() == group.inode
-        })
-    };
-    if !matches_group() {
-        return None;
-    }
-    let members = scope_pids(&path).ok()?;
-    let processes = members
-        .iter()
-        .filter_map(|&pid| {
-            let process = read_linux_process_identity(pid).ok()??;
-            if proven_pid(pid, Some(process.start_time)) {
-                return None;
-            }
-            linux_process(pid, process.start_time)
-        })
-        .collect();
-    // Do not report PIDs from a replaced cgroup or a changing membership scan.
-    (scope_pids(&path).ok()? == members && matches_group()).then_some(processes)
-}
-
-#[cfg(target_os = "linux")]
 fn linux_process(pid: libc::pid_t, start_time: u64) -> Option<String> {
-    let before = read_linux_process_identity(pid).ok()??;
-    if before.zombie || before.start_time != start_time {
-        return None;
-    }
-    let proc = PathBuf::from(format!("/proc/{pid}"));
-    let executable = fs::read_link(proc.join("exe")).ok();
-    let command = executable
-        .as_deref()
-        .map(|path| command_name(path.to_string_lossy().trim_end_matches(" (deleted)")))
-        .or_else(|| {
-            fs::read_to_string(proc.join("comm"))
-                .ok()
-                .map(|name| command_name(&name))
-        })
-        .unwrap_or_else(|| "unknown command".into());
-    let after = read_linux_process_identity(pid).ok()??;
-    if after.zombie || before.start_time != after.start_time {
-        return None;
-    }
-    let keg = executable
-        .as_deref()
-        .and_then(keg_suffix)
-        .unwrap_or_default();
-    Some(format!(
-        "pid {pid}, start time {}, command {command}{keg}",
-        after.start_time
-    ))
+    inventory::process(pid, start_time).map(|member| member.describe())
 }
 
 fn describe_process_group(group: libc::pid_t) -> String {
@@ -183,6 +135,7 @@ fn describe_group_member(pid: libc::pid_t, group: libc::pid_t) -> Option<String>
     Some(format!("pid {pid}, command {command}{keg}"))
 }
 
+#[cfg(target_os = "macos")]
 fn keg_suffix(path: &Path) -> Option<String> {
     let mut parts = path.iter().skip_while(|part| *part != "Cellar");
     parts.next()?;
@@ -242,3 +195,7 @@ fn macos_survivor_uses_the_executable_and_ignores_launch_text() {
         "{description}"
     );
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "inventory_tests.rs"]
+mod inventory_tests;
