@@ -461,6 +461,13 @@ there is no automatic `set-model` command or provider-version support claim.
 For current Claude picker scope behavior, see the provider's
 [model configuration documentation](https://code.claude.com/docs/en/model-config#setting-your-model).
 
+Managed Claude sessions disable agent view on launch. If a pane was already
+running during the upgrade, it can still switch conversations through agent
+view without a hook reporting the change. Guarded sends and mailbox wakes
+continue in that pane unless a switch is observed. Return to the bound
+conversation and run `agent-session restart <id>` to apply the launch setting.
+The upgrade never restarts sessions automatically.
+
 For opt-in continuation guards and persisted at-most-once keys, use the
 [Send v1 contract](../specs/send-v1.md). Guarded submissions verify exact input
 and press Enter at most once; the retry behavior below applies to unguarded

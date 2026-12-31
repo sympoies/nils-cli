@@ -888,6 +888,7 @@ fn guarded(
                         stranded,
                     )?;
                 }
+                admission.check_conversation("claimed")?;
                 delivery.composer(send_guard::key::Composer::Unknown);
                 Ok(permission)
             },

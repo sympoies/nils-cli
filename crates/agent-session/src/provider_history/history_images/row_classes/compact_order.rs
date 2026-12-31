@@ -36,6 +36,7 @@ pub(super) fn project(
         return Some(Projection::Row(Box::new(HistoryMessage {
             id: format!("{}-{offset}", session.id),
             paging_offset: offset,
+            author: Some(Author::Uniform(TextAuthor::Unknown)),
             role: "user".into(),
             text: classes::bounded_text(&text).0,
             row_class: Some(classes::RowClass::RuntimeCommand),

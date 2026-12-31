@@ -19,7 +19,7 @@ use std::{
 const PROVIDER_SESSION: &str = "resume-session-id";
 
 fn hook(fixture: &Fixture, payload: Value) {
-    let mut command = Command::new(nils_test_support::bin::resolve("agent-session"));
+    let mut command = crate::claude_env::command(nils_test_support::bin::resolve("agent-session"));
     nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
     let mut child = command
         .args(["activity", "hook", "--agent", "claude"])
@@ -106,7 +106,7 @@ capability = {{ id = "agent-session.activity.v1", reason_code = "activity-record
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
     let binary = nils_test_support::bin::required_sibling("agent-hook", "nils-agent-hook");
-    let mut command = Command::new(binary);
+    let mut command = crate::claude_env::command(binary);
     nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
     let mut child = command
         .args([

@@ -151,7 +151,7 @@ fn credential_wait_expires_at_thirty_seconds_without_new_publication() {
     assert_eq!(failover_receipt(&context)["state"], "blocked_no_credential");
     tick(&context, &record, &tmux, 131);
     assert_eq!(recovery_receipt(&context)["state"], "blocked");
-    assert_eq!(log(tmp.path()), before);
+    assert_only_focus_checks(tmp.path(), &record, &before, 1);
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
 }
 

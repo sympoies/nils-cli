@@ -3,8 +3,12 @@
 mod attempt;
 #[path = "guarded_send/cases.rs"]
 mod cases;
+#[path = "guarded_send/claude_capture.rs"]
+mod claude_capture;
 #[path = "guarded_send/claude_notice.rs"]
 mod claude_notice;
+#[path = "guarded_send/claude_switch.rs"]
+mod claude_switch;
 #[path = "guarded_send/completion_evidence.rs"]
 mod completion_evidence;
 #[path = "guarded_send/enter_refusal.rs"]

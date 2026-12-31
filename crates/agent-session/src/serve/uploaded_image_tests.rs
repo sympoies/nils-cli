@@ -189,6 +189,9 @@ async fn quoted_upload_history_refresh_preserves_caption_order_and_authenticated
     assert_eq!(parts[0]["text"], "Here's");
     assert_eq!(parts[2]["text"], "between");
     assert_eq!(parts[4]["text"], "after");
+    for index in [0, 2, 4] {
+        assert_eq!(parts[index]["author"], "person");
+    }
     for (index, image) in message["images"].as_array().unwrap().iter().enumerate() {
         assert_eq!(parts[index * 2 + 1]["ref"], image["id"]);
         let uri = format!(

@@ -51,11 +51,17 @@ pub(crate) fn view(
     context: &CliContext,
     record: &SessionRecord,
     status: &str,
-    tmux: &Path,
+    (tmux, inventory): (&Path, Option<&crate::TmuxSessionSnapshots>),
 ) -> ConversationView {
     ConversationView {
         provider_continuity: crate::provider_continuity::projection(record, status),
-        conversation_switch: projection(context, record, tmux),
+        conversation_switch: projection(
+            context,
+            record,
+            tmux,
+            status == "running"
+                && inventory.is_none_or(|rows| rows.fork_candidate(&record.tmux_session)),
+        ),
         conversation_not_opened: not_opened(context, record, tmux),
     }
 }
@@ -157,9 +163,64 @@ pub(crate) fn projection(
     context: &CliContext,
     record: &SessionRecord,
     tmux: &Path,
+    check_fork: bool,
 ) -> Option<UnfollowedSwitch> {
-    let session_id = observed(context, record)?.session_id;
-    Some(describe(context, record, &session_id, tmux))
+    if let Some(shown) = observed(context, record) {
+        return Some(describe(context, record, &shown.session_id, tmux));
+    }
+    if !check_fork || record.agent != "claude" || record.mode != "interactive" {
+        return None;
+    }
+
+    // Claude Code 2.1.354 keeps the main session ID while a /fork copy owns
+    // the composer. Its label is not a provider ID and must stay out of the view.
+    let target = crate::managed_tmux_pane_target(&record.tmux_session);
+    let pane = crate::capture_visible_pane(tmux, &target)?;
+    fork_composer(&pane).then_some(UnfollowedSwitch {
+        reason: "conversation-identity-hidden",
+        observed_provider_session_id: None,
+        owner_session_id: None,
+    })
+}
+
+pub(crate) fn fork_composer(pane: &str) -> bool {
+    use nils_common::shell::{AnsiStripMode, strip_ansi};
+    if !pane.contains('@') {
+        return false;
+    }
+    let plain = strip_ansi(pane, AnsiStripMode::CsiAnyTerminator);
+    let rows: Vec<_> = plain.lines().map(str::trim_end).collect();
+    // A long title can consume all the dashes before the label.
+    let Some(fork) = rows.iter().rposition(|row| {
+        let title = row.trim_start().trim_start_matches('─').trim_start();
+        title.starts_with('@') && title.ends_with(" ─")
+    }) else {
+        return false;
+    };
+
+    // A dialog can add rules and selection cursors below the input. Only a
+    // separate, complete composer below the last fork proves it is history.
+    // Never reuse the fork's closing rule as the top of a suggestion list.
+    let rule = |row: &str| row.starts_with("──") && row.trim_matches('─').is_empty();
+    let mut below = rows.iter().enumerate().skip(fork + 1);
+    if !below.any(|(_, row)| rule(row)) {
+        return true;
+    }
+    let mut top: Option<usize> = None;
+    for (index, row) in below {
+        if rule(row) {
+            if let Some(start) = top
+                && rows[start + 1].starts_with('❯')
+                && crate::send_submit::claude_composer(&rows[start..=index]).is_some()
+            {
+                return false;
+            }
+            top = Some(index);
+        } else if row.ends_with(" ─") && !row.starts_with("  ") && !row.starts_with('❯') {
+            top = Some(index);
+        }
+    }
+    true
 }
 
 fn describe(
@@ -193,7 +254,7 @@ pub(crate) fn ensure_followed(
     record: &SessionRecord,
     tmux: &Path,
 ) -> Result<(), CliError> {
-    let Some(switch) = projection(context, record, tmux) else {
+    let Some(switch) = projection(context, record, tmux, true) else {
         return Ok(());
     };
     let next_action = if crate::session_status(context, tmux, record) == "stopped" {

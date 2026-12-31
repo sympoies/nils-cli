@@ -54,6 +54,44 @@ pub(crate) fn not_dispatched(error: impl Into<String>) -> PromptSubmissionFailur
     PromptSubmissionFailure::NotDispatched
 }
 
+// The queue holds only a weak reference. Timeout and the consumer compete
+// for the same lock, so a definite cancellation cannot race a socket write.
+pub(crate) struct PendingWrite {
+    record: Mutex<Option<crate::SessionRecordLock>>,
+    deadline: tokio::time::Instant,
+}
+
+impl PendingWrite {
+    fn take(&self) -> Option<crate::SessionRecordLock> {
+        self.record.lock().expect("prompt admission").take()
+    }
+}
+
+pub(super) async fn write_guard(
+    context: &CliContext,
+    thread_id: &str,
+    message: &str,
+    write: Option<&mailbox_notice::Write>,
+    admission: Option<std::sync::Weak<PendingWrite>>,
+) -> Result<Option<mailbox_notice::WriteGuard>, PromptSubmissionFailure> {
+    let Some(admission) = admission else {
+        return mailbox_notice::lock(context, thread_id, message, write)
+            .await
+            .map_err(|error| mailbox_notice::prompt_failure(&error));
+    };
+    let pending = admission
+        .upgrade()
+        .filter(|pending| tokio::time::Instant::now() < pending.deadline)
+        .ok_or(PromptSubmissionFailure::NotDispatched)?;
+    let record = pending
+        .take()
+        .ok_or(PromptSubmissionFailure::NotDispatched)?;
+    Ok(Some(mailbox_notice::WriteGuard::prompt(
+        record,
+        pending.deadline.into_std(),
+    )))
+}
+
 impl ControlHandle {
     pub(crate) async fn submit_prompt(
         &self,
@@ -61,8 +99,25 @@ impl ControlHandle {
         client_message_id: Option<&str>,
         image_input: Option<Vec<Value>>,
     ) -> Result<String, PromptSubmissionFailure> {
+        self.submit_prompt_with_admission(message, client_message_id, image_input, None)
+            .await
+    }
+
+    pub(crate) async fn submit_prompt_with_admission(
+        &self,
+        message: &str,
+        client_message_id: Option<&str>,
+        image_input: Option<Vec<Value>>,
+        record: Option<crate::SessionRecordLock>,
+    ) -> Result<String, PromptSubmissionFailure> {
         let (response, receive) = oneshot::channel();
         let deadline = tokio::time::Instant::now() + CONTROL_SUBMIT_TOTAL_TIMEOUT;
+        let pending = record.map(|record| {
+            Arc::new(PendingWrite {
+                record: Mutex::new(Some(record)),
+                deadline,
+            })
+        });
         tokio::time::timeout_at(
             deadline,
             self.sender.send(ControlCommand::Prompt {
@@ -70,16 +125,20 @@ impl ControlHandle {
                 image_input,
                 client_message_id: client_message_id.map(str::to_owned),
                 write: None,
+                admission: pending.as_ref().map(Arc::downgrade),
                 response,
             }),
         )
         .await
         .map_err(|_| PromptSubmissionFailure::NotDispatched)?
         .map_err(|_| PromptSubmissionFailure::NotDispatched)?;
-        tokio::time::timeout_at(deadline, receive)
-            .await
-            .map_err(|_| PromptSubmissionFailure::NotConfirmed)?
-            .map_err(|_| PromptSubmissionFailure::NotConfirmed)?
+        match tokio::time::timeout_at(deadline, receive).await {
+            Ok(Ok(result)) => result,
+            _ if pending.is_some_and(|pending| pending.take().is_some()) => {
+                Err(PromptSubmissionFailure::NotDispatched)
+            }
+            _ => Err(PromptSubmissionFailure::NotConfirmed),
+        }
     }
 }
 

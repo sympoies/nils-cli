@@ -110,6 +110,7 @@ impl Bindings {
                 row_class: Some(crate::provider_prompt::row_classes::RowClass::Notice),
                 compaction: None,
                 shell_command: None,
+                author: None,
                 role: "notice".into(),
                 text: binding.1.clone(),
                 timestamp: value
@@ -176,6 +177,7 @@ impl Bindings {
             row_class: Some(crate::provider_prompt::row_classes::RowClass::Notice),
             compaction: None,
             shell_command: None,
+            author: None,
             role: "notice".into(),
             text: row.text,
             timestamp: row.timestamp,

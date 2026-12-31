@@ -5,6 +5,13 @@ managed terminal. The JSON envelope remains `cli.agent-session.send.v1`.
 [Session lifecycle operations](../runbooks/session-lifecycle.md) describes the
 existing unguarded input and submission behavior.
 
+Before writing text or keys, even without optional guards, the CLI checks the
+selected tmux session's ID, state directory and runtime launch ID against the
+record. A mismatch or missing launch ID refuses input. The process snapshot
+used for deletion is unnecessary for this check. The CLI never searches the
+calling shell's socket for a match. This observation and the write are separate
+tmux operations.
+
 ## Codex conversation switches
 
 A visible Codex conflict banner means another app has the conversation open.
@@ -64,6 +71,21 @@ transport, not a provider setting change. Inspect the provider before and after
 with `glance` to verify model and effort. No provider menu is inferred and no
 configuration file is written by this operation.
 
+## Managed Claude conversation checks
+
+Guarded sends and both mailbox transports check the current runtime's hook
+observation against the bound conversation, including runtime-scoped digests.
+A mismatch refuses with `send-identity-mismatch` even if the bound conversation
+is idle. An unreadable or invalid observation refuses with
+`send-identity-unobservable`. Missing observations and observations from a
+previous runtime leave the other checks in force.
+
+A focused fork also blocks delivery. Key-only and paste-only sends require a
+successful pane capture to rule it out. Admission refusal leaves the delivery
+claim available. A switch after paste stops Enter and cleanup keys. The error
+reports the paste and leaves the remaining input unverified. These checks
+are observational (`atomic: false`).
+
 ## Claude submitted-paste ownership
 
 A Claude text send with exactly one `enter` requires an observable empty composer
@@ -114,8 +136,8 @@ agent-session send <id> --text-stdin --key enter --format json \
 
 Each option is independent:
 
-- `--expect-runtime` matches the persisted runtime launch ID. Guarded sends
-  also verify the live terminal's session and runtime environment markers.
+- `--expect-runtime` matches the persisted runtime launch ID in addition to the
+  live terminal checks.
 - `--expect-provider-session` matches the persisted provider resume session ID
   for the session's provider. An absent binding cannot match.
 - `--require-idle` requires no provider event ingestion queued behind the record

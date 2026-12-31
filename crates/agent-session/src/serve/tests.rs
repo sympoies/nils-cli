@@ -2711,11 +2711,12 @@ while os.path.isdir(parent) and time.monotonic() < deadline:
 }
 
 fn minimal_tmux(dir: &Path) -> PathBuf {
+    let environment = prompt_composer::recording::ENVIRONMENT;
     let bin = dir.join("tmux");
     let pane_stub = live_pane_stub_prelude(dir);
     std::fs::write(
             &bin,
-            format!("#!/usr/bin/env sh\n{pane_stub}\ncase \"$1\" in\n  has-session) exit 0 ;;\n  new-session) heartbeat=''; slot=0; for arg in \"$@\"; do if [ \"$slot\" = 2 ]; then incarnation=\"$arg\"; break; elif [ \"$slot\" = 1 ]; then slot=2; else case \"$arg\" in */coordination/heartbeat) heartbeat=\"$arg\"; slot=1 ;; esac; fi; done; if [ -n \"$heartbeat\" ] && [ -n \"$incarnation\" ]; then mkdir -p \"$(dirname \"$heartbeat\")\"; printf '%s:%s\\n' \"$incarnation\" \"$(date +%s)\" > \"$heartbeat\"; chmod 600 \"$heartbeat\"; fi; start_live_pane || exit 1; printf '%s\\t%s\\t%s\\n' '$77' '%77' \"$NILS_TEST_PANE_PID\"; exit 0 ;;\n  display-message) case \"$*\" in *capture-pane*) printf '99|$77|100|%%77|123|1\\npane\\n'; exit 0 ;; esac; set -- $(cat \"$NILS_TEST_PANE_PARENT/.pane-identity\"); printf '%s\\t%s\\t%s\\n' '$77' '%77' \"$1\"; exit 0 ;;\n  capture-pane) printf 'pane\\n'; exit 0 ;;\n  show-buffer) printf 'buffered selection\\n'; exit 0 ;;\n  *) exit 0 ;;\nesac\n"),
+            format!("#!/usr/bin/env sh\n{pane_stub}\ncase \"$1\" in\n  has-session) exit 0 ;;\n  new-session) heartbeat=''; slot=0; for arg in \"$@\"; do if [ \"$slot\" = 2 ]; then incarnation=\"$arg\"; break; elif [ \"$slot\" = 1 ]; then slot=2; else case \"$arg\" in */coordination/heartbeat) heartbeat=\"$arg\"; slot=1 ;; esac; fi; done; if [ -n \"$heartbeat\" ] && [ -n \"$incarnation\" ]; then mkdir -p \"$(dirname \"$heartbeat\")\"; printf '%s:%s\\n' \"$incarnation\" \"$(date +%s)\" > \"$heartbeat\"; chmod 600 \"$heartbeat\"; fi; start_live_pane || exit 1; printf '%s\\t%s\\t%s\\n' '$77' '%77' \"$NILS_TEST_PANE_PID\"; exit 0 ;;\n  display-message) case \"$*\" in *capture-pane*) printf '99|$77|100|%%77|123|1\\npane\\n'; exit 0 ;; esac; set -- $(cat \"$NILS_TEST_PANE_PARENT/.pane-identity\"); printf '%s\\t%s\\t%s\\n' '$77' '%77' \"$1\"; exit 0 ;;\n  capture-pane) printf 'pane\\n'; exit 0 ;;\n  show-buffer) printf 'buffered selection\\n'; exit 0 ;;\n{environment}\n  *) exit 0 ;;\nesac\n"),
         )
         .unwrap();
     let mut perms = std::fs::metadata(&bin).unwrap().permissions();
@@ -4776,47 +4777,7 @@ async fn activity_broker_root_loss_rearm_failure_degrades_and_stops_stream() {
     ));
 }
 
-#[tokio::test]
-async fn activity_broker_collector_failure_degrades_and_stops_existing_stream() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let broker = ActivityBroker::for_test(MACHINE);
-    let mut subscription = broker.subscribe(None).expect("ready subscription");
-    let initial = subscription.next_event().await.expect("initial snapshot");
-    let failing_collector: SessionCollector = Arc::new(|_, _| {
-        Err(CliError::runtime(
-            "activity-snapshot-failed",
-            "injected activity snapshot failure",
-            None,
-        ))
-    });
-    let context = CliContext {
-        state_dir: tmp.path().to_path_buf(),
-        host: None,
-    };
-
-    assert!(
-        !claude_completion::activity_refresh_snapshot(
-            broker.log.clone(),
-            broker.lifecycle.clone(),
-            failing_collector,
-            context,
-            PathBuf::from("tmux"),
-        )
-        .await
-    );
-
-    let reset = subscription
-        .next_event()
-        .await
-        .expect("collector failure reset");
-    assert_degraded_reset_survives_consumer_dedupe(&initial, &reset);
-    assert_eq!(reset.observed_at, initial.observed_at);
-    assert!(subscription.next_event().await.is_none());
-    assert!(matches!(
-        broker.subscribe(None),
-        Err(ActivitySubscribeError::Unavailable)
-    ));
-}
+mod activity_recovery;
 
 #[tokio::test]
 async fn sessions_poll_and_activity_broker_share_one_injected_snapshot_source() {
@@ -8904,7 +8865,7 @@ async fn create_provider_resume_id_rejects_retired_dsh_agent() {
 async fn send_with_token_delivers_without_leaking_text() {
     let tmp = tempfile::TempDir::new().unwrap();
     let tmux = minimal_tmux(tmp.path());
-    seed_session(tmp.path(), "steer", "codex", "hs-codex-steer");
+    seed_session_with_runtime(tmp.path(), "steer", "codex", "hs-codex-steer");
     let st = state(tmp.path(), Some(TOKEN), tmux);
 
     let secret = "serve-secret-approval";
@@ -8979,7 +8940,7 @@ async fn send_rejects_a_key_list_past_the_allocation_bound() {
 async fn send_admits_a_key_list_at_the_allocation_bound() {
     let tmp = tempfile::TempDir::new().unwrap();
     let tmux = minimal_tmux(tmp.path());
-    seed_session(tmp.path(), "steer", "codex", "hs-codex-steer");
+    seed_session_with_runtime(tmp.path(), "steer", "codex", "hs-codex-steer");
     let st = state(tmp.path(), Some(TOKEN), tmux);
 
     let keys = vec![json!("enter"); MAX_SEND_KEYS];
@@ -9010,13 +8971,14 @@ async fn send_admits_a_key_list_at_the_allocation_bound() {
 /// assert the absence of a terminal write rather than trusting the response
 /// code alone.
 fn recording_tmux(dir: &Path) -> (PathBuf, PathBuf) {
+    let environment = prompt_composer::recording::ENVIRONMENT;
     let bin = dir.join("recording-tmux");
     let journal = dir.join("tmux-invocations");
     let pane_stub = live_pane_stub_prelude(dir);
     std::fs::write(
             &bin,
             format!(
-                "#!/usr/bin/env sh\n{pane_stub}\nprintf '%s\\n' \"$1\" >> '{journal}'\ncase \"$1\" in\n  has-session) exit 0 ;;\n  capture-pane) printf 'pane\\n'; exit 0 ;;\n  show-buffer) printf 'buffered selection\\n'; exit 0 ;;\n  *) exit 0 ;;\nesac\n",
+                "#!/usr/bin/env sh\n{pane_stub}\nprintf '%s\\n' \"$1\" >> '{journal}'\ncase \"$1\" in\n  has-session) exit 0 ;;\n  capture-pane) printf 'pane\\n'; exit 0 ;;\n  show-buffer) printf 'buffered selection\\n'; exit 0 ;;\n{environment}\n  *) exit 0 ;;\nesac\n",
                 journal = journal.display()
             ),
         )
@@ -13504,7 +13466,7 @@ async fn update_session_title_renames_live_claude_session() {
     let calls_log = tmp.path().join("tmux-calls.log");
     let pasted_log = tmp.path().join("tmux-pasted.log");
     let tmux = rename_probe_tmux(tmp.path(), &calls_log, &pasted_log, true);
-    seed_session(tmp.path(), "steer", "claude", "hs-claude-steer");
+    seed_session_with_runtime(tmp.path(), "steer", "claude", "hs-claude-steer");
     let st = state(tmp.path(), Some(TOKEN), tmux);
 
     let (status, body) = call(
@@ -13542,7 +13504,7 @@ async fn live_claude_rename_skips_a_stale_title_revision() {
     let calls_log = tmp.path().join("tmux-calls.log");
     let pasted_log = tmp.path().join("tmux-pasted.log");
     let tmux = rename_probe_tmux(tmp.path(), &calls_log, &pasted_log, true);
-    seed_session(
+    seed_session_with_runtime(
         tmp.path(),
         "stale-rename",
         "claude",
@@ -13642,7 +13604,7 @@ async fn update_session_title_clearing_to_null_does_not_rename() {
     let calls_log = tmp.path().join("tmux-calls.log");
     let pasted_log = tmp.path().join("tmux-pasted.log");
     let tmux = rename_probe_tmux(tmp.path(), &calls_log, &pasted_log, true);
-    seed_session(tmp.path(), "steer", "claude", "hs-claude-steer");
+    seed_session_with_runtime(tmp.path(), "steer", "claude", "hs-claude-steer");
     let st = state(tmp.path(), Some(TOKEN), tmux);
 
     let (status, _body) = call(
@@ -16269,12 +16231,7 @@ async fn raw_terminal_carriage_return_is_delivered_as_enter_not_paste() {
     let tmp = tempfile::TempDir::new().unwrap();
     let log = tmp.path().join("calls.log");
     let tmux = logging_tmux(tmp.path(), &log);
-    let context = CliContext {
-        state_dir: tmp.path().join("state"),
-        host: None,
-    };
-    let record = test_record("raw-enter", "hs-codex-raw-enter");
-    crate::write_session_record(&context, &record).unwrap();
+    let (context, record) = state_fixture::terminal_input(tmp.path(), "raw-enter");
     let mut repaint = false;
 
     handle_input(
@@ -16298,12 +16255,7 @@ async fn attach_backspace_is_delivered_as_named_tmux_key() {
     let tmp = tempfile::TempDir::new().unwrap();
     let log = tmp.path().join("calls.log");
     let tmux = logging_tmux(tmp.path(), &log);
-    let context = CliContext {
-        state_dir: tmp.path().join("state"),
-        host: None,
-    };
-    let record = test_record("backspace", "hs-codex-backspace");
-    crate::write_session_record(&context, &record).unwrap();
+    let (context, record) = state_fixture::terminal_input(tmp.path(), "backspace");
     let mut repaint = false;
 
     handle_input(
@@ -16338,12 +16290,7 @@ async fn attach_shift_left_sequence_is_a_key_but_embedded_sequences_are_text() {
         let tmp = tempfile::TempDir::new().unwrap();
         let log = tmp.path().join("calls.log");
         let tmux = logging_tmux(tmp.path(), &log);
-        let context = CliContext {
-            state_dir: tmp.path().join("state"),
-            host: None,
-        };
-        let record = test_record("shift-left", "hs-codex-shift-left");
-        crate::write_session_record(&context, &record).unwrap();
+        let (context, record) = state_fixture::terminal_input(tmp.path(), "shift-left");
         handle_input(
             state_fixture::attach_input(&context, &tmux),
             &record,
@@ -19203,12 +19150,13 @@ async fn broker_start_removes_fifo_after_post_create_failure() {
 }
 
 fn logging_tmux(dir: &Path, log: &Path) -> PathBuf {
+    let environment = prompt_composer::recording::ENVIRONMENT;
     let bin = dir.join("tmux");
     let pane_stub = live_pane_stub_prelude(dir);
     std::fs::write(
             &bin,
             format!(
-                "#!/usr/bin/env sh\n{pane_stub}\nprintf '%s\\n' \"$*\" >> {}\ncase \"$1\" in\n  has-session) exit 0 ;;\n  new-session) for arg; do case \"$arg\" in AGENT_SESSION_PRIVATE_PROVIDER_ENV=*) rm -f \"${{arg#*=}}\" ;; esac; done; heartbeat=''; slot=0; for arg in \"$@\"; do if [ \"$slot\" = 2 ]; then incarnation=\"$arg\"; break; elif [ \"$slot\" = 1 ]; then slot=2; else case \"$arg\" in */coordination/heartbeat) heartbeat=\"$arg\"; slot=1 ;; esac; fi; done; if [ -n \"$heartbeat\" ] && [ -n \"$incarnation\" ]; then mkdir -p \"$(dirname \"$heartbeat\")\"; printf '%s:%s\\n' \"$incarnation\" \"$(date +%s)\" > \"$heartbeat\"; chmod 600 \"$heartbeat\"; fi; start_live_pane || exit 1; printf '%s\\t%s\\t%s\\n' '$77' '%77' \"$NILS_TEST_PANE_PID\"; exit 0 ;;\n  display-message) set -- $(cat \"$NILS_TEST_PANE_PARENT/.pane-identity\"); printf '%s\\t%s\\t%s\\n' '$77' '%77' \"$1\"; exit 0 ;;\n  capture-pane) printf 'pane\\n'; exit 0 ;;\n  *) exit 0 ;;\nesac\n",
+                "#!/usr/bin/env sh\n{pane_stub}\nprintf '%s\\n' \"$*\" >> {}\ncase \"$1\" in\n  has-session) exit 0 ;;\n  new-session) for arg; do case \"$arg\" in AGENT_SESSION_PRIVATE_PROVIDER_ENV=*) rm -f \"${{arg#*=}}\" ;; esac; done; heartbeat=''; slot=0; for arg in \"$@\"; do if [ \"$slot\" = 2 ]; then incarnation=\"$arg\"; break; elif [ \"$slot\" = 1 ]; then slot=2; else case \"$arg\" in */coordination/heartbeat) heartbeat=\"$arg\"; slot=1 ;; esac; fi; done; if [ -n \"$heartbeat\" ] && [ -n \"$incarnation\" ]; then mkdir -p \"$(dirname \"$heartbeat\")\"; printf '%s:%s\\n' \"$incarnation\" \"$(date +%s)\" > \"$heartbeat\"; chmod 600 \"$heartbeat\"; fi; start_live_pane || exit 1; printf '%s\\t%s\\t%s\\n' '$77' '%77' \"$NILS_TEST_PANE_PID\"; exit 0 ;;\n  display-message) set -- $(cat \"$NILS_TEST_PANE_PARENT/.pane-identity\"); printf '%s\\t%s\\t%s\\n' '$77' '%77' \"$1\"; exit 0 ;;\n  capture-pane) printf 'pane\\n'; exit 0 ;;\n{environment}\n  *) exit 0 ;;\nesac\n",
                 shell_words::quote(&log.to_string_lossy())
             ),
         )
@@ -19258,12 +19206,13 @@ fn provision_ready_coordination_fixture(
 /// the `has-session` result so title-rename gating can be exercised for both
 /// live and stopped sessions.
 fn rename_probe_tmux(dir: &Path, calls: &Path, pasted: &Path, running: bool) -> PathBuf {
+    let environment = prompt_composer::recording::ENVIRONMENT;
     let bin = dir.join("tmux");
     let has_session_exit = if running { 0 } else { 1 };
     std::fs::write(
             &bin,
             format!(
-                "#!/usr/bin/env sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$1\" in\n  has-session) result={}; [ \"$result\" = 0 ] || printf '%s\\n' \"can't find session: fixture\" >&2; exit \"$result\" ;;\n  load-buffer) cat \"$4\" >> {}; exit 0 ;;\n  capture-pane) printf 'pane\\n'; exit 0 ;;\n  *) exit 0 ;;\nesac\n",
+                "#!/usr/bin/env sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$1\" in\n  has-session) result={}; [ \"$result\" = 0 ] || printf '%s\\n' \"can't find session: fixture\" >&2; exit \"$result\" ;;\n  load-buffer) cat \"$4\" >> {}; exit 0 ;;\n  capture-pane) printf 'pane\\n'; exit 0 ;;\n{environment}\n  *) exit 0 ;;\nesac\n",
                 shell_words::quote(&calls.to_string_lossy()),
                 has_session_exit,
                 shell_words::quote(&pasted.to_string_lossy()),

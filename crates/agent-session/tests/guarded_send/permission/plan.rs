@@ -19,23 +19,6 @@ fn pending() -> Fixture {
     f
 }
 
-fn send(f: &Fixture, input: &[&str]) -> CmdOutput {
-    let state = f.root().join("state");
-    let tmux = f.root().join("tmux");
-    let mut args = vec![
-        "--state-dir",
-        state.to_str().unwrap(),
-        "send",
-        "guarded",
-        "--tmux-bin",
-        tmux.to_str().unwrap(),
-        "--format",
-        "json",
-    ];
-    args.extend_from_slice(input);
-    run_fixture(f.root(), &args)
-}
-
 #[test]
 fn claude_plan_escape_dismisses_once() {
     let f = pending();
@@ -190,4 +173,15 @@ fn claude_plan_bypass_dismisses_without_selecting_a_mode() {
 #[test]
 fn claude_plan_bypass_wrapped_option_dismisses_without_selecting_a_mode() {
     check_bypass_plan(NARROW);
+}
+
+#[test]
+fn claude_plan_refuses_escape_over_a_fork() {
+    for plan in [PLAN, BYPASS, NARROW] {
+        let f = pending();
+        fence::pane(&f, &format!("{}{plan}", fence::FORK));
+        let output = send(&f, &["--key", "escape"]);
+        f.no_delivery();
+        f.refused(&output, "permission-dialog-unobservable");
+    }
 }

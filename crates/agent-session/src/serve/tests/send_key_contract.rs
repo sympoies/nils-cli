@@ -28,12 +28,7 @@ async fn websocket_ignores_unknown_keys_and_delivers_named_keys() {
     let tmp = tempfile::TempDir::new().unwrap();
     let log = tmp.path().join("calls.log");
     let tmux = logging_tmux(tmp.path(), &log);
-    let context = CliContext {
-        state_dir: tmp.path().join("state"),
-        host: None,
-    };
-    let record = test_record("key-contract", "hs-codex-key-contract");
-    crate::write_session_record(&context, &record).unwrap();
+    let (context, record) = state_fixture::terminal_input(tmp.path(), "key-contract");
     let target = "hs-codex-key-contract:0.0";
     let mut repaint = false;
     let resize_lock = tokio::sync::Mutex::new(());

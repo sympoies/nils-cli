@@ -341,7 +341,7 @@ fn stopped_only_delete_serializes_a_concurrent_resume_through_removal() {
         thread::sleep(Duration::from_millis(5));
     }
 
-    let mut resume = Command::new(nils_test_support::bin::resolve("agent-session"))
+    let mut resume = crate::claude_env::command(nils_test_support::bin::resolve("agent-session"))
         .args([
             "--state-dir",
             fixture.state.to_str().unwrap(),

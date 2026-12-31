@@ -668,6 +668,8 @@ fn no_progress_ceiling_cannot_be_extended_by_a_lower_tier_approver() {
     );
 }
 
+#[path = "limits/enrollment.rs"]
+mod enrollment;
 #[path = "limits/grants.rs"]
 mod grants;
 

@@ -4,7 +4,8 @@ use pretty_assertions::assert_eq;
 #[tokio::test]
 async fn attach_key_fences_warm_inventory() {
     let (temp, context) = glance_fixture();
-    let record = load_session_record(&context, "first").unwrap();
+    let mut record = load_session_record(&context, "first").unwrap();
+    set_incarnation(&context, &mut record, 1);
     let tmux = executable(
         &temp.path().join("tmux"),
         &format!(
@@ -17,6 +18,9 @@ case "$1:$*" in
         printf 'hs-first|%s|99|$1|100|%%1|123|0|0\n' "$activity"
         ;;
     has-session:*) exit 0 ;;
+    show-environment:*)
+        printf 'AGENT_SESSION_ID=first\nAGENT_SESSION_STATE_DIR=%s/state\nAGENT_SESSION_RUNTIME_ID=launch-1\n' "$root"
+        ;;
     send-keys:*' BSpace') : > "$root/backspace" ;;
 esac
 "#,

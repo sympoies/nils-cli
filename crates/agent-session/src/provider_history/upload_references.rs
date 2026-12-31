@@ -2,6 +2,12 @@
 //! The transcript and native model input are never rewritten.
 use super::*;
 
+struct UploadProjection {
+    projected: Value,
+    images: Vec<HistoryImage>,
+    authors: Vec<Option<TextAuthor>>,
+}
+
 impl HistoryCatalog {
     pub(crate) fn project_upload_references(
         &self,
@@ -39,8 +45,11 @@ impl HistoryCatalog {
                 };
                 if message.role == "user"
                     && message.text.contains(['\'', '"'])
-                    && let Some((projected, images)) =
-                        self.upload_projection(session, offset, &value, &mut ownership)
+                    && let Some(UploadProjection {
+                        projected,
+                        images,
+                        authors,
+                    }) = self.upload_projection(session, offset, &value, &mut ownership)
                     && let Some((_, text, _, _)) = normalize_message(
                         &session.provider,
                         &session.provider_session_id,
@@ -52,13 +61,14 @@ impl HistoryCatalog {
                     message.images = images;
                     if include_parts {
                         message.parts = Some(
-                            history_parts::record_parts(
+                            history_parts::project_parts(
                                 &session.provider,
                                 session.provider_version.as_deref(),
                                 &projected,
                                 true,
                                 &message.images,
                                 &message.id,
+                                Some(&authors),
                             )
                             .0,
                         );
@@ -144,13 +154,15 @@ impl HistoryCatalog {
         offset: u64,
         value: &Value,
         ownership: &mut UploadOwnership<'_>,
-    ) -> Option<(Value, Vec<HistoryImage>)> {
+    ) -> Option<UploadProjection> {
         let blocks = upload_content(&session.provider, value)?;
         let original = descriptors(session, offset, value);
         let mut original_index = 0;
         let mut images = Vec::new();
         let mut content = Vec::new();
         let mut changed = false;
+        let original_authors = author::blocks(&session.provider, value);
+        let mut authors = Vec::new();
         for (block_index, block) in blocks.iter().enumerate() {
             if matches!(
                 block.get("type").and_then(Value::as_str),
@@ -213,6 +225,10 @@ impl HistoryCatalog {
                     &mut content,
                 );
             }
+            authors.resize(
+                content.len(),
+                original_authors.get(block_index).copied().flatten(),
+            );
         }
         if !changed {
             return None;
@@ -235,7 +251,11 @@ impl HistoryCatalog {
         } else {
             projected["payload"]["content"] = Value::Array(content);
         }
-        Some((projected, images))
+        Some(UploadProjection {
+            projected,
+            images,
+            authors,
+        })
     }
 
     pub(super) fn read_upload_reference(

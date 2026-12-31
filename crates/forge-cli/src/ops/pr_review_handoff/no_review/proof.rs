@@ -50,7 +50,7 @@ pub(super) fn ineligible() -> ForgeError {
     )
 }
 
-pub(super) fn canonical(reason: ExemptionReason) -> Option<CanonicalChange> {
+pub(crate) fn canonical(reason: ExemptionReason) -> Option<CanonicalChange> {
     match reason {
         ExemptionReason::ReproducedOutput => None,
         ExemptionReason::DevlogFold => Some(CanonicalChange::DevlogFold),
@@ -70,8 +70,22 @@ fn isolated(program: &str, repo: &Path) -> Command {
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(if cfg!(test) {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     child
+}
+
+fn proof_failure(step: &str, detail: impl std::fmt::Display, stderr: &[u8]) -> ForgeError {
+    if cfg!(test) {
+        eprintln!(
+            "proof failed at {step}: {detail}\nstderr: {}",
+            String::from_utf8_lossy(stderr)
+        );
+    }
+    ineligible()
 }
 
 pub(super) fn reproduce(
@@ -95,11 +109,12 @@ pub(super) fn reproduce(
     let script = isolated("git", repo)
         .args(["cat-file", "blob", &format!("{base}:scripts/ci/{name}")])
         .output()
-        .map_err(|_| ineligible())?;
-    if !script.status.success()
-        || review_state::sha256_digest(&script.stdout) != format!("sha256:{pin}")
-    {
-        return Err(ineligible());
+        .map_err(|err| proof_failure("run git cat-file", err, &[]))?;
+    if !script.status.success() {
+        return Err(proof_failure("git cat-file", script.status, &script.stderr));
+    }
+    if review_state::sha256_digest(&script.stdout) != format!("sha256:{pin}") {
+        return Err(proof_failure("detector digest", name, &script.stderr));
     }
     let mut cmd = if reason == ExemptionReason::ReleaseBump {
         let mut cmd = isolated("bash", repo);
@@ -125,17 +140,33 @@ pub(super) fn reproduce(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|_| ineligible())?;
+        .map_err(|err| {
+            proof_failure(
+                "start detector",
+                format_args!("{:?}: {err}", cmd.get_program()),
+                &[],
+            )
+        })?;
     let sent = child
         .stdin
         .take()
-        .is_some_and(|mut input| input.write_all(&script.stdout).is_ok());
-    let result = child.wait_with_output().map_err(|_| ineligible())?;
-    if !sent
-        || !result.status.success()
-        || (reason == ExemptionReason::ReleaseBump && result.stdout != b"true\n")
-    {
-        return Err(ineligible());
+        .ok_or_else(|| std::io::Error::other("missing detector stdin"))
+        .and_then(|mut input| input.write_all(&script.stdout));
+    let result = child
+        .wait_with_output()
+        .map_err(|err| proof_failure("wait for detector", err, &[]))?;
+    if let Err(err) = sent {
+        return Err(proof_failure("write detector stdin", err, &result.stderr));
+    }
+    if !result.status.success() {
+        return Err(proof_failure(name, result.status, &result.stderr));
+    }
+    if reason == ExemptionReason::ReleaseBump && result.stdout != b"true\n" {
+        return Err(proof_failure(
+            "release detector output",
+            name,
+            &result.stderr,
+        ));
     }
     Ok(())
 }
@@ -198,11 +229,7 @@ mod tests {
         }
 
         fn git(&self, args: &[&str]) -> String {
-            let output = isolated("git", self.0.path())
-                .args(args)
-                .stderr(Stdio::piped())
-                .output()
-                .unwrap();
+            let output = isolated("git", self.0.path()).args(args).output().unwrap();
             assert!(
                 output.status.success(),
                 "{args:?}: {}",
@@ -245,7 +272,6 @@ mod tests {
                 .args(args)
                 .env("DEVLOG_LAYOUT", "fragments")
                 .env("TZ", "UTC")
-                .stderr(Stdio::piped())
                 .output()
                 .unwrap();
             assert!(
@@ -274,6 +300,9 @@ mod tests {
         };
         let _path = prepend_path(&lock, devlog.parent().unwrap());
         let fixture = Fixture::new();
+        // With the environment cleared, instrumented devlog writes a new LLVM
+        // profile in the repo root on each invocation. Keep it out of git add.
+        fixture.write(".git/info/exclude", "/*.profraw\n");
         fixture.detector("devlog-check.py", "");
         fixture.write(
             "docs/devlog/README.md",

@@ -22,6 +22,11 @@ extern "C" fn require_nextest() {
     unsafe {
         let mode = libc::getenv(NEXTEST_MODE.as_ptr());
         if !mode.is_null() && CStr::from_ptr(mode) == c"process-per-test" {
+            // Each test owns its process. Clear inherited launch settings before
+            // any fixture can read them or install its own explicit overrides.
+            for key in crate::runtime_environment::CLAUDE_LAUNCH_KEYS {
+                std::env::remove_var(key);
+            }
             return;
         }
         libc::write(

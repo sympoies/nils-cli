@@ -36,10 +36,10 @@ the contract below describes implemented behavior.
   remains private. These mutations never send multiline text through terminal keys; unsupported or
   not-yet-ready sessions fail closed.
 
-  If Codex acknowledgement is lost while the recorded exact tmux runtime is confirmed stopped, the
-  route treats the prompt as submitted. It probes the runtime identity recorded for the locked session,
-  not the reusable tmux session name. Missing identity, probe errors, and a runtime that remains live do
-  not confirm submission and retain the unknown outcome.
+  By default, if Codex acknowledgement is lost, the route treats the prompt as submitted
+  when it confirms that the exact recorded tmux runtime has stopped. It probes the runtime
+  identity recorded for the locked session, not the reusable tmux session name. Missing
+  identity, probe errors and a runtime that remains live leave the outcome unknown.
 
   Managed Codex prompts submit supported session-owned image uploads as native
   app-server input. See [image input and limits](history-images-v1.md#native-codex-prompt-attachments).
@@ -220,16 +220,39 @@ the contract below describes implemented behavior.
   when the composer is observably empty. Initial creation prompts and internal
   coordination notifications retain their separately owned admission policy.
 
-  The v2 route accepts optional `request_id`, `require_idle` and
+  The v2 route accepts optional `request_id`, `require_idle`, `require_unblocked` and
   [`expected_idle_ready_boundary`](#idle-ready-boundary) fields.
   `request_id` contains 1–128 ASCII letters, digits, dots, underscores or
   hyphens; invalid IDs return `400 invalid-request-id`. `require_idle` is a
   boolean, default false. Malformed JSON/types or other unknown fields return
   `400 invalid-json-body` before dispatch.
 
+  Native Codex `/prompt` (v1) and immediate `/prompt/v2` replies admit
+  input during `needs_input` by default. Check `GET /sessions` for
+  `data.capabilities.require_unblocked: true` before adding
+  `"require_unblocked": true` to an immediate `/prompt/v2` request.
+  Omit the field when the capability is absent. An unrecognized field
+  returns `400 invalid-json-body`.
+
+  With this opt-in, the daemon checks provider attention after control
+  becomes ready and holds the session record lock through the native write.
+  Any pending `approval`, `clarification`, `authentication` or `other` event
+  in `needs_input` returns `409 agent-blocked`. A running turn alone is
+  admitted. If the control wait expires before the consumer takes the lock,
+  the queued write is canceled with `409 structured-prompt-unavailable`.
+  Both definite refusals produce a `refused` receipt for keyed requests.
+  Once the blocking condition clears, retry with a fresh request ID.
+  The original ID replays the refusal. With `require_unblocked: true`, a lost
+  Codex acknowledgement leaves the receipt `unknown` even if the runtime
+  has stopped. An `unknown` outcome after a possible write does not
+  authorize a retry with a fresh ID.
+
+  The flag defaults to false. It leaves `require_idle`, Claude pane
+  admission and coordination checkpoints unchanged.
+
   A keyed attempt is scoped to the canonical session ID, exact expected
   incarnation and request ID. The daemon durably claims that key before
-  dispatch. Repeating the same text, idle flag and boundary field returns or
+  dispatch. Repeating the same text, admission flags and boundary field returns or
   safely confirms the recorded outcome without sending again. Changing any of
   those values returns `409 request-id-conflict`, preserving the original receipt. An in-flight,
   interrupted or incomplete claim returns `unknown`, never authorizing another

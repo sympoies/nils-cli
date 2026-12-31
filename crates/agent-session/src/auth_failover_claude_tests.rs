@@ -329,6 +329,37 @@ fn auth_failover_claude_preserves_conversation_retires_claims_and_never_replays(
 }
 
 #[test]
+fn auth_failover_claude_switch_to_fork_refuses_before_candidate_selection() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let _broker = failover_broker(tmp.path(), &lock, json!("beta"));
+    let context = context(tmp.path());
+    let tmux = fake_tmux(tmp.path());
+    let record = failed_runtime(&context, tmp.path(), &tmux, true);
+    exhausted(&context, &record, &tmux);
+    fs::write(
+        tmp.path().join("screen"),
+        "──────── @task ─\n❯ \n────────────────\n",
+    )
+    .unwrap();
+    let broker = tmp.path().join("broker.log");
+    let before = fs::read(&broker).unwrap();
+    crate::auth_incident::failover::tick(
+        &context,
+        &record,
+        &tmux,
+        jiff::Timestamp::now().as_second(),
+    )
+    .unwrap();
+    assert_eq!(
+        failover_receipt(&context)["reason"],
+        "conversation-switch-unfollowed"
+    );
+    assert_eq!(fs::read(broker).unwrap(), before);
+    assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
+}
+
+#[test]
 fn auth_failover_claude_no_candidate_keeps_the_failed_runtime_quarantined() {
     let lock = GlobalStateLock::new();
     let tmp = tempfile::tempdir().unwrap();
@@ -346,7 +377,7 @@ fn auth_failover_claude_no_candidate_keeps_the_failed_runtime_quarantined() {
     )
     .unwrap();
     assert_eq!(failover_receipt(&context)["reason"], "no_candidate");
-    assert_eq!(log(tmp.path()), before);
+    assert_only_focus_checks(tmp.path(), &record, &before, 1);
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
 }
 
@@ -425,7 +456,7 @@ fn replica_credential_wait_resumes_once_after_publication() {
     let waiting = failover_receipt(&context);
     assert_eq!(waiting["state"], "waiting_credential");
     assert_eq!(waiting["reason"], "target_publication_pending");
-    assert_eq!(log(tmp.path()), before);
+    assert_only_focus_checks(tmp.path(), &record, &before, 1);
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
     let broker_log = fs::read_to_string(tmp.path().join("broker.log")).unwrap();
     crate::auth_incident::failover::tick(&context, &record, &tmux, 221).unwrap();
@@ -434,13 +465,14 @@ fn replica_credential_wait_resumes_once_after_publication() {
         broker_log
     );
 
+    assert_only_focus_checks(tmp.path(), &record, &before, 1);
     fs::write(&target_credentials, r#"{"synthetic":true,"generation":2}"#).unwrap();
     crate::auth_incident::failover::tick(&context, &record, &tmux, 235).unwrap();
     assert_eq!(
         failover_receipt(&context)["reason"],
         "target_publication_pending"
     );
-    assert_eq!(log(tmp.path()), before);
+    assert_only_focus_checks(tmp.path(), &record, &before, 2);
     fs::write(&target_state, published.to_string()).unwrap();
     fs::write(tmp.path().join("exit-on-probe"), "").unwrap();
     let readiness = on_relaunched_prompt(&context, tmp.path(), &old_launch);
@@ -473,9 +505,11 @@ fn replica_credential_wait_gives_up_with_no_resume() {
     let before = log(tmp.path());
     crate::auth_incident::failover::tick(&context, &record, &tmux, 220).unwrap();
     assert_eq!(failover_receipt(&context)["state"], "waiting_credential");
-    for now in [235, 265, 325, 339] {
+    assert_only_focus_checks(tmp.path(), &record, &before, 1);
+    for (now, checks) in [(235, 2), (265, 3), (325, 4), (339, 4)] {
         crate::auth_incident::failover::tick(&context, &record, &tmux, now).unwrap();
         assert_eq!(failover_receipt(&context)["state"], "waiting_credential");
+        assert_only_focus_checks(tmp.path(), &record, &before, checks);
     }
     crate::auth_incident::failover::tick(&context, &record, &tmux, 340).unwrap();
     assert_eq!(failover_receipt(&context)["state"], "blocked_no_credential");
@@ -489,7 +523,7 @@ fn replica_credential_wait_gives_up_with_no_resume() {
         fs::read_to_string(tmp.path().join("broker.log")).unwrap(),
         broker_log
     );
-    assert_eq!(log(tmp.path()), before);
+    assert_only_focus_checks(tmp.path(), &record, &before, 4);
     assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_err());
 }
 

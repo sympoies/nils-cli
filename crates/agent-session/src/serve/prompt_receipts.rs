@@ -38,6 +38,8 @@ pub(super) struct SubmitBody {
     request_id: Option<String>,
     #[serde(default)]
     require_idle: bool,
+    #[serde(default)]
+    require_unblocked: bool,
     #[serde(default, deserialize_with = "present_boundary")]
     expected_idle_ready_boundary: Option<Value>,
 }
@@ -282,7 +284,7 @@ pub(super) async fn submit(
         return status_json(
             StatusCode::BAD_REQUEST,
             "invalid-json-body",
-            "request body must contain text, expected_session_incarnation and optional request_id, require_idle, expected_idle_ready_boundary and telegram_message_id",
+            "request body must contain text, expected_session_incarnation and optional request_id, require_idle, require_unblocked, expected_idle_ready_boundary and telegram_message_id",
         );
     };
     if let Err(error) = body.telegram_message_id.get() {
@@ -320,7 +322,8 @@ pub(super) async fn submit(
     let Some(request_id) = body.request_id.clone() else {
         return dispatch(state, id, body).await;
     };
-    let payload = store::Payload::new(&body.text, body.require_idle, body.boundary());
+    let mut payload = store::Payload::new(&body.text, body.require_idle, body.boundary());
+    payload.require_unblocked = body.require_unblocked;
     submit_keyed(
         state,
         id,
@@ -562,10 +565,14 @@ async fn dispatch_observing(
             state,
             id,
             body.text,
-            Some(body.expected_session_incarnation),
+            StructuredPromptGuards {
+                expected_session_incarnation: Some(&body.expected_session_incarnation),
+                request_id: body.request_id.as_deref(),
+                require_unblocked: body.require_unblocked,
+                ..Default::default()
+            },
             origin,
             true,
-            body.request_id,
         )
         .await;
     }

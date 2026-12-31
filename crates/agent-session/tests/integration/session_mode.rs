@@ -544,13 +544,14 @@ fn create_without_session_mode_keeps_the_claude_launch_unchanged() {
     assert_eq!(claude_launch(&fixture, "golden"), GOLDEN_CLAUDE_LAUNCH);
 }
 
-/// Default Claude launch, including the managed inbound message policy.
+/// Default managed Claude launch with agent view disabled and inbound messages refused.
 const GOLDEN_CLAUDE_LAUNCH: &[&str] = &[
     "AGENT_SESSION_PRIVATE_PROVIDER_ENV=",
     "CLAUDE_CODE_MAX_CONTEXT_TOKENS=",
     "ANTHROPIC_BASE_URL=",
     "ANTHROPIC_API_KEY=",
     "ANTHROPIC_AUTH_TOKEN=",
+    "CLAUDE_CODE_DISABLE_AGENT_VIEW=1",
     "TMPDIR=<tmp>",
     "AGENT_SESSION_TOKEN",
     "AGENT_SESSION_RELAY_URL",
