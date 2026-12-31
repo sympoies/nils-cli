@@ -125,7 +125,7 @@ fn own_process_start() -> Option<u64> {
 /// Kernel start time of a live, non-zombie process (Linux `/proc` identity,
 /// as used by `process_observation`); `None` when it cannot be confirmed.
 #[cfg(target_os = "linux")]
-pub(super) fn process_start(pid: u32) -> Option<u64> {
+pub(crate) fn process_start(pid: u32) -> Option<u64> {
     let pid = libc::pid_t::try_from(pid).ok()?;
     match crate::read_linux_process_identity(pid) {
         Ok(Some(identity)) if !identity.zombie => Some(identity.start_time),
@@ -135,7 +135,7 @@ pub(super) fn process_start(pid: u32) -> Option<u64> {
 
 /// The kernel's start time in microseconds for a live macOS process.
 #[cfg(target_os = "macos")]
-pub(super) fn process_start(pid: u32) -> Option<u64> {
+pub(crate) fn process_start(pid: u32) -> Option<u64> {
     let os_pid = libc::pid_t::try_from(pid).ok()?;
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -165,7 +165,7 @@ pub(super) fn process_start(pid: u32) -> Option<u64> {
 
 // Platforms without a start-time reader always report the descriptor as stale.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(super) fn process_start(_pid: u32) -> Option<u64> {
+pub(crate) fn process_start(_pid: u32) -> Option<u64> {
     None
 }
 

@@ -174,3 +174,56 @@ fn an_open_turn_is_settled_as_failed_once_its_runtime_exit_is_observed() {
         working["current_turn"]["provider_turn_id"]
     );
 }
+
+#[test]
+fn live_turn_recovers_from_false_disappearance_before_a_real_exit() {
+    // Hold the turn on stdin without forking short-lived child processes
+    // while the managed stop verifies the process boundary.
+    let h = harness_with(PROVIDER);
+    h.touch("hold");
+    let id = "agy-recover";
+    h.start_idle(id);
+    send(&h, id, "synthetic body", &[]).unwrap();
+    let working = h.wait_phase(id, "working");
+    let mut record = crate::load_session_record(&h.context, id).unwrap();
+    crate::lifecycle::record(
+        &h.context,
+        Some(&record),
+        id,
+        "exit-observed",
+        "controller",
+        Ok(()),
+        Some(json!({"reason":"runtime-disappeared"})),
+    );
+    let marker = h
+        .context
+        .state_dir
+        .join("lifecycle")
+        .join(id)
+        .join("exit-observed.json");
+    assert!(marker.is_file());
+    let mut different = record.clone();
+    different.runtime.as_mut().unwrap().generation += 1;
+    assert_eq!(
+        crate::lifecycle::stopped_observed_at(&h.context, &different),
+        None
+    );
+    assert!(marker.is_file());
+    assert_eq!(h.turn_state(id), working);
+    assert!(!marker.exists());
+
+    let _lock = crate::acquire_session_record_lock(&h.context, id).unwrap();
+    crate::stop_session_runtime_locked(&h.context, &mut record, &h.tmux.0).unwrap();
+    drop(_lock);
+    let views = crate::session_views::list_sessions(&h.context, Some(&h.tmux.0)).unwrap();
+    assert_eq!(views[0].status, "stopped");
+    assert!(views[0].runtime_exit.is_some());
+    assert!(marker.is_file());
+    let stopped = h.turn_state(id);
+    assert_eq!(stopped["diagnostic"]["reason"], "agy_runtime_stopped");
+    assert_eq!(stopped["last_turn"]["outcome"], "failed");
+    assert_eq!(
+        stopped["last_turn"]["provider_turn_id"],
+        working["current_turn"]["provider_turn_id"]
+    );
+}

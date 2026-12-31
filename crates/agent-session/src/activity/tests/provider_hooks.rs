@@ -1925,3 +1925,102 @@ fn plain_codex_failed_turn_exit_projects_stopped_without_claiming_completion() {
     assert_eq!(state().phase, TurnPhase::Waiting);
     assert_eq!(state().last_turn.unwrap().outcome, "completed");
 }
+
+#[test]
+fn live_codex_work_and_claude_startup_reject_inferred_exits() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    for agent in [AgentKind::Codex, AgentKind::Claude] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (context, mut created) = test_session_for_agent(&tmp, agent);
+        let record = &mut created.record;
+        let launch = record.launch_id().unwrap().to_owned();
+        let mut pane = Command::new("cat")
+            .env_clear()
+            .env("AGENT_SESSION_ID", &record.id)
+            .env("AGENT_SESSION_RUNTIME_ID", &launch)
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = pane.id() as libc::pid_t;
+        let mut identity = crate::coordination::broker::test_support::process_group_identity(pid);
+        identity["launch_id"] = json!(launch);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            identity["pane_start_time"] =
+                json!(crate::coordination::process_start(pane.id()).unwrap());
+        }
+        record.extra.insert("delete_tmux_identity".into(), identity);
+        crate::write_session_record(&context, record).unwrap();
+        // Publish creation so the startup fence admits exit observations.
+        crate::lifecycle::record(
+            &context,
+            Some(record),
+            &record.id,
+            "create",
+            "cli",
+            Ok(()),
+            None,
+        );
+        activate_runtime(&context, record).unwrap();
+        let expected = if agent == AgentKind::Codex {
+            let mut started = event(TurnEventKind::TurnStarted, "active");
+            started.runtime_id = launch;
+            ingest_event(&context, &record.id, started).unwrap();
+            TurnPhase::Working
+        } else {
+            TurnPhase::Starting
+        };
+        assert!(!crate::lifecycle::observe_stopped(&context, record));
+        crate::lifecycle::record(
+            &context,
+            Some(record),
+            &record.id,
+            "exit-observed",
+            "controller",
+            Ok(()),
+            Some(json!({"reason":"runtime-disappeared"})),
+        );
+        let marker = context
+            .state_dir
+            .join("lifecycle")
+            .join(&record.id)
+            .join("exit-observed.json");
+        assert!(marker.is_file());
+        assert_eq!(
+            controller_state_for_record(&context, record).unwrap().phase,
+            expected
+        );
+        assert!(!marker.exists());
+        assert_eq!(state_for_view(&context, record).unwrap().phase, expected);
+
+        // A late report can replace an inference before the live pane is checked.
+        let mut stale = record.clone();
+        stale.runtime.as_mut().unwrap().launch_id = "earlier-launch".into();
+        for (target, reason) in [
+            (&*record, "runtime-disappeared"),
+            (&stale, "runtime-exited"),
+        ] {
+            crate::lifecycle::record(
+                &context,
+                Some(target),
+                &record.id,
+                "exit-observed",
+                "controller",
+                Ok(()),
+                Some(json!({"reason":reason})),
+            );
+        }
+        let stale_marker = fs::read(&marker).unwrap();
+        assert_eq!(state_for_view(&context, record).unwrap().phase, expected);
+        assert_eq!(fs::read(&marker).unwrap(), stale_marker);
+        assert!(pane.wait().unwrap().success());
+        assert!(crate::lifecycle::observe_stopped(&context, record));
+        assert_eq!(
+            state_for_view(&context, record).unwrap().phase,
+            TurnPhase::Unknown
+        );
+    }
+}

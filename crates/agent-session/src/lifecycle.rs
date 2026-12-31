@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::{CliContext, CliError, SessionRecord};
 use serde_json::{Value, json};
 
+mod disappearance;
 pub(crate) mod failed_close;
 pub(crate) mod recovery;
 mod refusals;
@@ -498,7 +499,20 @@ fn append_locked(journal: &Journal, row: &Value) -> Result<(), CliError> {
             .take(RECORD_BYTES as u64)
             .read_to_string(&mut previous)
             .map_err(|_| unavailable())?;
-        if serde_json::from_str::<Value>(&previous).ok().as_ref() == Some(&exit_identity) {
+        if row["exit"]["reason"] == "runtime-disappeared"
+            && serde_json::from_str::<Value>(&previous).ok().as_ref() == Some(&exit_identity)
+        {
+            return Ok(());
+        }
+    }
+    if row["operation"] == "exit-observed" {
+        // The session marker can move between runtimes. Deduplicate confirmed
+        // exits by launch and generation, even after another report intervenes.
+        let id = row["session_id"].as_str().ok_or_else(unavailable)?;
+        let history = read_locked(journal, id, 1000)?;
+        if matching_exit(&history, &exit_identity)
+            .is_some_and(|previous| previous["exit"]["reason"] != "runtime-disappeared")
+        {
             return Ok(());
         }
     }
@@ -533,6 +547,10 @@ pub(crate) fn read(context: &CliContext, id: &str, limit: usize) -> Result<Value
         return Ok(json!({"session_id": id, "records": []}));
     }
     let journal = Journal::lock(context, id)?;
+    read_locked(&journal, id, limit)
+}
+
+fn read_locked(journal: &Journal, id: &str, limit: usize) -> Result<Value, CliError> {
     let mut records = std::collections::VecDeque::new();
     for name in ["previous.jsonl", "current.jsonl"] {
         let path = journal.dir.join(name);
@@ -559,30 +577,61 @@ pub(crate) fn read(context: &CliContext, id: &str, limit: usize) -> Result<Value
     Ok(json!({"session_id": id, "records": records}))
 }
 
+fn matching_exit<'a>(history: &'a Value, identity: &Value) -> Option<&'a Value> {
+    history["records"].as_array()?.iter().rev().find(|row| {
+        row["operation"] == "exit-observed"
+            && row["result"]["ok"] == true
+            && row["session_incarnation"] == identity[0]
+            && row["session_generation"] == identity[1]
+    })
+}
+
 /// Return the timestamp of the successful stop observation for this exact
 /// runtime generation. It is a conservative inactivity bound when tmux no
 /// longer provides window activity.
 pub(crate) fn stopped_observed_at(context: &CliContext, target: &SessionRecord) -> Option<String> {
     let runtime = target.runtime.as_ref()?;
-    read(context, &target.id, 1000).ok()?["records"]
-        .as_array()?
-        .iter()
-        .rev()
-        .find(|row| {
-            row["operation"] == "exit-observed"
-                && row["result"]["ok"] == true
-                && row["session_incarnation"].as_str() == Some(runtime.launch_id.as_str())
-                && row["session_generation"].as_u64() == Some(runtime.generation)
-        })?["timestamp"]
-        .as_str()
-        .map(str::to_owned)
+    if !context
+        .state_dir
+        .join("lifecycle")
+        .join(&target.id)
+        .exists()
+    {
+        return None;
+    }
+    let journal = Journal::lock(context, &target.id).ok()?;
+    let history = read_locked(&journal, &target.id, 1000).ok()?;
+    let identity = json!([runtime.launch_id, runtime.generation]);
+    let row = matching_exit(&history, &identity)?;
+    let timestamp = row["timestamp"].as_str()?;
+    if row["exit"]["reason"] != "runtime-disappeared" {
+        return Some(timestamp.to_owned());
+    }
+    // Only the matching marker makes an inferred disappearance active.
+    let marker = disappearance::marker(context, target);
+    if !disappearance::marked(&marker, runtime) {
+        return None;
+    }
+    if let Ok(current) = crate::load_session_record(context, &target.id)
+        && crate::same_runtime_identity(current.runtime.as_ref(), Some(runtime))
+        && let Ok(Some(identity)) = crate::persisted_tmux_runtime_identity(&current)
+        && disappearance::pane_status(&current, &identity) == crate::ProcessGroupStatus::Running
+    {
+        // Keep the audit row. Release only this generation's deduplication
+        // marker under the writer lock so a later real exit can be recorded.
+        let _ = fs::remove_file(marker);
+        return None;
+    }
+    Some(timestamp.to_owned())
 }
 
 pub(crate) fn stopped_activity_snapshot(
     context: &CliContext,
     target: &SessionRecord,
 ) -> (String, Option<String>) {
-    observe_stopped(context, target);
+    if !observe_stopped(context, target) {
+        return ("unknown".to_string(), None);
+    }
     ("stopped".to_string(), stopped_observed_at(context, target))
 }
 
@@ -705,34 +754,23 @@ async fn with_auto_resume_view(
 
 /// Inventory and controller probes can observe an external disappearance even
 /// when the killed wrapper never got to report its exit status.
-pub(crate) fn observe_stopped(context: &CliContext, target: &SessionRecord) {
+/// Return false if the missing tmux target cannot establish a stop.
+pub(crate) fn observe_stopped(context: &CliContext, target: &SessionRecord) -> bool {
     let Some(runtime) = target.runtime.as_ref() else {
-        return;
+        return true;
     };
-    let marker = context
-        .state_dir
-        .join("lifecycle")
-        .join(&target.id)
-        .join("exit-observed.json");
-    // Fast path for repeated inventory snapshots: no segment scan or append.
-    if let Ok(file) = open(&marker, false) {
-        let mut bytes = String::new();
-        if file
-            .take(RECORD_BYTES as u64)
-            .read_to_string(&mut bytes)
-            .is_ok()
-            && serde_json::from_str::<Value>(&bytes).ok()
-                == Some(json!([runtime.launch_id, runtime.generation]))
-        {
-            return;
-        }
+    let identity = match crate::persisted_tmux_runtime_identity(target) {
+        Ok(Some(identity)) => identity,
+        // A session without a launched pane has no exit to journal.
+        Ok(None) => return true,
+        Err(_) => return false,
+    };
+    if disappearance::pane_status(target, &identity) != crate::ProcessGroupStatus::Stopped {
+        // A wrapper may already have reported an exit while draining stderr.
+        return stopped_observed_at(context, target).is_some();
     }
-    if crate::persisted_tmux_runtime_identity(target)
-        .ok()
-        .flatten()
-        .is_none()
-    {
-        return;
+    if disappearance::marked(&disappearance::marker(context, target), runtime) {
+        return true;
     }
     let stopped_by = read(context, &target.id, 1000).ok().and_then(|v| {
         v["records"].as_array().map(|rows| {
@@ -756,6 +794,7 @@ pub(crate) fn observe_stopped(context: &CliContext, target: &SessionRecord) {
         Ok(()),
         Some(recovery::observed_exit(context, target, known)),
     );
+    true
 }
 
 /// Choose a provisional diagnostic target for failures before record creation.
