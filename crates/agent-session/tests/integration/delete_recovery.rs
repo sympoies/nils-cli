@@ -281,3 +281,99 @@ fn mismatched_broker_cannot_turn_storage_failure_into_a_refusal() {
     assert!(!f.session.exists());
     assert!(load_coordination_registry(&f.state)["deleted_codex"].is_null());
 }
+
+fn move_excludes_recovery(idle: bool, incoming: bool) {
+    let (mut f, _provider) = if idle { bound() } else { stopped() };
+    let coordination = f.state.join("coordination");
+    let mut binding = json!({
+        "source_host":"source","destination_host":"destination",
+        "source_session_id":ID,"source_incarnation":incarnation(&f),
+        "provider":"codex","provider_session_id":THREAD,"account":"original"
+    });
+    let signed = json!({"payload":"fixture","signature":"fixture"});
+    let digest = "0".repeat(64);
+    let (side, entry, reason) = if incoming {
+        binding["source_generation"] = json!(1);
+        binding["account_binding_revision"] = json!(4);
+        binding["source_checkout_sha256"] = json!(digest);
+        binding["history"] = json!({"role":"codex_rollout","relative_path":"history.jsonl",
+            "source_relative_path":"sessions/history.jsonl","bytes":1});
+        (
+            "destination",
+            json!({"plan":binding,"outcome":"prepared","ticket":signed,
+            "checkout":{"cwd":f._tmp.path(),"device":1,"inode":1}}),
+            "move-destination-reserved",
+        )
+    } else {
+        binding["move_id"] = json!(uuid::Uuid::new_v4().to_string());
+        binding["nonce"] = json!(uuid::Uuid::new_v4().to_string());
+        binding["destination_checkout_sha256"] = json!(digest);
+        (
+            "source",
+            json!({"binding":binding,"proof":signed,"proof_sha256":digest,
+            "recovered":false}),
+            "move-source-fenced",
+        )
+    };
+    let path = coordination.join(format!("resume-move-{side}.v1.json"));
+    write_private_json(&path, &json!({"fixture":entry}));
+    let before = fs::read(&path).unwrap();
+    let output = if idle {
+        retire(&mut f)
+    } else {
+        f.delete_if_stopped(incarnation(&f))
+    };
+    let result = clean(&output);
+    assert_eq!(result["data"]["deleted"], true, "{result}");
+    assert_eq!(
+        result["data"]["recovery"],
+        json!({"status":"unavailable","reason":reason})
+    );
+    assert!(!f.session.exists());
+    assert!(!f.state.join(DIRECTORY).exists());
+    assert!(load_coordination_registry(&f.state)["deleted_codex"].is_null());
+    assert_eq!(fs::read(path).unwrap(), before);
+    if incoming {
+        // Destination admission treats even an unlocked writer file as a prior writer.
+        let key = agent_session::coordination::digest_bytes(format!("codex:{THREAD}").as_bytes());
+        assert!(
+            !coordination
+                .join(format!("provider-resume-{key}.lock"))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn move_fence_preserves_stopped_deletion() {
+    move_excludes_recovery(false, false);
+}
+
+#[test]
+fn move_fence_preserves_idle_deletion() {
+    move_excludes_recovery(true, false);
+}
+
+#[test]
+fn move_reservation_preserves_stopped_deletion() {
+    move_excludes_recovery(false, true);
+}
+
+#[test]
+fn move_reservation_preserves_idle_deletion() {
+    move_excludes_recovery(true, true);
+}
+
+#[test]
+fn move_ledger_error_still_refuses_deletion() {
+    let (f, _provider) = stopped();
+    write_private_json(
+        &f.state.join("coordination/resume-move-source.v1.json"),
+        &json!(CANARY),
+    );
+    let result = clean(&f.delete_if_stopped(incarnation(&f)));
+    assert_eq!(result["error"]["code"], "resume-move-state-unavailable");
+    assert!(f.session.join("session.json").exists());
+    assert!(!f.state.join(DIRECTORY).exists());
+    assert!(load_coordination_registry(&f.state)["deleted_codex"].is_null());
+}

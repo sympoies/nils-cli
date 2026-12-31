@@ -1047,6 +1047,10 @@ one exact local rollout. Deleted-source resume remains closed. Ordinary
 - An ineligible source can still be deleted. The result reports
   `unavailable` and a `recovery.reason`, such as `binding-unavailable`,
   `account-transition` or `history-unavailable`.
+- A resume move can exclude recovery without blocking guarded deletion.
+  An active source fence reports `move-source-fenced` and an incoming
+  reservation reports `move-destination-reserved`. Neither issues evidence.
+  A lock timeout or unreadable move ledger still refuses deletion.
 - If evidence cannot be saved, `delete-recovery-stage-failed` retains the
   record. The runtime has stopped, including after idle teardown. Correct
   the storage problem and retry with `--if-stopped`, the same incarnation

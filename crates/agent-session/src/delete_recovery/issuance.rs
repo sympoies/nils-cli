@@ -1,6 +1,7 @@
 //! Recovery is scoped to the two guarded CLI paths. The conversation guard
 //! outlives the record lock and the registry replacement.
 use super::*;
+use crate::cli::resume_move::{Refusal, source_fence};
 use crate::start_resume::deleted_codex::{self, Moment, Staged};
 
 #[derive(Debug, Serialize)]
@@ -10,13 +11,15 @@ pub(super) enum Outcome {
     Unavailable { reason: Reason },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum Reason {
     NeverLaunched,
     AccountTransition,
     BindingUnavailable,
     ConversationUnavailable,
+    MoveSourceFenced,
+    MoveDestinationReserved,
     RuntimeUnverified,
     BootUnavailable,
     BrokerUnverified,
@@ -60,23 +63,45 @@ fn candidate(record: &SessionRecord) -> Result<Binding<'_>, Reason> {
 
 pub(super) struct Guard<'a> {
     observed: &'a SessionRecord,
-    locked: Option<(Binding<'a>, fs::File)>,
+    binding: Option<Binding<'a>>,
+    _conversation: Option<fs::File>,
+    excluded: Option<Reason>,
 }
 
 pub(super) fn lock<'a>(
     context: &CliContext,
     observed: &'a SessionRecord,
 ) -> Result<Guard<'a>, CliError> {
-    let locked = if observed.agent == "codex"
+    let mut guard = Guard {
+        observed,
+        binding: None,
+        _conversation: None,
+        excluded: None,
+    };
+    if observed.agent == "codex"
         && let Ok(binding) = candidate(observed)
     {
-        let lock =
-            start_resume::conversation_lock(context, AgentKind::Codex, binding.conversation)?;
-        Some((binding, lock))
-    } else {
-        None
-    };
-    Ok(Guard { observed, locked })
+        let id = binding.conversation;
+        guard.binding = Some(binding);
+        match start_resume::raw_conversation_lock(context, AgentKind::Codex, id) {
+            Ok(lock) => {
+                guard._conversation = Some(lock);
+                if let Err(error) = source_fence::ensure_unfenced(context, AgentKind::Codex, id) {
+                    if error.code() != Refusal::SourceFenced.code() {
+                        return Err(error);
+                    }
+                    guard.excluded = Some(Reason::MoveSourceFenced);
+                }
+            }
+            // An incoming reservation excludes issuance. Creating a writer
+            // lock file here would also block the destination's admission.
+            Err(error) if error.code() == "resume-move-destination-reserved" => {
+                guard.excluded = Some(Reason::MoveDestinationReserved);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(guard)
 }
 
 pub(super) enum Prepared {
@@ -89,7 +114,7 @@ impl Guard<'_> {
     pub(super) fn recheck(&self, record: &SessionRecord) -> Result<(), CliError> {
         if record.agent == "codex"
             && let Ok(binding) = candidate(record)
-            && self.locked.as_ref().map(|(key, _)| key) != Some(&binding)
+            && self.binding.as_ref() != Some(&binding)
         {
             return Err(CliError::runtime(
                 "session-runtime-changed",
@@ -111,6 +136,9 @@ impl Guard<'_> {
             return Ok(Prepared::Other);
         }
         if let Err(reason) = candidate(before) {
+            return Ok(Prepared::Unavailable(reason));
+        }
+        if let Some(reason) = self.excluded {
             return Ok(Prepared::Unavailable(reason));
         }
         if !matches!(persisted_tmux_termination_state(after), Ok(None)) {
@@ -168,6 +196,9 @@ impl Guard<'_> {
             Err(reason) => return Ok(Prepared::Unavailable(reason)),
         };
         self.recheck(record)?;
+        if let Some(reason) = self.excluded {
+            return Ok(Prepared::Unavailable(reason));
+        }
         let Some(stopped) = stopped else {
             return Ok(Prepared::Unavailable(Reason::RuntimeUnverified));
         };
