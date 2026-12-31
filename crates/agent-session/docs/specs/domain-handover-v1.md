@@ -241,10 +241,13 @@ be fenced, include the machine. Keep existing operator permissions.
 Before enabling those writers, revoke the designation, reconcile, remove
 the exclusion and add the machine in one configuration update. The authority
 durably records the expanded set and increased revision before reactivation
-and writer release. Serialize the update with completion and deletion.
+and writer release. Serialize the update with completion. The operator
+must keep placement stable through the [deletion precondition](#before-deleting-p)
+and deletion.
+
 Reconcile coverage against the authoritative registry inventory at each
 scan. Unknown history, a new uncovered registry or evidence of a child
-outside the set blocks completion and deletion. Retain P, report
+outside the set blocks completion. The operator must retain P. Report
 `coverage-gap` and require enrollment and a new scan.
 A known outside child cannot be moved until its host is enrolled.
 Refuse an otherwise authorized request naming an unenrolled host with
@@ -257,9 +260,9 @@ For a parent change add the named child's host and required lifecycle
 evidence. Apply the same scope to preview, replay, queued work and reverse
 effects. Check membership, owner, grants and stage for those hosts on each
 request and again before each effect. Never use a scan as their proof.
-Discovery, completion and the deletion recheck require live scans
-across the participant set. No step probes excluded inventory machines
-for stage or liveness. For example, if a fourth host holding a child
+Discovery and completion require live scans across the participant set,
+including the fresh final pass before deletion. No step probes excluded
+inventory machines for stage or liveness. If a fourth host holding a child
 goes offline, P can still deliver to S and C can still move a child
 on S's host. The fourth host must return before H can finish.
 
@@ -291,11 +294,14 @@ No relay secret reaches a session.
    `step` (`observe`, `prepare`, `commit`, `abort` or `inspect`) and
    `effect_id` (authority-issued UUIDv7 stable for one row, child or scan).
    For mail use the step-specific fields below. For parent commit include
-   the verified endpoint `runtimes`. On observe and prepare at S include
-   `successor_base` (H's recorded S Identity or the requested S before
-   binding). Resolve targets from the authenticated participant set and
-   request. Return the same
-   HTTP envelope with `effect_id`, `nonce` and `state` (`observed`,
+   the verified endpoint `runtimes`. On `observe` and `prepare` include
+   `predecessor_base` at P and `successor_base` at S, both on a shared host.
+   These are H's original P and S Identities regardless of direction. Before
+   binding use the requested forward identities. Require the corresponding
+   [resume evidence](#endpoint-resumes) in both responses. Resolve targets
+   from the authenticated participant set and request.
+
+   Return the same HTTP envelope with `effect_id`, `nonce` and `state` (`observed`,
    `prepared`, `committed`, `aborted` or `absent`) in data. `inspect` reads the durable
    state. A missing entry cannot prove that a delayed prepare will never
    arrive. Persist an abort tombstone to exclude it.
@@ -417,6 +423,16 @@ an already decided effect or abort undecided work. It cannot start a new
 effect, disclose a receipt or authorize another queued row. New effects
 always need fresh authorization. Retain decisions through restart.
 
+While a conflicting reservation lacks a confirmed decision, authorized
+native writes including resume, delete and role changes refuse without
+mutation with `handover-reconcile-required` (CLI exit 75, HTTP 409 where
+applicable). This holds during authority outages and after revocation.
+Restore the original authority and its complete durable journal, verify
+continuity through the last decision and reconcile each effect before
+retrying. A stale backup or missing journal cannot establish that an
+operation was undecided. If the decision history cannot be proved, keep
+the reservation. There is no timeout, local override or forced release.
+
 For a parent change the child daemon owns the write. Check direct parent
 by `(session_id, session_created_at)` against A, independently of runtime
 proof. Check CHILD, CT, CI, G and N before and under the lineage and sorted
@@ -442,20 +458,26 @@ authority exchange. Always enforce handover proof, native checks and replay.
 ## Order and retry
 
 Persist H and each K before sending. Bind H on first forward apply to the
-owner, participant set and exact P and S. Exclude concurrent handovers
-by machine, ID and full creation time across all incarnations.
+owner, participant set, exact P and S and their verified runtime generations.
+Exclude concurrent handovers by machine, ID and full creation time across
+all incarnations.
 Keep this binding through forward completion. Release the pair on verified
 P deletion or completed rollback while retaining the replay records.
+
 Bind K to C, route and every request field. A preview observes only and grants no rights.
 It reports eligible or blocked rows without queuing, consuming exceptions
 or reserving the pair. Never use its K to apply. Retries with identical inputs
 recover the same effects after fresh authorization. Different inputs under
 one key conflict. A newly designated C uses fresh keys on the same H after
 reconciliation. It cannot replay the former actor's receipts or bypass a
-pending effect. Deduplicate effects across keys.
+pending effect. Deduplicate effects across keys. Retry with K only while
+selectors are unchanged. On `session-incarnation-conflict` refresh the
+exact runtimes and follow [endpoint resumes](#endpoint-resumes) before
+continuing with fresh keys.
 
-1. Establish S's readiness, then stop P under existing authority. After
-   interruption look up the exact runtimes and verify the intended state
+1. Establish S's readiness. Have P handle [blocked mail](#carries-and-blocked-mail),
+   then stop P under existing authority. After interruption look up the
+   exact runtimes and verify the intended state
    before repeating either operation. Never start a second successor.
 2. Apply P to S without `--final`. Snapshot eligible IDs and revisions for
    K, including the empty set. Retry K to settle that batch. A new pass
@@ -471,6 +493,8 @@ pending effect. Deduplicate effects across keys.
 4. Apply with `--final` and a new K for late mail, even after an empty
    first pass. Retry K for pending delivery. Move any remaining children
    and use a fresh K for new arrivals or another final batch.
+5. Retain P for rollback. Before deleting P, the operator must follow
+   the [deletion precondition](#before-deleting-p).
 
 ### Completion and missing evidence
 
@@ -500,36 +524,84 @@ Finish only on an applied final or reverse pass with both unread counts
 zero, no unresolved delivery, a complete scan and `children: []`. Only
 then return `complete: true`. This covers admitted mail at that instant.
 Repeat for later admissions. Keep P until rollback is no longer needed.
-Before guarded deletion revalidate the same coverage, empty child set and
-mail conditions under the deletion fence. A past success cannot authorize
-deletion.
 
-### Successor resume
+### Before deleting P
 
-H retains S's original identity and a durable chain of verified replacements.
-On a new K naming a changed S, its daemon must prove every intervening
-[native resume](coordination-mailbox-v1.md#same-session-resume-continuity).
-Record each successful broker replacement atomically with its continuity
-evidence, including when there was no mail. Return `successor_resumes`
-on S's observe and prepare as an ordered array of objects with `from` and
-`to` Identities and positive `from_generation` and `to_generation`. Start
-at `successor_base` and use an empty array for unchanged S. Require
-unchanged machine, ID and full creation time, exact prior stopped proof,
-a new launch ID and the next generation at each step. Bind the response
-to the effect and check the chain ends at the requested current S.
-Reject gaps, recreation, stale runtimes and unproved replacements.
+This is an operator precondition. Once rollback is no longer needed, pause
+placement changes and competing writers on all participants, including
+start, restore, reparenting and further handover changes. Have C run a
+fresh forward `message transfer --final --apply` under H with a new K.
+Verify current coverage, `complete: true`, `children: []`, both counts zero,
+no unresolved delivery and `scan_error: null`. Keep changes paused through
+[guarded deletion](../runbooks/session-lifecycle.md#delete-only-an-already-stopped-session)
+of that exact P with `--if-stopped`, `--expected-incarnation` and
+`--if-unread-empty`. On refusal, delay, changed state or any uncertainty
+about coverage or quiescence, keep P and repeat the check after repair.
 
-Reconcile or durably exclude all attempts against the prior runtime first.
-Never redirect prepared work. On the next authorized mutation the
-authority advances H's current S once under the pair fence. Preserve
-original receipts, child revisions and spent returns. Use fresh grants
-and exact current selectors. Old K inputs stay immutable. A stale caller
-gets `session-incarnation-conflict` and must refresh and use a new K
-under H. Resume the same phase without repeating settled effects, even
-when the prior response was lost.
-Require current S ready for forward work or proved stopped for rollback,
-including after a restart during reversal. A resume never reopens forward
-admission. P may change incarnation only for the verified rollback below.
+The scan reservation ends before deletion. No cross-host fence connects
+the two operations. Native delete checks local mail under lock but searches
+only its own state directory for children and skips unreadable records.
+A remote restore or parent change after the scan could therefore leave an
+orphan when deletion ends rollback. Delete cannot enforce this precondition
+and gains no new handover check or permission.
+
+### Endpoint resumes
+
+Each owning daemon records every [native resume](coordination-mailbox-v1.md#same-session-resume-continuity)
+that replaces a broker, even with no mail. On both `observe` and `prepare`
+return `predecessor_resumes` at P and `successor_resumes` at S, both when
+colocated. Each is an ordered array from the corresponding immutable base,
+empty only for an unchanged endpoint. Each step contains `from` and `to`
+Identities, positive unsigned 64-bit `from_generation` and `to_generation`,
+and `outcome` (`resumed` or `failed-restored`). Only `failed-restored`
+also contains `restored` with `identity` and `runtime_generation` for the
+prior session record.
+
+Persist the transition and carry history atomically with broker replacement.
+Keep the step pending until native recovery or launch success is durable.
+Under the owning locks attest `resumed` only for a successful launch and
+`failed-restored` only after proving the exact failed launch and associated
+processes stopped, its broker revoked and the saved pre-launch record
+restored and read back. Retain those proofs across crashes. A stopped
+broker alone proves neither exit nor restoration. Never infer an outcome
+from a generation number. A failure before replacement adds no step.
+
+The authority verifies the effect-bound daemon evidence on both calls.
+Start with the base identity and generation as both broker and session
+record. For each step require the exact preceding broker in `from` and
+`from_generation`, native stopped proof for it, unchanged machine, ID and
+full creation time, and a fresh launch ID. Require `to_generation` to be
+exactly one above the **record** generation. Advance the broker to `to`.
+On `resumed` advance the record too. On `failed-restored` require `restored`
+to match the unchanged record exactly. Thus after X(N) to failed Y(N+1),
+only a proved restoration of X permits Y(N+1) to a fresh Z(N+1).
+Repeated failures each need their own proof. Never skip B or accept equal
+generations after a successful launch.
+
+Restoration leaves mail carried to Y on Y. The next native replacement
+carries eligible unread rows from Y in place, retaining each actual carry,
+copy ID, original receipt, expiry and revision history. Never recopy from
+X, synthesize a direct X to Z carry or reset a transfer limit. Apply the
+[carry checks](#carries-and-blocked-mail) at every step. Uncarried unread
+rows remain attributed to their actual incarnation and count against
+completion when that endpoint is the source.
+
+Require H's recorded chain as an exact prefix and identical evidence on
+observe and prepare for an effect. Reject gaps, forks, reused
+launches, recreation and stale selectors. Both broker and record must end
+at the requested current runtime and verified generation. A failed step
+cannot be the endpoint. Require P unchanged and stopped and S ready for
+forward work. Rollback requires stopped S and a successfully resumed,
+ready P. An unavailable proof or pending outcome blocks advancement.
+Continuity never substitutes for native broker replacement checks or
+current stopped and ready proofs.
+
+Reconcile or durably exclude attempts against prior runtimes first.
+Never redirect prepared work. With fresh grants and a new K naming the
+current runtimes, the next authorized mutation advances only the verified
+tips under H's pair fence. Preserve old keys, receipts, child revisions,
+spent returns and phase even after a lost response. Preview never advances
+H. Neither endpoint's restart can reopen forward admission or a closed H.
 
 ## Mail, replies and return evidence
 
@@ -645,6 +717,16 @@ participant, forged evidence or attempt to bounce a returned row under a
 different key or H. Preserve the ordinary eight-hop limit. Keep the evidence needed
 to validate retained messages for their lifetime, even after P deletion.
 
+Neither a terminal return nor a collected reply can be forwarded onward
+as ordinary mail, even under another H. The sole inter-session leg still
+allowed for a collected reply is its verified return under this H. Have
+the holder handle these rows before stopping if they would otherwise need
+onward transfer. Block an attempted onward transfer with
+`message-forward-invalid`, retain the unread row and follow the
+[blocked mail rules](#carries-and-blocked-mail). Never strip history or
+invent a forward receipt. Verified same-session carries preserve the
+exception evidence and spent state.
+
 After broker retirement, ordinary send refuses with `coordination-unavailable` and stores
 nothing. A remote sender checks delivery for the refusal. Send a new message
 to `forwarding.original_sender` instead. Never open a stopped inbox for
@@ -652,26 +734,34 @@ admission. `complete` says nothing about refused sends.
 
 ## Rollback before deletion
 
-1. Stop S with existing authority. Drain or durably exclude pending
-   forward attempts. Once S has stopped, recovery only reads prior decisions
+1. Have S handle blocked mail, then stop S with existing authority.
+   Drain or durably exclude pending forward attempts. Once S has stopped,
+   recovery only reads prior decisions
    and settles or excludes those effects. Never initiate delivery to stopped S.
    Resume P under its original ID, machine and full
    creation time with a new incarnation. Verify native resume continuity
    and broker readiness. On interruption observe both exact sessions first.
    Reuse the verified resume, never recreate P under the old ID.
 2. Apply one logical `--rollback` transfer under H with S as A and resumed
-   P as B. Require H's current S, including any verified successor
-   resume, and the proved replacement of P. Atomically bind the reverse
-   pair and close forward admission at the first reverse apply.
-   Refuse other reverse pairs, a deleted or recreated P, an unproved
-   resume or a new forward H for this reversal.
-   A preview cannot consume the right to return.
+   P as B. Verify [both chains](#endpoint-resumes) from H's original
+   identities, with at least one successful resume of P. Atomically bind
+   the reverse pair and close forward admission at the first reverse apply.
+   A preview cannot consume the right to return. Refuse a different pair,
+   a deleted or recreated P, an unproved resume or a new H for this reversal.
 3. Return unread transferred copies under the one-use rule. Also transfer
    unexpired unread mail first addressed to S, using ordinary transfer
    eligibility and the same deduplication. Leave handled copies handled.
    Never resurrect P's settled original. Retry the same K after interruption
    or uncertainty. A fresh K in rollback direction resumes the same reverse
    ledger, including any newly admitted rows, without another reversal.
+
+   If P restarts before completion, reconcile old attempts, verify the
+   extended P chain and readiness, and use a fresh K with stopped S and
+   the new P. Advance the reverse pair once under the same fence, even
+   if the next effect is a child change. Resume only outstanding work.
+   Match returned copies through their carries and keep settled children
+   and spent returns closed. Apply the same rule to a verified restart
+   of S after stopping it again.
 4. Return only children whose forward receipt names this H and whose current
    direct parent is still S at the recorded post-change revision. Use
    `--rollback` with the observed child runtime, that revision and a fresh
@@ -711,16 +801,17 @@ is an interim result outside this refusal table.
 | 403 / 65 | `lineage-set-parent-forbidden` | Child outside the permitted direct relationship |
 | 403 / 65 | `handover-rollback-forbidden` | No matching H, deleted predecessor, invalid return or repeat reversal |
 | 403 / 65 | `handover-lifecycle-denied` | Lifecycle authority denied the write |
-| 409 / 65 | `session-incarnation-conflict` | Mismatched session identity, runtime or generation, including unproved successor replacement |
+| 409 / 65 | `session-incarnation-conflict` | Stale identity, runtime or generation, invalid P or S chain, or replacement outside the permitted direction |
 | 409 / 65 | `session-state-mismatch` | Running or working source |
 | 409 / 65 | `lineage-revision-conflict` | Stale N, including a return after another change |
 | 409 / 65 | `handover-binding-conflict` | Key reuse with changed inputs or conflicting pair |
 | 409 / 65 | `handover-order-invalid` | Phase prerequisite missing or forward admission closed |
 | 409 / 75 | `lifecycle-changed` | Prepared evidence or policy changed before effect |
-| 409 / 75 | `session-termination-in-progress`, `handover-reconcile-required` | Interrupted termination or unresolved effect |
+| 409 / 75 | `session-termination-in-progress` | Interrupted termination |
+| 409 / 75 | `handover-reconcile-required` | Unresolved effect or conflicting reservation without a confirmed decision |
 | 503 / 69 | `coordinator-record-missing`, `coordinator-record-invalid` | Absent file, or unreadable, unsafe or malformed file respectively |
 | 503 / 69 | `session-status-unknown`, `coordination-unavailable` | Unverifiable stop or unavailable destination broker respectively |
-| 503 / 69 | `handover-evidence-unavailable` | Required peer, stage, coverage, scan, policy, audit or transport failure. Use the [typed details](#responses) |
+| 503 / 69 | `handover-evidence-unavailable` | Required peer, stage, coverage, scan, policy, audit or transport failure, or unavailable native resume proof (including pending recovery, `missing-evidence`). Use the [typed details](#responses) |
 | 503 / 69 | `handover-rollback-unavailable` | Installation lacks reverse support |
 
 A batch reports per-row `message-forward-loop`, `message-forward-invalid`,
@@ -735,7 +826,8 @@ Record time, authenticated caller, endpoints, H, K, operation, direction,
 child and revision when applicable, result and typed reason for every
 attempt, denial, replay and settlement. Use null for unverified identities.
 Record the verified machine and cause for evidence failures, coverage
-revision for scans and proven incarnation transitions. Record per-row IDs
+revision for scans and proven incarnation transitions, including failed
+launches and verified restorations. Record per-row IDs
 and outcomes privately. Persist audit intent before
 mutation and finish it from the committed result on recovery. Never log
 message bodies, credentials, capability paths or raw peer diagnostics.
@@ -743,14 +835,18 @@ message bodies, credentials, capability paths or raw peer diagnostics.
 ## Deployment and implementation acceptance
 
 Managed handover is off by default. Absence of the designation disables
-all managed previews and writes. Existing operator commands stay available.
+all managed previews and writes. Existing operator permissions remain in
+force. Outstanding reservations still [block conflicting writes](#mutation-and-recovery).
 
 1. With the designation absent, configure and verify participant coverage.
    Deploy the scoped relay routes and participating daemons. Ordinary mail
    relay and succession-stop support alone are insufficient. Excluded
    machines need no handover deployment or stage probe.
 2. Verify that the authority and declared participants support the same
-   contract and stage (`forward` or `reversible`) at activation. Install
+   contract and stage (`forward` or `reversible`) at activation. Both stages
+   require evidence for both endpoints, failed-launch recovery, persistent
+   reservations and decisions, and the onward transfer restrictions. Verify
+   journal recovery and the operator deletion procedure before use. Install
    the designation last. Only unanimous activation at `reversible` yields
    `rollback_available: true`. This promises support, never future uptime.
 3. At runtime compare authenticated `handover_stage` values with the
@@ -758,19 +854,26 @@ all managed previews and writes. Existing operator commands stay available.
    effect or scan. A mismatch blocks that step. Never downgrade or invoke
    an operator route. A failed scan cannot undo an earlier mail effect.
 4. To upgrade or change membership, revoke first, reconcile work and
-   repeat activation. Retain H, placement history, decisions and return
-   evidence. Revocation alone never removes a participant.
+   repeat activation. Retain H, placement history, decisions, both resume
+   chains and return evidence. Revocation alone never removes a participant.
 
 ### Implementation split
 
 The companion relay enforces the deadlines and size limits and owns
 participant coverage, scoped stage checks, third-host caller proof,
 policy comparison, scan aggregation, safe errors,
-resume continuity and carry validation alongside its decision journal.
-Part 1 must implement these with the daemon writers, forward delivery,
-reply collection and parent changes. Enforce placement before permitting
-an exclusion. Part 2 enables the verified return and reverse child changes,
-including after S resumes. Both parts use the same data and error shapes.
+validation of both resume chains, restorations and carries, and durable
+decision recovery. The companion relay PR defines the placement record
+format, file protection and revision rules under its own security review.
+Enforce placement before permitting an exclusion.
+
+Part 1 implements native evidence and reservations from the first write,
+including conflicting command refusals, both endpoint histories and
+failed-launch recovery. Ship these with forward delivery, reply collection,
+onward restrictions, parent changes and the operator deletion procedure.
+Part 2 enables the verified return and reverse child changes, including
+advancing the reverse pair after either endpoint resumes. Both parts use
+the same data and error shapes.
 
 The forward implementation must persist return evidence from its first
 write. Until reversal ships, return `rollback_available: false`, refuse
@@ -828,9 +931,15 @@ operator and forwarding behavior remains intact.
 - Run the authority as a non-root reader with a read-only directory mount.
   Replace and unlink the designation on the host. Verify the next request
   observes each change without restarting the service.
-- Race enrollment, restore and an outside child against a scan and guarded
-  deletion. Reject missing coverage, skipped records and attempts to shrink
-  H. Exercise failed scans before and after delivery in both directions.
+- Race enrollment, restore and an outside child against a scan. Reject
+  missing coverage, skipped records and attempts to shrink H. Exercise
+  failed scans before and after delivery in both directions. Restore a
+  remote child after completion and verify the operator's fresh final pass
+  finds it. Demonstrate the post-scan race with the local child check.
+  Keep P on uncertainty and verify the native unread guard independently.
+- Lose the authority after prepare. Check conflicting native resume, delete
+  and role writes refuse across restart and revocation. A stale journal
+  cannot release the reservation. Recover the exact decision once.
 - Check HTTP, CLI JSON and text for the configured machine and each typed
   cause. Withhold details from former callers and foreign owners. Inject
   peer diagnostics and verify they reach neither responses nor audit.
@@ -842,3 +951,15 @@ operator and forwarding behavior remains intact.
   hosts and reject missing links, forged controllers and recreated sessions.
   Exercise both directions of ordinary endpoint mail through handling or
   expiry and check the audit distinguishes both from delivery.
+- Fail a resume of S after broker replacement and mail carry. Restore the record
+  and retry at the same generation with a fresh launch ID. Verify both
+  carry links, one readable copy and one return. Repeat without mail and
+  with consecutive failures. Refuse missing stop or restoration proof,
+  skipped failed brokers and equal generations after successful resumes.
+- Restart P after returning one copy and one child with more outstanding.
+  Lose a response and retry with the verified new P under H. Check both
+  observe and prepare reject broken chains. Verify one reverse ledger,
+  no duplicated mail or revision increments and no reopened returns.
+- Try to forward a returned copy and a collected reply to a third session,
+  including after a carry. Preserve both unread rows and allow only the
+  reply's one verified return under its original H.

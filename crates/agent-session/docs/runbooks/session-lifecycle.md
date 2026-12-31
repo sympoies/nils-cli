@@ -861,9 +861,16 @@ Have the operator [designate the current coordinator](../specs/domain-handover-v
 again after each coordinator resume. Save the handover ID, exact runtimes
 and each request ID before sending. Retry unanswered calls and
 `handover-in-progress` unchanged with the same request ID.
-If the successor resumes, reconcile outstanding effects and use its
-[verified new incarnation](../specs/domain-handover-v1.md#successor-resume)
-with fresh request IDs under the same handover. Never substitute a new session.
+
+If the successor resumes, or the predecessor resumes during rollback,
+reconcile outstanding effects and use the
+[verified current incarnations](../specs/domain-handover-v1.md#endpoint-resumes)
+with fresh request IDs under the same handover. After a failed launch,
+require native stop and restoration evidence before accepting a retry
+at the same generation. Never substitute a new session.
+If a conflicting command reports `handover-reconcile-required`, restore
+the authority and [recover its decision](../specs/domain-handover-v1.md#mutation-and-recovery).
+Never clear a reservation locally.
 
 1. Verify the successor is ready. Have the predecessor handle ordinary
    mail from the successor before stopping it under existing authority.
@@ -876,14 +883,23 @@ with fresh request IDs under the same handover. Never substitute a new session.
    the supplied runtime and revision.
 3. Apply `message transfer --final` with a new request ID for late mail.
    Repeat for new arrivals or remaining children. Require `complete: true`
-   and `children: []` together. Recheck coverage, children and mail under
-   the deletion guard before deleting the predecessor.
+   and `children: []` together. Retain the predecessor while rollback is needed.
 4. To undo before deletion, have the successor handle ordinary mail from
    the predecessor, stop the successor and reconcile outstanding deliveries.
    Resume the original predecessor and verify its new incarnation. Swap
    endpoints, keep the handover ID, apply `message transfer --rollback`
    once logically and use `lineage set-parent --rollback` for the listed
    children. Replay the reverse pass to check both completion conditions.
+   After a restart continue the same reversal with only outstanding work.
+
+Before deleting the predecessor, the operator must pause placement changes
+and competing writes across participants and have the current coordinator
+[repeat the final apply](../specs/domain-handover-v1.md#before-deleting-p)
+with a new request ID. Require a complete, empty result and keep writes
+paused through [guarded deletion](#delete-only-an-already-stopped-session)
+with the expected incarnation and unread check. No distributed fence spans
+the scan and delete. A remote child restored in between can be orphaned.
+If changes cannot be paused or the result is uncertain, keep the predecessor.
 
 For `handover-evidence-unavailable` use the verified `machine` and `cause`
 to restore the peer, align policy or repair scan coverage. Check `scan_error`
@@ -891,6 +907,9 @@ even on success. A null `children` value proves nothing. Keep the predecessor
 and retry the same request after repair. A delivery can already be committed.
 For ordinary mail blocked by `message-forward-loop` follow the
 [recipient recovery steps](../specs/domain-handover-v1.md#carries-and-blocked-mail).
+Have the recipient handle returned copies and collected replies before
+stopping if they would need onward transfer. Only the collected reply can
+still return once under the original handover.
 
 Replies to transferred copies go to the stopped predecessor. The final
 pass collects admitted replies, including the successor's own verified
