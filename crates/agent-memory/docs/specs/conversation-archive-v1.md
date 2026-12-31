@@ -148,17 +148,14 @@ text-block content, or an `attachment` row of type `queued_command` (its
 - the row, or its attachment, states an `origin.kind` other than `human`, a
   `commandMode` other than `prompt` or a `promptSource` of `system`, or the
   text starts with other machine markup (`<task-notification` and similar);
-- the row is Claude Code's synthetic interrupt marker (`[Request interrupted by user]`
-  or `[Request interrupted by user for tool use]`) for the active turn, with no
-  human `origin` or `promptSource`. A matching or absent `promptId` ends the
-  active turn. Repeating the marker without an ID or with the interrupted
-  turn's ID adds no row.
+- the text starts with `[Request interrupted by user`, even for a first
+  prompt, a new `promptId` or an explicit human source.
 
-A first prompt or a new `promptId` can carry the exact marker text. A linked
-answer can prove that input even when the prompt has no `turnPromptId`, as in
-Claude Code 2.1.310. The proof stops at the marker and never extends to an
-earlier turn. If a copied prefix shares that ID and there is no active turn
-of this session, keep the proven input. Copy marks still take precedence.
+Only the exact text `[Request interrupted by user]` or
+`[Request interrupted by user for tool use]` can cancel the active turn.
+The row must have no human `origin` or human `promptSource`. Its `promptId`
+must be absent or equal to the active turn's ID. A new ID cannot cancel a
+turn with a different or missing ID. Repeating the interrupt adds no row.
 
 An excluded row that states another `promptId` still starts a turn, so its
 answer is keyed to that turn. A prompt that is an agent-session notice is a
@@ -224,12 +221,6 @@ agrees.
   - it stands between an input and an answer that proves itself, or it is that
     input.
   - it follows a row that belongs to this file.
-
-  Both directions of proof require the same nonempty `sessionId` on every
-  row of the parent chain. This includes the preceding row when `parentUuid`
-  is unstated. A missing or different ID stops the chain. An answer that
-  cannot reach its input proves none of the intervening rows. These rules
-  apply equally to ordinary prompts and literal interrupt markers.
 
   A row is a copy when it, or a row after it, has one of these marks. This rule
   comes before the ones above:

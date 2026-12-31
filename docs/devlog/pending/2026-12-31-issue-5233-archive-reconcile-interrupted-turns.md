@@ -3,29 +3,26 @@
 
 ### Result
 
-- Claude and Codex transcript readers in nils-agent-memory now recognize
-  provider interrupt records ([Request interrupted by user], [Request
-  interrupted by user for tool use], and Codex turn_aborted) and restore
-  stop_reason: cancelled.
-- Turns interrupted before any agent text restore the same empty final row
-  (text: "", stop_reason: cancelled, without incomplete) that live capture
-  writes, while user prompts that merely quote the marker text remain normal
-  human rows.
-- Updated crates/agent-memory/docs/specs/conversation-archive-v1.md to document
-  transcript interrupt handling and empty cancelled final rows.
+- Archive import and reconcile restore `stop_reason: cancelled` for Claude
+  and Codex interruptions. They keep the last text or write an empty final
+  when the interruption came before any text.
+- Claude still excludes prompts starting with the interrupt prefix. Only
+  exact markers without a human source and with an absent or matching
+  prompt ID cancel an active turn.
 
 ### Why / context
 
-- Archive reconcile and import previously ignored provider interrupt records,
-  losing stop_reason: cancelled and omitting empty final rows for turns
-  interrupted before any text.
+- Recovery lost the cancellation recorded by live capture. Treating a
+  missing active ID as a wildcard also cancelled completed answers when a
+  marker belonged to a different turn.
 
 ### Evidence
 
-- Pre-fix red recorded via test-first-evidence (cargo test -p nils-agent-memory
-  --test transcript_import_interrupt: 0 passed, 3 failed); post-fix
-  nils-agent-memory: 94 passed; local-fast gate passed (nils-agent-memory +
-  nils-agent-session 5259 passed, 4 skipped).
+- Both markers incorrectly cancelled an ID-less completed answer in import
+  and reconcile at `97ff893a`. The regression now preserves `end_turn` on
+  first import and replay.
+- Across 34 comparisons with `9a489883`, completed turns and non-cancelling
+  marker cases produced byte-identical archives.
 
 ### Links
 

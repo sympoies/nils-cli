@@ -29,6 +29,9 @@ pub fn is_machine_prompt(text: &str) -> bool {
         .any(|prefix| text.starts_with(prefix))
 }
 
+/// Claude writes this `user` row when a turn is interrupted.
+pub(super) const INTERRUPT_MARKER: &str = "[Request interrupted by user";
+
 struct Turn {
     id: String,
     final_text: Option<Final>,
@@ -89,17 +92,6 @@ pub(super) fn parse(
         let ts = row["timestamp"].as_str().unwrap_or_default();
         let prompt = prompt_text(&row);
         oldest = oldest.min(VersionRange::of(&row));
-        // A sessionless answer cannot inherit ownership, but its text still
-        // supersedes an earlier candidate in the active turn.
-        if origin == Origin::Unproven
-            && stated_session(&row).is_none()
-            && let Some(active) = turn.as_mut()
-            && answer_text(&row).is_some()
-        {
-            *unattributed += 1;
-            active.final_text = None;
-            continue;
-        }
         let reason = match origin {
             Origin::Own => None,
             Origin::MarkedCopy => Some(&mut skipped.marked_copy),
@@ -126,9 +118,8 @@ pub(super) fn parse(
             Some("user") => {
                 if is_interrupt_marker(&row) {
                     let row_prompt_id = row["promptId"].as_str();
-                    let matches_turn = |active: &Turn| {
-                        row_prompt_id.is_none_or(|id| active.id.is_empty() || active.id == id)
-                    };
+                    let matches_turn =
+                        |active: &Turn| row_prompt_id.is_none_or(|id| active.id == id);
                     if let Some(active) = turn.as_mut().filter(|active| matches_turn(active)) {
                         let interrupted_id = (!active.id.is_empty()).then(|| active.id.clone());
                         if let Some(done) = active.final_text.as_mut() {
@@ -354,9 +345,8 @@ fn is_clear(row: &Value) -> bool {
     text.is_some_and(|text| text.starts_with("<command-name>/clear<"))
 }
 
-/// Exact marker text without an explicit human source. Only the active
-/// turn can tell us whether this is an interrupt or a literal prompt.
-pub(super) fn is_interrupt_marker(row: &Value) -> bool {
+/// Only an exact marker without a human source can interrupt a turn.
+fn is_interrupt_marker(row: &Value) -> bool {
     if row["type"] != "user"
         || row["isMeta"].as_bool() == Some(true)
         || row["isCompactSummary"].as_bool() == Some(true)
@@ -373,17 +363,14 @@ pub(super) fn is_interrupt_marker(row: &Value) -> bool {
         return false;
     };
     matches!(
-        text.trim(),
+        text.as_str(),
         "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
     )
 }
 
-/// A possible human input. A marker with a promptId can start a turn, even
-/// when only its answer proves ownership. The parser consumes interruptions
-/// and repeats before emitting any human text.
+/// The text of a prompt that a human wrote.
 pub(super) fn prompt_text(row: &Value) -> Option<String> {
     if row["type"] != "user"
-        || (!row["promptId"].is_string() && is_interrupt_marker(row))
         || row["isMeta"].as_bool() == Some(true)
         || row["isCompactSummary"].as_bool() == Some(true)
         // Rows with no origin are human prompts (spec); a stated
@@ -434,7 +421,8 @@ fn raw_user_text(content: &Value) -> Option<String> {
 fn user_text(content: &Value) -> Option<String> {
     let text = raw_user_text(content)?;
     let trimmed = text.trim_start();
-    (!trimmed.is_empty() && !is_machine_prompt(trimmed)).then_some(text)
+    let machine = trimmed.starts_with(INTERRUPT_MARKER) || is_machine_prompt(trimmed);
+    (!trimmed.is_empty() && !machine).then_some(text)
 }
 
 /// Lowercase level string, from a string or an object with `level`.
@@ -447,6 +435,6 @@ fn effort(value: &Value) -> Option<String> {
 
 /// The row's own non-empty `sessionId`; a row that does not state one is not
 /// attributed to any session.
-pub(super) fn stated_session(row: &Value) -> Option<&str> {
+fn stated_session(row: &Value) -> Option<&str> {
     row["sessionId"].as_str().filter(|id| !id.is_empty())
 }

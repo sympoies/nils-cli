@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use super::claude::{is_command, is_interrupt_marker, prompt_text, stated_session};
+use super::claude::{INTERRUPT_MARKER, is_command, prompt_text};
 use super::claude_versions::VersionRange;
 
 /// Where a row comes from.
@@ -29,7 +29,6 @@ use Origin::*;
 struct Line<'a> {
     line: &'a str,
     uuid: Option<String>,
-    session: Option<String>,
     parent: Parent,
     part: Part,
     /// The `promptId` of a `user` row.
@@ -132,10 +131,7 @@ fn origins(lines: &[Line], ordered: &[(usize, Option<usize>)]) -> Vec<Origin> {
     let mut start = 0;
     for (index, parent) in ordered {
         let line = &lines[*index];
-        let mut own = line.proof
-            || parent.is_some_and(|parent| {
-                origins[parent] == Own && line.same_session(&lines[ordered[parent].0])
-            });
+        let mut own = line.proof || parent.is_some_and(|parent| origins[parent] == Own);
         if let Some(id) = &line.prompt_id {
             own |= id.is_some() && shared.is_some_and(|shared| shared != id);
             shared.get_or_insert(id);
@@ -149,7 +145,7 @@ fn origins(lines: &[Line], ordered: &[(usize, Option<usize>)]) -> Vec<Origin> {
         origins.push(if own { Own } else { Unproven });
         if line.proof && line.part == Part::Answer {
             // The answer also proves its input, and the rows between them.
-            for row in input_of(lines, ordered, line, *parent) {
+            for row in input_of(lines, ordered, *parent) {
                 if row >= start {
                     origins[row] = Own;
                 }
@@ -164,19 +160,13 @@ fn origins(lines: &[Line], ordered: &[(usize, Option<usize>)]) -> Vec<Origin> {
 fn input_of(
     lines: &[Line],
     ordered: &[(usize, Option<usize>)],
-    answer: &Line,
     mut parent: Option<usize>,
 ) -> Vec<usize> {
     let mut path = Vec::new();
     let mut note = None;
     while let Some(row) = parent {
-        let line = &lines[ordered[row].0];
-        if !answer.same_session(line) {
-            // No input was reached, so the intervening rows have no proof either.
-            return Vec::new();
-        }
         path.push(row);
-        match line.part {
+        match lines[ordered[row].0].part {
             Part::Input { prompt } if !prompt || note.is_none() => return path,
             Part::Note => note = note.or(Some(path.len())),
             Part::Between | Part::Other => {}
@@ -189,10 +179,6 @@ fn input_of(
 }
 
 impl<'a> Line<'a> {
-    fn same_session(&self, other: &Self) -> bool {
-        self.session.is_some() && self.session == other.session
-    }
-
     fn read(line: &'a str) -> Option<Self> {
         let row: Value = serde_json::from_str(line).ok()?;
         if row["isSidechain"].as_bool() == Some(true) {
@@ -213,7 +199,6 @@ impl<'a> Line<'a> {
         Some(Self {
             line,
             uuid: string("uuid"),
-            session: stated_session(&row).map(str::to_owned),
             parent,
             part,
             prompt_id: user.then(|| string("promptId")),
@@ -244,10 +229,8 @@ impl Part {
                     Part::Note
                 }
             }
-            // Both cases stop input_of here. A proven answer may claim a
-            // possible literal prompt, but never a row before the marker.
             Some("user") if prompt || is_command(row) => Part::Input { prompt },
-            Some("user") if is_interrupt_marker(row) => Part::End,
+            Some("user") if starts(INTERRUPT_MARKER) => Part::End,
             Some("user") if is_output(row) => Part::Between,
             // Such as a shell command, a task notification or an image.
             Some("user") if !hidden => Part::Input { prompt },

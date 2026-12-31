@@ -61,68 +61,51 @@ fn json_lines(lines: &[Value]) -> String {
 const INTERRUPT: &str = "[Request interrupted by user]";
 const TOOL_INTERRUPT: &str = "[Request interrupted by user for tool use]";
 
-fn check_answer_proves_marker(capture_kind: &'static str, marker: &str) {
-    let transcripts = TempDir::new().unwrap();
-    let file = transcripts.path().join("session.jsonl");
-    let lines = [
-        json!({
-            "type": "user", "uuid": "input", "parentUuid": null, "version": "2.1.310",
-            "sessionId": "session", "promptId": "first", "timestamp": "2026-12-10T10:00:00Z",
-            "message": {"role": "user", "content": marker}
-        }),
-        json!({
-            "type": "assistant", "uuid": "reply", "parentUuid": "input", "version": "2.1.310",
-            "sessionId": "session", "session_id": "session", "timestamp": "2026-12-10T10:00:01Z",
-            "message": {"role": "assistant", "stop_reason": "end_turn",
-                        "content": [{"type": "text", "text": "answer"}]}
-        }),
-    ];
-    fs::write(&file, json_lines(&lines)).unwrap();
-    let sources = [Source {
-        harness: Harness::Claude,
-        owner: Some(owner()),
-        conversation: "session".into(),
-        files: vec![file],
-    }];
-    let dir = TempDir::new().unwrap();
-    let options = import_options(&dir, capture_kind);
-    let path = dir.path().join("builder/2026-12.host-a.jsonl");
-    let first = import(&sources, &options).unwrap();
-    let before = fs::read(&path);
-    let replay = import(&sources, &options).unwrap();
-    assert_eq!((first.total_written(), replay.total_written()), (2, 0));
-    assert_eq!(replay.total_skipped(), 2);
-    assert_eq!(fs::read(path).unwrap(), before.unwrap());
-
-    let rows = read_archive_rows(&dir);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].cls, Cls::Human);
-    assert_eq!(rows[0].turn_id, "first");
-    assert_eq!(rows[0].text, marker);
-    assert_eq!(rows[1].cls, Cls::Final);
-    assert_eq!(rows[1].turn_id, "first");
-    assert_eq!(rows[1].text, "answer");
-    assert_eq!(rows[1].stop_reason.as_deref(), Some("end_turn"));
-}
-
 #[test]
-fn import_answer_proves_marker() {
-    check_answer_proves_marker("import", INTERRUPT);
-}
-
-#[test]
-fn import_answer_proves_tool_marker() {
-    check_answer_proves_marker("import", TOOL_INTERRUPT);
-}
-
-#[test]
-fn reconcile_answer_proves_marker() {
-    check_answer_proves_marker("reconcile", INTERRUPT);
-}
-
-#[test]
-fn reconcile_answer_proves_tool_marker() {
-    check_answer_proves_marker("reconcile", TOOL_INTERRUPT);
+fn new_marker_id_preserves_completed_turn_without_id() {
+    let mut results = Vec::new();
+    for marker in [INTERRUPT, TOOL_INTERRUPT] {
+        let transcripts = TempDir::new().unwrap();
+        let file = transcripts.path().join("session.jsonl");
+        let lines = [
+            json!({
+                "type": "user", "uuid": "input", "sessionId": "session",
+                "timestamp": "2026-12-10T10:00:00Z",
+                "message": {"role": "user", "content": "question"}
+            }),
+            json!({
+                "type": "assistant", "uuid": "reply", "parentUuid": "input",
+                "sessionId": "session", "session_id": "session", "timestamp": "2026-12-10T10:00:01Z",
+                "message": {"role": "assistant", "stop_reason": "end_turn",
+                            "content": [{"type": "text", "text": "answer"}]}
+            }),
+            json!({
+                "type": "user", "uuid": "stop", "parentUuid": "reply",
+                "sessionId": "session", "promptId": "new", "timestamp": "2026-12-10T10:00:02Z",
+                "message": {"role": "user", "content": marker}
+            }),
+        ];
+        fs::write(&file, json_lines(&lines)).unwrap();
+        let sources = [Source {
+            harness: Harness::Claude,
+            owner: Some(owner()),
+            conversation: "session".into(),
+            files: vec![file],
+        }];
+        for kind in ["import", "reconcile"] {
+            let dir = TempDir::new().unwrap();
+            let options = import_options(&dir, kind);
+            let path = dir.path().join("builder/2026-12.host-a.jsonl");
+            assert_eq!(import(&sources, &options).unwrap().total_written(), 2);
+            let before = fs::read(&path).unwrap();
+            assert_eq!(import(&sources, &options).unwrap().total_written(), 0);
+            assert_eq!(fs::read(path).unwrap(), before);
+            let rows = read_archive_rows(&dir);
+            assert_eq!(rows[1].text, "answer");
+            results.push(rows[1].stop_reason.clone());
+        }
+    }
+    assert_eq!(results, vec![Some("end_turn".to_string()); 4]);
 }
 
 fn claude_transcript_lines() -> Vec<Value> {
@@ -187,7 +170,7 @@ fn claude_transcript_lines() -> Vec<Value> {
             "timestamp": "2026-12-10T10:02:02.000Z",
             "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user for tool use]"}]}
         }),
-        // Turn 4: user prompt that only quotes the interrupt marker text (must NOT count as interrupt)
+        // Turn 4: excluded marker prefix with an answer of its own
         json!({
             "type": "user", "uuid": "c-9", "sessionId": "prov-claude-int",
             "promptId": "p-quote-prefix", "turnPromptId": "p-quote-prefix",
@@ -202,8 +185,7 @@ fn claude_transcript_lines() -> Vec<Value> {
                 "content": [{"type": "text", "text": "that marker means the user cancelled"}]
             }
         }),
-        // Turn 5: user prompt whose exact text is the marker, WITHOUT promptSource or origin
-        // (ordinary prompt shape with its own matching promptId and turnPromptId; must NOT count as interrupt)
+        // Turn 5: a new ID starts a separate turn but the marker stays excluded
         json!({
             "type": "user", "uuid": "c-11", "sessionId": "prov-claude-int",
             "promptId": "p-quote-exact", "turnPromptId": "p-quote-exact",
@@ -218,7 +200,7 @@ fn claude_transcript_lines() -> Vec<Value> {
                 "content": [{"type": "text", "text": "literal marker explained"}]
             }
         }),
-        // Turn 6: typed user prompt whose exact text is the tool-use marker
+        // Turn 6: an explicit human source does not lift the prefix exclusion
         json!({
             "type": "user", "uuid": "c-13", "sessionId": "prov-claude-int",
             "promptId": "p-quote-typed", "turnPromptId": "p-quote-typed",
@@ -345,6 +327,35 @@ fn codex_rollout_lines() -> Vec<Value> {
 }
 
 #[test]
+fn excluded_marker_text_does_not_cancel_a_completed_turn() {
+    let lines = claude_transcript_lines();
+    let parse = |turn: &[Value]| {
+        agent_memory::transcript_import::parse(Harness::Claude, &[&json_lines(turn)], &owner())
+    };
+    let mut marker = lines[4].clone();
+    marker["promptId"] = "p-done".into();
+    marker["turnPromptId"] = "p-done".into();
+    for text in [INTERRUPT, TOOL_INTERRUPT] {
+        marker["message"]["content"] = text.into();
+        // Even a proven first row with a prompt ID stays excluded.
+        assert!(parse(std::slice::from_ref(&marker)).is_empty());
+
+        let mut human = marker.clone();
+        human["origin"] = json!({"kind": "human"});
+        let mut typed = marker.clone();
+        typed["promptSource"] = "typed".into();
+        let mut quoted = marker.clone();
+        quoted["message"]["content"] = format!("{text} appeared in the log").into();
+        for excluded in [human, typed, quoted] {
+            let rows = parse(&[lines[0].clone(), lines[1].clone(), excluded]);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[1].text, "complete answer");
+            assert_eq!(rows[1].stop_reason.as_deref(), Some("end_turn"));
+        }
+    }
+}
+
+#[test]
 fn idless_interrupts_and_repeats_close_only_the_active_turn() {
     let answer = |text: &str| {
         json!({
@@ -402,7 +413,7 @@ fn claude_reconcile_and_import_restore_cancelled_stop_reason_and_are_idempotent(
             &import_options(&dir, capture_kind),
         )
         .unwrap();
-        assert_eq!(first.total_written(), 14, "{capture_kind}");
+        assert_eq!(first.total_written(), 11, "{capture_kind}");
 
         let rows = read_archive_rows(&dir);
         let finals: Vec<(&str, &str, Option<&str>, Option<bool>)> = rows
@@ -462,15 +473,6 @@ fn claude_reconcile_and_import_restore_cancelled_stop_reason_and_are_idempotent(
                 ("p-done", "complete question"),
                 ("p-text", "question interrupted after text"),
                 ("p-tool", "question interrupted during tool"),
-                (
-                    "p-quote-prefix",
-                    "[Request interrupted by user] appeared in the log",
-                ),
-                ("p-quote-exact", "[Request interrupted by user]"),
-                (
-                    "p-quote-typed",
-                    "[Request interrupted by user for tool use]"
-                ),
                 ("p-empty", "question interrupted before text"),
             ],
             "{capture_kind}"
@@ -485,7 +487,7 @@ fn claude_reconcile_and_import_restore_cancelled_stop_reason_and_are_idempotent(
         )
         .unwrap();
         assert_eq!(second.total_written(), 0, "{capture_kind}");
-        assert_eq!(second.total_skipped(), 14, "{capture_kind}");
+        assert_eq!(second.total_skipped(), 11, "{capture_kind}");
         assert_eq!(fs::read(&path).unwrap(), before, "{capture_kind}");
     }
 }
@@ -671,7 +673,7 @@ fn reconcile_does_not_duplicate_or_change_live_captured_interrupt_rows() {
 
     let report = import(&sources, &opts).unwrap();
     assert_eq!(report.total_skipped(), 4);
-    assert_eq!(report.total_written(), 20);
+    assert_eq!(report.total_written(), 17);
 
     // Every live-captured interrupt row stays untouched and appears exactly once.
     let all_lines: Vec<String> = fs::read_to_string(&path)
