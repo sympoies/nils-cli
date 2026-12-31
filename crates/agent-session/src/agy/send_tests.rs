@@ -99,7 +99,11 @@ pub(super) fn wait_journal_row(h: &Harness, id: &str, kind: &str) -> Value {
     let path = crate::session_dir(&h.context, id).join("activity.journal.jsonl");
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let journal = fs::read_to_string(&path).unwrap();
+        let journal = match fs::read_to_string(&path) {
+            Ok(journal) => journal,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => panic!("failed to read {}: {err}", path.display()),
+        };
         let row = journal
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
