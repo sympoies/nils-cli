@@ -296,11 +296,12 @@ failure: the bridge waits up to 360 s for it, the renewal window plus one 60
 s pull budget. Renewals observed after the failure reached the replica 34-52
 s later, inside that budget.
 
-Once the newer login appears, the bridge uses the same conversation and
-runtime for a fresh prompt asking agy to continue from recorded history and
-skip completed work. Setup replay stays outside the live turn. The bridge
-sends only the new prompt and applies the usual approval policy. A second
-expiry ends automatic recovery.
+If the ACP front is still running when the newer login appears, the bridge
+reloads the worker in the same conversation and runtime. It sends one fresh
+prompt asking agy to continue from recorded history and skip completed work.
+Setup replay stays outside the live turn. The original prompt is never sent
+again. The usual approval policy applies. A second expiry ends automatic
+recovery.
 
 The failed turn is on record before the wait starts, so it is kept when the
 provider exits or the session stops during the wait. The record does not
@@ -314,7 +315,7 @@ interrupt during reload lets setup finish and suppresses the continuation
 prompt. Session stop and delete kill the runtime and are not delayed by the
 wait. Once sent, the continuation uses normal cancellation.
 
-A wait that ends without a newer usable login adds
+If the front stays live, reaching the deadline without a newer usable login adds
 `last_turn.continuation_refused: "no_newer_login"` to that record. It
 changes nothing else, and it is not written once another turn has started.
 If the write fails, only the reason is missing and input still opens.
@@ -331,10 +332,20 @@ and then needs a new worker. A tool update that arrives after a matched
 expiry, also while a recovery is pending, leads to the same state. The state
 is not idle: shell reservations and interrupts are refused as unavailable.
 
-The bridge reads provider output during the renewal wait. A late tool update
-or the end of the front process's output ends the wait at once. Other late
-output of the failed worker is ignored. A worker that exits while the front
-process keeps running gives no such signal, so the wait then runs to its limit.
+During the renewal wait, the bridge checks for a partial frame, buffered
+output and readable bytes in the provider pipe. It checks the output again
+after capturing the worker tree. Pending output defers `session/close` until
+the bridge reads it. A late tool update ends automatic recovery. A partial
+frame that remains incomplete at the deadline prevents continuation.
+
+If the ACP front exits during the wait or reload after a matched expiry,
+the session stops with `agy-login-expired`, even with a newer login on disk.
+This also applies when the output ends partway through a frame. A complete
+malformed frame still reports a protocol error. The bridge never starts
+another front or sends a continuation after that exit. The next user
+or mailbox message can start a new worker. A worker exit alone does not end
+the wait while the front remains live. An exit without a matched expiry
+keeps its ordinary provider error.
 
 If the late update arrives before the response to `session/close`, the reload
 finishes but the continuation is not sent. The next send then needs no other

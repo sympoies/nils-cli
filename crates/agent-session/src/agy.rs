@@ -663,7 +663,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
             Some(_) => None,
             None => initial_prompt(&record)?,
         };
-        let status = control::BridgeStatus {
+        let live = control::BridgeStatus {
             binding,
             conversation_id: session.id,
             model: session.model,
@@ -674,7 +674,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         };
         // The conversation the bridge serves: a clear replaces it in place
         // while the runtime, pane and provider child stay (#4934).
-        let conversation = clear::Conversation::new(&status.conversation_id);
+        let conversation = clear::Conversation::new(&live.conversation_id);
         let view = std::sync::Arc::new(std::sync::Mutex::new(turn::View::Idle));
         let (commands, command_receiver) = tokio::sync::mpsc::channel(1);
         let control = control::Control {
@@ -683,7 +683,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
             conversation: conversation.clone(),
         };
         let tracker = turn::Tracker::new(conversation.clone(), view);
-        let runtime_id = status.binding.launch_id.clone();
+        let runtime_id = live.binding.launch_id.clone();
         let (sink, drain) = turn::projector(
             context.clone(),
             record.id.clone(),
@@ -707,14 +707,22 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
             startup_settle::spawn(context.clone(), record.clone(), control.view.clone());
         }
         println!("{}", ready_line(session.mode));
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             result = protocol::drain(
-                context, &mut input, &mut frames, &conversation, &status.binding.cwd, model,
-                session.mode, &mut turns, prompt.as_deref(), &policy, &capture, login,
+                context, &mut input, &mut frames, &conversation, &live.binding.cwd, model,
+                session.mode, &mut turns, prompt.as_deref(), &policy, &capture, login, protocol::output_quiet,
             ) => result,
             _ = child.wait() => Err(protocol::provider_unavailable()),
-            result = listener.serve(context, &record.id, &status, &control) => result,
+            result = listener.serve(context, &record.id, &live, &control) => result,
+        };
+        // Either the ACP pipe or the child wait can report the exit first.
+        // Keep the matched failure until a live worker has reloaded.
+        match result {
+            Err(error) if turns.login_expired() && protocol::provider_output_ended(&error) => {
+                Err(protocol::login_expired())
+            }
+            other => other,
         }
     }
     .await;
