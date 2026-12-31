@@ -427,7 +427,7 @@ pub(crate) fn front(record: &SessionRecord) -> Option<libc::pid_t> {
 }
 
 pub(crate) fn verify_stopped(record: &SessionRecord) -> Result<(), SessionTerminationFailure> {
-    if super::for_record(record).is_none() || crate::recorded_runtime_is_from_prior_boot(record) {
+    if crate::recorded_runtime_is_from_prior_boot(record) {
         return Ok(());
     }
     let Some(Published { processes, .. }) = recorded_processes(record)? else {

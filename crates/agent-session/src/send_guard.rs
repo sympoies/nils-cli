@@ -195,9 +195,10 @@ impl Admission<'_> {
     ) -> Result<(), CliError> {
         self.timeout(stage)?;
         self.identity(stage)?;
-        if let Some(runtime) = crate::structured_runtime::for_record(self.record) {
+        let runtime = crate::structured_runtime::for_record(self.record);
+        if runtime.is_some() {
             // The bridge owns the only writer and has no composer to observe.
-            self.check_idle(stage, jiff::Timestamp::now(), Some(runtime))?;
+            self.check_idle(stage, jiff::Timestamp::now(), runtime)?;
             return self.timeout(stage).map(|_| ());
         }
         if (self.args.require_idle
@@ -217,7 +218,7 @@ impl Admission<'_> {
                 stage,
             ));
         }
-        self.idle(stage)?;
+        self.check_idle(stage, jiff::Timestamp::now(), runtime)?;
         let observe =
             self.args.require_empty_composer || self.verify_composer || pasted_text.is_some();
         if !observe && self.record.agent == "claude" {
@@ -303,7 +304,7 @@ impl Admission<'_> {
         // Hooks can publish a switch during the pane read under the record lock.
         self.check_conversation(stage)?;
         // An ingest can queue during the pane read; probe again after it.
-        self.idle(stage)?;
+        self.check_idle(stage, jiff::Timestamp::now(), runtime)?;
         self.timeout(stage)?;
         Ok(())
     }

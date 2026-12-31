@@ -69,10 +69,16 @@ fn unknown() -> CliError {
 }
 
 pub(crate) fn prove_processes(record: &SessionRecord) -> Result<(), CliError> {
-    control::verify_stopped(record).map_err(|reason| match reason {
-        crate::SessionTerminationFailure::ProcessStillRunning => refusal("resume-source-live"),
-        _ => unknown(),
-    })
+    // The import path checks stopped records from any harness.
+    let Some(runtime) = crate::structured_runtime::for_record(record) else {
+        return Ok(());
+    };
+    runtime
+        .verify_stopped(record)
+        .map_err(|reason| match reason {
+            crate::SessionTerminationFailure::ProcessStillRunning => refusal("resume-source-live"),
+            _ => unknown(),
+        })
 }
 
 // Preflight must not create a lock or change permissions. The bridge takes
