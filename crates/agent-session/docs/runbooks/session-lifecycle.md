@@ -848,32 +848,46 @@ reviewed daemon and relay implementations. On a forward-only installation
 `rollback_available` is false and **mail cannot be returned**. Defer any
 move that requires rollback until all participants support it.
 
-Managed handover starts disabled. Follow the
-[activation sequence](../specs/domain-handover-v1.md#deployment-and-implementation-acceptance)
-before installing the designation. Keep it revoked during mixed-stage
-upgrades and preserve the handover records.
+Managed handover starts disabled. The operator must
+[declare the participants](../specs/domain-handover-v1.md#participants-and-coverage)
+and prove that excluded machines cannot hold or acquire a child unnoticed.
+Follow the [activation sequence](../specs/domain-handover-v1.md#deployment-and-implementation-acceptance).
+Revoke before changing stage or expanding membership. Preserve the journal.
+Never remove an offline participant to finish.
 
 Have the operator [designate the current coordinator](../specs/domain-handover-v1.md#current-coordinator)
 again after each coordinator resume. Save the handover ID, exact runtimes
-and each request ID before sending. Check the result after an interruption
-and retry an unanswered call with identical parameters. If evidence is
-missing, restore the affected peer or designation and reconcile before
-continuing. Never create a replacement just to retry.
+and each request ID before sending. Retry unanswered calls unchanged.
+If the successor resumes, reconcile outstanding effects and use its
+[verified new incarnation](../specs/domain-handover-v1.md#successor-resume)
+with fresh request IDs under the same handover. Never substitute a new session.
 
-1. Verify the successor is ready. Stop the predecessor using existing
-   authority and retain its record. Preview `message transfer` and check
-   the pair, eligibility and rollback support.
+1. Verify the successor is ready. Have the predecessor handle ordinary
+   mail from the successor before stopping it under existing authority.
+   Retain its record. Preview `message transfer` and check the pair,
+   eligibility and rollback support.
 2. Apply with a fresh request ID and retry that ID to settle pending
-   deliveries. Resolve blocked or rejected rows. Move each listed direct
-   child with `lineage set-parent` and the supplied runtime and revision.
+   deliveries. Resolve blocked or rejected rows. The initial pass does
+   not scan children. Preview `message transfer --final` without `--apply`
+   for the list. Move each direct child with `lineage set-parent` and
+   the supplied runtime and revision.
 3. Apply `message transfer --final` with a new request ID for late mail.
    Repeat for new arrivals or remaining children. Require `complete: true`
-   and an empty `children` array together before considering guarded deletion.
-4. To undo before deletion, stop the successor and reconcile outstanding
-   deliveries. Resume the original predecessor and verify its new incarnation.
-   Swap endpoints, keep the handover ID, apply `message transfer --rollback`
+   and `children: []` together. Recheck coverage, children and mail under
+   the deletion guard before deleting the predecessor.
+4. To undo before deletion, have the successor handle ordinary mail from
+   the predecessor, stop the successor and reconcile outstanding deliveries.
+   Resume the original predecessor and verify its new incarnation. Swap
+   endpoints, keep the handover ID, apply `message transfer --rollback`
    once logically and use `lineage set-parent --rollback` for the listed
    children. Replay the reverse pass to check both completion conditions.
+
+For `handover-evidence-unavailable` use the verified `machine` and `cause`
+to restore the peer, align policy or repair scan coverage. Check `scan_error`
+even on success. A null `children` value proves nothing. Keep the predecessor
+and retry the same request after repair. A delivery can already be committed.
+For ordinary mail blocked by `message-forward-loop` follow the
+[recipient recovery steps](../specs/domain-handover-v1.md#carries-and-blocked-mail).
 
 Replies to transferred copies go to the stopped predecessor. The final
 pass collects admitted replies, including the successor's own verified
