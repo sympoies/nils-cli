@@ -4,9 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ForgeError, incomplete, limit};
 
+mod body;
 mod cases;
+mod context;
 mod coverage;
 mod evidence;
+mod movement;
 pub(crate) use evidence::{Images, Inspection};
 mod scopes;
 mod skip_calls;
@@ -36,6 +39,32 @@ pub(crate) fn detect(patch: &str) -> Result<Vec<Finding>, ForgeError> {
     Ok(detect_with_images(patch, |_| Ok(Images::PatchOnly))?.findings)
 }
 
+pub(super) fn head_image(path: &str, source: String) -> evidence::Image {
+    evidence::Image::read(source, Language::of(path), test_path(path)).0
+}
+
+pub(super) fn enabled_table(image: &evidence::Image, key: &str) -> bool {
+    let mut matches = image
+        .cases
+        .iter()
+        .enumerate()
+        .filter(|(_, case)| case.key == key);
+    let Some((index, case)) = matches.next() else {
+        return false;
+    };
+    if matches.next().is_some() {
+        return false;
+    }
+    let source = body::Source::new(image);
+    let limit = image
+        .cases
+        .get(index + 1)
+        .map_or_else(|| image.source.lines().count(), |next| next.line - 1);
+    source
+        .body(case, limit)
+        .is_some_and(|body| source.table(case, &body))
+}
+
 pub(crate) fn scoped_source(path: &str) -> bool {
     Language::of(path).has_scopes()
 }
@@ -60,6 +89,7 @@ pub(super) fn detect_with_images(
         Ok(())
     })?;
     inspection.findings = findings.into_iter().collect();
+    movement::reconcile(&mut inspection);
     Ok(inspection)
 }
 
@@ -243,6 +273,9 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
     let renamed_test =
         !file.deleted && file.old != file.new && source(&file.old) && test_path(&file.old);
     if renamed_test {
+        inspection
+            .renames
+            .insert(file.new.clone(), file.old.clone());
         found.insert(Finding {
             path: file.old.clone(),
             kind: "deleted-test".into(),
@@ -262,8 +295,7 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
     let mut new_cases = after.0;
     let mut old_skips = before.2;
     let mut new_skips = after.2;
-    // Only the existing scoped comparison changes the source of findings.
-    // Additional images supply evidence without altering hunk-based detection.
+    // Compare scoped identities only when both complete images are present.
     let scoped = (old_language.has_scopes() || new_language.has_scopes())
         && !file.before.is_empty()
         && matches!(images, Images::Both(..));
@@ -273,8 +305,13 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
         Images::Removed(text) => (Some(text), None),
         Images::PatchOnly => (None, None),
     };
+    // A diff hunk can begin inside a literal, past its assertion and opener.
+    // Keep the hunk findings and check the complete comparison when available.
+    let mut assertion_change = removed(&before.1, &after.1);
+    let mut old_assertions = Counts::new();
     if let Some(old) = old {
-        let (image, cases, skips) = evidence::Image::read(old, old_language, test);
+        let (image, cases, assertions, skips) = evidence::Image::read(old, old_language, test);
+        old_assertions = assertions;
         if scoped {
             old_cases = cases;
             old_skips = skips;
@@ -282,9 +319,15 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
         inspection.before.insert(file.old.clone(), image);
     }
     if let Some(new) = new {
-        let (image, cases, skips) = evidence::Image::read(new, new_language, test);
+        let (image, cases, assertions, skips) = evidence::Image::read(new, new_language, test);
+        assertion_change |= removed(&old_assertions, &assertions);
         if scoped {
             new_cases = cases;
+            if new_language == Language::Rust
+                && let Some(before) = inspection.before.get(&file.old)
+            {
+                exclude_nested_replacements(before, &image, &mut new_cases);
+            }
             new_skips = skips;
         }
         inspection.after.insert(file.new.clone(), image);
@@ -306,11 +349,37 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
             add(format!("deleted-test:{key}"));
         }
     }
-    if removed(&before.1, &after.1) {
+    if assertion_change {
         add("assertion-change".into());
     }
     if removed(&new_skips, &old_skips) {
         add("new-skip".into());
+    }
+}
+
+// Discovery includes declarations in macro input. A nested name alone
+// cannot preserve a registration, but it can coexist with a real test.
+fn exclude_nested_replacements(
+    before: &evidence::Image,
+    after: &evidence::Image,
+    cases: &mut Counts,
+) {
+    use context::Registration::{Nested, Registered};
+    let mut missing = before
+        .cases
+        .iter()
+        .filter(|case| case.registration == Registered)
+        .map(|case| &case.key)
+        .collect::<BTreeSet<_>>();
+    for case in &after.cases {
+        if case.registration == Registered {
+            missing.remove(&case.key);
+        }
+    }
+    for case in &after.cases {
+        if case.registration == Nested && missing.contains(&case.key) {
+            cases.remove(&case.key);
+        }
     }
 }
 
@@ -330,22 +399,23 @@ fn signals<'a>(
     language: Language,
     test_path: bool,
 ) -> (Counts, Counts, Counts) {
-    scan(lines, language, test_path, |_, _, _, _, _| {})
+    scan(lines, language, test_path, |_, _, _, _, _, _| {})
 }
 
 fn scan<'a>(
     lines: impl IntoIterator<Item = &'a str>,
     language: Language,
     test_path: bool,
-    mut record: impl FnMut(&str, &str, usize, usize, usize),
+    mut record: impl FnMut(&str, &str, usize, usize, usize, context::Registration),
 ) -> (Counts, Counts, Counts) {
     let mut tests = Counts::new();
-    let mut begin = (0, 0);
-    let mut add = |scopes: &scopes::Scopes, name: &str, (line, column)| {
+    let mut begin = (0, 0, context::Registration::Unknown);
+    let mut rust = context::Rust::default();
+    let mut add = |scopes: &scopes::Scopes, name: &str, (line, column, registration)| {
         let key = scopes.key(name);
         let occurrence = tests.entry(key.clone()).or_default();
         *occurrence += 1;
-        record(&key, name, *occurrence, line, column);
+        record(&key, name, *occurrence, line, column, registration);
     };
     let mut assertions = Counts::new();
     let mut skips = Counts::new();
@@ -362,15 +432,18 @@ fn scan<'a>(
             }
             scopes = scopes::Scopes::default();
             lexical = syntax::LexicalState::default();
+            rust = context::Rust::default();
             test_attribute = false;
             continue;
         }
+        let in_literal = lexical.in_literal();
         let masked = lexical.mask(raw, language);
         let code = masked.trim();
         let compact = scopes::compact(code);
         let original = scopes::compact(raw);
         let trimmed = raw.trim_start();
-        let comment = code.is_empty()
+        let comment = !in_literal
+            && code.is_empty()
             && if language == Language::Python {
                 trimmed.starts_with('#')
             } else {
@@ -396,6 +469,11 @@ fn scan<'a>(
                 }
             }
         }
+        let registration = if language == Language::Rust {
+            rust.line(&masked)
+        } else {
+            context::Registration::Unknown
+        };
         let (case_source, case_code) = scopes.enter(raw, &masked, language);
         // An attribute on a scope header (`#[cfg(test)] mod tests {`) belongs to that scope.
         if case_code.len() < masked.len() {
@@ -409,7 +487,11 @@ fn scan<'a>(
                 let source = scopes::compact(case_source);
                 let code = scopes::compact(case_code);
                 if javascript_case(&code, &source) {
-                    begin = (index + 1, raw.len() - case_source.trim_start().len());
+                    begin = (
+                        index + 1,
+                        raw.len() - case_source.trim_start().len(),
+                        registration,
+                    );
                     match cases::javascript(&source) {
                         Some(cases::Step::Wait(open)) => pending = Some(open),
                         Some(cases::Step::Done(key) | cases::Step::Untitled(key)) => {
@@ -427,7 +509,11 @@ fn scan<'a>(
                 add(
                     &scopes,
                     &name,
-                    (index + 1, raw.len() - case_source.trim_start().len()),
+                    (
+                        index + 1,
+                        raw.len() - case_source.trim_start().len(),
+                        registration,
+                    ),
                 );
             }
         }
@@ -440,7 +526,14 @@ fn scan<'a>(
                 || compact.contains("expect(")
                 || (test_path && compact.starts_with(".to")))
         {
-            assertion.push_str(&original);
+            // Inside a multiline literal whitespace and comment markers
+            // are data. Keep physical boundaries, including empty lines.
+            if in_literal || lexical.in_literal() {
+                assertion.push_str(raw);
+                assertion.push('\n');
+            } else {
+                assertion.push_str(&original);
+            }
             depth += compact
                 .chars()
                 .filter(|c| matches!(c, '(' | '[' | '{'))
@@ -449,7 +542,9 @@ fn scan<'a>(
                 .chars()
                 .filter(|c| matches!(c, ')' | ']' | '}'))
                 .count() as i32;
-            if depth <= 0 {
+            let continued =
+                lexical.in_literal() || (language == Language::Python && code.ends_with('\\'));
+            if depth <= 0 && !continued {
                 *assertions
                     .entry(std::mem::take(&mut assertion))
                     .or_default() += 1;
@@ -494,8 +589,8 @@ fn declaration(
 ) -> Option<String> {
     match language {
         Language::Rust => {
-            let (attribute, declaration) = scopes::rust_attributes(code);
-            *test_attribute |= attribute;
+            let (registered, test_only, declaration) = scopes::rust_attributes(code);
+            *test_attribute |= registered || test_only;
             if declaration.is_empty() {
                 return None;
             }

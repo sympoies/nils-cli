@@ -5,6 +5,8 @@ use pretty_assertions::{assert_eq, assert_ne};
 mod declaration_tests;
 #[path = "key_tests.rs"]
 mod key_tests;
+#[path = "movement_tests.rs"]
+mod movement_tests;
 #[path = "ordinary_tests.rs"]
 mod ordinary_tests;
 #[path = "provenance_tests.rs"]
@@ -562,17 +564,19 @@ fn confirmation_from_previous_detector_requires_reconfirmation() {
     let patch = assertion_patch();
     let metadata = subject(HEAD, BASE, BODY);
     let current = confirmation(&patch, BASE, HEAD, BODY);
-    let other = current.replace(
-        &format!("(forge-cli {})", env!("CARGO_PKG_VERSION")),
-        "(forge-cli 1.46.0)",
-    );
-    assert_ne!(current, other);
-    assert_eq!(
-        admit(metadata.clone(), metadata, &patch, &other)
-            .unwrap_err()
-            .kind(),
-        "test_changes_version_mismatch"
-    );
+    for version in ["1.46.0", "1.47.0"] {
+        let other = current.replace(
+            &format!("(forge-cli {})", env!("CARGO_PKG_VERSION")),
+            &format!("(forge-cli {version})"),
+        );
+        assert_ne!(current, other);
+        assert_eq!(
+            admit(metadata.clone(), metadata.clone(), &patch, &other)
+                .unwrap_err()
+                .kind(),
+            "test_changes_version_mismatch"
+        );
+    }
 }
 
 #[test]
