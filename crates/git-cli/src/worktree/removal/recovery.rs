@@ -43,11 +43,10 @@ enum Recovery {
     /// Restored, but omitted paths are missing and cannot be rewritten.
     Partial(usize),
     /// Recovery could not run or finish; `started` is true when deletion is
-    /// proven, and `registered` is true when the target's registration was
-    /// verified intact — the state that makes an in-place hint runnable.
+    /// proven. Only a verified checkout can receive in-place instructions.
     Failed {
         started: bool,
-        registered: bool,
+        usable: bool,
     },
 }
 
@@ -142,12 +141,9 @@ fn incomplete(target: &Path, plan: &Plan, reason: String) -> CliError {
             "partial",
             count,
         ),
-        Recovery::Failed {
-            started,
-            registered,
-        } => (
+        Recovery::Failed { started, usable } => (
             "worktree removal did not complete and restoration was not possible; tracked content may be missing",
-            failed_route(plan, registered),
+            failed_route(plan, usable),
             if started { "started" } else { "unknown" },
             "failed",
             0,
@@ -165,36 +161,26 @@ fn incomplete(target: &Path, plan: &Plan, reason: String) -> CliError {
     in_phase(error, "remove", mutation)
 }
 
-/// A failed restoration can only name a command runnable in the verified
-/// state: while the target remains registered, an in-place checkout rebuilds
-/// the tracked content from its own verified index and HEAD, and the retry
-/// then finishes the removal. The recreate route is only runnable once the
-/// registration is gone, so it stays reserved for the unverified states.
-fn failed_route(plan: &Plan, registered: bool) -> String {
-    if !registered {
+// A private index selects missing paths from the saved tree, including
+// unstaged content. Without --force checkout-index refuses existing entries
+// even if they appeared after ls-files ran.
+fn failed_route(plan: &Plan, usable: bool) -> String {
+    if !usable || !plan.omissions.is_empty() {
         return manual_route(plan);
     }
-    match plan.backup_ref.as_deref() {
-        Some(backup) => format!(
-            "Run git checkout -- . inside the target, then retry the removal; the preserved snapshot {backup} remains available"
-        ),
-        None => "Run git checkout -- . inside the target, then retry the removal".to_owned(),
-    }
+    format!(
+        "Run (d=$(mktemp -d) && export GIT_INDEX_FILE=\"$d/index\" && \
+         trap 'unlink \"$GIT_INDEX_FILE\"; rmdir \"$d\"' EXIT && \
+         git read-tree {} && git ls-files --deleted -z | git checkout-index -z --stdin) \
+         inside the target root, then verify the files before you retry the removal",
+        nils_common::shell::quote_posix_single(&plan.source)
+    )
 }
 
 fn manual_route(plan: &Plan) -> String {
-    plan.backup_ref.as_ref().map_or_else(
-        || {
-            format!(
-                "Recreate the worktree from {} with git-cli worktree add",
-                plan.source
-            )
-        },
-        |backup| {
-            format!(
-                "Run git-cli worktree restore {backup}, or git checkout -- . inside the target if it remains"
-            )
-        },
+    format!(
+        "Run git worktree list --porcelain from the main checkout to inspect registration; verify the target's .git pointer and review any omissions before recovering missing files from {}",
+        plan.source
     )
 }
 
@@ -204,7 +190,7 @@ fn recover(target: &Path, plan: &Plan) -> Recovery {
     if !plan.git_dir.is_dir() {
         return Recovery::Failed {
             started: true,
-            registered: false,
+            usable: false,
         };
     }
     let registered = fs::canonicalize(target).is_ok_and(|real| {
@@ -219,7 +205,7 @@ fn recover(target: &Path, plan: &Plan) -> Recovery {
         // registration still verifies, so the in-place route stays reserved.
         return Recovery::Failed {
             started: false,
-            registered: false,
+            usable: false,
         };
     }
     match restore_missing(target, plan) {
@@ -228,7 +214,8 @@ fn recover(target: &Path, plan: &Plan) -> Recovery {
         Ok((count, _)) => Recovery::Partial(count),
         Err(_) => Recovery::Failed {
             started: true,
-            registered: true,
+            usable: git(target, &["rev-parse", "--absolute-git-dir"])
+                .is_ok_and(|dir| Path::new(&dir) == plan.git_dir),
         },
     }
 }

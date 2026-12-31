@@ -299,39 +299,79 @@ fn destructive_timeout_on_large_tree_restores_every_tracked_file() {
     assert!(!Path::new(&fixture.target).exists());
 }
 
-/// When the restoration cannot finish even under its own budget, the error
-/// must name a safe next command that is actually runnable in the verified
-/// state: the target is still registered, so recreating it elsewhere first is
-/// not. The named in-target command must really rewrite the missing content.
 #[test]
 fn failed_recovery_names_an_in_place_command_that_restores_content() {
+    check_failed_recovery(false);
+}
+
+#[test]
+fn failed_recovery_uses_the_snapshot_and_preserves_later_edits() {
+    check_failed_recovery(true);
+}
+
+fn check_failed_recovery(snapshot: bool) {
     let fixture = RemovalFixture::new();
     let target = Path::new(&fixture.target);
     fs::write(target.join("gone.txt"), "gone\n").unwrap();
     fixture.commit();
-    let before = manifest(target);
-    // The destructive child deletes tracked files and fails; the
-    // restoration's materialization fails too, so recovery cannot complete.
+    if snapshot {
+        fs::write(target.join("gone.txt"), "unstaged\n").unwrap();
+    }
+    let mut before = manifest(target);
     inject(
         &fixture,
-        "*\"worktree remove\"*) find \"$last\" -mindepth 1 -maxdepth 1 ! -name .git ! -type d -delete; exit 1 ;;\n*\"restore\"*) echo 'fatal: injected' >&2; exit 128 ;;",
+        "*\"worktree remove\"*) unlink \"$last/gone.txt\"; echo later > \"$last/new.txt\"; exit 1 ;;\n*\"restore\"*) exit 128 ;;",
     );
     let error = error_of(&fixture);
     assert_eq!(error["code"], "removal-remove-incomplete");
     assert_eq!(error["details"]["phase"], "remove");
     assert_eq!(error["details"]["worktree_mutation"], "started");
     assert_eq!(error["details"]["recovery"], "failed");
+    assert_eq!(error["details"]["backup_ref"].is_string(), snapshot);
     assert!(registered(&fixture));
-    let hint = error["hint"].as_str().unwrap_or_default();
-    assert_eq!(
-        (hint.contains("git checkout -- ."), hint.contains("retry")),
-        (true, true),
-        "the hint must name a runnable in-target command: {hint}"
-    );
-    // The named command must work in the verified state.
-    git(target, &["checkout", "--", "."]);
-    assert_eq!(manifest(target).files, before.files);
+    let hint = error["hint"].as_str().unwrap();
+    assert!(hint.contains("retry"));
+    let (command, _) = hint
+        .strip_prefix("Run ")
+        .unwrap()
+        .split_once(" inside the target")
+        .unwrap();
+    let output = Command::new("sh")
+        .args(["-c", command])
+        .current_dir(target)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    before
+        .files
+        .iter_mut()
+        .find(|(path, _)| path == Path::new("new.txt"))
+        .unwrap()
+        .1 = Some(b"later\n".to_vec());
+    let after = manifest(target);
+    assert_eq!(after.files, before.files);
+    assert_eq!(after.index, before.index);
     retried_ok(&fixture);
+}
+
+#[test]
+fn failed_recovery_diagnoses_a_broken_git_pointer() {
+    let fixture = RemovalFixture::new();
+    let target = Path::new(&fixture.target);
+    let admin = PathBuf::from(git(target, &["rev-parse", "--absolute-git-dir"]).trim());
+    let backlink = fs::read(admin.join("gitdir")).unwrap();
+    inject(
+        &fixture,
+        "*\"worktree remove\"*) unlink \"$last/README.md\"; echo broken > \"$last/.git\"; exit 1 ;;\n*\"restore\"*) exit 128 ;;",
+    );
+    let error = error_of(&fixture);
+    assert_eq!(error["details"]["recovery"], "failed");
+    assert!(registered(&fixture));
+    assert_eq!(fs::read(admin.join("gitdir")).unwrap(), backlink);
+    assert_eq!(fs::read_to_string(target.join(".git")).unwrap(), "broken\n");
+    let hint = error["hint"].as_str().unwrap();
+    assert!(!hint.contains("inside the target"));
+    assert!(hint.contains("git worktree list --porcelain"));
 }
 
 #[test]

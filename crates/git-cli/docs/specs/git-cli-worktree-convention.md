@@ -132,19 +132,19 @@ from the snapshot (missing omissions are counted and reported), and it never
 prunes or forces. `details.recovery` is `none-needed`, `restored`, `partial` or `failed`;
 the mutation stays `started` once deletion is proven, and `unknown` when the
 child's other effects cannot be verified. `backup_ref` and `backup_omissions`
-accompany the failure, and unproven recovery fails closed with the manual
-`git-cli worktree restore` route.
+accompany the failure.
 
-Recovery materialization runs under the maximum probe budget a removal may
-request (`NILS_GIT_CLI_REMOVAL_PROBE_TIMEOUT_SECONDS` clamps to at most
-`MAX_REMOVAL_PROBE_BUDGET`), not the default: the slow filesystem that
-exhausted the removal bound can exhaust it too, which once left a
-half-removed tree (#5591). The budget is a deadline, not a wait, so a fast
-restoration is unaffected and exceeding it still fails closed. The failed
-recovery hint names a command runnable in the verified state: while the target
-remains registered it names the in-place `git checkout -- .` inside the target
-plus the retry, and the recreate/restore route is reserved for states whose
-registration cannot be verified.
+Recovery Git commands use the maximum removal probe budget. An injected
+delay reproduced a second timeout when recovery shared the default 15-second
+removal budget. The original incident's cause remains unknown (#5591).
+
+After a failed restore, the in-place hint requires intact registration,
+matching directory identities, a target that resolves to the expected Git
+directory and no backup omissions. It loads the snapshot or recorded HEAD
+into a temporary index and passes only missing paths to `git checkout-index`
+without force. Verify the files before retrying removal. If those checks
+fail or recovery is partial, inspect registration from the main checkout
+with `git worktree list --porcelain` and review the pointer and omissions.
 
 The transaction retains the shared lifecycle lock through snapshot and deletion.
 Launchers and removers must use the same physical checkout namespace:
