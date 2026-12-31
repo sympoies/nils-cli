@@ -480,6 +480,11 @@ async fn codex_quiet_mailbox_wake_busy_at_write() {
     quiet_wakes(&[
         ("late-busy", Case::LateBusy(""), false),
         (
+            "late-busy-background",
+            Case::LateBusy(" · 1 background terminal running · /ps to …\nConversation interrupted"),
+            false,
+        ),
+        (
             "late-busy-interrupted",
             Case::LateBusy("\nConversation interrupted"),
             false,

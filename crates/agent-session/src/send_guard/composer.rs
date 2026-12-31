@@ -24,7 +24,9 @@ pub(super) fn codex_busy(pane: &str) -> bool {
                 (index == 0 && row.contains("esc to interrupt"))
                     || (!row.starts_with('>')
                         && row.contains('(')
-                        && row.ends_with("esc to interrupt)"))
+                        // Codex may append a truncated background terminal summary.
+                        && (row.ends_with("esc to interrupt)")
+                            || row.contains("esc to interrupt) · ")))
             })
 }
 

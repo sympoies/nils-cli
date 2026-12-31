@@ -126,6 +126,12 @@ mod transaction;
 #[test]
 fn codex_busy_survives_intervening_rows() {
     assert!(composer::codex_busy(
+        "• Working (2m 17s • esc to interrupt) · 1 background terminal running · /ps to …\nConversation interrupted\n› \n"
+    ));
+    assert!(!composer::codex_busy(
+        "> Working (esc to interrupt) · 1 background terminal running\nThe hint (esc to interrupt) appears during work.\nDone.\n› \n"
+    ));
+    assert!(composer::codex_busy(
         "Thinking (10s • esc to interrupt)\nConversation interrupted\n› \n"
     ));
     assert!(composer::codex_busy(
