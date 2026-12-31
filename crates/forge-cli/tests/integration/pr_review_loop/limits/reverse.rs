@@ -2,7 +2,7 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 const POLICY: &str = "tests = ['tests/**','.github/**','scripts/**','.forge-review-risk.toml']\ndocs = ['docs/**','.forge-cli.toml']\ngenerated = ['generated/**']\nhigh = ['**']";
-const OLD_FILE: (&str, &str) = ("src/obsolete.rs", "obsolete");
+const OLD_FILE: (&str, &str) = ("src/worker.rs", "worker");
 const TEST: (&str, &str) = ("tests/queue.rs", "assert");
 const CODE: (&str, &str) = ("src/queue.rs", "original");
 const GUIDE: (&str, &str) = ("docs/guide.md", "guide");
