@@ -3,7 +3,7 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `7ef651185fc4d2df1bbbbd8ba2682fa366d3ad69f483dec1d2e5dcc63f5eb8ab`
+- Cargo.lock SHA256: `2999b702b79d6e2b86b4170357338085f4bf102a33f608060c1da88c910014aa`
 - Third-party crates (`source != null`): 460
 - Workspace crates (`source == null`, excluded below): 44
 
@@ -95,7 +95,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | bytes | 1.11.1 | MIT | crates.io |
 | cc | 1.2.64 | MIT OR Apache-2.0 | crates.io |
 | cfg-if | 1.0.4 | MIT OR Apache-2.0 | crates.io |
-| cfg_aliases | 0.2.1 | MIT | crates.io |
+| cfg_aliases | 0.2.2 | MIT | crates.io |
 | chacha20 | 0.10.1 | MIT OR Apache-2.0 | crates.io |
 | chrono | 0.4.46 | MIT OR Apache-2.0 | crates.io |
 | clap | 4.6.10 | MIT OR Apache-2.0 | crates.io |
@@ -252,7 +252,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | crates.io |
 | mio | 1.2.1 | MIT | crates.io |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 | crates.io |
-| nix | 0.31.3 | MIT | crates.io |
+| nix | 0.32.0 | MIT | crates.io |
 | notify | 9.0.0 | CC0-1.0 | crates.io |
 | notify-types | 2.3.1 | MIT OR Apache-2.0 | crates.io |
 | nu-ansi-term | 0.50.3 | MIT | crates.io |
