@@ -96,6 +96,7 @@ pub(crate) fn required_tip<R: BackendRunner>(
             "the recorded tier covers a different head, base or policy",
         ));
     }
+    review_risk::depth::admit(runner, &resolved, &ledger.chain, &subject, tier.effective)?;
     if tier.exemption.is_some() {
         if ledger.chain.records.len() != 1 {
             return Err(refuse(

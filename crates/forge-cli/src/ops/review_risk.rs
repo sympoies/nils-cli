@@ -2,6 +2,7 @@
 use super::pr_review_handoff::test_integrity::inventory;
 pub(crate) mod approvers;
 mod assessment;
+pub(crate) mod depth;
 use crate::{
     backend::BackendRunner,
     error::ForgeError,

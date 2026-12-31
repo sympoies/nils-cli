@@ -125,6 +125,11 @@ fn interrupted_writer(policy: Option<&str>, config: Option<&str>, rollback: bool
 
 fn interrupted(history: History, policy: Option<&str>, queue: bool, refusal: Option<&str>) {
     let writer = interrupted_writer(policy, None, history != History::Ordinary);
+    let writer = if refusal.is_none() {
+        depth::reviewed(writer, REPAIR)
+    } else {
+        writer
+    };
     Admission {
         history,
         queue,
@@ -157,9 +162,9 @@ fn restoration_preserves_honest_intermediate_observations() {
     interrupted(History::RemovedSection, Some(MEDIUM), true, None);
 }
 
-fn rebased() -> StubEnv {
+fn rebased(policy: &str) -> StubEnv {
     use forge_cli::ops::review_state::{ReviewStateRecord, parse_chain, rebase};
-    let writer = written(MEDIUM, Some(ENABLED), &[HEAD]);
+    let writer = written(policy, Some(ENABLED), &[HEAD]);
     let first = read_records(&writer).pop().unwrap();
     let body = first.marker().unwrap();
     let chain = parse_chain([body.as_str()], "acme/widgets", 7).unwrap();
@@ -196,7 +201,7 @@ fn rebased() -> StubEnv {
 }
 
 fn rebase_grant(queue: bool) {
-    let writer = rebased();
+    let writer = rebased(MEDIUM);
     provider(
         &writer,
         REPAIR,
@@ -247,11 +252,14 @@ fn queue_refuses_grant_below_rebased_risk() {
 
 #[test]
 fn tierless_rebase_requires_observation_covering_the_higher_floor() {
-    let writer = rebased();
-    provider(&writer, REPAIR, Some(MEDIUM), Some(ENABLED));
+    let policy = "medium = ['docs/**','src/**','app/**']\ntests = ['tests/**']";
+    let writer = rebased(policy);
+    provider_files(&writer, REPAIR, Some(policy), Some(ENABLED), depth::FILES);
     let out = submit(&writer, REPAIR, "[]", &["--auto-state"]);
     assert_eq!(out.code, 0, "{}", out.stdout);
     let admission = Admission {
+        policy,
+        files: depth::FILES,
         history: History::Rebased,
         ..Default::default()
     };
@@ -265,7 +273,7 @@ fn tierless_rebase_requires_observation_covering_the_higher_floor() {
         &["--auto-state", "--raise-tier", "high"],
     );
     assert_eq!(out.code, 0, "{}", out.stdout);
-    admission.check(&writer, None);
+    admission.check(&depth::checked(writer, REPAIR), None);
 }
 
 fn false_rollback(queue: bool) {
@@ -316,7 +324,7 @@ fn active_flag_must_match_the_historical_commit() {
 }
 
 fn tied_rebase(queue: bool, rollback: (&str, &str)) {
-    let writer = rebased();
+    let writer = rebased(MEDIUM);
     provider(&writer, REPAIR, Some(MEDIUM), Some(ENABLED));
     let out = submit(&writer, REPAIR, "[]", &["--auto-state"]);
     assert_eq!(out.code, 0, "{}", out.stdout);

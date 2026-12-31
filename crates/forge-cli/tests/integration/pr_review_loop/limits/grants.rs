@@ -106,7 +106,21 @@ fn an_ordinary_ledger_row_cannot_invent_an_extra_round() {
 
 use super::super::super::support::{CmdOutput, forge_cli_bin};
 pub(super) fn install(stub: &StubEnv) {
-    fs::copy(forge_cli_bin(), stub.tempdir.path().join("forge-cli")).unwrap();
+    // A concurrent fork may inherit a writable descriptor during a copy
+    // and prevent exec. Link the read-only binary beside the fixture broker.
+    let source = forge_cli_bin();
+    let target = stub.tempdir.path().join("forge-cli");
+    // Actor switches in the same fixture replace only the broker reply.
+    if target.exists() {
+        return;
+    }
+    match fs::hard_link(&source, &target) {
+        Ok(()) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+            fs::copy(source, target).unwrap();
+        }
+        Err(error) => panic!("cannot install fixture binary: {error}"),
+    }
 }
 
 pub(super) fn run(stub: &StubEnv, args: &[&str]) -> CmdOutput {

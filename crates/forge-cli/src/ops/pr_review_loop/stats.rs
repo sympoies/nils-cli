@@ -12,11 +12,15 @@ const SCHEMA: &str = "pr.review-loop.stats";
 struct Report {
     selected: usize,
     recorded: usize,
+    reverse_check_exemptions: usize,
     replayed: usize,
     untiered: usize,
     missing_ledger: usize,
     unavailable: usize,
+    review_time_unavailable: usize,
+    undated_stops: usize,
     by_tier: BTreeMap<String, Distribution>,
+    replayed_by_tier: BTreeMap<String, Distribution>,
     rows: Vec<Row>,
 }
 
@@ -26,11 +30,19 @@ struct Distribution {
     repair_rounds: BTreeMap<u32, usize>,
     stops: usize,
     prs_with_stops: usize,
+    review_seconds: Vec<u64>,
+    review_time_unavailable: usize,
+    undated_stops: usize,
+    rounds_unavailable: usize,
+    stops_by_day: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Serialize)]
 struct Row {
     number: u64,
+    reverse_check_exempt: bool,
+    review_seconds: Option<u64>,
+    stops_by_day: BTreeMap<String, usize>,
     source: &'static str,
     tier: Option<RiskTier>,
     repair_rounds: Option<u32>,
@@ -50,20 +62,55 @@ pub(super) fn tier_label(tier: RiskTier) -> &'static str {
     }
 }
 
-fn ledger_row(number: u64, chain: &review_state::ReviewStateChain) -> Row {
+fn ledger_row(number: u64, ledger: &pr_review::ReviewLoopStateView) -> Row {
+    let chain = &ledger.chain;
+    let mut stops_by_day = BTreeMap::new();
+    let mut first = None;
+    let mut last = None;
+    let mut missing_time = false;
+    let mut extensions = 0;
     let mut rounds = None;
     let mut stops = BTreeSet::new();
     for row in &chain.records {
         if let Some(state) = review_state::acceptance::record_state(row) {
             rounds = Some(state.round.max(rounds.unwrap_or(0)));
-            if let Some(stop) = &state.hard_stop {
-                stops.insert(&stop.proposal_digest);
+            let at = ledger
+                .created_at
+                .get(&row.record_digest)
+                .and_then(|raw| raw.parse::<jiff::Timestamp>().ok());
+            if let Some(stop) = &state.hard_stop
+                && stops.insert(&stop.proposal_digest)
+                && let Some(at) = at
+            {
+                let day = at.strftime("%Y-%m-%d").to_string();
+                *stops_by_day.entry(day).or_default() += 1;
             }
+            // Approvals and administrative receipts do not extend review time.
+            if matches!(
+                row.payload,
+                review_state::ReviewStatePayload::ReviewLoop { .. }
+            ) && state.extensions.len() == extensions
+                && !row.tier.as_ref().is_some_and(|t| t.exemption.is_some())
+            {
+                if let Some(at) = at {
+                    first.get_or_insert(at.as_second());
+                    last = Some(at.as_second());
+                } else {
+                    missing_time = true;
+                }
+            }
+            extensions = state.extensions.len();
         }
     }
     let tier = chain.last_tier().map(|tier| tier.effective);
     Row {
         number,
+        reverse_check_exempt: chain
+            .records
+            .iter()
+            .rev()
+            .find_map(|row| row.tier.as_ref()?.review.as_ref())
+            .is_some_and(|review| review.reverse_exemption.is_some()),
         source: if tier.is_some() {
             "recorded"
         } else if rounds.is_some() {
@@ -74,6 +121,11 @@ fn ledger_row(number: u64, chain: &review_state::ReviewStateChain) -> Row {
         tier,
         repair_rounds: rounds,
         stops: stops.len(),
+        stops_by_day,
+        review_seconds: first
+            .zip(last)
+            .filter(|_| !missing_time)
+            .and_then(|(a, b)| u64::try_from(b - a).ok()),
         replay: None,
         error: None,
     }
@@ -82,6 +134,10 @@ fn ledger_row(number: u64, chain: &review_state::ReviewStateChain) -> Row {
 impl Report {
     fn push(&mut self, row: Row) {
         self.selected += 1;
+        self.reverse_check_exemptions += usize::from(row.reverse_check_exempt);
+        let undated = row.stops - row.stops_by_day.values().sum::<usize>();
+        self.undated_stops += undated;
+        self.review_time_unavailable += usize::from(row.review_seconds.is_none());
         if row.repair_rounds.is_none() && row.source != "unavailable" {
             self.missing_ledger += 1;
         }
@@ -95,10 +151,24 @@ impl Report {
             self.unavailable += 1;
         }
         if let Some(tier) = row.tier {
-            let bucket = self.by_tier.entry(tier_label(tier).into()).or_default();
+            let buckets = if row.source == "replayed" {
+                &mut self.replayed_by_tier
+            } else {
+                &mut self.by_tier
+            };
+            let bucket = buckets.entry(tier_label(tier).into()).or_default();
             bucket.prs += 1;
+            bucket.review_time_unavailable += usize::from(row.review_seconds.is_none());
+            bucket.rounds_unavailable += usize::from(row.repair_rounds.is_none());
+            bucket.undated_stops += undated;
             if let Some(rounds) = row.repair_rounds {
                 *bucket.repair_rounds.entry(rounds).or_default() += 1;
+            }
+            if let Some(seconds) = row.review_seconds {
+                bucket.review_seconds.push(seconds);
+            }
+            for (day, count) in &row.stops_by_day {
+                *bucket.stops_by_day.entry(day.clone()).or_default() += count;
             }
             bucket.stops += row.stops;
             bucket.prs_with_stops += usize::from(row.stops != 0);
@@ -154,9 +224,12 @@ pub fn run(
             Err(error) => Row {
                 number,
                 source: "unavailable",
+                reverse_check_exempt: false,
                 tier: None,
                 repair_rounds: None,
                 stops: 0,
+                stops_by_day: BTreeMap::new(),
+                review_seconds: None,
                 replay: None,
                 error: Some(error.kind()),
             },
@@ -184,7 +257,7 @@ fn read_row<R: BackendRunner>(
         ));
     }
     let ledger = pr_review::read_review_loop_state_view(runner, ctx, &repository, number)?;
-    let mut row = ledger_row(number, &ledger.chain);
+    let mut row = ledger_row(number, &ledger);
     if replay && row.tier.is_none() {
         let mut context = ctx.clone();
         context.repo = Some(repository);
@@ -215,15 +288,32 @@ fn render(report: &Report) {
         report.missing_ledger,
         report.unavailable
     );
-    for (tier, d) in &report.by_tier {
-        println!(
-            "{tier}: {} PRs, {} stops on {} PRs, repair rounds {:?}",
-            d.prs, d.stops, d.prs_with_stops, d.repair_rounds
-        );
+    println!(
+        "Unavailable review times {}  undated stops {}",
+        report.review_time_unavailable, report.undated_stops
+    );
+    println!(
+        "Reverse check exemptions {}",
+        report.reverse_check_exemptions
+    );
+    for (source, buckets) in [
+        ("recorded", &report.by_tier),
+        ("replayed", &report.replayed_by_tier),
+    ] {
+        for (tier, d) in buckets {
+            println!(
+                "{source} {tier}: {} PRs, {} stops on {} PRs, repair rounds {:?}, review seconds {:?}, stops by UTC day {:?}",
+                d.prs, d.stops, d.prs_with_stops, d.repair_rounds, d.review_seconds, d.stops_by_day
+            );
+            println!(
+                "unavailable rounds={} times={} undated stops={}",
+                d.rounds_unavailable, d.review_time_unavailable, d.undated_stops
+            );
+        }
     }
     for row in &report.rows {
         println!(
-            "#{} {} {} rounds={} stops={} {}",
+            "#{} {} {} rounds={} stops={} review_seconds={} {}",
             row.number,
             row.source,
             row.tier.map(tier_label).unwrap_or("unknown"),
@@ -231,6 +321,9 @@ fn render(report: &Report) {
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| "unknown".into()),
             row.stops,
+            row.review_seconds
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "unknown".into()),
             row.error.unwrap_or("")
         );
     }
