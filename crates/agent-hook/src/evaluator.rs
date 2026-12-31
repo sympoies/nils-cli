@@ -32,7 +32,7 @@ use runtime_handlers::{run_runtime_handler, run_session_coordination};
 pub(crate) const MAX_AGGREGATE_CONTEXT: usize = 16 * 1024;
 pub(crate) const MAX_REASONS: usize = 64;
 const MAX_HANDLER_OUTPUT: usize = 256 * 1024;
-const MAX_EXECUTABLE_CAPABILITIES: usize = 17;
+const MAX_EXECUTABLE_CAPABILITIES: usize = 20;
 const MAX_DISPATCH_CHILD_OUTPUT: usize = 512 * 1024;
 const ADMITTED_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(50);
 const SESSION_COORDINATION_HANDLER: &str = "session-coordination-guard.py";
@@ -142,7 +142,9 @@ impl ExecutionBudget {
         if self.children >= MAX_EXECUTABLE_CAPABILITIES {
             return Err(HookError::data(
                 "dispatch-child-budget-exceeded",
-                "dispatch executable capability count exceeds 17",
+                format!(
+                    "dispatch executable capability count exceeds {MAX_EXECUTABLE_CAPABILITIES}"
+                ),
             ));
         }
         self.children += 1;
@@ -262,7 +264,7 @@ pub fn prepare<'a>(
     if executable_count > MAX_EXECUTABLE_CAPABILITIES {
         return Err(HookError::data(
             "dispatch-child-budget-exceeded",
-            "dispatch executable capability count exceeds 17",
+            format!("dispatch executable capability count exceeds {MAX_EXECUTABLE_CAPABILITIES}"),
         ));
     }
 
