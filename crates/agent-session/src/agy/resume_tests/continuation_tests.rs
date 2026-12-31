@@ -42,6 +42,23 @@ tool() {
 end_failed_turn() {
   response '"stopReason":"end_turn"'
   : > expiry-answer
+  if [ -e exit-in-wait ]; then
+    # The reply proves the bridge entered the renewal wait.
+    printf '%s\n' '{"jsonrpc":"2.0","id":777,"method":"fixture/barrier"}'
+    IFS= read -r barrier || exit 18
+    case "$barrier" in *'"id":777'*) ;; *) exit 19 ;; esac
+    gate leave
+    if [ -e newer-login ]; then mv newer-login "$login" || exit 21; fi
+    exit_front
+  fi
+}
+exit_front() {
+  if [ -n "$worker" ]; then
+    kill "$worker"
+    wait "$worker" 2>/dev/null || :
+  fi
+  if [ -e truncated-exit ]; then printf '{"jsonrpc":"2.0",'; fi
+  exit 15
 }
 late_call() {
   update '"sessionUpdate":"tool_call_update","toolCallId":"late-1","kind":"execute","status":"in_progress"'
@@ -155,10 +172,23 @@ while IFS= read -r line; do
       fi
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
       if [ -e hold-reload ]; then gate reload; fi
-      if [ -e exit-on-close ]; then exit 15; fi
+      if [ -e malformed-close ]; then
+        printf '%s\n' '{"jsonrpc":"2.0",'
+        continue
+      fi
+      if [ -e exit-on-close ]; then
+        if [ -e late-on-close ]; then late_call; fi
+        exit_front
+      fi
       deliver_clear_answer close
       if [ -e late-on-close ]; then late_call; fi
       if [ -n "$worker" ] && [ ! -e worker-lingers ]; then kill -9 "$worker"; worker=; fi
+      if [ -e partial-close ]; then
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call_update",' "$sid"
+        # Hold the partial response past the reload deadline.
+        sleep 5.15
+        exit 15
+      fi
       closed=yes
       response '' ;;
     session/load)
@@ -209,7 +239,8 @@ while IFS= read -r line; do
           ( sh -c "$ticker" command-ticks > /dev/null & echo "$!" > command-pid )
         fi
         if [ -e open-tool ]; then tool open; fi
-        if [ -e newer-login ]; then mv newer-login "$login"; fi
+        if [ -e newer-login ] && [ ! -e exit-in-wait ]; then mv newer-login "$login"; fi
+        if [ -e unrelated-exit ]; then gate leave; exit_front; fi
         if [ -e quoted-answer ]; then
           answer "The logged failure was $expiry"
         elif [ -e unrelated-failure ]; then
@@ -230,8 +261,15 @@ while IFS= read -r line; do
         fi
       fi
       if [ "$prompt" -eq 1 ] && [ -e half-update ]; then
-        # The next frame of the old worker arrives in two parts.
-        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n{"jsonrpc":"2.0",' "$id"
+        if [ -e split-update ]; then
+          response '"stopReason":"end_turn"'
+          IFS= read -r go < capture-go || exit 22
+          printf '{"jsonrpc":"2.0",'
+          echo 0 > capture-done
+        else
+          # The end of the turn and the prefix share one write.
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n{"jsonrpc":"2.0",' "$id"
+        fi
         : > expiry-answer
         (
           while [ ! -e half-release ]; do sleep 0.025; done
@@ -239,6 +277,7 @@ while IFS= read -r line; do
         ) &
         continue
       fi
+
       if [ "$failed" = yes ]; then end_failed_turn; else response '"stopReason":"end_turn"'; fi ;;
   esac
 done
@@ -250,6 +289,7 @@ fn login(path: &std::path::Path, expiry: &str) {
 }
 
 fn start(switches: &[&str], newer_expiry: Option<&str>) -> Harness {
+    run_capture_bridge();
     let h = harness_with(PEER);
     login(
         &h.home()
@@ -262,8 +302,50 @@ fn start(switches: &[&str], newer_expiry: Option<&str>) -> Harness {
     if switches.contains(&"expire-again") {
         login(&h.root.join("next-login"), "2100-01-01T00:00:00Z");
     }
+    let _bridge = switches
+        .contains(&"split-update")
+        .then(|| capture_bridge(&h));
     h.start_with(ID, switches);
     h
+}
+
+/// Run the real bridge in this test executable so the split-write barrier is
+/// compiled only for tests. The provider and ACP pipes are unchanged.
+fn capture_bridge(h: &Harness) -> EnvGuard {
+    let runner = h.home().join("capture-bridge");
+    let test = std::thread::current();
+    let script = format!(
+        r#"#!/bin/sh
+export NILS_AGENT_SESSION_TEST_AGY_CAPTURE_STATE="$2"
+exec {} --exact {} --nocapture
+"#,
+        shell_words::quote(std::env::current_exe().unwrap().to_str().unwrap()),
+        shell_words::quote(test.name().unwrap()),
+    );
+    crate::agy::tests::executable(&runner, &script);
+    assert!(
+        std::process::Command::new("mkfifo")
+            .current_dir(&h.root)
+            .args(["capture-go", "capture-done"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    EnvGuard::set(
+        &h.lock,
+        "AGENT_SESSION_TEST_RUNTIME_HELPER",
+        runner.to_str().unwrap(),
+    )
+}
+
+fn run_capture_bridge() {
+    if let Some(state) = std::env::var_os("NILS_AGENT_SESSION_TEST_AGY_CAPTURE_STATE") {
+        let context = crate::CliContext {
+            state_dir: state.into(),
+            host: None,
+        };
+        std::process::exit(crate::agy::run_bridge(&context, ID));
+    }
 }
 
 fn prompts(h: &Harness) -> Vec<Value> {
@@ -779,6 +861,47 @@ fn an_unsettled_worker_after_the_renewal_wait_keeps_the_key_and_the_late_call() 
     send_tests::send(&h, ID, "next guarded send", &key).unwrap();
     assert_one_prompt_on_a_replaced_worker(&h);
     wait_for_admission(&h, Readiness::Idle);
+}
+
+#[test]
+fn renewal_at_recovery_entry_waits_for_a_buffered_partial_update() {
+    // The same write ends the turn and starts a tool update. Make the
+    // renewal visible on the very first check after the failure.
+    let h = start(&["half-update"], Some("2099-01-01T00:00:00Z"));
+    assert_pending_update(h);
+}
+
+#[test]
+fn renewal_at_recovery_entry_waits_for_a_readable_pipe_prefix() {
+    let h = start(
+        &["half-update", "split-update"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    assert_pending_update(h);
+}
+
+#[test]
+fn renewal_before_close_waits_for_a_readable_pipe_prefix() {
+    let h = start(
+        &["half-update", "split-update", "write-before-close"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    assert_pending_update(h);
+}
+
+fn assert_pending_update(h: Harness) {
+    failure_observed(&h);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        (
+            methods(&h).last().unwrap().as_str(),
+            readiness(&h.context, &record(&h))
+        ),
+        ("session/prompt", Readiness::Busy)
+    );
+    h.touch("half-release");
+    wait_for_admission(&h, Readiness::NeedsWorker);
+    assert_eq!(prompts(&h).len(), 1);
 }
 
 #[test]
@@ -1521,6 +1644,185 @@ fn failed_turn() -> [(String, Option<String>); 2] {
         ("turn_started".into(), None),
         ("turn_failed".into(), Some(EXPIRED.into())),
     ]
+}
+
+fn wait_for_stop_or_continuation(h: &Harness, before: &SessionRecord) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while prompts(h).len() < 2 && control::verify_stopped(before).is_err() {
+        assert!(Instant::now() < deadline, "provider did not settle");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn wait_stopped(h: &Harness, code: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while control::verify_stopped(&record(h)).is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "bridge or provider still running"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let error = crate::agy::startup_refusal(&h.context, &record(h), false).unwrap();
+    assert_eq!(error.code(), code);
+}
+
+fn assert_expired_exit(h: &Harness, last_method: &str) {
+    wait_for_stop_or_continuation(h, &record(h));
+    let calls = methods(h);
+    assert_eq!(
+        (
+            calls.iter().filter(|m| *m == "initialize").count(),
+            prompts(h).len()
+        ),
+        (1, 1)
+    );
+    assert_eq!(calls.last().unwrap(), last_method);
+    assert_eq!(
+        fs::read_to_string(h.root.join("effects")).unwrap(),
+        "command effect\n"
+    );
+    wait_stopped(h, "agy-login-expired");
+    assert_eq!(terminal_events(h), failed_turn());
+    assert_eq!(
+        h.turn_state(ID)["last_turn"]["provider_failure_kind"],
+        EXPIRED
+    );
+}
+
+fn exit_during_wait(newer: Option<&str>) {
+    let h = start(&["complete-command", "exit-in-wait"], newer);
+    failure_observed(&h);
+    h.wait_file("leave-entered");
+    h.touch("leave-release");
+    assert_expired_exit(&h, "session/prompt");
+}
+
+#[test]
+fn provider_exit_in_wait_with_newer_login() {
+    exit_during_wait(Some("2099-01-01T00:00:00Z"));
+}
+
+#[test]
+fn provider_exit_in_wait_without_newer_login() {
+    exit_during_wait(None);
+}
+
+fn exit_during_reload(keep_newer: bool) {
+    let h = start(
+        &["complete-command", "hold-reload", "exit-on-close"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    bridge_entered_reload(&h);
+    if !keep_newer {
+        // A newer login is needed to start reload. Withdraw it before exit.
+        login(
+            &h.home()
+                .join(".gemini/antigravity-cli/antigravity-oauth-token"),
+            "2097-01-01T00:00:00Z",
+        );
+    }
+    h.touch("reload-release");
+    assert_expired_exit(&h, "session/close");
+}
+
+#[test]
+fn provider_exit_in_reload_with_newer_login() {
+    exit_during_reload(true);
+}
+
+#[test]
+fn provider_exit_in_reload_without_newer_login() {
+    exit_during_reload(false);
+}
+
+#[test]
+fn provider_exit_in_wait_mid_frame() {
+    let h = start(
+        &["complete-command", "exit-in-wait", "truncated-exit"],
+        None,
+    );
+    failure_observed(&h);
+    h.wait_file("leave-entered");
+    h.touch("leave-release");
+    assert_expired_exit(&h, "session/prompt");
+}
+
+#[test]
+fn provider_exit_in_reload_mid_frame() {
+    let h = start(
+        &[
+            "complete-command",
+            "hold-reload",
+            "exit-on-close",
+            "truncated-exit",
+        ],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    bridge_entered_reload(&h);
+    h.touch("reload-release");
+    assert_expired_exit(&h, "session/close");
+}
+
+#[test]
+fn malformed_close_frame_after_expiry_keeps_the_protocol_error() {
+    let h = start(
+        &["malformed-close", "hold-reload"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    bridge_entered_reload(&h);
+    h.touch("reload-release");
+    wait_stopped(&h, "agy-acp-invalid-frame");
+    assert_eq!(methods(&h).last().unwrap(), "session/close");
+    assert_eq!(prompts(&h).len(), 1);
+}
+
+#[test]
+fn provider_exit_ambiguous_reload_partial_close() {
+    let h = start(&["partial-close"], Some("2099-01-01T00:00:00Z"));
+    h.wait_file("expiry-answer");
+    wait_for_stop_or_continuation(&h, &record(&h));
+    assert_eq!(prompts(&h).len(), 1);
+    assert_eq!(methods(&h).last().unwrap(), "session/close");
+    wait_stopped(&h, "agy-login-expired");
+}
+
+#[test]
+fn provider_exit_after_late_work_on_close_stops_with_expiry() {
+    let h = start(
+        &[
+            "complete-command",
+            "exit-on-close",
+            "hold-reload",
+            "late-on-close",
+        ],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    bridge_entered_reload(&h);
+    h.touch("reload-release");
+    assert_expired_exit(&h, "session/close");
+}
+
+#[test]
+fn provider_exit_after_an_unconfirmed_command_or_open_tool_cannot_continue() {
+    for switch in ["unconfirmed-command", "open-tool"] {
+        let h = start(&[switch], Some("2099-01-01T00:00:00Z"));
+        failure_observed(&h);
+        kill_fixture(&h, "front-pid");
+        wait_stopped(&h, "agy-login-expired");
+        assert_eq!(terminal_events(&h), failed_turn());
+        assert_eq!(methods(&h).last().unwrap(), "session/prompt");
+        assert_eq!(prompts(&h).len(), 1);
+    }
+}
+
+#[test]
+fn provider_exit_with_no_expiry_keeps_the_ordinary_failure() {
+    let h = start(&["unrelated-exit"], Some("2099-01-01T00:00:00Z"));
+    h.touch("leave-release");
+    wait_stopped(&h, "agy-acp-provider-unavailable");
+    assert_eq!(methods(&h).last().unwrap(), "session/prompt");
+    assert_eq!(prompts(&h).len(), 1);
 }
 
 #[test]

@@ -20,7 +20,7 @@ use crate::{CliContext, CliError, SessionRecord};
 mod archived;
 mod migrate;
 mod named_parent;
-mod set_parent;
+pub(crate) mod set_parent;
 pub use archived::MovedLineage;
 pub(crate) use archived::{ArchivedLineage, moved_start};
 pub use migrate::MigrateArgs;

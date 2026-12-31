@@ -14,8 +14,6 @@ pub(crate) mod failed_close;
 pub(crate) mod recovery;
 mod refusals;
 pub(crate) use refusals::Refusals;
-// Activated only by the coordinated writer cutover.
-#[allow(dead_code)]
 pub(crate) mod writer;
 
 pub(crate) fn identifier(s: &str) -> bool {

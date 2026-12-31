@@ -116,6 +116,10 @@ fn provider_owned_codex_daemon_pair_survives_successful_session_delete() {
         ProcessGroupStatus::Running,
         "an untrusted provider-home lookalike stays in the session boundary"
     );
+    let group = identity.control_group.as_ref().unwrap();
+    let untrusted = process_observation::inventory::scan(group, &cgroup_root);
+    assert!(untrusted.complete);
+    assert_eq!(untrusted.members.len(), daemons.len());
     let fence = SessionRegistryFence::from_record(&record);
     assert!(
         finish_session_delete(
@@ -139,6 +143,9 @@ fn provider_owned_codex_daemon_pair_survives_successful_session_delete() {
         ProcessGroupStatus::Stopped,
         "a provider-only cgroup is outside the session boundary"
     );
+    let trusted = process_observation::inventory::scan(group, &cgroup_root);
+    assert!(trusted.complete);
+    assert!(trusted.members.is_empty());
     let mut captured = record.clone();
     let mut current = identity.clone();
     current.launch_id = captured
@@ -155,7 +162,6 @@ fn provider_owned_codex_daemon_pair_survives_successful_session_delete() {
     );
     assert_eq!(snapshot.boundary.populated, Some(true));
     assert_eq!(snapshot.boundary.member_pids.len(), daemons.len());
-    let group = identity.control_group.as_ref().unwrap();
     fs::write(group_dir.join("cgroup.kill"), "0\n").unwrap();
     assert!(
         recover_persisted_linux_control_group_at_root(
@@ -199,6 +205,10 @@ fn provider_owned_codex_daemon_pair_survives_successful_session_delete() {
         process_observation::cgroup(&identity, group, &cgroup_root).0,
         ProcessGroupStatus::Running
     );
+    let mixed = process_observation::inventory::scan(group, &cgroup_root);
+    assert!(mixed.complete);
+    assert_eq!(mixed.members.len(), 1);
+    assert_eq!(mixed.members[0].pid, daemons[0].0.id() as i32);
     nils_common::fs::write_atomic(&pid_file, &original_pid, 0o600).unwrap();
     let directory = session_dir(&context, &record.id);
     let result = finish_session_delete(

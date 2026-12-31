@@ -15,6 +15,8 @@ const BASE: &str = "3333333333333333333333333333333333333333";
 const BLOB: &str = "4444444444444444444444444444444444444444";
 const POLICY: &str = "docs = ['docs/**']\n";
 const DOC: &str = "docs/guide.md";
+pub(super) const EXECUTABLE_GATE: (&str, &str) = ("docs/gate.md", "#!/bin/sh\nexit 1\n");
+pub(super) const SYMLINK_TEST: (&str, &str) = ("tests/queue.rs", "../src/queue.rs");
 
 pub(super) fn with_original_tier(receipt: ReviewStateRecord) -> ReviewStateRecord {
     receipt
@@ -29,6 +31,7 @@ pub(super) fn with_original_tier(receipt: ReviewStateRecord) -> ReviewStateRecor
             reason: "docs_or_additive_tests".into(),
             raised: None,
             exemption: None,
+            review: None,
             review_loop: false,
         }))
         .unwrap()
@@ -45,6 +48,71 @@ pub(super) fn with_policy(
     head: &str,
     policy: Option<&str>,
     config: Option<&str>,
+) -> String {
+    with_files(script, head, policy, config, &[])
+}
+
+fn blob(source: &str) -> String {
+    format!(
+        "{:x}",
+        Sha1::digest(format!("blob {}\0{source}", source.len()))
+    )
+}
+
+pub(super) fn changed(before: &[(&str, &str)], files: &[(&str, &str)]) -> Vec<Value> {
+    if before.is_empty() && files.is_empty() {
+        return vec![
+            json!({"filename":DOC,"status":"added","sha":BLOB,"additions":1,"deletions":0}),
+        ];
+    }
+    let mut rows = Vec::new();
+    for &(path, source) in files {
+        if before.contains(&(path, source)) {
+            continue;
+        }
+        let modified = before.iter().any(|(old, _)| *old == path);
+        rows.push(
+            json!({"filename":path,"status":if modified {"modified"} else {"added"},
+            "sha":blob(source),"additions":1,"deletions":usize::from(modified)}),
+        );
+    }
+    for &(path, source) in before {
+        if files.iter().any(|(new, _)| *new == path) {
+            continue;
+        }
+        let hash = blob(source);
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|r| r["status"] == "added" && r["sha"] == hash)
+        {
+            row["status"] = "renamed".into();
+            row["previous_filename"] = path.into();
+        } else {
+            rows.push(
+                json!({"filename":path,"status":"removed","sha":hash,"additions":0,"deletions":1}),
+            );
+        }
+    }
+    rows
+}
+
+pub(super) fn with_files(
+    script: &str,
+    head: &str,
+    policy: Option<&str>,
+    config: Option<&str>,
+    files: &[(&str, &str)],
+) -> String {
+    with_trees(script, head, policy, config, &[], files)
+}
+
+pub(super) fn with_trees(
+    script: &str,
+    head: &str,
+    policy: Option<&str>,
+    config: Option<&str>,
+    before: &[(&str, &str)],
+    files: &[(&str, &str)],
 ) -> String {
     let mut entries = Vec::new();
     let mut provider_data = Vec::new();
@@ -64,6 +132,29 @@ pub(super) fn with_policy(
     let tree = |sha, entries: Value| json!({"sha":sha,"tree":entries,"truncated":false});
     let entry =
         |path: &str, sha: &str| json!({"path":path,"mode":"100644","type":"blob","sha":sha});
+    let rows = changed(before, files);
+    let mut entries_for = |revision: &str, paths: &[(&str, &str)]| {
+        paths.iter().map(|&(path, source)| {
+            let hash = blob(source);
+            provider_data.push((
+                format!("contents/{path}?ref={revision}"),
+                json!({"type":"file","size":source.len(),"sha":hash}),
+            ));
+            provider_data.push((format!("git/blobs/{hash}"),json!({"size":source.len(),"sha":hash,"encoding":"base64","content":STANDARD.encode(source)})));
+            let mut file = entry(path, &hash);
+            match (path, source) {
+                EXECUTABLE_GATE => file["mode"] = "100755".into(),
+                SYMLINK_TEST => file["mode"] = "120000".into(),
+                _ => {}
+            }
+            file
+        }).collect::<Vec<_>>()
+    };
+    let base_tree = entries_for(BASE, before);
+    let mut head_tree = entries_for(head, files);
+    if before.is_empty() && files.is_empty() {
+        head_tree.push(entry(DOC, BLOB));
+    }
     provider_data.extend([
         (
             "git/ref/heads/stable".into(),
@@ -75,20 +166,20 @@ pub(super) fn with_policy(
         ),
         (
             format!("git/trees/{BASE}?recursive=1"),
-            tree(BASE, json!([])),
+            tree(BASE, json!(base_tree)),
         ),
         (
             format!("git/trees/{head}?recursive=1"),
-            tree(head, json!([entry(DOC, BLOB)])),
+            tree(head, json!(head_tree)),
         ),
         (format!("compare/{BASE}...{head}"), json!({"sha":BASE})),
         (
             "pulls/7".into(),
-            json!({"head":head,"base":BASE,"author":"contributor","body":"","changed_files":1}),
+            json!({"head":head,"base":BASE,"author":"contributor","body":"","changed_files":rows.len()}),
         ),
         (
             "pulls/7/files?per_page=100&page=1".into(),
-            json!([{"filename":DOC,"status":"added","sha":BLOB,"additions":1,"deletions":0}]),
+            json!(rows),
         ),
     ]);
     let mut cases = format!(

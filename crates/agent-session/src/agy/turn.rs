@@ -682,6 +682,10 @@ impl<'a> Turns<'a> {
         self.report(observation);
     }
 
+    pub(super) fn login_expired(&self) -> bool {
+        self.tracker.login_expired
+    }
+
     pub(super) fn recovering(&self) -> bool {
         self.tracker.recovering
             && self

@@ -959,6 +959,106 @@ With the section absent the CLI makes no additional history reads. Existing
 enrollment and grant replay continue through rollback. Merge verification
 never changes ledger records or their digests.
 
+#### Review depth and reverse checks
+
+While part B is active, an enrolled medium or high PR needs a review
+by its assigned reviewer. Supply `review` beside `findings` on an ordinary
+observation. A findings array can update the budget and finding history,
+but makes no claim about review depth. Approval grants, corrections,
+supersessions and rebase receipts cannot supply a new review.
+
+The first review covers the provider merge base through the exact head.
+For a repair use `"scope": "repair_diff"`, set `base` to the last reviewed
+head and set `head` to the new revision. A repair requires a preceding
+full review and the same merge base. Identical retries keep their original
+range. A missing anchor or wrong endpoint fails with `review_scope_invalid`.
+Review the full comparison again when its merge base changes.
+
+The following high-tier example uses placeholders for the two commit IDs.
+Medium needs only the scope and revisions. For high, the reviewer can
+record the reverse check with either the full review or a later repair.
+
+```json
+{
+  "findings": [],
+  "review": {
+    "scope": "full",
+    "base": "<merge base>",
+    "head": "<reviewed head>",
+    "reverse_check": {
+      "test": "cargo test empty_queue",
+      "observed_failure": "empty_queue panicked when the queue was empty",
+      "production_files": ["src/queue.rs", "src/worker.rs"],
+      "test_file": "tests/queue.rs"
+    }
+  }
+}
+```
+
+The installed session broker must authenticate the assigned reviewer.
+The ledger binds the reviewer digest, assignment generation, comparison
+and any reverse evidence into the record digest. A missing binding fails
+with `review_writer_required`. A conflicting writer or generation still
+fails under the handoff rules.
+
+The complete comparison determines the high-tier evidence. Both merge
+routes check it independently, including both endpoints of a rename.
+
+- **Production changed.** List each undone production path once in
+  `production_files`. The failing test must match the test policy and may
+  predate the PR. To undo a deletion, restore the file from the merge base.
+  The ledger records its mode and blob in `deleted` and verifies absence at
+  the reviewed head. The old name of a rename works the same way.
+- **Only non-production files changed and a changed test remains.** Break
+  the production behavior covered by that test. Name the one existing
+  production file in `production_files` and the changed test in `test_file`.
+  The ledger records `test_only` and binds both modes and blobs at the head.
+- **Neither production nor a surviving test changed.** Omit `reverse_check`.
+  The assigned review still covers the whole PR through the full review and
+  any repairs. The tool derives `reverse_exemption` from the comparison.
+  Each deleted test file requires one entry in `review.deleted_tests`.
+  Name its tests and either identify remaining coverage or attest that the
+  behavior was removed. Missing, blank, duplicate or extra file entries fail.
+
+```json
+{
+  "deleted_tests": [
+    {"path": "tests/queue.rs", "tests": ["empty_queue"], "reason": {"covered_by": "queue_boundaries"}},
+    {"path": "tests/legacy.rs", "tests": ["old_format"], "reason": "behavior_removed"}
+  ]
+}
+```
+
+Reverse checks classify each path at both the merge base and head. A rename
+classifies the old name with its base mode and the new name with its head
+mode. These rules leave tier classification and production line counts
+unchanged. Policy globs are case-sensitive. Reserved names, directories,
+prefixes and configuration suffixes ignore ASCII case.
+
+- Reserved tool inputs, including workflows, gate settings and the tier
+  policy, are production. So are unclassified paths and paths that are
+  symlinks or gitlinks on either side.
+- Otherwise a regular file matching `tests` is a test, including an executable
+  or a `.txt` file. The assigned reviewer judges whether the production code
+  named in a test-only check is what the changed test covers.
+- Of the remaining paths, only `docs` or `generated` matches ending in
+  `.md`, `.rst` or `.adoc` can be documents. Every existing side must have
+  mode `100644`. Exclude `AGENTS*.md`, `CLAUDE*.md`, `GEMINI*.md`, `SKILL.md`
+  and `copilot-instructions.md` at any depth. Exclude paths with any directory
+  starting with a dot or named `scripts` or `release`. All other paths,
+  including ambiguous `.txt` inputs, are production.
+
+Names alone cannot identify Markdown used as tool input. Repositories must
+keep such files, including Markdown that supplies executable examples to CI,
+out of their `docs` and `generated` patterns.
+
+The reviewer attests what was undone, which assertion failed and the
+coverage of deleted tests. The CLI checks the paths, modes and contents
+without executing a supplied command. Symlinks and gitlinks cannot supply
+regular-file evidence. A required check also needs a readable regular test
+at the head. Invalid claims fail with `review_reverse_check_invalid`.
+All fields are public.
+
 #### Merged PR statistics
 
 `pr review-loop stats --limit 100` reads recent merged PRs. For a fixed cohort,
@@ -967,7 +1067,20 @@ durable state and each distinct stop proposal counts once. Missing chains have
 unknown rounds, while a validated genesis has zero. Failed reads and invalid
 chains appear as unavailable.
 
-Use `--format json` for per-PR rows and coverage.
+The report counts `reverse_check_exemptions` once per merged PR whose
+last assigned review recorded one. Its row has `reverse_check_exempt` set.
+
+Use `--format json` for per-PR rows and coverage. `by_tier` aggregates
+recorded tiers and `replayed_by_tier` aggregates historical classifications.
+`review_seconds` measures elapsed provider time from first to last ordinary
+review observation, excluding grants, exemptions and administrative receipts.
+One observation yields zero seconds. Missing times yield null and count
+toward `review_time_unavailable`. `stops_by_day` uses each proposal's first
+UTC day. `undated_stops` preserves the count when that timestamp is missing.
+Each tier also counts PRs with unknown rounds in `rounds_unavailable`.
+For the 14-day follow-up audit, inspect the selected PRs for later fixes
+or reversions. The ledger has no causal links to those changes.
+
 `--replay` measures untiered comparisons against a built-in sample rubric.
 It records the rubric digest in the report and applies no admission exceptions.
 Replay uses the provider comparison available at measurement time. It never

@@ -1,3 +1,4 @@
+use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufRead, AsyncWrite};
@@ -31,12 +32,47 @@ fn renewal_wait() -> Duration {
         .unwrap_or(RENEWAL_WAIT)
 }
 
+/// A synchronous process scan can leave bytes in the pipe before Tokio
+/// has refreshed readiness. Leave the read itself to the same frame reader.
+pub(in crate::agy) fn output_quiet(
+    output: &tokio::io::BufReader<tokio::process::ChildStdout>,
+) -> Result<bool, CliError> {
+    if !output.buffer().is_empty() {
+        return Ok(false);
+    }
+    let mut fd = libc::pollfd {
+        fd: output.get_ref().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one initialized descriptor, borrowed for this nonblocking poll.
+    match unsafe { libc::poll(&mut fd, 1, 0) } {
+        -1 => Err(super::provider_unavailable()),
+        0 => Ok(true),
+        _ => Ok(false),
+    }
+}
+
+/// Synchronize the fixture's second write with either readiness check.
+#[cfg(test)]
+fn split_write(before_close: bool) {
+    use std::{fs, path::Path};
+    if std::env::var_os("NILS_AGENT_SESSION_TEST_AGY_CAPTURE_STATE").is_some()
+        && Path::new("write-before-close").exists() == before_close
+        && !Path::new("capture-done-marker").exists()
+    {
+        fs::write("capture-go", b"go\n").unwrap();
+        assert_eq!(fs::read_to_string("capture-done").unwrap(), "0\n");
+        fs::write("capture-done-marker", []).unwrap();
+    }
+}
+
 /// Input remains busy (and interruptible) while the bridge waits for the
 /// renewal and the single writer reloads.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn resume(
+pub(super) async fn resume<R: AsyncBufRead + Unpin>(
     input: &mut (impl AsyncWrite + Unpin),
-    frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
+    frames: &mut FrameReader<R>,
     conversation: &str,
     mode: &str,
     turns: &mut Turns<'_>,
@@ -44,6 +80,7 @@ pub(super) async fn resume(
     capture: &Capture,
     login: Option<&mut Login<'_>>,
     clear_state: &mut ClearState,
+    output_quiet: fn(&R) -> Result<bool, CliError>,
 ) -> Result<(), CliError> {
     // The control task can have already queued an interrupt for the original
     // prompt. It cannot enqueue more work while this synchronous check runs.
@@ -58,17 +95,28 @@ pub(super) async fn resume(
     // The renewal authority can renew only after the failure it replaces.
     // Wait a bounded time for the pulled login instead of checking once.
     let deadline = tokio::time::Instant::now() + renewal_wait();
-    let expiry = loop {
+    let (expiry, old) = loop {
         clear_state.send_pending_closes(input, turns).await;
-        // A partly received frame can still show late work.
-        if frames.bytes.is_empty()
+        #[cfg(test)]
+        split_write(false);
+        // Late work can be partly assembled, buffered behind the terminal
+        // frame, or waiting in the pipe. Recheck after the worker scan.
+        if frames.size == 0
             && let Some(expiry) = login.newer_expiry()
+            && output_quiet(&frames.output)?
         {
-            break Some(expiry);
+            let old = login.capture_worker();
+            #[cfg(test)]
+            split_write(true);
+            if tokio::time::Instant::now() < deadline && output_quiet(&frames.output)? {
+                break (expiry, old);
+            }
         }
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            break None;
+            turns.note_refusal(ContinuationRefusal::NoNewerLogin);
+            turns.finish_recovery();
+            return Ok(());
         }
         tokio::select! {
             biased;
@@ -112,11 +160,6 @@ pub(super) async fn resume(
             _ = tokio::time::sleep(remaining.min(RENEWAL_POLL)) => {}
         }
     };
-    let Some(expiry) = expiry else {
-        turns.note_refusal(ContinuationRefusal::NoNewerLogin);
-        turns.finish_recovery();
-        return Ok(());
-    };
     if !turns.recovering() {
         turns.finish_recovery();
         return Ok(());
@@ -125,6 +168,7 @@ pub(super) async fn resume(
     let mut interrupted = false;
     let late = {
         let setup = login.reload(
+            old,
             expiry,
             input,
             frames,

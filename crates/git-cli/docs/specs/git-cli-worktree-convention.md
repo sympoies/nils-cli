@@ -132,8 +132,19 @@ from the snapshot (missing omissions are counted and reported), and it never
 prunes or forces. `details.recovery` is `none-needed`, `restored`, `partial` or `failed`;
 the mutation stays `started` once deletion is proven, and `unknown` when the
 child's other effects cannot be verified. `backup_ref` and `backup_omissions`
-accompany the failure, and unproven recovery fails closed with the manual
-`git-cli worktree restore` route.
+accompany the failure.
+
+Recovery Git commands use the maximum removal probe budget. An injected
+delay reproduced a second timeout when recovery shared the default 15-second
+removal budget. The original incident's cause remains unknown (#5591).
+
+After a failed restore, the in-place hint requires intact registration,
+matching directory identities, a target that resolves to the expected Git
+directory and no backup omissions. It loads the snapshot or recorded HEAD
+into a temporary index and passes only missing paths to `git checkout-index`
+without force. Verify the files before retrying removal. If those checks
+fail or recovery is partial, inspect registration from the main checkout
+with `git worktree list --porcelain` and review the pointer and omissions.
 
 The transaction retains the shared lifecycle lock through snapshot and deletion.
 Launchers and removers must use the same physical checkout namespace:

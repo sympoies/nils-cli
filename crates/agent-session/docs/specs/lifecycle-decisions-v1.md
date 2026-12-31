@@ -62,6 +62,7 @@ integers and generations must fit a nonnegative signed 64-bit quantity.
 | Close | Freeze | Unread, Working, Uncommitted, Unpushed, OpenPullRequests and all six Outstanding counts equal zero. Automatic and Forced also require LastProgress at least idle_seconds ago |
 | Start (work_id) | Reserve | Slots ≥ 1 and Outstanding Work = 0 |
 | Transfer (successor, work_id) | Reparent | ParentRevision and RouteRevision ≥ 0 and Outstanding Job = 0 |
+| ClearParent | Reparent | Same checks on the child, without a successor |
 | Restart | Restart | Working and Outstanding Job = 0 and ConversationAvailable = 1 |
 | Resume (conversation_id), SwitchAccount (binding_id), Reset, Compact | Resume, SelectAccount, Reset, Compact respectively | Restart checks plus ShortQuota and WeeklyQuota ≥ 1. Reset also requires Unread and Outstanding Work = 0 |
 | Send (message_id) | Deliver | RouteRevision ≥ 0 and MessagePersisted = 0 |
@@ -123,3 +124,53 @@ authority cannot establish the generation. The writer refuses with
 `EvidenceNeeded` and `authority-generation-missing`. Omitting the generation,
 omitting the reason for a null generation or attaching a reason to a known
 generation is a schema error. Neither refusal permits an effect.
+
+## Native writes
+
+The [operator policy](../runbooks/session-lifecycle.md#lifecycle-enforcement)
+controls enforcement for start, parent change, close and destructive
+recovery. With enforcement off, operations retain their native checks and
+do not need a key or authority. With enforcement on, unclassified records
+return `EvidenceNeeded`. The native boolean `lifecycle_managed` selects
+external checks independently for each participant. An unmanaged participant
+never goes to the authority. An authenticated session acts as itself. Local
+operators and authenticated machine requests use the configured operator.
+Audit labels, lineage and a supplied preview grant no rights.
+
+For parent change and delete use `--request-id KEY` or JSON `request_id`.
+For Start supply `--operation-id UUID` or JSON `request_id`, a canonical
+UUIDv7. Console forwards the same key for a session or service start.
+Reconciliation inspects the original receipt without resubmitting the
+launch. Omission generates a new UUIDv7, which cannot match a previously
+recorded replacement. Each key identifies one actor,
+exact target, action and set of parameters across transports. The private
+operation directory outside session storage retains binding and proof
+digests, native preconditions, generation and step progress. It contains no
+raw arguments, prompts, message bodies, transcripts or credentials. An
+attempt without confirmed readback returns `Reconcile`. A confirmed replay
+does not launch, increment a revision or remove a directory again.
+
+For Start, use the sole issue as `work_id`. For multiple issues, select one
+of them with `--work-id` or JSON `work_id`. Without issues, supply an opaque
+identifier. The program alone never identifies work. Managed starts without
+a unique choice return `work-id-missing` or `work-id-ambiguous`. Unmanaged
+starts use the new session ID. A replacement still needs native capacity.
+Only the authority can excuse an outstanding predecessor with the
+`seat-replacement` exception on Outstanding Work. A never-registered target
+can receive generation 1 from a complete registry read.
+
+Transfer uses the child session ID as `work_id` and verifies each managed
+participant. ClearParent has no successor. Close needs local turn, unread,
+exact child membership and, for managed records, worktree evidence. Explicit
+orphan acknowledgement allows a known set of children. Changes to its
+membership invalidate admission even when the count stays the same.
+
+The writer releases local locks during every authority read. It verifies
+each answer against the complete request, source revisions, generation and
+deadline. Under native gates it resamples local evidence before each
+eligible effect. Reservation uses admission, the session record and lineage
+locks. Reparenting uses the lineage lock and sorted nonblocking record
+locks. Close holds the record lock, checks the parent and protects turn
+and message admission through teardown. No authority answer survives the
+operation. A changed observation prevents the effect. Missing or expired
+evidence cannot be replaced by a local estimate.

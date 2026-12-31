@@ -82,6 +82,9 @@ _agent__session() {
             agent__session,lifecycle-decide)
                 cmd="agent__session__lifecycle__decide"
                 ;;
+            agent__session,lifecycle-policy)
+                cmd="agent__session__lifecycle__policy"
+                ;;
             agent__session,lineage)
                 cmd="agent__session__lineage"
                 ;;
@@ -419,7 +422,7 @@ _agent__session() {
 
     case "${cmd}" in
         agent__session)
-            opts="-h -V --state-dir --host --help --version auth-alert archive rules lifecycle-decide start run auto-resume list previews board command context-usage attach logs diagnose input send attempt permission notice notice-batch notice-store drafts glance prepare-shutdown resume resume-move restart clear rebind account refresh title activity work-context broker readiness delegation message metadata workspace lineage work serve codex-app-server-proxy agy-acp-bridge delete tmp completion"
+            opts="-h -V --state-dir --host --help --version auth-alert archive rules lifecycle-decide lifecycle-policy start run auto-resume list previews board command context-usage attach logs diagnose input send attempt permission notice notice-batch notice-store drafts glance prepare-shutdown resume resume-move restart clear rebind account refresh title activity work-context broker readiness delegation message metadata workspace lineage work serve codex-app-server-proxy agy-acp-bridge delete tmp completion"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2589,6 +2592,39 @@ _agent__session() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        agent__session__lifecycle__policy)
+            opts="-h --check --apply --manifest --check-authority --format --state-dir --host --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --manifest)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --state-dir)
+                    COMPREPLY=()
+                    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+                        compopt -o plusdirs
+                    fi
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         agent__session__lineage)
             opts="-h --state-dir --host --help set-parent migrate"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
@@ -2644,7 +2680,7 @@ _agent__session() {
             return 0
             ;;
         agent__session__lineage__set__parent)
-            opts="-h --parent --parent-machine --parent-created-at --clear --if-revision --capability-file --format --state-dir --host --help"
+            opts="-h --parent --parent-machine --parent-created-at --clear --if-revision --request-id --capability-file --format --state-dir --host --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -2663,6 +2699,10 @@ _agent__session() {
                     return 0
                     ;;
                 --if-revision)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --request-id)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
@@ -5100,12 +5140,24 @@ _agent__session() {
             return 0
             ;;
         agent__session__run)
-            opts="-h --agent --cwd --title --id --prompt --prompt-file --prompt-stdin --tmux-bin --agent-bin --agent-arg --coordination-mode --format --state-dir --host --help"
+            opts="-h --operation-id --work-id --lifecycle-managed --agent --cwd --title --id --prompt --prompt-file --prompt-stdin --tmux-bin --agent-bin --agent-arg --coordination-mode --format --state-dir --host --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --operation-id)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --work-id)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --lifecycle-managed)
+                    COMPREPLY=($(compgen -W "true false" -- "${cur}"))
+                    return 0
+                    ;;
                 --agent)
                     COMPREPLY=($(compgen -W "codex claude" -- "${cur}"))
                     return 0
@@ -5378,12 +5430,20 @@ _agent__session() {
             return 0
             ;;
         agent__session__start)
-            opts="-h --model --resume --move-id --check-resume --workspace --agent --cwd --title --replaces --id --prompt --prompt-file --prompt-stdin --notice-kind --notice-source --notice-id --tmux-bin --agent-bin --agent-arg --env --coordination-mode --session-mode --paste-delay-ms --via-console --operation-id --reconcile --service --service-generation --credential-file --owner --expires-at --machine --account --agent-profile --no-parent --parent --parent-machine --parent-created-at --role --title-mode --forge-initiator --attest-role --program --issue --no-inherit-work --format --state-dir --host --help"
+            opts="-h --work-id --lifecycle-managed --model --resume --move-id --check-resume --workspace --agent --cwd --title --replaces --id --prompt --prompt-file --prompt-stdin --notice-kind --notice-source --notice-id --tmux-bin --agent-bin --agent-arg --env --coordination-mode --session-mode --paste-delay-ms --via-console --operation-id --reconcile --service --service-generation --credential-file --owner --expires-at --machine --account --agent-profile --no-parent --parent --parent-machine --parent-created-at --role --title-mode --forge-initiator --attest-role --program --issue --no-inherit-work --format --state-dir --host --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --work-id)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --lifecycle-managed)
+                    COMPREPLY=($(compgen -W "true false" -- "${cur}"))
+                    return 0
+                    ;;
                 --model)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0

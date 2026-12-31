@@ -422,3 +422,55 @@ fn cutover_registry_work_is_valid_for_start_and_transfer() {
         assert_eq!(rows[0]["decision"]["step"], step);
     }
 }
+
+#[test]
+fn clear_parent_has_no_successor_and_requires_the_reparent_checks() {
+    let mut request = item("worker");
+    request["input"]["intent"]["action"] = json!("ClearParent");
+    request["input"]["facts"]["action"] = json!("ClearParent");
+    let rows = batch(&[request]);
+    let decision = &rows[0]["decision"];
+    assert_eq!(decision["outcome"], "EvidenceNeeded");
+    assert_eq!(decision["step"], "Reparent");
+    for field in [
+        Field::ParentRevision,
+        Field::RouteRevision,
+        Field::Outstanding(Obligation::Job),
+    ] {
+        assert!(
+            decision["evidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["field"] == json!(field))
+        );
+    }
+}
+
+#[test]
+fn malformed_lifecycle_keys_are_not_echoed_by_the_argument_parser() {
+    let root = tempfile::tempdir().unwrap();
+    let options = CmdOptions::new()
+        .without_ambient_managed_session_env()
+        .with_env("AGENT_SESSION_STATE_DIR", root.path().to_str().unwrap());
+    for mut args in [
+        vec!["start", "--agent", "claude", "--operation-id"],
+        vec!["run", "--agent", "claude", "--work-id"],
+        vec![
+            "lineage",
+            "set-parent",
+            "worker",
+            "--clear",
+            "--if-revision",
+            "1",
+            "--request-id",
+        ],
+    ] {
+        args.extend(["--private-marker", "--format", "json"]);
+        let result = run_resolved("agent-session", &args, &options);
+        assert_eq!(result.code, 64);
+        assert_eq!(result.stdout_json()["error"]["code"], "parse-error");
+        assert!(!result.stdout_text().contains("private-marker"));
+        assert!(!result.stderr_text().contains("private-marker"));
+    }
+}

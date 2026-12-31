@@ -47,6 +47,7 @@ pub enum Action {
         successor: Identity,
         work_id: String,
     },
+    ClearParent,
     Close,
     Restart,
     Resume {

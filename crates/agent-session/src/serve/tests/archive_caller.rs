@@ -403,3 +403,6 @@ async fn cutover_delete_checks_body_before_any_native_effect() {
     let (status, _) = call(router(st), request("{", false)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[path = "cutover.rs"]
+mod cutover;

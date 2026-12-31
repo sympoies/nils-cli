@@ -326,6 +326,10 @@ fn service_start_creates_one_console_root_and_returns_the_owner_receipt() {
         Some(format!("Bearer {RELAY_TOKEN}").as_str())
     );
     assert_eq!(seen[0].operation_id.as_deref(), Some(operation.as_str()));
+    assert_eq!(
+        seen[0].body.as_ref().unwrap()["session"]["request_id"],
+        operation
+    );
     let body = seen[0].body.clone().expect("create body");
     assert!(body["session"].get("replaces").is_none());
     assert_eq!(body["source_service_id"], SERVICE);

@@ -14,6 +14,56 @@ pub(super) mod macos_orphans;
 mod shared_daemons;
 pub(crate) mod stopped;
 
+pub(super) fn recover_interrupted_tmux_terminations_at_cgroup_root(
+    context: &CliContext,
+    cgroup_root: &Path,
+) -> Result<(), CliError> {
+    let sessions_root = context.state_dir.join("sessions");
+    if !sessions_root.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&sessions_root)
+        .map_err(|err| session_io_error("session-recovery-list-failed", &sessions_root, err))?
+    {
+        let entry = entry
+            .map_err(|err| session_io_error("session-recovery-list-failed", &sessions_root, err))?;
+        let record_path = entry.path().join("session.json");
+        if !entry.path().is_dir() || !record_path.is_file() {
+            continue;
+        }
+        let serialized = fs::read(&record_path).map_err(|err| {
+            session_io_error("session-recovery-record-read-failed", &record_path, err)
+        })?;
+        let has_termination_marker = serde_json::from_slice::<Value>(&serialized)
+            .ok()
+            .and_then(|value| {
+                value
+                    .as_object()
+                    .map(|object| object.contains_key(DELETE_TMUX_TERMINATION_STATE_KEY))
+            })
+            .unwrap_or(false);
+        if !has_termination_marker {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().into_owned();
+        let record = load_session_record(context, &id)?;
+        let Some(_lock) = try_acquire_session_record_lock(context, &record.id)? else {
+            continue;
+        };
+        let mut record = load_session_record(context, &record.id)?;
+        lifecycle::writer::close::startup(context, &record, cgroup_root)?;
+        recover_interrupted_tmux_termination_locked_at_cgroup_root(
+            context,
+            &mut record,
+            cgroup_root,
+        )
+        .map_err(|reason| {
+            session_termination_error(&record, reason, SessionTerminationOperation::Delete)
+        })?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DeleteSessionOptions {
     pub(super) kill_timeout: Duration,
@@ -350,11 +400,41 @@ fn inventory_warning(inventory: &ProcessInventory) -> String {
 }
 
 pub(super) fn run_delete(context: &CliContext, args: cli::DeleteArgs) -> i32 {
-    if let Err(error) = args.request.key() {
-        return render_error(DELETE_COMMAND, args.format, error);
-    }
+    use lifecycle::writer::close;
     let tmux = resolve_tmux_bin(args.tmux_bin.as_deref());
-    cli::archive::transition::before(context, &args.id, &tmux, "cli");
+    let scope = match args.request.key().and_then(|key| {
+        close::enter(
+            context,
+            &args.id,
+            key,
+            false,
+            close::Options {
+                orphan_children: args.orphan_children,
+                stopped: args.if_stopped,
+                idle: args.if_idle,
+                unread: args.if_unread_empty,
+                incarnation: args.expected_incarnation.as_deref(),
+                split: args.recover_split_cgroup,
+                leave: args.leave_processes,
+                tmux: Some(&tmux),
+                ..Default::default()
+            },
+        )
+    }) {
+        Ok(scope) => scope,
+        Err(error) => return render_error(DELETE_COMMAND, args.format, error),
+    };
+    if scope.complete {
+        return render_single_success(
+            DELETE_COMMAND,
+            args.format,
+            &json!({"id":args.id,"deleted":true,"outcome":"Complete"}),
+            |v| format!("deleted {}\n", v["id"].as_str().unwrap_or_default()),
+        );
+    }
+    if !scope.active() {
+        cli::archive::transition::before(context, &args.id, &tmux, "cli");
+    }
     if args.if_stopped || args.if_idle {
         return match crate::lifecycle::attempt(context, &args.id, "delete", || {
             if args.if_idle {
@@ -560,6 +640,7 @@ fn delete_leaving_processes(
             Some(json!({"id": record.id, "action": "retry-delete", "retryable": true})),
         ));
     }
+    lifecycle::writer::close::freeze(context, &record)?;
     match capture_tmux_identity(
         context,
         &record,
@@ -701,6 +782,7 @@ fn commit_session_delete(
             session_termination_error(&record, reason, SessionTerminationOperation::Delete)
         })?;
     }
+    lifecycle::writer::close::removing(context, &record)?;
     let closed = board::closed_record(context, &record, close_reason);
     coordination::revoke(context, &record)
         .map_err(|error| contention::close_error(error, close_reason))?;
@@ -711,6 +793,7 @@ fn commit_session_delete(
     // Every form of a delete ends here, and the clear receipts are still readable.
     cli::archive::deleted::note(context, &record);
     let cleanup_pending = commit_session_directory_delete(context, &record.id, &session_dir)?;
+    lifecycle::writer::close::removed(context, &record)?;
     board::record_close(context, closed);
     Ok(DeleteResult {
         children: None,
@@ -2489,6 +2572,7 @@ exit 1
             None,
             None,
             Some(&tmux),
+            None,
         )
         .unwrap();
         assert_eq!(replacement.record.id, "replacement");

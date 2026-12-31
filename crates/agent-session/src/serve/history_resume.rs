@@ -104,6 +104,7 @@ pub(super) fn start_agy(
     tmux: std::path::PathBuf,
     history: provider_history::HistorySession,
     restored: RestoredHistoryIdentity,
+    lifecycle: crate::lifecycle::writer::start::Creation,
 ) -> Result<(crate::StartView, bool), CliError> {
     use crate::cli;
     if history.agent_profile.is_some() || history.archived_at.is_none() {
@@ -112,6 +113,7 @@ pub(super) fn start_agy(
         ));
     }
     let args = cli::StartArgs {
+        lifecycle,
         model: None,
         session_mode: None,
         replaces: None,

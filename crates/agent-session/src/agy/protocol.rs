@@ -27,6 +27,7 @@ const WIRE_LIMIT: usize = 8 * FRAME_LIMIT;
 mod login;
 pub(super) use login::{Login, expired as login_expired};
 mod recovery;
+pub(super) use recovery::output_quiet;
 
 pub(super) fn provider_unavailable() -> CliError {
     CliError::runtime(
@@ -654,7 +655,7 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
                 return Err(FrameProblem::Oversized.error(size));
             }
             if chunk.is_empty() {
-                return Err(FrameProblem::InvalidJson.error(size));
+                return Err(FrameProblem::Truncated.error(size));
             }
             if self.size <= FRAME_LIMIT && size > FRAME_LIMIT {
                 let prefix = std::mem::take(&mut self.bytes);
@@ -729,6 +730,7 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
 #[derive(serde::Deserialize, Serialize)]
 enum FrameProblem {
     Oversized,
+    Truncated,
     InvalidJson,
     JsonRpcVersion,
     AcpVersion,
@@ -744,7 +746,7 @@ impl FrameProblem {
     fn error(self, size: usize) -> CliError {
         let reason = match self {
             Self::Oversized => "oversized frame",
-            Self::InvalidJson => "invalid JSON",
+            Self::Truncated | Self::InvalidJson => "invalid JSON",
             Self::JsonRpcVersion => "wrong JSON-RPC version",
             Self::AcpVersion => "wrong protocol version",
         };
@@ -762,6 +764,16 @@ impl FrameProblem {
             })),
         )
     }
+}
+
+/// EOF can follow a prefix in either the drain reader or a reload reader.
+/// A complete malformed frame says nothing about provider exit.
+pub(super) fn provider_output_ended(error: &CliError) -> bool {
+    error.code() == "agy-acp-provider-unavailable"
+        || error
+            .details()
+            .and_then(|details| FrameFailure::deserialize(details).ok())
+            .is_some_and(|frame| matches!(frame.problem, FrameProblem::Truncated))
 }
 
 // Across the bridge/start boundary carry only a known reason and, for frames, a count.
@@ -1025,10 +1037,10 @@ async fn old_worker_ended(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn drain(
+pub(super) async fn drain<R: AsyncBufRead + Unpin>(
     context: &CliContext,
     input: &mut (impl AsyncWrite + Unpin),
-    frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
+    frames: &mut FrameReader<R>,
     conversation: &Conversation,
     cwd: &str,
     model: Option<&str>,
@@ -1038,6 +1050,7 @@ pub(super) async fn drain(
     policy: &Policy,
     capture: &Capture,
     mut login: Option<Login<'_>>,
+    output_quiet: fn(&R) -> Result<bool, CliError>,
 ) -> Result<(), CliError> {
     // Writer locks of conversations a clear created, held for the bridge's
     // lifetime like the resumed conversation's lock at launch.
@@ -1113,6 +1126,7 @@ pub(super) async fn drain(
                         capture,
                         login.as_mut(),
                         &mut clear_state,
+                        output_quiet,
                     )
                     .await?;
                 }

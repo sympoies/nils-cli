@@ -88,6 +88,10 @@ impl<'a> Login<'a> {
         self.usable_expiry().filter(|expiry| *expiry > self.loaded)
     }
 
+    pub(super) fn capture_worker(&self) -> Option<OldWorker> {
+        self.front.and_then(OldWorker::capture)
+    }
+
     /// Check the binding before external input. A replaced worker reports its
     /// late tool calls.
     pub(super) async fn prepare(
@@ -104,6 +108,7 @@ impl<'a> Login<'a> {
             return Ok(None);
         }
         self.reload(
+            self.capture_worker(),
             current,
             input,
             frames,
@@ -142,10 +147,7 @@ impl<'a> Login<'a> {
         let Some(newer) = newer else {
             return Ok(LateTools::new());
         };
-        let old = self
-            .front
-            .and_then(OldWorker::capture)
-            .ok_or_else(unsettled)?;
+        let old = self.capture_worker().ok_or_else(unsettled)?;
         let late = self
             .exchange(
                 newer,
@@ -179,6 +181,7 @@ impl<'a> Login<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn reload(
         &mut self,
+        old: Option<OldWorker>,
         current: Timestamp,
         input: &mut (impl AsyncWrite + Unpin),
         frames: &mut FrameReader<impl AsyncBufRead + Unpin>,
@@ -187,7 +190,6 @@ impl<'a> Login<'a> {
         capture: &Capture,
         clear_state: &mut ClearState,
     ) -> Result<LateTools, CliError> {
-        let old = self.front.and_then(OldWorker::capture);
         let late = self
             .exchange(
                 current,

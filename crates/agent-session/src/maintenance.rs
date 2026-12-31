@@ -169,6 +169,7 @@ pub(crate) struct SessionMaintenancePreview {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MaintenanceActionRequest {
+    pub(crate) request_id: Option<String>,
     /// Contract the client is speaking. Absent means v1, so existing clients
     /// keep working unchanged; an unrecognized version fails deserialization.
     #[serde(default)]
@@ -740,6 +741,27 @@ pub(crate) fn execute_with_resume_guard(
     resume_guard: impl Fn(&SessionRecord) -> Result<(), CliError>,
 ) -> Result<MaintenanceActionResult, CliError> {
     let operation = request.operation;
+    use crate::lifecycle::writer::close;
+    let _scope = if request.action.destructive() {
+        Some(close::enter(
+            context,
+            id,
+            request.request_id.as_deref(),
+            true,
+            close::Options {
+                incarnation: request.expected_session_incarnation.as_deref(),
+                tmux: Some(tmux_bin),
+                maintenance: Some((
+                    request.action.as_str(),
+                    &request.expected_preview_digest,
+                    request.expected_session_generation,
+                )),
+                ..Default::default()
+            },
+        )?)
+    } else {
+        None
+    };
     execute_inner(context, id, tmux_bin, request, &resume_guard)
         .map_err(|error| sanitize_maintenance_error(id, operation, error))
 }
@@ -751,6 +773,7 @@ fn execute_inner(
     request: MaintenanceActionRequest,
     resume_guard: &impl Fn(&SessionRecord) -> Result<(), CliError>,
 ) -> Result<MaintenanceActionResult, CliError> {
+    use crate::lifecycle::writer::close;
     let requested_operation = request.operation;
     let contract = request.schema_version;
     validate_action_pair(requested_operation, request.action, contract)?;
@@ -813,6 +836,7 @@ fn execute_inner(
             .assessment
             .repairable_identity
             .ok_or_else(|| stale_preview_error(&record))?;
+        crate::lifecycle::writer::close::freeze(context, &record)?;
         terminate_orphaned_runtime_locked(
             context,
             &mut record,
@@ -820,6 +844,9 @@ fn execute_inner(
             &expected_identity,
             request.operation,
         )?;
+        if request.action == MaintenanceActionId::TerminateRuntimeThenResume {
+            close::terminated(context, &record)?;
+        }
     }
 
     match request.action {
@@ -1081,6 +1108,10 @@ fn sanitize_maintenance_error(
     if matches!(
         code.as_str(),
         "maintenance-preview-stale"
+            | "lifecycle-changed"
+            | "lifecycle-denied"
+            | "lifecycle-evidence-needed"
+            | "lifecycle-reconcile"
             | "maintenance-session-busy"
             | "invalid-maintenance-action"
             | "invalid-maintenance-preview-digest"
@@ -1176,6 +1207,25 @@ fn terminate_orphaned_runtime_locked(
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn locked_lifecycle_refusals_keep_their_outcome_through_maintenance() {
+        use nils_common::lifecycle::Outcome;
+        for (outcome, expected) in [
+            (Outcome::Changed, "lifecycle-changed"),
+            (Outcome::Denied, "lifecycle-denied"),
+            (Outcome::Reconcile, "lifecycle-reconcile"),
+            (Outcome::EvidenceNeeded, "lifecycle-evidence-needed"),
+        ] {
+            let error = crate::lifecycle::writer::Refusal {
+                outcome,
+                code: "fixture",
+            };
+            let reported =
+                sanitize_maintenance_error("worker", MaintenanceOperation::Delete, error.into());
+            assert_eq!(reported.code(), expected);
+        }
+    }
 
     #[test]
     fn unavailable_runtime_errors_keep_the_safe_maintenance_contract() {

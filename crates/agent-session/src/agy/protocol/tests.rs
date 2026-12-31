@@ -109,6 +109,7 @@ async fn either_provider_mode_update_can_fence_a_ready_bridge() {
             &policy,
             &capture,
             None,
+            |_| unreachable!("no login recovery"),
         )
         .await
         .unwrap_err();
@@ -151,6 +152,7 @@ async fn permission_outside_a_turn_is_rejected_and_audited() {
             &policy,
             &capture,
             None,
+            |_| unreachable!("no login recovery"),
         )
         .await
         .is_err()
@@ -208,6 +210,7 @@ async fn idle_permission_queue_is_refused_queue_before_a_prompt() {
             &policy,
             &capture,
             None,
+            |_| unreachable!("no login recovery"),
         )
         .await;
         let response = input
@@ -459,6 +462,7 @@ async fn oversized_tool_result_keeps_the_completion_and_next_frame() {
 async fn invalid_provider_frames_report_only_reason_and_wire_size() {
     for (line, reason) in [
         ("synthetic-private\n", "invalid JSON"),
+        ("synthetic-private", "invalid JSON"),
         (
             "{\"jsonrpc\":\"synthetic-private\"}\n",
             "wrong JSON-RPC version",
@@ -512,6 +516,7 @@ async fn an_oversized_permission_cannot_approve_an_otherwise_allowed_command() {
         &policy,
         &Capture::new(&context, "fixture"),
         None,
+        |_| unreachable!("no login recovery"),
     )
     .await
     .unwrap_err();

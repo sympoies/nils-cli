@@ -233,6 +233,7 @@ fn hold_replacement(
             None,
             replaces,
             Some(&listing),
+            None,
         )
         .unwrap()
     };

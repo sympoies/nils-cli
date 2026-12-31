@@ -13,8 +13,9 @@ use std::{
 struct Record {
     schema_version: String,
     binding: String,
+    target: Target,
     managed: bool,
-    parent: Option<(String, String)>,
+    parent: Option<crate::lineage::SessionRef>,
     parent_revision: u64,
     generations: Vec<u64>,
     attempted: bool,
@@ -71,6 +72,10 @@ impl Record {
     }
 }
 
+pub(super) fn original(context: &CliContext, key: &str) -> Result<Option<Target>> {
+    Ok(request(context, &digest(&key))?.2.map(|r| r.target))
+}
+
 impl Operation {
     /// Reconstruct from caller identity and the original preconditions. The
     /// current record may already have changed or been removed by this request.
@@ -81,12 +86,25 @@ impl Operation {
         expected: Target,
         change: Change,
     ) -> Result<Operation> {
+        Self::existing(context, actor, request_id, expected, change, String::new())
+    }
+
+    pub(super) fn existing(
+        context: &CliContext,
+        actor: Principal,
+        request_id: &str,
+        expected: Target,
+        change: Change,
+        parameters: String,
+    ) -> Result<Operation> {
         let (_lock, _, record) = request(context, &digest(&request_id))?;
         if let Some(record) = record {
             let op = Operation {
                 actor: actor.0,
                 request_id: request_id.into(),
                 target: expected,
+                parameters,
+                capacity: None,
                 managed: record.managed,
                 parent: record.parent.clone(),
                 parent_revision: record.parent_revision,
@@ -100,7 +118,9 @@ impl Operation {
         if Target::from_record(&current)? != expected {
             return Err(changed());
         }
-        Operation::new(actor, request_id, &current, change)
+        let mut op = Operation::new(actor, request_id, &current, change)?;
+        op.parameters = parameters;
+        Ok(op)
     }
 }
 
@@ -203,6 +223,7 @@ impl Store {
         self.record = Some(Record {
             schema_version: "agent-session.lifecycle-operation.v1".into(),
             binding: digest(op),
+            target: op.target.clone(),
             managed: op.managed,
             parent: op.parent.clone(),
             parent_revision: op.parent_revision,

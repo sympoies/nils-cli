@@ -1,8 +1,11 @@
 //! Read-only batch exchange. Configuration is resolved only after native
 //! classification. Neither a session home nor a caller PATH is authoritative.
 use super::*;
+#[cfg(not(test))]
 use std::ffi::{CStr, OsStr};
-use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+#[cfg(not(test))]
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::{fs, time::Duration};
@@ -34,7 +37,8 @@ fn invalid() -> Refusal {
     missing("authority-schema")
 }
 
-fn account_home() -> Result<PathBuf> {
+#[cfg(not(test))]
+pub(super) fn account_home() -> Result<PathBuf> {
     let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
     let mut buf = vec![0u8; 65536];
     let mut result = std::ptr::null_mut();
@@ -62,7 +66,7 @@ fn account_home() -> Result<PathBuf> {
     Ok(PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
-fn trusted(path: &Path, root: &Path, executable: bool) -> Result<()> {
+pub(super) fn trusted(path: &Path, root: &Path, executable: bool) -> Result<()> {
     if !path.is_absolute()
         || !path.starts_with(root)
         || path
@@ -101,6 +105,20 @@ pub(super) fn system_path(macos: bool) -> &'static Path {
 }
 
 impl Host {
+    pub(super) fn resolve(_context: &CliContext) -> Result<Self> {
+        #[cfg(test)]
+        {
+            let dir = &_context.state_dir;
+            Self::load(
+                &dir.join("system/lifecycle-authority.json"),
+                &dir.join("lifecycle-authority.json"),
+                dir,
+            )
+        }
+        #[cfg(not(test))]
+        Self::configured()
+    }
+    #[cfg(not(test))]
     pub(super) fn configured() -> Result<Self> {
         let user = account_home()?.join(".config/agent-session/lifecycle-authority.json");
         Self::load(

@@ -102,7 +102,9 @@ fn valid_action(action: &Action) -> bool {
                 && identifier(head)
                 && identity(reviewer)
         }
-        Action::Close | Action::Restart | Action::Reset | Action::Compact => true,
+        Action::ClearParent | Action::Close | Action::Restart | Action::Reset | Action::Compact => {
+            true
+        }
     }
 }
 
@@ -144,7 +146,7 @@ fn stage(intent: &Intent, policy: &PreviewPolicy) -> Option<Stage> {
             checks.extend([(Slots, AtLeast(1)), (Outstanding(Work), Equals(0))]);
             Step::Reserve
         }
-        Action::Transfer { .. } => {
+        Action::Transfer { .. } | Action::ClearParent => {
             checks.extend([
                 (ParentRevision, AtLeast(0)),
                 (RouteRevision, AtLeast(0)),

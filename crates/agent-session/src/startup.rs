@@ -3,6 +3,7 @@ pub(super) mod claude_settings;
 pub(crate) mod resume_metrics;
 
 use super::*;
+use nils_common::shell::{AnsiStripMode, strip_ansi};
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::{Read, Seek, SeekFrom};
@@ -309,16 +310,18 @@ pub(super) fn observe(
     }
     let timeout = Duration::from_millis(env_u64("AGENT_SESSION_CODEX_CAPTURE_TIMEOUT_MS", 5_000));
     let deadline = Instant::now() + timeout;
+    let fresh_codex = record.agent == "codex"
+        && created.prompt_file.is_none()
+        && record.provider_resume.is_none()
+        && record.runtime.as_ref().is_some_and(|r| r.kind == "tmux");
     loop {
         let status = session_status(context, tmux, record);
         check_stopped(context, record, &status, tmux)?;
-        let phase = activity::activity_status_for_record(context, record)
-            .ok()
-            .map(|view| view.turn_state.phase);
+        let state = activity::state_for_view(context, record);
         // A provider event is stronger than terminal text and prevents a later
         // ordinary exit from being mistaken for an unsuccessful bootstrap.
         if matches!(
-            phase,
+            state.as_ref().map(|state| &state.phase),
             Some(activity::TurnPhase::Working | activity::TurnPhase::Waiting)
         ) {
             mark_ready_or_cleanup(context, record, tmux, identity)?;
@@ -326,8 +329,16 @@ pub(super) fn observe(
         }
         if status == "running" {
             let target = managed_tmux_pane_target(&record.tmux_session);
-            if let Some(pane) = capture_visible_pane(tmux, &target) {
-                if let Some(reason) = prompt_reason(&pane) {
+            // Plain tmux has no thread/start response. Keep styling so the
+            // empty Codex hint can be distinguished from a typed draft.
+            let pane = if fresh_codex {
+                send_guard::capture_styled(tmux, &target, PANE_OBSERVATION_COMMAND_TIMEOUT)
+            } else {
+                capture_visible_pane(tmux, &target)
+            };
+            if let Some(pane) = pane {
+                let plain = strip_ansi(&pane, AnsiStripMode::CsiSgrOnly);
+                if let Some(reason) = prompt_reason(&plain) {
                     let cleanup = recover_failed_tmux_launch_bounded(
                         context,
                         record,
@@ -338,8 +349,25 @@ pub(super) fn observe(
                     fail_projection(context, record, reason, cleanup)?;
                     return Err(failure(context, record, reason, cleanup));
                 }
-                if send_submit::exact_composer_input(&record.agent, &pane).is_some() {
+                let complete = fresh_codex && restart::codex_prompt_ready(&plain);
+                if let Some(input) = send_submit::exact_composer_input(&record.agent, &pane)
+                    && (!fresh_codex || complete || Instant::now() >= deadline)
+                {
                     mark_ready_or_cleanup(context, record, tmux, identity)?;
+                    if complete
+                        && input.is_empty()
+                        && !plain.to_ascii_lowercase().contains("esc to interrupt")
+                        && send::codex_switch::admit(&pane, "readiness").is_ok()
+                        && let Some(state) = state
+                        && state.phase == activity::TurnPhase::Starting
+                        && let Err(error) =
+                            activity::settle_starting(context, record, Some(state.revision))
+                    {
+                        eprintln!(
+                            "warning: Codex startup observation failed: {}",
+                            error.code()
+                        );
+                    }
                     return Ok(());
                 }
             }
