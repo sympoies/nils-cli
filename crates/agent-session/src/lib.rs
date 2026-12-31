@@ -14804,7 +14804,7 @@ exit 0
     #[path = "account_switch.rs"]
     mod account_switch;
 
-    fn deletion_identity_script(
+    pub(super) fn deletion_identity_script(
         context: &CliContext,
         record: &super::SessionRecord,
         pane_pid: u32,

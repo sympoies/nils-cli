@@ -14,15 +14,17 @@
 - The pane runs the held launch shell while the provider runs as its child.
   macOS can hide that shell's environment, so launch records now include the
   kernel start time in the existing optional field to distinguish PID reuse.
-- Graceful shutdown writes the live probe back to the session record. On
-  macOS the probe verifies a saved start time and preserves its absence on
-  records without one. Either dropping or inventing a time would change the
-  identity that the broker compares during resume.
+- A tmux respawn can keep the pane ID and launch environment while replacing
+  the process. When macOS has a saved start time, the probe must match both
+  PID and start before graceful shutdown saves the identity or sends Ctrl-C.
+  Records without a start keep that field absent for broker comparisons.
 
 ### Evidence
 
 - On the pre-fix revision, a private two-server regression projected a
   synthetic agy turn as failed with a completion time earlier than its start.
+- The macOS respawn regression recorded a replacement PID and a Ctrl-C request
+  before the fix. It now observes a refusal, unchanged evidence and no input.
 
 ### Links
 
