@@ -15,6 +15,13 @@ no caller authority. The current coordinator C uses its own capability.
 P, S and C may share a machine or run on two or three machines. A child
 can remain on any participating machine.
 
+## Exclusions
+
+Returning mail and children from a failed source that cannot launch again
+is a known gap. It needs a separate security-reviewed design. The operator
+can [reactivate P](../runbooks/session-lifecycle.md#reactivate-the-predecessor-without-rollback)
+without completing rollback.
+
 ## Current coordinator
 
 There is one authority per installation. In a federation it is the configured
@@ -475,7 +482,8 @@ selectors are unchanged. On `session-incarnation-conflict` refresh the
 exact runtimes and follow [endpoint resumes](#endpoint-resumes) before
 continuing with fresh keys.
 
-1. Establish S's readiness. Have P handle [blocked mail](#carries-and-blocked-mail),
+1. Disable [automatic recovery](#automatic-recovery) on both endpoints.
+   Establish S's readiness. Have P handle [blocked mail](#carries-and-blocked-mail),
    then stop P under existing authority. After interruption look up the
    exact runtimes and verify the intended state
    before repeating either operation. Never start a second successor.
@@ -545,6 +553,26 @@ A remote restore or parent change after the scan could therefore leave an
 orphan when deletion ends rollback. Delete cannot enforce this precondition
 and gains no new handover check or permission.
 
+### Automatic recovery
+
+Automatic resume must stay off for P and S until H closes on verified P
+deletion or completed rollback. Forward completion alone does not release
+the pair. Boot recovery and automatic account recovery can relaunch a
+runtime independently of quota auto-resume. Disable quota auto-resume,
+exclude both endpoints from boot recovery and quiesce automated relaunches
+before stopping P.
+
+Part 1 requires each owning daemon to verify this under the endpoint lock
+on observe and prepare. At first apply, even for an empty batch, use the
+durable pair reservation to block re-enablement and automatic work,
+including queued account switches, before any automated stop or launch.
+Enforce it in the scheduler, boot recovery and account recovery paths
+under the session lock, including after restart or authority loss.
+Refuse handover admission while automation is enabled or in flight
+(`handover-order-invalid`) or unverifiable (`handover-evidence-unavailable`,
+`missing-evidence`). Only separately authorized manual recovery may resume
+an endpoint. H grants no such permission.
+
 ### Endpoint resumes
 
 Each owning daemon records every [native resume](coordination-mailbox-v1.md#same-session-resume-continuity)
@@ -553,18 +581,72 @@ return `predecessor_resumes` at P and `successor_resumes` at S, both when
 colocated. Each is an ordered array from the corresponding immutable base,
 empty only for an unchanged endpoint. Each step contains `from` and `to`
 Identities, positive unsigned 64-bit `from_generation` and `to_generation`,
-and `outcome` (`resumed` or `failed-restored`). Only `failed-restored`
+and `outcome` (`resumed`, `failed-restored` or `failed-kept`). Only `failed-restored`
 also contains `restored` with `identity` and `runtime_generation` for the
 prior session record.
 
-Persist the transition and carry history atomically with broker replacement.
-Keep the step pending until native recovery or launch success is durable.
-Under the owning locks attest `resumed` only for a successful launch and
-`failed-restored` only after proving the exact failed launch and associated
-processes stopped, its broker revoked and the saved pre-launch record
-restored and read back. Retain those proofs across crashes. A stopped
-broker alone proves neither exit nor restoration. Never infer an outcome
-from a generation number. A failure before replacement adds no step.
+Persist the pending step, exact launch and prior record evidence and carry
+history atomically with broker replacement. A failure before replacement
+adds no step. If a save reports an error, inspect the committed registry
+under lock. The heartbeat index can fail to publish after the registry
+commits. Reconcile it against that registry before using the broker.
+
+Under the owning locks serialize recovery with launch, cleanup and the
+next replacement. Persist one outcome with its native proofs before
+allowing another replacement. Fence late writes from the same attempt,
+including a delayed restore. Retain the proofs across crashes.
+
+- Attest `resumed` only on durable native success for the exact new
+  launch Y. Require broker activation, release of the held runtime and,
+  where required, successful bridge confirmation and record publication.
+- For either failure prove that Y and all associated processes stopped
+  and that Y's broker was revoked. Read back the session record. Attest
+  `failed-restored` only for the saved pre-launch record X and
+  `failed-kept` only for Y with its exact identity and generation.
+  The daemon attests the kept record through `to` and `to_generation`.
+  A stopped broker alone proves neither exit nor record contents.
+
+#### Resume exits after broker replacement
+
+Start with X at generation N. In the table X means X(N) and Y means
+Y(N+1). The broker column identifies the registry entry even after
+revocation. Mail means rows actually carried by the replacement.
+Apply the failure proofs above to every failure row. Cleanup attempts
+revocation, record, activity and artifact restoration in that order after
+verified stop. An error in one does not skip the remaining attempts.
+
+| Native exit or interruption | Record | Broker | Mail | Settlement |
+| --- | --- | --- | --- | --- |
+| Launch succeeds, even if checkpoint cleanup or startup projection fails | Y | Y | Y | `resumed` on durable success |
+| Later readiness wait returns `resume-not-ready` (exit, timeout or probe error), or the reply is lost | Y | Y | Y | Preserve proved `resumed`. Recheck current state separately. Without proof, reconcile below |
+| Provision reports an error after commit, or broker gate write or activation fails | Y | Y | Y | Enter cleanup. An early return skips restore and leaves Y pending |
+| Runtime release or bridge wait, validation, process publication or record write fails | Y | Y | Y | Enter cleanup. An early return also skips restore and leaves Y pending |
+| Either cleanup returns early on identity persistence, record write, termination or stop verification failure | Y | Y | Y | Recover stop and revocation, then `failed-kept` on Y readback |
+| Cleanup succeeds, revocation and all restores succeed | X | Y | Y | `failed-restored` |
+| Revocation fails or is unconfirmed, even if later restores run | X or Y | Y | Y | Pending until verified revocation, then `failed-restored` for X or `failed-kept` for Y |
+| Record restore fails or its reply is lost | Y or X | Y | Y | `failed-kept` for Y, `failed-restored` for a committed X |
+| Activity or startup artifact restore fails, or both fail | X or Y | Y | Y | Repair those separately. X gives `failed-restored`, Y gives `failed-kept` |
+| Crash or lost reply between any two writes, including before outcome persistence | Y until X commits | Y | Y | Reuse a durable outcome, otherwise reconcile the pending step below |
+
+For a pending step, check for durable success first. If Y is running,
+verify the exact live runtime, fresh ready broker and all native launch
+completion evidence before recording recovered success. Liveness alone
+cannot settle the step. Never promote a known failed launch. If success
+cannot be established, keep the step pending while the operator uses
+existing authority to finish native recovery or stop Y. If Y has stopped
+and the intact launch history shows an unfinished attempt, fence completion
+and durably abandon it under the owning locks. For a failed or abandoned
+launch, use Y's retained native evidence to recover revocation for that
+exact Y even if X was restored. Apply the failure proofs to the actual
+record. Never repeat a restore on a lost reply alone.
+
+Missing or conflicting evidence keeps the step fenced. Return
+`handover-evidence-unavailable` with cause `missing-evidence`. The operator
+must restore access to the original durable evidence and retry native
+reconciliation. If it cannot be verified, retain both sessions and H.
+Never infer an outcome from a generation, an error code or a timeout.
+
+#### Chain verification
 
 The authority verifies the effect-bound daemon evidence on both calls.
 Start with the base identity and generation as both broker and session
@@ -572,13 +654,13 @@ record. For each step require the exact preceding broker in `from` and
 `from_generation`, native stopped proof for it, unchanged machine, ID and
 full creation time, and a fresh launch ID. Require `to_generation` to be
 exactly one above the **record** generation. Advance the broker to `to`.
-On `resumed` advance the record too. On `failed-restored` require `restored`
-to match the unchanged record exactly. Thus after X(N) to failed Y(N+1),
-only a proved restoration of X permits Y(N+1) to a fresh Z(N+1).
-Repeated failures each need their own proof. Never skip B or accept equal
-generations after a successful launch.
+On `resumed` or `failed-kept` advance the record too. On `failed-restored`
+require `restored` to match the unchanged record exactly. After failed
+Y(N+1), a fresh Z must follow Y at N+2 if Y was kept, or at N+1 only
+if X(N) was restored. Verify each failure, including consecutive ones.
+Never skip Y or accept equal generations after a kept or successful launch.
 
-Restoration leaves mail carried to Y on Y. The next native replacement
+Both failures leave mail carried to Y on Y. The next native replacement
 carries eligible unread rows from Y in place, retaining each actual carry,
 copy ID, original receipt, expiry and revision history. Never recopy from
 X, synthesize a direct X to Z carry or reset a transfer limit. Apply the
@@ -734,6 +816,23 @@ admission. `complete` says nothing about refused sends.
 
 ## Rollback before deletion
 
+Decide whether to roll back before resuming a stopped S. If rollback
+is likely, leave S stopped. Its last successful launch with current
+stopped proof suffices, even if it cannot start again. After a failed
+replacement of S, whether restored or kept, rollback requires a successful
+launch of that same S followed by another verified stop. If P fails to
+resume during rollback, repair and resume the same P to readiness.
+In either case, if the required launch is impossible, H stays open.
+Retain both sessions, mail, the journal and all fences.
+
+If S cannot launch again, the authorized operator can
+[reactivate the predecessor without rollback](../runbooks/session-lifecycle.md#reactivate-the-predecessor-without-rollback)
+once S is proved stopped and conflicting effects are reconciled.
+The pair reservation excludes another handover but permits this native
+resume of P. No unresolved effect fence may be bypassed. The operator
+must keep S stopped while P is active. No mail or children return by
+this procedure.
+
 1. Have S handle blocked mail, then stop S with existing authority.
    Drain or durably exclude pending forward attempts. Once S has stopped,
    recovery only reads prior decisions
@@ -801,11 +900,11 @@ is an interim result outside this refusal table.
 | 403 / 65 | `lineage-set-parent-forbidden` | Child outside the permitted direct relationship |
 | 403 / 65 | `handover-rollback-forbidden` | No matching H, deleted predecessor, invalid return or repeat reversal |
 | 403 / 65 | `handover-lifecycle-denied` | Lifecycle authority denied the write |
-| 409 / 65 | `session-incarnation-conflict` | Stale identity, runtime or generation, invalid P or S chain, or replacement outside the permitted direction |
+| 409 / 65 | `session-incarnation-conflict` | Stale identity, runtime or generation, invalid P or S chain, failed endpoint or replacement outside the permitted direction |
 | 409 / 65 | `session-state-mismatch` | Running or working source |
 | 409 / 65 | `lineage-revision-conflict` | Stale N, including a return after another change |
 | 409 / 65 | `handover-binding-conflict` | Key reuse with changed inputs or conflicting pair |
-| 409 / 65 | `handover-order-invalid` | Phase prerequisite missing or forward admission closed |
+| 409 / 65 | `handover-order-invalid` | Phase prerequisite missing, endpoint automation enabled or in flight, or forward admission closed |
 | 409 / 75 | `lifecycle-changed` | Prepared evidence or policy changed before effect |
 | 409 / 75 | `session-termination-in-progress` | Interrupted termination |
 | 409 / 75 | `handover-reconcile-required` | Unresolved effect or conflicting reservation without a confirmed decision |
@@ -813,6 +912,12 @@ is an interim result outside this refusal table.
 | 503 / 69 | `session-status-unknown`, `coordination-unavailable` | Unverifiable stop or unavailable destination broker respectively |
 | 503 / 69 | `handover-evidence-unavailable` | Required peer, stage, coverage, scan, policy, audit or transport failure, or unavailable native resume proof (including pending recovery, `missing-evidence`). Use the [typed details](#responses) |
 | 503 / 69 | `handover-rollback-unavailable` | Installation lacks reverse support |
+
+For an authorized caller with a verified failed S tip, include this
+guidance in the `session-incarnation-conflict` message in HTTP, JSON
+and text. “Rollback requires the same successor to launch and stop again.
+If it cannot start, see ‘Reactivate the predecessor without rollback’
+in the session lifecycle runbook.” Keep pending recovery distinct.
 
 A batch reports per-row `message-forward-loop`, `message-forward-invalid`,
 `message-forward-depth-exceeded` or `message-transfer-destination-conflict`
@@ -827,7 +932,9 @@ child and revision when applicable, result and typed reason for every
 attempt, denial, replay and settlement. Use null for unverified identities.
 Record the verified machine and cause for evidence failures, coverage
 revision for scans and proven incarnation transitions, including failed
-launches and verified restorations. Record per-row IDs
+launches. On the owning daemon audit each failed outcome, the exact
+launch proved stopped, broker revocation and the record read back
+(identity and generation only). Record per-row IDs
 and outcomes privately. Persist audit intent before
 mutation and finish it from the committed result on recovery. Never log
 message bodies, credentials, capability paths or raw peer diagnostics.
@@ -846,7 +953,9 @@ force. Outstanding reservations still [block conflicting writes](#mutation-and-r
    contract and stage (`forward` or `reversible`) at activation. Both stages
    require evidence for both endpoints, failed-launch recovery, persistent
    reservations and decisions, and the onward transfer restrictions. Verify
-   journal recovery and the operator deletion procedure before use. Install
+   that the authority's journal is backed up and test recovery through
+   the last decision before activation. Maintain that backup throughout
+   operation. Verify the operator deletion procedure before use. Install
    the designation last. Only unanimous activation at `reversible` yields
    `rollback_available: true`. This promises support, never future uptime.
 3. At runtime compare authenticated `handover_stage` values with the
@@ -862,7 +971,7 @@ force. Outstanding reservations still [block conflicting writes](#mutation-and-r
 The companion relay enforces the deadlines and size limits and owns
 participant coverage, scoped stage checks, third-host caller proof,
 policy comparison, scan aggregation, safe errors,
-validation of both resume chains, restorations and carries, and durable
+validation of both resume chains, all three outcomes and carries, and durable
 decision recovery. The companion relay PR defines the placement record
 format, file protection and revision rules under its own security review.
 Enforce placement before permitting an exclusion.
@@ -871,6 +980,15 @@ Part 1 implements native evidence and reservations from the first write,
 including conflicting command refusals, both endpoint histories and
 failed-launch recovery. Ship these with forward delivery, reply collection,
 onward restrictions, parent changes and the operator deletion procedure.
+
+Part 1 also fixes same-boot macOS replacement after `failed-restored`.
+Today the restored X record cannot match stopped broker Y, so retry
+returns `coordination-runtime-unverified`. Retain Y's native runtime
+identity and record evidence before restoring X. Verify the restoration
+link to X and use the retained Y evidence for the exact broker match.
+Repeat all native stop, process group, capability removal and heartbeat
+checks at replacement. Refuse unverifiable evidence as before.
+
 Part 2 enables the verified return and reverse child changes, including
 advancing the reverse pair after either endpoint resumes. Both parts use
 the same data and error shapes.
@@ -937,9 +1055,14 @@ operator and forwarding behavior remains intact.
   remote child after completion and verify the operator's fresh final pass
   finds it. Demonstrate the post-scan race with the local child check.
   Keep P on uncertainty and verify the native unread guard independently.
-- Lose the authority after prepare. Check conflicting native resume, delete
+- Require a journal backup and test its recovery before activation.
+  Lose the authority after prepare. Check conflicting native resume, delete
   and role writes refuse across restart and revocation. A stale journal
   cannot release the reservation. Recover the exact decision once.
+- On both endpoints race automatic recovery with first apply and restart
+  the daemon with H open. Verify quota auto-resume, boot recovery and
+  automated account changes cannot replace either launch, even after
+  forward completion. Roll back from stopped S without relaunching it.
 - Check HTTP, CLI JSON and text for the configured machine and each typed
   cause. Withhold details from former callers and foreign owners. Inject
   peer diagnostics and verify they reach neither responses nor audit.
@@ -951,11 +1074,29 @@ operator and forwarding behavior remains intact.
   hosts and reject missing links, forged controllers and recreated sessions.
   Exercise both directions of ordinary endpoint mail through handling or
   expiry and check the audit distinguishes both from delivery.
-- Fail a resume of S after broker replacement and mail carry. Restore the record
-  and retry at the same generation with a fresh launch ID. Verify both
-  carry links, one readable copy and one return. Repeat without mail and
-  with consecutive failures. Refuse missing stop or restoration proof,
-  skipped failed brokers and equal generations after successful resumes.
+- For both S and P inject every [resume exit](#resume-exits-after-broker-replacement),
+  with and without mail. Crash or lose the reply at each write boundary.
+  Verify both generations, actual carries and a single durable outcome
+  on recovery. Repeat with consecutive failures. Check both observe and
+  prepare reject skipped brokers, false restorations and failed endpoints.
+- For each endpoint keep Y after cleanup returns early or restore fails.
+  Withhold stop, revocation and record proof in turn. Block replacement
+  until recovery, then require `failed-kept` and a fresh Z at N+2.
+  Restore X instead and require `failed-restored` and a fresh Z at N+1,
+  including on same-boot macOS in Part 1. Remove Y's identity proof there
+  and expect `coordination-runtime-unverified`. Verify both carry links,
+  one readable copy and exactly one return per eligible unread copy.
+- Recover a running Y on S and P. Accept `resumed` only with verified
+  launch success. Leave a live failed launch pending until stopped and
+  revoked, then verify readback. Reject delayed restores and equal
+  generations after success or retention. After either failure on S,
+  verify rollback waits for a successful launch and a new stop. For P
+  require a successful ready launch. Keep H fenced if either cannot start.
+- For each failed S outcome check the runbook hint and rehearse manual
+  reactivation with S unable to start. Verify P alone is active, H stays
+  open and mail and children stay put. Withhold Y's stop proof or leave
+  a conflicting effect undecided and verify the procedure stops before
+  launching P.
 - Restart P after returning one copy and one child with more outstanding.
   Lose a response and retry with the verified new P under H. Check both
   observe and prepare reject broken chains. Verify one reverse ledger,

@@ -694,9 +694,9 @@ implicitly.
 - An older stopped record without that proof returns the same non-retryable
   manual-verification action as deletion; only a generation durably marked as
   never launched can resume without a runtime identity.
-- If tmux launch fails, the prior runtime and activity snapshot are restored
-  only after any possibly launched replacement is verified stopped. An
-  unverified replacement remains the current discoverable generation.
+- If tmux launch fails, resume attempts to restore the prior record and
+  activity only after verifying any replacement stopped. An unverified
+  replacement or a failed record restore can leave the new generation in place.
 - A provider that just exited cleanly leaves its last coordination heartbeat
   fresh for up to 30 seconds. Once its own `broker stop` has stopped that
   incarnation and the registry proves its runtime stopped, resume expires the
@@ -852,6 +852,8 @@ Managed handover starts disabled. The operator must
 [declare the participants](../specs/domain-handover-v1.md#participants-and-coverage)
 and prove that excluded machines cannot hold or acquire a child unnoticed.
 Follow the [activation sequence](../specs/domain-handover-v1.md#deployment-and-implementation-acceptance).
+Before activation, back up the authority's journal and verify recovery
+through the last decision. Keep the backup current.
 For a container mount the designation directory read-only. Verify the
 service can read a replacement and observes revocation without restarting.
 Revoke before changing stage or expanding membership. Preserve the journal.
@@ -865,14 +867,24 @@ and each request ID before sending. Retry unanswered calls and
 If the successor resumes, or the predecessor resumes during rollback,
 reconcile outstanding effects and use the
 [verified current incarnations](../specs/domain-handover-v1.md#endpoint-resumes)
-with fresh request IDs under the same handover. After a failed launch,
-require native stop and restoration evidence before accepting a retry
-at the same generation. Never substitute a new session.
+with fresh request IDs under the same handover. Never substitute a new session.
+After a failed launch, confirm native stop and broker revocation and
+check which record survived. A restored record permits a retry at the
+failed generation with a new launch ID. A kept record requires the next
+generation. In either case carried mail remains on the failed broker's
+incarnation until the next eligible carry. If recovery is pending, follow
+the [resume exit table](../specs/domain-handover-v1.md#resume-exits-after-broker-replacement).
+
 If a conflicting command reports `handover-reconcile-required`, restore
 the authority and [recover its decision](../specs/domain-handover-v1.md#mutation-and-recovery).
 Never clear a reservation locally.
 
-1. Verify the successor is ready. Have the predecessor handle ordinary
+1. Disable [quota auto-resume](../specs/serve-mailbox-automation-v1.md#mailbox-delivery-and-automatic-recovery)
+   on both sessions. Exclude both from [boot recovery](serve-daemon.md#recovery-after-a-host-reboot)
+   and pause automatic restarts and account switches. Check that no such
+   work is in flight. Keep automation off until verified predecessor
+   deletion or completed rollback, including after forward completion.
+   Verify the successor is ready. Have the predecessor handle ordinary
    mail from the successor before stopping it under existing authority.
    Retain its record. Preview `message transfer` and check the pair,
    eligibility and rollback support.
@@ -891,6 +903,18 @@ Never clear a reservation locally.
    once logically and use `lineage set-parent --rollback` for the listed
    children. Replay the reverse pass to check both completion conditions.
    After a restart continue the same reversal with only outstanding work.
+
+Decide on rollback **before resuming a stopped successor**. If rollback
+is likely, leave it stopped and use its last successful launch. A failed
+step cannot be an endpoint, even when the old record was restored.
+After either kind of failed replacement, repair the original successor,
+resume it successfully under existing authority and stop it again before
+rollback. If the predecessor fails to resume during rollback, repair and
+resume that same predecessor and verify readiness before continuing.
+If either required launch can never succeed, rollback is impossible.
+Keep the handover open and retain both sessions, mail, journal and fences.
+If the successor cannot start, the operator can still
+[reactivate the predecessor](#reactivate-the-predecessor-without-rollback).
 
 Before deleting the predecessor, the operator must pause placement changes
 and competing writes across participants and have the current coordinator
@@ -916,6 +940,55 @@ pass collects admitted replies, including the successor's own verified
 replies. After broker retirement a refused send stores nothing. Check
 remote delivery status and send a new message to `forwarding.original_sender`
 instead of replying to the copy.
+
+### Reactivate the predecessor without rollback
+
+Use this only after the successor's failed replacement has settled as
+`failed-restored` or `failed-kept`. One authorized operator coordinates
+both hosts from outside managed sessions. This restores service on the
+original predecessor P. It cannot return mail or children from the
+successor S or close the handover.
+
+1. Pause handover requests and all competing start, resume, restart and
+   restore writers on both hosts. Keep automatic recovery disabled.
+   Reconcile outstanding effects and reservations. Maintain exclusive
+   control through recovery and prevent any launch of S while P is active.
+   If you cannot exclude competing launches, stop here.
+2. Run `agent-session list --format json` on each owning host. Match both
+   full IDs and creation times against the handover. Check the owning
+   daemon's latest audited failure for S. Require native proof that the
+   failed launch Y and its associated processes stopped, its broker was
+   revoked and the record was read back. Use the listed incarnation as SI.
+   After restoration this is the previous launch X. Checking X alone
+   cannot prove Y stopped. Stop on a pending step, gap or changed identity.
+3. On S's host, independently check the listed incarnation with the
+   existing operator transfer **preview**. Use the full ID and incarnation
+   of the distinct live coordinator C under the same owner. Add
+   `--to-machine CM` only for a remote C.
+
+   ```sh
+   agent-session message transfer --from S --from-incarnation SI \
+     --to C --to-incarnation CI --format json
+   ```
+
+   Require success for the exact source and `applied: false`. The preview
+   runs the native stopped verifier under lock. Never add `--apply`.
+   The lock ends when the command returns, so keep the writers paused.
+4. On P's host use its listed `session_incarnation` as PI. Run the first
+   command only for stopped P. If P is already running, skip to the
+   broker check. Stop on unknown status.
+
+   ```sh
+   agent-session resume P --expected-incarnation PI --format json
+   agent-session broker status --session P --format json
+   ```
+
+   Recheck both records. Require S still stopped and P running with
+   the expected creation time and a matching ready broker, available
+   capability and fresh heartbeat. Only then direct new work to P.
+   On refusal or a lost response, inspect both sessions before retrying.
+   Repair failed P launches under the [resume rules](../specs/domain-handover-v1.md#endpoint-resumes).
+   Never start a substitute, delete either record or release a fence by hand.
 
 ## Delete a session
 
