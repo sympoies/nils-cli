@@ -22,6 +22,7 @@ case "$1" in
       [ "$#" -eq 0 ] || shift
     done ;;
   capture-pane)
+    if [ -f "$root/busy-pane" ]; then exec cat "$root/busy-pane"; fi
     printf '› '
     cat "$root/composer" || exit 1
     printf '\n\n  status\n'
@@ -79,7 +80,7 @@ pub(super) fn append(path: &Path, text: &str, client: &str, turn: &str) {
 }
 
 pub(crate) struct Wake {
-    state: Arc<ServeState>,
+    pub(super) state: Arc<ServeState>,
     pub(crate) commands: tokio::sync::mpsc::Receiver<codex_app_server::ControlCommand>,
     pub(crate) writes: Vec<String>,
 }

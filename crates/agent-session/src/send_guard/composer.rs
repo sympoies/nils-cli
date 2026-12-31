@@ -5,6 +5,19 @@ use send_submit::Unobserved;
 use serde_json::json;
 use std::{path::Path, time::Duration};
 
+// Only the status row immediately above the current prompt is live.
+// Earlier output can quote an interrupt hint or show a completed turn.
+pub(super) fn codex_busy(pane: &str) -> bool {
+    use nils_common::shell::{AnsiStripMode, strip_ansi};
+
+    let plain = strip_ansi(pane, AnsiStripMode::CsiSgrOnly);
+    let mut rows = plain.lines().rev();
+    rows.any(|row| row.starts_with('›'))
+        && rows
+            .find(|row| !row.trim().is_empty())
+            .is_some_and(|row| row.to_ascii_lowercase().contains("esc to interrupt"))
+}
+
 pub(super) fn draft_text<'a>(
     agent: &str,
     input: &'a str,

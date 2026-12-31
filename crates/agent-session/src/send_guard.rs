@@ -176,6 +176,10 @@ impl Admission<'_> {
         self.check_with_draft_repair(None, stage, false, false, false)
     }
 
+    pub(crate) fn check_idle_mailbox(&self) -> Result<(), CliError> {
+        self.check_with_draft_repair(None, "admission", false, false, true)
+    }
+
     fn check_with_draft_repair(
         &self,
         pasted_text: Option<&str>,
@@ -398,6 +402,14 @@ impl Admission<'_> {
                     }
                     if self.record.agent == "codex" && pasted_text.is_none() {
                         crate::send::codex_switch::admit(pane, stage)?;
+                        if mailbox_wake && composer::codex_busy(pane) {
+                            return Err(self.refusal(
+                                "send-session-not-idle",
+                                "Codex shows a running turn",
+                                "idle",
+                                stage,
+                            ));
+                        }
                     }
                     reason = send_submit::exact_composer_observation(&self.record.agent, pane)
                         .err()
@@ -456,7 +468,7 @@ impl Admission<'_> {
                 return Err(self.unobserved_composer(reason, stage));
             }
             let retry_until = *retry_until.get_or_insert_with(|| {
-                if mailbox_wake {
+                if mailbox_wake && settle_paste {
                     self.deadline
                 } else {
                     (Instant::now() + retry_window).min(self.deadline)

@@ -450,31 +450,47 @@ async fn mailbox_notice_accepted_without_unique_row_proof_stays_unconfirmed() {
 
 #[tokio::test]
 async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states() {
-    use futures_util::{SinkExt, StreamExt};
-
-    #[derive(Clone, Copy)]
-    enum Case {
-        Idle,
-        SystemError,
-        ActiveTool,
-        OpenToolInActivity,
-        BusyPane,
-        HumanDraft,
-        UnavailableProbe,
-    }
-
-    let lock = GlobalStateLock::new();
-    let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
-
-    for (label, case, expect_admitted) in [
+    quiet_wakes(&[
         ("idle", Case::Idle, true),
         ("system-error", Case::SystemError, true),
         ("active-tool", Case::ActiveTool, false),
         ("open-tool-in-activity", Case::OpenToolInActivity, false),
-        ("busy-pane", Case::BusyPane, false),
+        ("unavailable-capture", Case::UnavailableCapture, false),
         ("human-draft", Case::HumanDraft, false),
         ("unavailable-probe", Case::UnavailableProbe, false),
-    ] {
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn codex_quiet_mailbox_wake_busy_before_claim() {
+    quiet_wakes(&[("busy", Case::Busy, false)]).await;
+}
+
+#[tokio::test]
+async fn codex_quiet_mailbox_wake_busy_at_write() {
+    quiet_wakes(&[("late-busy", Case::LateBusy, false)]).await;
+}
+
+#[derive(Clone, Copy)]
+enum Case {
+    Idle,
+    SystemError,
+    Busy,
+    LateBusy,
+    ActiveTool,
+    OpenToolInActivity,
+    UnavailableCapture,
+    HumanDraft,
+    UnavailableProbe,
+}
+
+async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
+    use futures_util::{SinkExt, StreamExt};
+    let lock = GlobalStateLock::new();
+    let _writers = EnvGuard::set(&lock, crate::notice::WRITERS_ENV, "1");
+
+    for &(label, case, expect_admitted) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set(
             &lock,
@@ -520,12 +536,16 @@ async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states
                 "input_digest": "synthetic"
             }]);
         }
-        fs::write(&activity_path, serde_json::to_vec_pretty(&activity).unwrap()).unwrap();
+        fs::write(
+            &activity_path,
+            serde_json::to_vec_pretty(&activity).unwrap(),
+        )
+        .unwrap();
 
         match case {
             Case::HumanDraft => fs::write(tmp.path().join("composer"), "unfinished draft").unwrap(),
-            Case::BusyPane => {
-                // Remove composer file so capture-pane fails / pane is not at empty prompt.
+            Case::UnavailableCapture => {
+                // A failed capture is distinct from a readable busy pane.
                 fs::remove_file(tmp.path().join("composer")).unwrap();
             }
             _ => {}
@@ -542,10 +562,10 @@ async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states
         );
 
         let probe_status = match case {
-            Case::Idle | Case::BusyPane | Case::HumanDraft | Case::OpenToolInActivity => {
+            Case::Idle | Case::UnavailableCapture | Case::HumanDraft | Case::OpenToolInActivity => {
                 Some("idle")
             }
-            Case::SystemError => Some("systemError"),
+            Case::SystemError | Case::Busy | Case::LateBusy => Some("systemError"),
             Case::ActiveTool => Some("active"),
             Case::UnavailableProbe => None,
         };
@@ -593,7 +613,51 @@ async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states
         });
 
         let path = fixture::path(tmp.path(), "beta");
-        if expect_admitted {
+        if matches!(case, Case::Busy | Case::LateBusy) {
+            codex_app_server::replace_thread_binding(&record, "thread-capacity").unwrap();
+            let corpus: Value = serde_json::from_str(include_str!(
+                "../../send_submit/composer/codex-native-captures.json"
+            ))
+            .unwrap();
+            let busy = corpus["fixtures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["case"] == "busy-0")
+                .unwrap()["capture"]
+                .as_str()
+                .unwrap();
+            let show_busy = || fs::write(tmp.path().join("busy-pane"), busy).unwrap();
+            if matches!(case, Case::Busy) {
+                show_busy();
+            }
+            let mut wake = fixture::Wake {
+                state,
+                commands,
+                writes: Vec::new(),
+            };
+            let mut drain = wake.drain();
+            let prompted = tokio::select! {
+                result = &mut drain => { result.unwrap(); false },
+                command = wake.commands.recv() => {
+                    if matches!(case, Case::LateBusy) {
+                        show_busy();
+                    }
+                    wake.receive(command.unwrap()).await;
+                    drain.await.unwrap();
+                    true
+                }
+            };
+            let receipt = wake.receipt();
+            if matches!(case, Case::Busy) {
+                assert_eq!(receipt["attempted_generation"], 0);
+                assert!(!prompted && wake.commands.try_recv().is_err());
+            } else {
+                assert!(prompted, "must reach the locked write check");
+            }
+            assert!(wake.writes.is_empty(), "busy pane allowed a native write");
+            assert_eq!(receipt["state"], "queued");
+        } else if expect_admitted {
             let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
             let responder = tokio::spawn(async move {
                 let command = tokio::select! {
@@ -652,7 +716,7 @@ async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states
             if matches!(case, Case::HumanDraft) {
                 assert_eq!(receipt["last_reason"], "recipient-composer-not-empty");
             }
-            if matches!(case, Case::BusyPane) {
+            if matches!(case, Case::UnavailableCapture) {
                 assert_eq!(receipt["last_reason"], "recipient-composer-unobservable");
             }
         }
