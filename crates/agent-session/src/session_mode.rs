@@ -35,7 +35,7 @@ impl SessionMode {
 }
 
 /// Why a mode is unsupported.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum ReasonCode {
     TerminalNotSupported,
@@ -124,6 +124,13 @@ impl HarnessModes {
             )),
         }
     }
+}
+
+/// Only public mode identifiers may cross the Console boundary.
+pub(crate) fn refusal_details(details: &Value) -> Option<Value> {
+    let mode: SessionMode = serde_json::from_value(details["session_mode"].clone()).ok()?;
+    let reason: ReasonCode = serde_json::from_value(details["reason_code"].clone()).ok()?;
+    Some(json!({"session_mode": mode, "reason_code": reason}))
 }
 
 fn invalid_mode() -> CliError {
