@@ -95,7 +95,7 @@ mod session_record;
 mod session_views;
 pub(crate) use resumability::is_resumable;
 use resume_session::{resume_session_by_id, resume_session_locked};
-use session_views::visit_session_views;
+use session_views::{launching, visit_session_views};
 mod tmux_inventory;
 use tmux_inventory::{TmuxSessionSnapshots, tmux_session_snapshots};
 mod host_name;
@@ -1201,6 +1201,9 @@ pub struct SessionView {
     cwd: String,
     tmux_session: String,
     pub status: String,
+    /// The launch still owns the record and has not recorded its pane.
+    #[serde(skip)]
+    launching: bool,
     #[serde(flatten)]
     session_mode: session_mode::View,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4938,7 +4941,7 @@ fn load_session_view(
     let tmux_bin = tmux_bin
         .map(Path::to_path_buf)
         .unwrap_or_else(|| resolve_tmux_bin(None));
-    let status = session_status(context, &tmux_bin, &record);
+    let status = launching::status(context, &tmux_bin, &record);
     let (reconciled, status) = reconcile_startup_projection(context, record, status, None);
     record = reconciled;
     if status != "running" {
@@ -5773,7 +5776,7 @@ fn session_view(
             &fallback_tmux
         }
     };
-    let status = forced_status.unwrap_or_else(|| session_status(context, tmux_bin, record));
+    let status = forced_status.unwrap_or_else(|| launching::status(context, tmux_bin, record));
     let last_terminal_activity_at = last_terminal_activity_at(tmux_bin, record, &status);
     session_view_from_parts(
         context,
@@ -5854,6 +5857,7 @@ fn session_view_from_parts(
         runtime_exit: lifecycle::recovery::projection(context, record, &status),
         boot_recovery: runtime_environment::boot_recovery::projection(context, record, tmux_bin),
         session_mode: session_mode::View::for_record(context, record),
+        launching: false,
         status,
         resumable,
         resume_blocked_reason: None,
@@ -6059,30 +6063,6 @@ fn last_terminal_activity_at(
     // block a path that by design never touches tmux.
 
     tmux_window_activity_at(tmux_bin, &record.tmux_session)
-}
-
-fn session_list_runtime_snapshot(
-    context: &CliContext,
-    tmux_bin: &Path,
-    tmux_snapshots: Option<&TmuxSessionSnapshots>,
-    record: &SessionRecord,
-) -> (String, Option<String>) {
-    let status = if recorded_runtime_is_from_prior_boot(record)
-        || tmux_snapshots.is_some_and(|snapshots| !snapshots.contains_key(&record.tmux_session))
-    {
-        "stopped".to_string()
-    } else if tmux_snapshots.is_some() {
-        "running".to_string()
-    } else {
-        session_status(context, tmux_bin, record)
-    };
-    if status == "stopped" {
-        return lifecycle::stopped_activity_snapshot(context, record);
-    }
-    let activity = tmux_snapshots
-        .and_then(|snapshots| snapshots.last_activity(&record.tmux_session))
-        .map(str::to_owned);
-    (status, activity)
 }
 
 fn tmux_window_activity_at(tmux_bin: &Path, tmux_session: &str) -> Option<String> {
