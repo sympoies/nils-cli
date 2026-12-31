@@ -501,7 +501,20 @@ fn append_locked(journal: &Journal, row: &Value) -> Result<(), CliError> {
             .take(RECORD_BYTES as u64)
             .read_to_string(&mut previous)
             .map_err(|_| unavailable())?;
-        if serde_json::from_str::<Value>(&previous).ok().as_ref() == Some(&exit_identity) {
+        if row["exit"]["reason"] == "runtime-disappeared"
+            && serde_json::from_str::<Value>(&previous).ok().as_ref() == Some(&exit_identity)
+        {
+            return Ok(());
+        }
+    }
+    if row["operation"] == "exit-observed" {
+        // The session marker can move between runtimes. Deduplicate confirmed
+        // exits by launch and generation, even after another report intervenes.
+        let id = row["session_id"].as_str().ok_or_else(unavailable)?;
+        let history = read_locked(journal, id, 1000)?;
+        if matching_exit(&history, &exit_identity)
+            .is_some_and(|previous| previous["exit"]["reason"] != "runtime-disappeared")
+        {
             return Ok(());
         }
     }
@@ -566,28 +579,42 @@ fn read_locked(journal: &Journal, id: &str, limit: usize) -> Result<Value, CliEr
     Ok(json!({"session_id": id, "records": records}))
 }
 
+fn matching_exit<'a>(history: &'a Value, identity: &Value) -> Option<&'a Value> {
+    history["records"].as_array()?.iter().rev().find(|row| {
+        row["operation"] == "exit-observed"
+            && row["result"]["ok"] == true
+            && row["session_incarnation"] == identity[0]
+            && row["session_generation"] == identity[1]
+    })
+}
+
 /// Return the timestamp of the successful stop observation for this exact
 /// runtime generation. It is a conservative inactivity bound when tmux no
 /// longer provides window activity.
 pub(crate) fn stopped_observed_at(context: &CliContext, target: &SessionRecord) -> Option<String> {
     let runtime = target.runtime.as_ref()?;
-    let marker = disappearance::marker(context, target);
-    if !marker.is_file() {
+    if !context
+        .state_dir
+        .join("lifecycle")
+        .join(&target.id)
+        .exists()
+    {
         return None;
     }
     let journal = Journal::lock(context, &target.id).ok()?;
+    let history = read_locked(&journal, &target.id, 1000).ok()?;
+    let identity = json!([runtime.launch_id, runtime.generation]);
+    let row = matching_exit(&history, &identity)?;
+    let timestamp = row["timestamp"].as_str()?;
+    if row["exit"]["reason"] != "runtime-disappeared" {
+        return Some(timestamp.to_owned());
+    }
+    // Only the matching marker makes an inferred disappearance active.
+    let marker = disappearance::marker(context, target);
     if !disappearance::marked(&marker, runtime) {
         return None;
     }
-    let history = read_locked(&journal, &target.id, 1000).ok()?;
-    let row = history["records"].as_array()?.iter().rev().find(|row| {
-        row["operation"] == "exit-observed"
-            && row["result"]["ok"] == true
-            && row["session_incarnation"].as_str() == Some(runtime.launch_id.as_str())
-            && row["session_generation"].as_u64() == Some(runtime.generation)
-    })?;
-    if row["exit"]["reason"] == "runtime-disappeared"
-        && let Ok(current) = crate::load_session_record(context, &target.id)
+    if let Ok(current) = crate::load_session_record(context, &target.id)
         && crate::same_runtime_identity(current.runtime.as_ref(), Some(runtime))
         && let Ok(Some(identity)) = crate::persisted_tmux_runtime_identity(&current)
         && disappearance::pane_status(&current, &identity) == crate::ProcessGroupStatus::Running
@@ -597,7 +624,7 @@ pub(crate) fn stopped_observed_at(context: &CliContext, target: &SessionRecord) 
         let _ = fs::remove_file(marker);
         return None;
     }
-    row["timestamp"].as_str().map(str::to_owned)
+    Some(timestamp.to_owned())
 }
 
 pub(crate) fn stopped_activity_snapshot(

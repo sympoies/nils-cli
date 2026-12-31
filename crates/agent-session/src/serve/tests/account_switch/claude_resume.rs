@@ -250,6 +250,24 @@ fn only_matching_late_exit_settles_claude_starting() {
     assert_eq!(exited.phase, crate::activity::TurnPhase::Unknown);
     assert_eq!(exited.revision, starting.revision);
     assert_eq!(json!(exited.last_turn), json!(starting.last_turn));
+
+    let history = || crate::lifecycle::read(&st.context, &current.id, 1000).unwrap();
+    let confirmed = history();
+    report_exit(&stale);
+    let after_stale = state();
+    assert_eq!(after_stale.phase, crate::activity::TurnPhase::Unknown);
+    assert_eq!(
+        after_stale.diagnostic.unwrap().reason,
+        "claude_runtime_stopped"
+    );
+    report_exit(&current);
+    assert_eq!(history(), confirmed);
+
+    // A first report from another launch can still replace the session marker.
+    stale.runtime.as_mut().unwrap().launch_id = "earlier-launch".into();
+    report_exit(&stale);
+    assert_eq!(state().phase, crate::activity::TurnPhase::Unknown);
+    assert_eq!(state().phase_changed_at, exited.phase_changed_at);
 }
 
 #[test]

@@ -1999,6 +1999,27 @@ fn live_codex_work_and_claude_startup_reject_inferred_exits() {
         );
         assert!(!marker.exists());
         assert_eq!(state_for_view(&context, record).unwrap().phase, expected);
+
+        // A late report can replace an inference before the live pane is checked.
+        let mut stale = record.clone();
+        stale.runtime.as_mut().unwrap().launch_id = "earlier-launch".into();
+        for (target, reason) in [
+            (&*record, "runtime-disappeared"),
+            (&stale, "runtime-exited"),
+        ] {
+            crate::lifecycle::record(
+                &context,
+                Some(target),
+                &record.id,
+                "exit-observed",
+                "controller",
+                Ok(()),
+                Some(json!({"reason":reason})),
+            );
+        }
+        let stale_marker = fs::read(&marker).unwrap();
+        assert_eq!(state_for_view(&context, record).unwrap().phase, expected);
+        assert_eq!(fs::read(&marker).unwrap(), stale_marker);
         assert!(pane.wait().unwrap().success());
         assert!(crate::lifecycle::observe_stopped(&context, record));
         assert_eq!(
