@@ -11,9 +11,6 @@ use crate::provider_profile::CODEX_PROVIDER_PROFILE;
 use crate::rate_limits::client::{UsageRequest, fetch_rate_limit_usage};
 use nils_common::env as shared_env;
 use nils_common::fs;
-use nils_common::provider_runtime::persistence::{
-    SyncSecretsError, TimestampPolicy, sync_auth_to_matching_secrets,
-};
 use nils_common::provider_usage::ProviderUsageReason;
 use nils_common::rate_limits::driver::{self, collect_json_targets_from_dir, no_targets_error};
 use nils_common::rate_limits::schema as shared_schema;
@@ -878,23 +875,10 @@ fn sync_auth_silent() -> Result<(i32, Option<String>)> {
         None => return Ok((0, None)),
     };
 
-    let sync_result = match sync_auth_to_matching_secrets(
-        &CODEX_PROVIDER_PROFILE,
-        &auth_file,
-        fs::SECRET_FILE_MODE,
-        TimestampPolicy::Strict,
-    ) {
-        Ok(result) => result,
-        Err(SyncSecretsError::HashSecretFile { path, .. }) => {
-            return Ok((1, Some(format!("codex: failed to hash {}", path.display()))));
-        }
-        Err(err) => return Err(err.into()),
-    };
-    if !sync_result.auth_file_present || !sync_result.auth_identity_present {
-        return Ok((0, None));
+    match auth::sync::sync(&auth_file) {
+        Ok(_) => Ok((0, None)),
+        Err(err) => Ok((1, Some(format!("codex: {err:#}")))),
     }
-
-    Ok((0, None))
 }
 
 fn maybe_sync_all_mode_auth_silent(debug_mode: bool) {

@@ -110,28 +110,10 @@ pub fn run_with_json(target: &str, yes: bool, output_json: bool) -> Result<i32> 
 
     let secret_name = auth::normalize_secret_file_name(target);
     let target_file = secret_dir.join(&secret_name);
-    if target_file.exists()
-        && crate::runtime::auth::auth_file_has_real_refresh_token(&target_file)
-        && !crate::runtime::auth::auth_file_has_real_refresh_token(&auth_file)
-    {
-        let message = format!(
-            "codex-save: refusing to overwrite {} with an auth file that has no refresh token",
-            target_file.display()
-        );
-        if output_json {
-            output::emit_error(
-                "auth save",
-                "refresh-token-downgrade-refused",
-                message,
-                Some(json!({
-                    "target_file": target_file.display().to_string(),
-                    "auth_file": auth_file.display().to_string(),
-                })),
-            )?;
-        } else {
-            eprintln!("{message}");
-        }
-        return Ok(1);
+    let before = fs::sha256_file(&target_file).ok();
+    let active_before = fs::sha256_file(&auth_file).ok();
+    if !yes && downgrade(&target_file, &auth_file) {
+        return refuse_downgrade(&target_file, &auth_file, output_json);
     }
     let mut overwritten = false;
     if target_file.exists() {
@@ -168,6 +150,25 @@ pub fn run_with_json(target: &str, yes: bool, output_json: bool) -> Result<i32> 
         }
     }
 
+    let reporter = output::account_output("auth save", output_json);
+    let _locks = match auth::writer::acquire(&[&auth_file, &target_file]) {
+        Ok(locks) => locks,
+        Err(err) => return reporter.fail("save-failed", format!("codex-save: {err:#}"), None, 1),
+    };
+    if downgrade(&target_file, &auth_file) {
+        return refuse_downgrade(&target_file, &auth_file, output_json);
+    }
+    if target_file.exists() != overwritten
+        || before != fs::sha256_file(&target_file).ok()
+        || active_before != fs::sha256_file(&auth_file).ok()
+    {
+        return reporter.fail(
+            "credentials-changed",
+            "codex-save: login changed, confirm the current files before saving",
+            None,
+            1,
+        );
+    }
     let content = match std::fs::read(&auth_file) {
         Ok(content) => content,
         Err(_) => {
@@ -238,6 +239,20 @@ pub fn run_with_json(target: &str, yes: bool, output_json: bool) -> Result<i32> 
     }
 
     Ok(0)
+}
+
+fn downgrade(target_file: &Path, auth_file: &Path) -> bool {
+    crate::runtime::auth::auth_file_has_real_refresh_token(target_file)
+        && !crate::runtime::auth::auth_file_has_real_refresh_token(auth_file)
+}
+
+fn refuse_downgrade(target_file: &Path, auth_file: &Path, output_json: bool) -> Result<i32> {
+    output::account_output("auth save", output_json).fail(
+        "refresh-token-downgrade-refused",
+        format!("codex-save: refusing to overwrite {} with an auth file that has no refresh token", target_file.display()),
+        Some(json!({"target_file":target_file.display().to_string(),"auth_file":auth_file.display().to_string()})),
+        1,
+    )
 }
 
 fn usage_error(output_json: bool, message: &str) -> Result<i32> {

@@ -1,5 +1,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::auth;
@@ -80,21 +82,20 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
     };
 
     let min_seconds = min_days.saturating_mul(86_400);
-    let now_epoch = Utc::now().timestamp();
 
     let auth_file = paths::resolve_auth_file();
-    if auth_file.is_some() {
-        let sync_rc = auth::sync::run_with_json(false)?;
-        if sync_rc != 0 {
-            if output_json {
-                output::emit_error(
-                    "auth auto-refresh",
+    let mut refused = Vec::new();
+    if let Some(active) = &auth_file {
+        match auth::sync::sync(active) {
+            Ok(result) => refused = auth::sync::refusals(&result, !output_json),
+            Err(err) => {
+                return output::account_output("auth auto-refresh", output_json).fail(
                     "sync-failed",
-                    "codex-auto-refresh: failed to sync auth and secrets before refresh",
+                    format!("codex-auto-refresh: failed to sync before refresh: {err:#}"),
                     None,
-                )?;
+                    1,
+                );
             }
-            return Ok(1);
         }
     }
 
@@ -119,6 +120,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
     let mut failed: i64 = 0;
     let mut target_results: Vec<AuthAutoRefreshTargetResult> = Vec::new();
 
+    let mut attempted = HashSet::new();
     for target in targets {
         let target_is_auth = auth_file.as_ref().map(|p| p == &target).unwrap_or(false);
         let missing_remote_auth = target_is_auth && remote_configured && !target.is_file();
@@ -144,7 +146,29 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
             continue;
         }
 
+        // The age check may backfill the timestamp. Do it after any wait
+        // and keep the same guards through the exchange and nested sync.
+        let locks = if remote_configured {
+            None
+        } else {
+            match auth::writer::account(&target, None, true) {
+                Ok(locks) => Some(locks),
+                Err(err) => {
+                    if !output_json {
+                        eprintln!("codex-auto-refresh: {err:#}");
+                    }
+                    failed += 1;
+                    target_results.push(AuthAutoRefreshTargetResult {
+                        target_file: target.display().to_string(),
+                        status: "failed".into(),
+                        reason: Some("lock-failed".into()),
+                    });
+                    continue;
+                }
+            }
+        };
         let timestamp_path = timestamp_path(&target)?;
+        let now_epoch = Utc::now().timestamp();
         let decision = if missing_remote_auth {
             RefreshDecision::Refresh
         } else {
@@ -152,19 +176,37 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
         };
         match decision {
             RefreshDecision::Refresh => {
-                let rc = if target_is_auth {
-                    if output_json {
-                        auth::refresh::run_silent(&[])?
-                    } else {
-                        auth::refresh::run(&[])?
+                let rc = if let Some(locks) = locks.as_ref() {
+                    use auth::refresh::RefreshOutputMode;
+                    // A lost response may have consumed this token. A second
+                    // profile can hold another copy even after a successful sync.
+                    if let Some(token) = auth::writer::token(&target)
+                        && !attempted.insert(Sha256::digest(token.as_bytes()))
+                    {
+                        skipped += 1;
+                        target_results.push(AuthAutoRefreshTargetResult {
+                            target_file: target.display().to_string(),
+                            status: "skipped".into(),
+                            reason: Some("already-attempted".into()),
+                        });
+                        continue;
                     }
+                    let mode = if output_json {
+                        RefreshOutputMode::Silent
+                    } else {
+                        RefreshOutputMode::Text
+                    };
+                    auth::refresh::local(
+                        target.clone(),
+                        mode,
+                        None,
+                        locks,
+                        output_json.then_some(&mut refused),
+                    )?
+                } else if output_json {
+                    auth::refresh::run_silent(&[])?
                 } else {
-                    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    if output_json {
-                        auth::refresh::run_silent(&[name.to_string()])?
-                    } else {
-                        auth::refresh::run(&[name.to_string()])?
-                    }
+                    auth::refresh::run(&[])?
                 };
                 if rc == 0 {
                     refreshed += 1;
@@ -217,6 +259,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
                 failed,
                 min_age_days: min_days,
                 targets: target_results,
+                refused,
             },
         )?;
     } else {
@@ -245,6 +288,7 @@ fn zero_result(enabled: bool, min_age_days: i64) -> AuthAutoRefreshResult {
         failed: 0,
         min_age_days,
         targets: Vec::new(),
+        refused: Vec::new(),
     }
 }
 
@@ -299,18 +343,22 @@ fn should_refresh(
 }
 
 fn last_refresh_epoch(target: &Path, timestamp_path: &Path) -> Option<i64> {
-    if let Ok(content) = std::fs::read_to_string(timestamp_path) {
-        let iso = normalize_iso(&content);
-        if let Some(epoch) = iso_to_epoch(&iso) {
-            return Some(epoch);
-        }
-    }
-
-    let iso = auth::last_refresh_from_auth_file(target).ok().flatten()?;
+    let cached = std::fs::read_to_string(timestamp_path)
+        .ok()
+        .and_then(|raw| iso_to_epoch(&normalize_iso(&raw)));
+    let Some(iso) = auth::last_refresh_from_auth_file(target).ok().flatten() else {
+        return cached;
+    };
     let iso = normalize_iso(&iso);
-    let epoch = iso_to_epoch(&iso)?;
-    let _ = fs::write_timestamp(timestamp_path, Some(&iso));
-    Some(epoch)
+    let Some(epoch) = iso_to_epoch(&iso) else {
+        return cached;
+    };
+    // A prior refresh can commit the login but fail to update its timestamp.
+    if cached.is_none_or(|value| value < epoch) {
+        let _ = fs::write_timestamp(timestamp_path, Some(&iso));
+        return Some(epoch);
+    }
+    cached
 }
 
 fn normalize_iso(raw: &str) -> String {

@@ -10,6 +10,9 @@ use super::auth;
 use super::paths;
 use super::profile::ProviderProfile;
 
+mod locks;
+pub use locks::{CredentialLocks, matching_credentials};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimestampPolicy {
     Strict,
@@ -83,6 +86,10 @@ impl SyncSecretsResult {
 
 #[derive(Debug, Error)]
 pub enum SyncSecretsError {
+    #[error("active login is outside the credential lock set")]
+    Unlocked,
+    #[error("failed to acquire credential lock: {0}")]
+    Lock(#[source] std::io::Error),
     #[error("failed to hash secret file {path}: {source}")]
     HashSecretFile {
         path: PathBuf,
@@ -112,6 +119,34 @@ pub fn sync_auth_to_matching_secrets(
     if !auth_file.is_file() {
         return Ok(SyncSecretsResult::auth_file_missing());
     }
+    let Some(key) = auth::identity_key_from_auth_file(auth_file).ok().flatten() else {
+        return Ok(SyncSecretsResult::auth_identity_missing());
+    };
+    let matches = matching_credentials(profile, &key);
+    let mut files = vec![auth_file];
+    files.extend(matches.iter().map(PathBuf::as_path));
+    let locks = CredentialLocks::acquire(&files).map_err(SyncSecretsError::Lock)?;
+    sync_auth_to_locked_secrets(
+        profile,
+        auth_file,
+        secret_file_mode,
+        timestamp_policy,
+        &locks,
+    )
+}
+
+/// Use the caller's existing lock set. A profile discovered after acquisition
+/// must never become an unlocked write, even if it now matches the active login.
+pub fn sync_auth_to_locked_secrets(
+    profile: &ProviderProfile,
+    auth_file: &Path,
+    secret_file_mode: u32,
+    timestamp_policy: TimestampPolicy,
+    locks: &CredentialLocks,
+) -> Result<SyncSecretsResult, SyncSecretsError> {
+    if !auth_file.is_file() {
+        return Ok(SyncSecretsResult::auth_file_missing());
+    }
 
     let Ok(auth_contents) = fs::read(auth_file) else {
         return Ok(SyncSecretsResult::auth_identity_missing());
@@ -122,6 +157,9 @@ pub fn sync_auth_to_matching_secrets(
     let Some(auth_key) = auth::identity_key_from_auth_json(&active) else {
         return Ok(SyncSecretsResult::auth_identity_missing());
     };
+    if !locks.contains(auth_file) {
+        return Err(SyncSecretsError::Unlocked);
+    }
     let auth_hash = shared_fs::sha256_bytes(&auth_contents);
     #[cfg(test)]
     tests::after_snapshot(auth_file);
@@ -170,7 +208,7 @@ pub fn sync_auth_to_matching_secrets(
                 }
             })?;
             // The file may have rotated since we read its identity and refresh time.
-            if secret_hash != snapshot_hash {
+            if secret_hash != snapshot_hash || !locks.contains(&path) {
                 result.skipped += 1;
                 result.refused.push(RefusedSync {
                     path,
