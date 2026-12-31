@@ -6,8 +6,8 @@ use serde_json::json;
 use std::{path::Path, time::Duration};
 
 // A stale interruption or queued text can separate the status from the prompt.
-// Beyond the nearest row, require a status-shaped hint in the current turn.
-// A verbatim status there is indistinguishable from a live one, so refuse.
+// Codex can append a terminal summary after the parenthesized hint.
+// An unmarked verbatim status is indistinguishable from a live one, so refuse.
 pub(super) fn codex_busy(pane: &str) -> bool {
     use nils_common::shell::{AnsiStripMode, strip_ansi};
 
@@ -17,16 +17,13 @@ pub(super) fn codex_busy(pane: &str) -> bool {
         && rows
             .take_while(|row| !row.starts_with('›'))
             .map(str::trim)
-            .filter(|row| !row.is_empty())
-            .enumerate()
-            .any(|(index, row)| {
-                let row = row.to_ascii_lowercase();
-                (index == 0 && row.contains("esc to interrupt"))
-                    || (!row.starts_with('>')
-                        && row.contains('(')
-                        // Codex may append a truncated background terminal summary.
-                        && (row.ends_with("esc to interrupt)")
-                            || row.contains("esc to interrupt) · ")))
+            .filter(|row| !row.starts_with('>'))
+            .any(|row| {
+                row.split('(').skip(1).any(|group| {
+                    group.split_once(')').is_some_and(|(hint, _)| {
+                        hint.to_ascii_lowercase().ends_with("esc to interrupt")
+                    })
+                })
             })
 }
 

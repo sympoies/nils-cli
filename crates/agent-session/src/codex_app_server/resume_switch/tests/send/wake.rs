@@ -58,7 +58,7 @@ impl Wake {
         response.send(Ok("wake-turn".into())).unwrap();
     }
 
-    async fn attempt(&mut self) {
+    pub(crate) async fn attempt(&mut self) {
         let mut drain = self.drain();
         tokio::select! {
             result = &mut drain => result.unwrap(),

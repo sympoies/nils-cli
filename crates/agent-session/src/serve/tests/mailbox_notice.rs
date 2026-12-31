@@ -452,6 +452,7 @@ async fn mailbox_notice_accepted_without_unique_row_proof_stays_unconfirmed() {
 async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states() {
     quiet_wakes(&[
         ("idle", Case::Idle, true),
+        ("idle-quote", Case::QuotedStatus, true),
         ("system-error", Case::SystemError, true),
         ("active-tool", Case::ActiveTool, false),
         ("open-tool-in-activity", Case::OpenToolInActivity, false),
@@ -466,6 +467,11 @@ async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states
 async fn codex_quiet_mailbox_wake_busy_before_claim() {
     quiet_wakes(&[
         ("busy", Case::Busy(""), false),
+        (
+            "busy-background",
+            Case::Busy(" · 1 background terminal running\nConversation interrupted"),
+            false,
+        ),
         (
             "busy-interrupted",
             Case::Busy("\nConversation interrupted"),
@@ -496,6 +502,7 @@ async fn codex_quiet_mailbox_wake_busy_at_write() {
 #[derive(Clone, Copy)]
 enum Case {
     Idle,
+    QuotedStatus,
     SystemError,
     Busy(&'static str),
     LateBusy(&'static str),
@@ -583,6 +590,7 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
         );
 
         let probe_status = match case {
+            Case::QuotedStatus => Some("idle"),
             Case::Idle | Case::UnavailableCapture | Case::HumanDraft | Case::OpenToolInActivity => {
                 Some("idle")
             }
@@ -680,6 +688,22 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
             }
             assert!(wake.writes.is_empty(), "busy pane allowed a native write");
             assert_eq!(receipt["state"], "queued");
+        } else if matches!(case, Case::QuotedStatus) {
+            // Keep the quote adjacent through both admission and the locked write.
+            codex_app_server::replace_thread_binding(&record, "thread-capacity").unwrap();
+            fs::write(
+                tmp.path().join("busy-pane"),
+                "> • Working (10s • esc to interrupt)\n› \n\n  status\n",
+            )
+            .unwrap();
+            let mut wake = fixture::Wake {
+                state,
+                commands,
+                writes: Vec::new(),
+            };
+            wake.attempt().await;
+            assert_eq!(wake.writes, vec!["thread-capacity"], "{}", wake.receipt());
+            assert_eq!(wake.receipt()["notified_generation"], 3);
         } else if expect_admitted {
             let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
             let responder = tokio::spawn(async move {
