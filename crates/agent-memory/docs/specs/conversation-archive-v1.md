@@ -150,8 +150,15 @@ text-block content, or an `attachment` row of type `queued_command` (its
   text starts with other machine markup (`<task-notification` and similar);
 - the row is Claude Code's synthetic interrupt marker (`[Request interrupted by user]`
   or `[Request interrupted by user for tool use]`) for the active turn, with no
-  human `origin` or `promptSource`. A user prompt that quotes the marker text
-  (including a new turn whose prompt is the exact marker) is still a human row.
+  human `origin` or `promptSource`. A matching or absent `promptId` ends the
+  active turn. Repeating the marker without an ID or with the interrupted
+  turn's ID adds no row.
+
+A first prompt or a new `promptId` can carry the exact marker text. A linked
+answer can prove that input even when the prompt has no `turnPromptId`, as in
+Claude Code 2.1.310. The proof stops at the marker and never extends to an
+earlier turn. If a copied prefix shares that ID and there is no active turn
+of this session, keep the proven input. Copy marks still take precedence.
 
 An excluded row that states another `promptId` still starts a turn, so its
 answer is keyed to that turn. A prompt that is an agent-session notice is a

@@ -58,6 +58,73 @@ fn json_lines(lines: &[Value]) -> String {
         + "\n"
 }
 
+const INTERRUPT: &str = "[Request interrupted by user]";
+const TOOL_INTERRUPT: &str = "[Request interrupted by user for tool use]";
+
+fn check_answer_proves_marker(capture_kind: &'static str, marker: &str) {
+    let transcripts = TempDir::new().unwrap();
+    let file = transcripts.path().join("session.jsonl");
+    let lines = [
+        json!({
+            "type": "user", "uuid": "input", "parentUuid": null, "version": "2.1.310",
+            "sessionId": "session", "promptId": "first", "timestamp": "2026-12-10T10:00:00Z",
+            "message": {"role": "user", "content": marker}
+        }),
+        json!({
+            "type": "assistant", "uuid": "reply", "parentUuid": "input", "version": "2.1.310",
+            "sessionId": "session", "session_id": "session", "timestamp": "2026-12-10T10:00:01Z",
+            "message": {"role": "assistant", "stop_reason": "end_turn",
+                        "content": [{"type": "text", "text": "answer"}]}
+        }),
+    ];
+    fs::write(&file, json_lines(&lines)).unwrap();
+    let sources = [Source {
+        harness: Harness::Claude,
+        owner: Some(owner()),
+        conversation: "session".into(),
+        files: vec![file],
+    }];
+    let dir = TempDir::new().unwrap();
+    let options = import_options(&dir, capture_kind);
+    let path = dir.path().join("builder/2026-12.host-a.jsonl");
+    let first = import(&sources, &options).unwrap();
+    let before = fs::read(&path);
+    let replay = import(&sources, &options).unwrap();
+    assert_eq!((first.total_written(), replay.total_written()), (2, 0));
+    assert_eq!(replay.total_skipped(), 2);
+    assert_eq!(fs::read(path).unwrap(), before.unwrap());
+
+    let rows = read_archive_rows(&dir);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].cls, Cls::Human);
+    assert_eq!(rows[0].turn_id, "first");
+    assert_eq!(rows[0].text, marker);
+    assert_eq!(rows[1].cls, Cls::Final);
+    assert_eq!(rows[1].turn_id, "first");
+    assert_eq!(rows[1].text, "answer");
+    assert_eq!(rows[1].stop_reason.as_deref(), Some("end_turn"));
+}
+
+#[test]
+fn import_answer_proves_marker() {
+    check_answer_proves_marker("import", INTERRUPT);
+}
+
+#[test]
+fn import_answer_proves_tool_marker() {
+    check_answer_proves_marker("import", TOOL_INTERRUPT);
+}
+
+#[test]
+fn reconcile_answer_proves_marker() {
+    check_answer_proves_marker("reconcile", INTERRUPT);
+}
+
+#[test]
+fn reconcile_answer_proves_tool_marker() {
+    check_answer_proves_marker("reconcile", TOOL_INTERRUPT);
+}
+
 fn claude_transcript_lines() -> Vec<Value> {
     vec![
         // Turn 1: completed normally
@@ -275,6 +342,45 @@ fn codex_rollout_lines() -> Vec<Value> {
             json!({"type": "turn_aborted", "turn_id": "t-empty", "reason": "interrupted"}),
         ),
     ]
+}
+
+#[test]
+fn idless_interrupts_and_repeats_close_only_the_active_turn() {
+    let answer = |text: &str| {
+        json!({
+            "type": "assistant", "sessionId": "session", "session_id": "session",
+            "timestamp": "2026-12-10T10:01:00Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}
+        })
+    };
+    for (marker, expected) in [(INTERRUPT, "partial"), (TOOL_INTERRUPT, "")] {
+        let mut turn = vec![json!({
+            "type": "user", "sessionId": "session", "timestamp": "2026-12-10T10:00:00Z",
+            "promptId": "active", "turnPromptId": "active",
+            "message": {"role": "user", "content": "question"}
+        })];
+        if !expected.is_empty() {
+            turn.push(answer(expected));
+        }
+        let mut stop = json!({
+            "type": "user", "sessionId": "session", "timestamp": "2026-12-10T10:02:00Z",
+            "message": {"role": "user", "content": marker}
+        });
+        turn.push(stop.clone());
+        stop["promptId"] = "active".into();
+        turn.push(stop);
+        // An answer after the repeat must not reopen the interrupted turn.
+        turn.push(answer("stray"));
+        let rows = agent_memory::transcript_import::parse(
+            Harness::Claude,
+            &[&json_lines(&turn)],
+            &owner(),
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].cls, Cls::Final);
+        assert_eq!(rows[1].text, expected);
+        assert_eq!(rows[1].stop_reason.as_deref(), Some("cancelled"));
+    }
 }
 
 #[test]

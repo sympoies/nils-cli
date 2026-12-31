@@ -113,7 +113,7 @@ pub(super) fn parse(
         }
         match row["type"].as_str() {
             Some("user") => {
-                if is_interrupt_row(&row) {
+                if is_interrupt_marker(&row) {
                     let row_prompt_id = row["promptId"].as_str();
                     let matches_turn = |active: &Turn| {
                         row_prompt_id.is_none_or(|id| active.id.is_empty() || active.id == id)
@@ -148,7 +148,6 @@ pub(super) fn parse(
                         continue;
                     }
                 }
-                let prompt = prompt.or_else(|| human_prompt_text(&row));
                 // Injected input runs a turn of its own. Its answer must not
                 // become the answer of the human turn before it.
                 if let Some(id) = row["promptId"].as_str()
@@ -344,9 +343,9 @@ fn is_clear(row: &Value) -> bool {
     text.is_some_and(|text| text.starts_with("<command-name>/clear<"))
 }
 
-/// Whether `row` is Claude Code's synthetic interrupt marker row.
-/// A user prompt that merely quotes the marker text does not match.
-pub(super) fn is_interrupt_row(row: &Value) -> bool {
+/// Exact marker text without an explicit human source. Only the active
+/// turn can tell us whether this is an interrupt or a literal prompt.
+pub(super) fn is_interrupt_marker(row: &Value) -> bool {
     if row["type"] != "user"
         || row["isMeta"].as_bool() == Some(true)
         || row["isCompactSummary"].as_bool() == Some(true)
@@ -368,17 +367,12 @@ pub(super) fn is_interrupt_row(row: &Value) -> bool {
     )
 }
 
-/// The text of a prompt that a human wrote, excluding synthetic interrupt rows.
+/// A possible human input. A marker with a promptId can start a turn, even
+/// when only its answer proves ownership. The parser consumes interruptions
+/// and repeats before emitting any human text.
 pub(super) fn prompt_text(row: &Value) -> Option<String> {
-    if is_interrupt_row(row) {
-        return None;
-    }
-    human_prompt_text(row)
-}
-
-/// The text of a user row that passes all non-interrupt human prompt filters.
-fn human_prompt_text(row: &Value) -> Option<String> {
     if row["type"] != "user"
+        || (!row["promptId"].is_string() && is_interrupt_marker(row))
         || row["isMeta"].as_bool() == Some(true)
         || row["isCompactSummary"].as_bool() == Some(true)
         // Rows with no origin are human prompts (spec); a stated

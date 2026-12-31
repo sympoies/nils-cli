@@ -571,6 +571,26 @@ const UNMARKED: [(Version, &str); 5] = [
 ];
 
 #[test]
+fn a_fork_keeps_only_its_own_literal_marker_prompt() {
+    let copied_marker = "[Request interrupted by user]";
+    let own_marker = "[Request interrupted by user for tool use]";
+    let parent = turn("parent", copied_marker);
+    for (version, number) in [(V2_1_250, "2.1.310"), (V2_1_354, "2.1.354")] {
+        let fork = fork(version, &parent, "fork", own_marker);
+        let (rows, skipped, prompts) = import_alone(&written_by(number, &fork));
+        assert_eq!(
+            rows,
+            stored(&[
+                ("fork", own_marker),
+                ("fork", &format!("{own_marker} answer"))
+            ]),
+            "{number}"
+        );
+        assert_eq!((total(skipped), prompts), (1, 1), "{number}");
+    }
+}
+
+#[test]
 fn a_copied_prompt_without_an_answer_is_not_stored() {
     let unanswered = |text: &str| prompt("parent", &format!("p-{text}"), text);
     let only = vec![unanswered("one"), unanswered("two")];
