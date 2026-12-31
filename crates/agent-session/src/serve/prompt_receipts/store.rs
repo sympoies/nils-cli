@@ -23,7 +23,7 @@ struct ClaimRecord {
     receipt: Receipt,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Payload {
     pub(super) fingerprint: String,
     // Owner commands are typed without leading whitespace and always guard idle.
@@ -74,6 +74,23 @@ impl Payload {
             Some(command) => *command == crate::send_guard::key::input_digest(text),
             None => self.matches(text, false) || self.matches(text, true),
         }
+    }
+
+    /// The client-chosen fields that identify a keyed request for replay.
+    /// The destructuring lists every field without `..`: a new `Payload`
+    /// field stops the build here until its author decides whether replay
+    /// equality includes it. `claude_command` stays out because it is derived
+    /// evidence, not request identity: a claim persisted before the field
+    /// existed reads back as `None`, and the identical replay must still
+    /// receive its stored receipt.
+    fn replay_key(&self) -> (&str, bool, Option<&str>) {
+        let Self {
+            fingerprint,
+            claude_command: _,
+            require_unblocked,
+            boundary,
+        } = self;
+        (fingerprint, *require_unblocked, boundary.as_deref())
     }
 
     pub(super) fn delivery_kind(&self) -> Option<super::DeliveryKind> {
@@ -293,7 +310,9 @@ pub(super) fn claim(
     let path = path(context, &receipt);
     let existing = || {
         // A partial claim from an interrupted writer remains unknown.
-        if claim_payload(context, &receipt).is_some_and(|claimed| claimed != *payload) {
+        if claim_payload(context, &receipt)
+            .is_some_and(|claimed| claimed.replay_key() != payload.replay_key())
+        {
             return Err(CliError::data(
                 "request-id-conflict",
                 "request_id was already used with another payload",

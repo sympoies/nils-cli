@@ -242,6 +242,41 @@ async fn first_file_with_an_old_command_does_not_prove_delivery() {
     );
 }
 
+fn claim_file(attempt: &Attempt) -> PathBuf {
+    let mut claims: Vec<PathBuf> = fs::read_dir(session_dir(&attempt.state.context, ID))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("prompt-receipt-"))
+                && path.extension().is_some_and(|ext| ext == "json")
+        })
+        .collect();
+    assert_eq!(claims.len(), 1, "{claims:?}");
+    claims.remove(0)
+}
+
+#[tokio::test]
+async fn a_claim_stored_before_the_command_field_replays_without_conflict() {
+    let attempt = Attempt::new();
+    let (status, body) = post(&attempt, "attempt-1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let receipt = body["data"]["receipt"].clone();
+    assert_eq!(receipt["outcome"], "submitted");
+    // Reshape the persisted claim to the pre-upgrade format without the
+    // command field. Replaying the same keyed request must return the
+    // stored receipt instead of a conflict, and never rewrite the claim.
+    let claim = claim_file(&attempt);
+    let mut stored: Value = serde_json::from_slice(&fs::read(&claim).unwrap()).unwrap();
+    assert!(stored.get("claude_command").is_some(), "{stored}");
+    stored.as_object_mut().unwrap().remove("claude_command");
+    fs::write(&claim, stored.to_string()).unwrap();
+    let (status, body) = post(&attempt, "attempt-1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["receipt"], receipt);
+    assert_eq!(attempt.input_calls(), (1, 1));
+}
+
 #[tokio::test]
 async fn other_commands_match_the_typed_text_but_replay_requires_the_original_request() {
     let attempt = unreadable();
