@@ -43,7 +43,7 @@ out of scope for this governance inventory; flag it as a follow-up.
 | --- | --- | --- | --- | --- |
 | `test` | full Linux checks/doctests | canonical full checks entrypoint | keep | 66 minutes, nextest; caller event SHA, full audit stack. |
 | `test_containment` | Linux cgroup canary | workflow-local test command and systemd setup | keep | 25 minutes, required by final full gate. |
-| `isolation_guard` | poisoned-environment test isolation | workflow-local guard command | keep | 25 minutes; runs on nightly and manual validation, not release-candidate validation. |
+| `isolation_guard` | poisoned-environment test isolation | workflow-local guard command | keep | 40 minutes; runs on nightly and manual validation, not release-candidate validation. |
 | `cargo_deny` | dependency policy | `scripts/ci/cargo-deny-audit.sh` | keep | 15 minutes, required by final full gate. |
 | `test_macos_partition_p1`, `test_macos_partition_p2` | workspace tests, 2 nextest partitions; plain in ordinary merge groups (`macos-test-nextest` namespace), instrumented otherwise (`macos-test-llvm-cov` namespace) | full checks entrypoint, `NILS_CLI_NEXTEST_PARTITION` | keep | 60 minutes each. In merge groups, partition 1 has 90 minutes and also runs `scripts/ci/nils-cli-macos-clippy.py` and uploads `merge-validation-macos-clippy`. Uploads partition LCOV (instrumented runs only) and JUnit. |
 | `macos_plain_cache` | saves the `macos-test-nextest` rust-cache namespace from `main` | `cargo nextest --no-run`, `cargo clippy` | keep | Hosted `macos-15`, nightly and manual runs on `main` only. 60 minutes. Not part of the gate. |
