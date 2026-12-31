@@ -71,11 +71,18 @@ C#, and C/C++.
 The detector pairs surviving scoped identities before considering moves. A
 unique old and new occurrence in the same language needs no removal row when
 only the declaration name or enclosing location changes. Comparison keeps
-literal values, assertions and execution attributes. Python comparisons include
-continued statements and multiline decorators. Rust moves and table targets
-require a test registration attribute. A conditional compilation guard alone
-cannot register a test, and an unresolved condition on a crate, enclosing
-module or test prevents automatic matching.
+literal values, assertions and execution attributes.
+
+Python comparison follows continued statements and includes parameter rows
+on the test and every enclosing class. A line inside a multiline literal
+keeps its exact text, even when it starts with a comment marker. An unknown
+decorator or an unresolved enclosing scope keeps the finding.
+
+Rust moves and table targets require a recognized test registration at
+crate or inline module level. A conditional compilation guard alone cannot
+register a test. Local functions, associated functions, unknown attributes
+and unresolved conditions on the crate, module or test cannot prove a move
+or a consolidation target.
 
 Incomplete bodies, ambiguous matches and disabled destinations retain their
 findings. A whole test file loses its file-level finding only when all its
