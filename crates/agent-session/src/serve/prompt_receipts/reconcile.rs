@@ -112,7 +112,7 @@ pub(super) async fn attempt(context: &CliContext, result: ResultRecord) -> Resul
         } else if result.native_confirmation.is_some() {
             confirm(&context, result)
         } else if let Some(evidence) = evidence::Claude::load(&context, &result.receipt) {
-            confirm_by_transcript(&context, result, evidence)
+            confirm_by_transcript(&context, result, evidence, crate::send_submit::HOLD_BUDGET)
         } else {
             confirm_by_client_id(&context, result)
         }
@@ -278,19 +278,17 @@ pub(in crate::serve) async fn wait_for_shell_input(
     }
 }
 
-fn confirm_by_transcript(
+pub(super) fn confirm_by_transcript(
     context: &CliContext,
     original: ResultRecord,
     evidence: evidence::Claude,
+    lock_wait: Duration,
 ) -> ResultRecord {
     let confirmed = || -> Option<ResultRecord> {
         let receipt = &original.receipt;
-        let _lock = crate::acquire_session_record_lock_timed(
-            context,
-            &receipt.session_id,
-            crate::send_submit::HOLD_BUDGET,
-        )
-        .ok()?;
+        let _lock =
+            crate::acquire_session_record_lock_timed(context, &receipt.session_id, lock_wait)
+                .ok()?;
         let current = store::lookup(context, receipt).ok()??;
         if current.receipt.outcome != Outcome::Unknown {
             return Some(current);
@@ -298,9 +296,8 @@ fn confirm_by_transcript(
         let record = load_session_record(context, &receipt.session_id).ok()?;
         let claim = store::claim_payload(context, receipt)?;
         evidence.matches(&record, receipt, &claim).then_some(())?;
-        let observed = evidence.observe(context, receipt, &record, |text| {
-            claim.matches(text, false) || claim.matches(text, true)
-        });
+        let observed =
+            evidence.observe(context, receipt, &record, |text| claim.matches_claude(text));
         evidence
             .confirm_observation(context, &record, &current, observed.as_ref())
             .ok()?

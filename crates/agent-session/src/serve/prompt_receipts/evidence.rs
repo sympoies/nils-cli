@@ -70,11 +70,16 @@ pub(crate) fn capture_claude(
     stranded: &crate::send::stranded::Record,
 ) -> Result<(), CliError> {
     let launch = record.runtime.as_ref().ok_or_else(store::evidence_error)?;
+    let command = owner_commands::parse(text).is_some();
+    let baseline = if command {
+        receipt_transcript::Baseline::capture_command(record)
+    } else {
+        receipt_transcript::Baseline::capture(record, text)
+    };
     let Some(request_id) = request_id else {
         // Keep the dispatch boundary even after another paste replaces
         // stranded-input. An unkeyed attempt can compete but has no receipt.
         let path = unkeyed_path(context, record, stranded);
-        let baseline = receipt_transcript::Baseline::capture(record, text);
         return store::persist_once(&path, &baseline)?
             .then_some(())
             .ok_or_else(store::evidence_error);
@@ -85,7 +90,10 @@ pub(crate) fn capture_claude(
         request_id.into(),
     );
     let claim = store::claim_payload(context, &receipt)
-        .filter(|claim| claim.matches(text, require_idle))
+        .filter(|claim| match &claim.claude_command {
+            Some(digest) => command && *digest == stranded.input_sha256,
+            None => !command && claim.matches(text, require_idle),
+        })
         .ok_or_else(store::evidence_error)?;
     let evidence = Claude {
         runtime: runtime_binding(record),
@@ -93,7 +101,7 @@ pub(crate) fn capture_claude(
         dispatched_at: jiff::Timestamp::now().as_second(),
         turn: activity::prompt_turn_baseline(context, record),
         stranded_attempt: stranded.attempt_id().to_owned(),
-        transcript: receipt_transcript::Baseline::capture(record, text),
+        transcript: baseline,
         layout: layout_of(text),
     };
     let path = store::path(context, &receipt).with_extension("claude");
@@ -230,7 +238,7 @@ impl Claude {
                 untracked = untracked.filter(|input| input.attempt_id() != other.stranded_attempt);
                 let other_receipt = store::claimed_receipt(&path.with_extension("json"))?;
                 let claim = store::claim_payload(context, &other_receipt)?;
-                if !claim.matches(&turn.text, false) && !claim.matches(&turn.text, true) {
+                if !claim.matches_claude(&turn.text) {
                     continue;
                 }
                 let confirmed = earlier
@@ -241,7 +249,7 @@ impl Claude {
                 (other.transcript, confirmed)
             };
             if !earlier {
-                if !baseline?.already_contains(original, turn) {
+                if !baseline?.already_contains(turn) {
                     return Some(false);
                 }
                 continue;
@@ -258,9 +266,13 @@ impl Claude {
                     &mut prior,
                 )
             });
-            // A shell enqueue lacks the bang. Even without a queue sighting,
-            // an earlier identical paste needs its own input before this one.
-            if !turn.text.starts_with('!') && !confirmed_queue && prior.queue.is_none() {
+            // Shell and slash commands need distinct input rows even when
+            // neither paste was queued.
+            if !original.is_command()
+                && !turn.text.starts_with('!')
+                && !confirmed_queue
+                && prior.queue.is_none()
+            {
                 continue;
             }
             complete?;

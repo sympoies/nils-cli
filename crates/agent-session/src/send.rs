@@ -901,7 +901,8 @@ fn guarded(
                     },
                     args.origin.as_ref(),
                 )?;
-                if args.guards.claude_structured_prompt
+                if (args.guards.claude_structured_prompt
+                    || (attempt.terminal_command && record.agent == "claude"))
                     && let (Some(claimed_text), Some(stranded)) = (args.text.as_deref(), &stranded)
                 {
                     crate::serve::prompt_receipts::evidence::capture_claude(
