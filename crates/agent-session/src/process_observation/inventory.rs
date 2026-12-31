@@ -76,20 +76,37 @@ fn member(process: LinuxProcessIdentity) -> Member {
     }
 }
 
+fn caller_files() -> Option<(String, String)> {
+    Some((
+        fs::read_to_string("/proc/self/stat").ok()?,
+        fs::read_to_string("/proc/self/status").ok()?,
+    ))
+}
+
 // cgroup.procs uses the caller's PID namespace. An inherited procfs mount
 // can use another namespace even when the numeric PID is present in both.
-fn same_pid_view(stat: &str) -> bool {
+// NStgid lists one value per level from the procfs mount to the caller.
+fn same_pid_view(stat: &str, status: &str) -> bool {
+    let mut levels = status
+        .lines()
+        .filter_map(|line| line.strip_prefix("NStgid:"));
+    let Some(ids) = levels.next() else {
+        return false;
+    };
     let pid = unsafe { libc::getpid() };
     let group = unsafe { libc::getpgrp() };
     let session = unsafe { libc::getsid(0) };
     pid > 0
         && group > 0
         && session > 0
+        && levels.next().is_none()
+        && ids.trim_ascii() == pid.to_string()
         && linux_procfs_identity_matches_caller(stat, pid, group, session)
 }
 
 pub(super) fn process(pid: libc::pid_t, start_time: u64) -> Option<Member> {
-    if !same_pid_view(&fs::read_to_string("/proc/self/stat").ok()?) {
+    let (stat, status) = caller_files()?;
+    if !same_pid_view(&stat, &status) {
         return None;
     }
     let before = live(pid)?;
@@ -101,18 +118,19 @@ pub(super) fn process(pid: libc::pid_t, start_time: u64) -> Option<Member> {
 }
 
 pub(crate) fn scan(group: &TmuxControlGroupIdentity, root: &Path) -> Inventory {
-    let Ok(stat) = fs::read_to_string("/proc/self/stat") else {
+    let Some((stat, status)) = caller_files() else {
         return Inventory::default();
     };
-    scan_with_stat(group, root, &stat)
+    scan_with_caller(group, root, &stat, &status)
 }
 
-pub(super) fn scan_with_stat(
+pub(super) fn scan_with_caller(
     group: &TmuxControlGroupIdentity,
     root: &Path,
     stat: &str,
+    status: &str,
 ) -> Inventory {
-    if !same_pid_view(stat) {
+    if !same_pid_view(stat, status) {
         return Inventory::default();
     }
     checked_scan(group, root).unwrap_or_default()

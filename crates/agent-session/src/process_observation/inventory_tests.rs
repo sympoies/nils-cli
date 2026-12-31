@@ -229,15 +229,19 @@ fn attached_names_cannot_impersonate_detached_labels_or_extra_members() {
     }
 }
 
-#[test]
-fn a_different_procfs_pid_view_cannot_name_or_classify_members() {
-    let root = tempfile::tempdir().unwrap();
-    let group = scope(root.path());
+fn pane_fixture(
+    root: &Path,
+) -> (
+    TmuxControlGroupIdentity,
+    TmuxRuntimeIdentity,
+    LinuxProcessIdentity,
+) {
+    let group = scope(root);
     let pane = read_linux_process_identity(std::process::id() as i32)
         .unwrap()
         .unwrap();
     fs::write(
-        directory(root.path(), &group).join("cgroup.procs"),
+        directory(root, &group).join("cgroup.procs"),
         pane.pid.to_string(),
     )
     .unwrap();
@@ -247,13 +251,41 @@ fn a_different_procfs_pid_view_cannot_name_or_classify_members() {
         "control_group": group,
     }))
     .unwrap();
+    (group, identity, pane)
+}
+
+#[test]
+fn a_different_procfs_pid_view_cannot_name_or_classify_members() {
+    let root = tempfile::tempdir().unwrap();
+    let (group, identity, pane) = pane_fixture(root.path());
+    let status = format!("NStgid:\t{}\n", pane.pid);
     let stat = fs::read_to_string("/proc/self/stat").unwrap();
-    let matching = inventory::scan_with_stat(&group, root.path(), &stat);
+    let matching = inventory::scan_with_caller(&group, root.path(), &stat, &status);
     assert!(matching.complete);
     assert_eq!(matching.pane_session(&identity), Some(pane.session_id));
     let mismatched = stat.replacen(&pane.pid.to_string(), &(pane.pid + 1).to_string(), 1);
     for text in [mismatched.as_str(), "malformed"] {
-        let scan = inventory::scan_with_stat(&group, root.path(), text);
+        let scan = inventory::scan_with_caller(&group, root.path(), text, &status);
+        assert!(!scan.complete);
+        assert!(scan.members.is_empty());
+        assert!(scan.pane_session(&identity).is_none());
+    }
+}
+
+#[test]
+fn matching_stat_alone_cannot_prove_a_single_pid_view() {
+    let root = tempfile::tempdir().unwrap();
+    let (group, identity, pane) = pane_fixture(root.path());
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let pid = pane.pid;
+    for status in [
+        String::new(),
+        format!("NStgid:\t{pid}\t{pid}\n"),
+        format!("NStgid:\t{pid}\nNStgid:\t{pid}\n"),
+        format!("NStgid:\t{}\n", pid + 1),
+        "NStgid:\tinvalid\n".into(),
+    ] {
+        let scan = inventory::scan_with_caller(&group, root.path(), &stat, &status);
         assert!(!scan.complete);
         assert!(scan.members.is_empty());
         assert!(scan.pane_session(&identity).is_none());
