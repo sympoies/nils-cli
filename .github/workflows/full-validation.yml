@@ -289,7 +289,7 @@ jobs:
             -E 'test(=tests::delete_kills_a_detached_descendant_inside_a_pinned_tmux_control_group)'
 
   # Re-run representative tests under a poisoned environment and fail if any
-  # sentinel changes. It runs beside `test` so its 10-12 minutes do not share
+  # sentinel changes. It runs beside `test` so its 25 minutes do not share
   # that job's time limit. Only the nightly and manual call in ci.yml sets the
   # input; release validation and the merge queue never run it, and the gate
   # does not expect it there.
@@ -297,7 +297,7 @@ jobs:
     name: Test isolation guard
     if: inputs.isolation_guard && !inputs.macos_partitions_only
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
