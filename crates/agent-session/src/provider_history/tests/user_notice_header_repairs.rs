@@ -311,6 +311,8 @@ fn f3_codex_launch_pair_excluded_from_last_prompt_until_typed_copy() {
         source,
         Lookup::Found(binding),
         None,
+        None,
+        None,
     )
     .unwrap();
     let crate::provider_prompt::ProviderLastPromptRefresh::Current(initial) = tracker.refresh()
@@ -587,6 +589,8 @@ fn f5_incomplete_launch_lookup_keeps_live_tracker_pending_and_retries_on_both_pr
                 source.clone(),
                 Lookup::Incomplete,
                 None,
+                None,
+                None,
             )
             .unwrap();
         assert!(tracker.is_incomplete_lookup(), "{provider}");
@@ -615,6 +619,8 @@ fn f5_incomplete_launch_lookup_keeps_live_tracker_pending_and_retries_on_both_pr
             crate::provider_prompt::ProviderLastPromptTracker::open_source_unvalidated(
                 source,
                 Lookup::Missing,
+                None,
+                None,
                 None,
             )
             .unwrap();
@@ -710,4 +716,76 @@ fn f7_codex_terminal_notice_receipt_binds_sent_row_and_keeps_typed_copy_as_user(
         page.messages[1].author,
         Some(Author::Uniform(TextAuthor::Unknown))
     );
+}
+
+#[test]
+fn r2_codex_paired_event_appended_after_initial_lookup_is_bound_and_excluded() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let state = root.join("state");
+    let context = crate::CliContext {
+        state_dir: state.clone(),
+        host: None,
+    };
+    let thread_id = "r2-pending-pair-thread";
+    let record = codex_record("r2-codex", "launch-1", 1, None);
+    crate::ensure_private_dir(&crate::session_dir(&context, &record.id)).unwrap();
+    crate::write_session_record(&context, &record).unwrap();
+    crate::notice::launch::save(&context, &record, REPAIR_HEADER).unwrap();
+    crate::notice::launch::bind_codex_session(&context, &record, thread_id).unwrap();
+
+    // Write response_item ONLY (no paired event_msg yet).
+    let transcript = root.join("provider/project/rollout-r2.jsonl");
+    write_codex_file(&transcript, thread_id, &[codex_user_row(REPAIR_HEADER)]);
+
+    let initial = crate::notice::launch::binding_for_source(
+        &state,
+        "codex",
+        thread_id,
+        None,
+        &transcript,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .found()
+    .expect("bound row");
+    assert!(initial.paired_event.is_none());
+    assert!(
+        initial.paired_pending,
+        "EOF after response_item must mark paired_pending=true"
+    );
+
+    // Append the paired event_msg right after response_item.
+    use std::io::Write;
+    writeln!(
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap(),
+        "{}",
+        codex_event_row(REPAIR_HEADER, None)
+    )
+    .unwrap();
+
+    let after = crate::notice::launch::binding_for_source(
+        &state,
+        "codex",
+        thread_id,
+        None,
+        &transcript,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .found()
+    .expect("bound row after event");
+    assert!(after.paired_event.is_some());
+    assert!(!after.paired_pending);
+
+    let catalog = fresh_catalog(root, "codex");
+    let listed = catalog.list("test", None, None, None, 25).unwrap();
+    let session = listed
+        .sessions
+        .iter()
+        .find(|s| s.id == stable_history_id("codex", None, thread_id))
+        .unwrap();
+    assert_eq!(session.first_user_prompt_preview, None);
+    assert_eq!(session.last_user_prompt_preview, None);
 }

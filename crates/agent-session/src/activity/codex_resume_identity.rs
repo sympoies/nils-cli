@@ -195,7 +195,72 @@ pub(super) fn provider_resume_from_user_prompt_hook(
             resume_args,
             extra: BTreeMap::new(),
         });
-        crate::notice::launch::bind_codex_session(context, record, session_id)?;
+        let _ = crate::notice::launch::bind_codex_session(context, record, session_id);
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn r4_damaged_launch_receipt_does_not_block_codex_resume_binding() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = CliContext {
+            state_dir: temp.path().join("state"),
+            host: None,
+        };
+        let record: crate::SessionRecord = serde_json::from_value(serde_json::json!({
+            "schema_version": crate::SESSION_DOCUMENT_VERSION,
+            "id": "r4-codex",
+            "agent": "codex",
+            "mode": "interactive",
+            "title": "r4-codex",
+            "cwd": "/work/example",
+            "tmux_session": "agent-session-r4-codex",
+            "prompt_file": null,
+            "log_file": null,
+            "created_at": "2026-09-01T00:00:00Z",
+            "updated_at": "2026-09-01T00:00:00Z",
+            "runtime": {
+                "kind": "tmux",
+                "launch_id": "launch-1",
+                "generation": 1,
+                "started_at": "2026-09-01T00:00:00Z",
+                "tmux_session": "agent-session-r4-codex"
+            }
+        }))
+        .unwrap();
+        let dir = crate::session_dir(&context, &record.id);
+        crate::ensure_private_dir(&dir).unwrap();
+        crate::write_session_record(&context, &record).unwrap();
+        crate::write_private_file(&dir.join("launch-notice.json"), b"{corrupt").unwrap();
+
+        let raw = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "r4-thread-id"
+        });
+        let result = provider_resume_from_user_prompt_hook(
+            &context,
+            &record.id,
+            AgentKind::Codex,
+            "launch-1",
+            None,
+            &raw,
+        );
+        assert!(
+            result.is_ok(),
+            "damaged launch-notice.json must not block provider_resume: {result:?}"
+        );
+        let reloaded = crate::load_session_record(&context, &record.id).unwrap();
+        assert_eq!(
+            reloaded
+                .provider_resume
+                .as_ref()
+                .map(|p| p.session_id.as_str()),
+            Some("r4-thread-id")
+        );
+    }
 }

@@ -27,7 +27,7 @@ use crate::provider_prompt::row_classes::{Compaction, RowClass};
 pub(super) use incremental::read_messages_incremental_from_reader;
 pub(super) use incremental::read_messages_incremental_with_notices;
 use upload_ownership::UploadOwnership;
-pub(super) mod native_notices;
+pub(crate) mod native_notices;
 pub(super) mod notice_batch;
 #[path = "upload_references.rs"]
 mod upload_references;

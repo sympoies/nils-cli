@@ -523,3 +523,343 @@ async fn tracker_opened_before_the_clear_card_receipt_rebinds_when_it_appears() 
     assert_eq!(message.role, "notice");
     assert_eq!(message.row_class, Some(crate::provider_prompt::row_classes::RowClass::Notice));
 }
+
+#[tokio::test]
+async fn r1_codex_ledger_and_terminal_notice_pairs_excluded_in_serve_projection_until_typed_copy() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    const NOTICE: &str =
+        "<!-- agent-notice:v1 kind=mailbox.wake source=agent-session -->\n\nSynthetic wake\n";
+    let temp = tempfile::tempdir().expect("temp dir");
+    let state_dir = temp.path().join("state");
+    let transcript = temp.path().join("rollout-r1.jsonl");
+    let thread_id = "r1-codex-thread";
+    let history_id = crate::provider_history::stable_history_id("codex", None, thread_id);
+
+    let mut record = provider_discovery_record("r1-codex", "hs-r1-codex", "launch-r1", 1);
+    record.agent = "codex".into();
+    record.provider_resume = Some(crate::ProviderResume {
+        provider: "codex".into(),
+        session_id: thread_id.into(),
+        captured_at: "2026-09-01T00:00:00Z".into(),
+        capture_method: "codex-user-prompt-submit-hook".into(),
+        resume_args: vec!["resume".into(), thread_id.into()],
+        extra: Default::default(),
+    });
+    let ctx = crate::CliContext {
+        state_dir: state_dir.clone(),
+        host: None,
+    };
+    crate::ensure_private_dir(&crate::session_dir(&ctx, &record.id)).unwrap();
+    crate::write_session_record(&ctx, &record).unwrap();
+
+    let meta = json!({"type":"session_meta","timestamp":"2026-09-01T00:00:00Z",
+        "payload":{"id":thread_id,"cwd":"/work/example","source":"cli","timestamp":"2026-09-01T00:00:00Z"}}).to_string();
+    let human = json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":"real human"}],
+        "internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}).to_string();
+    let resp1 = json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":NOTICE}],
+        "internal_chat_message_metadata_passthrough":{"turn_id":"turn-1","content_item_kinds":["user.text"]}}}).to_string();
+    let evt1 = json!({"type":"event_msg","payload":{"type":"user_message",
+        "client_id":"agent-session-r1-1","message":NOTICE,"images":[],"local_images":[]}}).to_string();
+    let prefix = format!("{meta}\n{human}\n");
+    let row_offset1 = prefix.len() as u64;
+    let event_offset1 = row_offset1 + resp1.len() as u64 + 1;
+    std::fs::write(&transcript, format!("{prefix}{resp1}\n{evt1}\n")).unwrap();
+
+    let sha = |s: &str| crate::send::claude_notice::sha256(s.as_bytes());
+    let write_ledger_entry = |ledger: &std::path::Path,
+                              op: &str,
+                              cid: &str,
+                              turn: &str,
+                              row_off: u64,
+                              row_s: &str,
+                              evt_off: u64,
+                              evt_s: &str,
+                              base_s: &str| {
+        let claim = json!({
+            "schema_version": "agent-session.claude-notice-ledger.v1",
+            "kind": "claim",
+            "op": op,
+            "history_id": history_id,
+            "binding": {
+                "launch": {"session_id": record.id, "incarnation": "launch-r1", "generation": 1, "profile": null},
+                "provider": "codex",
+                "provider_session_id": thread_id
+            },
+            "codex": {"identity_sha256": "a".repeat(64), "client_message_id": cid},
+            "envelope_bytes": NOTICE.len(),
+            "envelope_sha256": sha(NOTICE),
+            "original_budget_ms": 15000,
+            "baseline": {"device": 0, "inode": 0, "eof": row_off, "continuity_sha256": sha(base_s)}
+        });
+        let claim_s = claim.to_string();
+        let term = json!({
+            "schema_version": "agent-session.claude-notice-ledger.v1",
+            "kind": "terminal",
+            "op": op,
+            "claim_sha256": sha(&claim_s),
+            "state": "submitted",
+            "native_uuid": sha(row_s),
+            "row_offset": row_off,
+            "row_payload_sha256": sha(row_s),
+            "codex": {"event_offset": evt_off, "event_payload_sha256": sha(evt_s), "turn_id": turn},
+            "envelope_sha256": sha(NOTICE),
+            "timestamp": "2026-09-01T00:00:00Z",
+            "confirmation_elapsed_ms": 10
+        });
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(ledger)
+            .unwrap();
+        writeln!(f, "{claim_s}").unwrap();
+        writeln!(f, "{term}").unwrap();
+    };
+    let ledger_dir = state_dir.join("history/claude-notices");
+    std::fs::create_dir_all(&ledger_dir).unwrap();
+    std::fs::set_permissions(&ledger_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let ledger = ledger_dir.join("ledger.jsonl");
+    write_ledger_entry(
+        &ledger,
+        "11111111-1111-4111-8111-111111111111",
+        "agent-session-r1-1",
+        "turn-1",
+        row_offset1,
+        &resp1,
+        event_offset1,
+        &evt1,
+        &prefix,
+    );
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let registry = Arc::new(
+        ProviderPromptDiscoveryRegistry::with_resolver_and_tracker_opener(
+            {
+                let transcript = transcript.clone();
+                move |_| {
+                    Some(ProviderPromptSource::test_path(
+                        ProviderKind::Codex,
+                        thread_id.to_string(),
+                        transcript.clone(),
+                    ))
+                }
+            },
+            ProviderLastPromptTracker::open_source_unvalidated,
+        ),
+    );
+    let wait_prompt = |expected: &'static str| {
+        let registry = registry.clone();
+        let record = record.clone();
+        let state_dir = state_dir.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let projection = registry
+                        .last_prompt_projection(&record, Some(&state_dir))
+                        .await
+                        .unwrap();
+                    if projection.state == LastPromptState::Current
+                        && projection.prompt.as_ref().map(|p| p.text.as_str()) == Some(expected)
+                    {
+                        break projection;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("expected last_prompt == {expected:?}"))
+        }
+    };
+
+    // 1. Cold read: ledger-attested Codex mailbox pair must stay out of last_prompt.
+    wait_prompt("real human").await;
+
+    // 2. Late receipt: append second mailbox pair BEFORE its receipt lands, then write receipt.
+    let before_2 = std::fs::read_to_string(&transcript).unwrap();
+    let row_offset2 = before_2.len() as u64;
+    let resp2 = json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":NOTICE}],
+        "internal_chat_message_metadata_passthrough":{"turn_id":"turn-2","content_item_kinds":["user.text"]}}}).to_string();
+    let evt2 = json!({"type":"event_msg","payload":{"type":"user_message",
+        "client_id":"agent-session-r1-2","message":NOTICE,"images":[],"local_images":[]}}).to_string();
+    let event_offset2 = row_offset2 + resp2.len() as u64 + 1;
+    {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+        writeln!(f, "{resp2}").unwrap();
+        writeln!(f, "{evt2}").unwrap();
+    }
+    // Observe before receipt lands (may show NOTICE temporarily), then write receipt.
+    wait_prompt(NOTICE).await;
+    write_ledger_entry(
+        &ledger,
+        "22222222-2222-4222-8222-222222222222",
+        "agent-session-r1-2",
+        "turn-2",
+        row_offset2,
+        &resp2,
+        event_offset2,
+        &evt2,
+        &before_2,
+    );
+    // Once receipt lands, re-evaluation restores "real human".
+    wait_prompt("real human").await;
+
+    // 3. Terminal notice pair with receipt -> still "real human".
+    let before_3 = std::fs::read_to_string(&transcript).unwrap();
+    let row_offset3 = before_3.len() as u64;
+    let resp3 = json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":NOTICE}],
+        "internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}).to_string();
+    let evt3 = json!({"type":"event_msg","payload":{"type":"user_message",
+        "message":NOTICE,"images":[],"local_images":[]}}).to_string();
+    let event_offset3 = row_offset3 + resp3.len() as u64 + 1;
+    {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+        writeln!(f, "{resp3}").unwrap();
+        writeln!(f, "{evt3}").unwrap();
+    }
+    crate::notice::terminal::save(
+        &ctx,
+        &record,
+        &crate::notice::launch::BoundRow {
+            offset: row_offset3,
+            text: NOTICE.into(),
+            row_sha256: sha(&resp3),
+            paired_event: Some((event_offset3, sha(&evt3))),
+            paired_pending: false,
+        },
+    );
+    wait_prompt("real human").await;
+
+    // 4. Identical typed copy without receipt -> MUST become last_prompt.
+    {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+        writeln!(f, "{resp3}").unwrap();
+        writeln!(f, "{evt3}").unwrap();
+    }
+    wait_prompt(NOTICE).await;
+}
+
+#[tokio::test]
+async fn r1_claude_native_notice_excluded_in_serve_projection_until_typed_copy() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    const NOTICE: &str =
+        "<!-- agent-notice:v1 kind=runtime.resume source=agent-session -->\n\nSynthetic resume\n";
+    let temp = tempfile::tempdir().expect("temp dir");
+    let state_dir = temp.path().join("state");
+    let transcript = temp.path().join("claude-r1.jsonl");
+    let provider_id = "11111111-1111-4111-8111-111111111111";
+    let row_uuid = "22222222-2222-4222-8222-222222222222";
+    let op = "33333333-3333-4333-8333-333333333333";
+    let history_id = crate::provider_history::stable_history_id("claude", None, provider_id);
+
+    let mut record = provider_discovery_record("r1-claude", "hs-r1-claude", "launch-r1-c", 1);
+    record.provider_resume.as_mut().unwrap().session_id = provider_id.into();
+    let human = json!({"type":"user","sessionId":provider_id,"uuid":"44444444-4444-4444-8444-444444444444",
+        "cwd":"/work/example","promptSource":"typed","version":"2.1.296",
+        "message":{"role":"user","content":"real human"}}).to_string();
+    let notice = json!({"type":"user","sessionId":provider_id,"uuid":row_uuid,
+        "cwd":"/work/example","promptSource":"system","isSidechain":false,"version":"2.1.296",
+        "timestamp":"2026-09-01T00:00:00Z",
+        "origin":{"kind":"plugin","name":"agent-session-claude-notice","asUser":true},
+        "message":{"role":"user","content":[{"type":"text","text":NOTICE}]}}).to_string();
+    let prefix = format!("{human}\n");
+    let offset = prefix.len() as u64;
+    std::fs::write(&transcript, format!("{prefix}{notice}\n")).unwrap();
+
+    let sha = |s: &str| crate::send::claude_notice::sha256(s.as_bytes());
+    let claim = json!({
+        "schema_version": "agent-session.claude-notice-ledger.v1",
+        "kind": "claim",
+        "op": op,
+        "binding": {
+            "launch": {"session_id": record.id, "incarnation": "launch-r1-c", "generation": 1, "profile": null},
+            "provider": "claude",
+            "provider_session_id": provider_id,
+            "provider_version": "2.1.296",
+            "module_sha256": "a".repeat(64)
+        },
+        "history_id": history_id,
+        "envelope_bytes": NOTICE.len(),
+        "envelope_sha256": sha(NOTICE),
+        "original_budget_ms": 15000,
+        "baseline": {"device": 0, "inode": 0, "eof": offset, "continuity_sha256": sha(&prefix)}
+    });
+    let claim_s = claim.to_string();
+    let term = json!({
+        "schema_version": "agent-session.claude-notice-ledger.v1",
+        "kind": "terminal",
+        "op": op,
+        "claim_sha256": sha(&claim_s),
+        "state": "submitted",
+        "native_uuid": row_uuid,
+        "row_offset": offset,
+        "row_payload_sha256": sha(&notice),
+        "envelope_sha256": sha(NOTICE),
+        "timestamp": "2026-09-01T00:00:00Z",
+        "confirmation_elapsed_ms": 10
+    });
+    let ledger_dir = state_dir.join("history/claude-notices");
+    std::fs::create_dir_all(&ledger_dir).unwrap();
+    std::fs::set_permissions(&ledger_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let ledger = ledger_dir.join("ledger.jsonl");
+    std::fs::write(&ledger, format!("{claim_s}\n{term}\n")).unwrap();
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let registry = Arc::new(
+        ProviderPromptDiscoveryRegistry::with_resolver_and_tracker_opener(
+            {
+                let transcript = transcript.clone();
+                move |_| {
+                    Some(ProviderPromptSource::test_path(
+                        ProviderKind::Claude,
+                        provider_id.to_string(),
+                        transcript.clone(),
+                    ))
+                }
+            },
+            ProviderLastPromptTracker::open_source_unvalidated,
+        ),
+    );
+    let wait_prompt = |expected: &'static str| {
+        let registry = registry.clone();
+        let record = record.clone();
+        let state_dir = state_dir.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let projection = registry
+                        .last_prompt_projection(&record, Some(&state_dir))
+                        .await
+                        .unwrap();
+                    if projection.state == LastPromptState::Current
+                        && projection.prompt.as_ref().map(|p| p.text.as_str()) == Some(expected)
+                    {
+                        break projection;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("expected last_prompt == {expected:?}"))
+        }
+    };
+
+    wait_prompt("real human").await;
+
+    // Identical typed copy without a ledger receipt becomes last_prompt.
+    let typed = json!({"type":"user","sessionId":provider_id,"uuid":"55555555-5555-4555-8555-555555555555",
+        "cwd":"/work/example","promptSource":"typed","version":"2.1.296",
+        "message":{"role":"user","content":NOTICE}}).to_string();
+    writeln!(
+        std::fs::OpenOptions::new().append(true).open(&transcript).unwrap(),
+        "{typed}"
+    )
+    .unwrap();
+    wait_prompt(NOTICE).await;
+}

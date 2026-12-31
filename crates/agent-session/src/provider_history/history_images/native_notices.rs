@@ -1,6 +1,8 @@
 //! Machine notice projection requires an immutable producer/physical-row join.
 use super::*;
-use crate::notice::launch::{BoundRow, Lookup, bound_paired_event, peek_codex_paired_event};
+use crate::notice::launch::{
+    BoundRow, Lookup, PairedEvent, bound_paired_event, peek_codex_paired_event,
+};
 use crate::send::claude_notice::{sha256, store};
 use std::cell::Cell;
 
@@ -56,6 +58,65 @@ impl Bindings {
             incomplete,
             failed: Cell::new(false),
         })
+    }
+
+    pub(crate) fn load_for_source(
+        state: &Path,
+        provider: &str,
+        provider_session_id: &str,
+        agent_profile: Option<&str>,
+        transcript_path: &Path,
+        deadline: Instant,
+    ) -> Result<(HistorySession, Self), HistoryError> {
+        let session = HistorySession {
+            archived_title_mode: crate::display_metadata::TitleMode::Auto,
+            id: stable_history_id(provider, agent_profile, provider_session_id),
+            provider: provider.to_owned(),
+            provider_version: None,
+            provider_session_id: provider_session_id.to_owned(),
+            agent_profile: agent_profile.map(str::to_owned),
+            title: None,
+            prompt_preview: None,
+            first_user_prompt_preview: None,
+            last_user_prompt_preview: None,
+            cwd: String::new(),
+            repo_name: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            archived_at: None,
+            starred_at: None,
+            resumable: false,
+            archived_session_id: None,
+            archived_title_state: None,
+            transcript_path: transcript_path.to_path_buf(),
+            catalog_stamp: Default::default(),
+            agy_session_id: None,
+        };
+        let notices = Self::load(
+            Some(state),
+            &session,
+            deadline,
+            &store::LiveCache::default(),
+        )?;
+        Ok((session, notices))
+    }
+
+    pub(crate) fn has_pending_pair(&self) -> bool {
+        self.launch.as_ref().is_some_and(|b| b.paired_pending)
+            || self.clear_card.as_ref().is_some_and(|b| b.paired_pending)
+    }
+
+    pub(crate) fn is_bound_line(
+        &self,
+        session: &HistorySession,
+        offset: u64,
+        line: &[u8],
+        value: &Value,
+    ) -> bool {
+        !matches!(
+            self.project(session, offset, line, value, false),
+            Decision::NotBound
+        ) || self.is_bound_codex_event(session, offset, line, value)
     }
 
     pub(crate) fn launch_binding(&self) -> Option<&BoundRow> {
@@ -342,16 +403,21 @@ fn clear_card_binding(
             {
                 let row_sha256 = sha256(crate::provider_prompt::native_notice::payload(&line));
                 let next_offset = offset + line.len() as u64;
-                let paired_event = if session.provider == "codex" {
-                    peek_codex_paired_event(&mut reader, next_offset, logical)
+                let (paired_event, paired_pending) = if session.provider == "codex" {
+                    match peek_codex_paired_event(&mut reader, next_offset, logical) {
+                        PairedEvent::Found(at, hash) => (Some((at, hash)), false),
+                        PairedEvent::Pending => (None, true),
+                        PairedEvent::Absent => (None, false),
+                    }
                 } else {
-                    None
+                    (None, false)
                 };
                 return Lookup::Found(BoundRow {
                     offset,
                     text: logical.to_owned(),
                     row_sha256,
                     paired_event,
+                    paired_pending,
                 });
             }
             return Lookup::Missing;

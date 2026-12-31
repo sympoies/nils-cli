@@ -24,7 +24,7 @@ struct ProjectionStamp {
 
 impl ProjectionStamp {
     fn read(session: &HistorySession, notices: &Bindings) -> Option<Self> {
-        if notices.incomplete() {
+        if notices.incomplete() || notices.has_pending_pair() {
             return None;
         }
         Some(Self {

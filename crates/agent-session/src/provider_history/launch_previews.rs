@@ -222,6 +222,7 @@ mod tests {
             text: notice.to_owned(),
             row_sha256: crate::send::claude_notice::sha256(line.as_bytes()),
             paired_event: None,
+            paired_pending: false,
         };
         assert!(
             crate::provider_prompt::read_last_prompt_skipping_launch(&source, 65536, &binding)

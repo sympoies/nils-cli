@@ -70,9 +70,10 @@ fn open(provider: ProviderKind, path: &Path, card: Option<Receipt>) -> ProviderL
         session_id: "synthetic".to_string(),
         path: path.to_path_buf(),
     };
-    let mut tracker =
-        ProviderLastPromptTracker::open_source_with_validation(source, false, None, card, false)
-            .unwrap();
+    let mut tracker = ProviderLastPromptTracker::open_source_with_validation(
+        source, false, None, card, false, None, None,
+    )
+    .unwrap();
     tracker.tail.claude_fallback_delay = Duration::ZERO;
     tracker
 }

@@ -8,11 +8,21 @@ use std::path::Path;
 const FILE: &str = "launch-notice.json";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PairedEvent {
+    Found(u64, String),
+    /// Next line is not written yet (EOF or partial line without trailing LF).
+    Pending,
+    /// Next complete line is not the matching `user_message` event.
+    Absent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BoundRow {
     pub(crate) offset: u64,
     pub(crate) text: String,
     pub(crate) row_sha256: String,
     pub(crate) paired_event: Option<(u64, String)>,
+    pub(crate) paired_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,23 +282,27 @@ pub(crate) fn peek_codex_paired_event<R: std::io::BufRead>(
     reader: &mut R,
     next_offset: u64,
     expected_text: &str,
-) -> Option<(u64, String)> {
+) -> PairedEvent {
     let mut next_line = Vec::new();
-    let read = reader.read_until(b'\n', &mut next_line).ok()?;
+    let Ok(read) = reader.read_until(b'\n', &mut next_line) else {
+        return PairedEvent::Pending;
+    };
     if read == 0 || !next_line.ends_with(b"\n") {
-        return None;
+        return PairedEvent::Pending;
     }
-    let value: Value = serde_json::from_slice(&next_line).ok()?;
+    let Ok(value) = serde_json::from_slice::<Value>(&next_line) else {
+        return PairedEvent::Absent;
+    };
     if value["type"] == "event_msg"
         && value["payload"]["type"] == "user_message"
         && value["payload"]["message"].as_str() == Some(expected_text)
     {
-        Some((
+        PairedEvent::Found(
             next_offset,
             sha256(crate::provider_prompt::native_notice::payload(&next_line)),
-        ))
+        )
     } else {
-        None
+        PairedEvent::Absent
     }
 }
 
@@ -438,6 +452,7 @@ pub(crate) fn binding_for_source(
                         text: inner.to_owned(),
                         row_sha256: sha256(crate::provider_prompt::native_notice::payload(&line)),
                         paired_event: None,
+                        paired_pending: false,
                     });
                 }
             }
@@ -474,12 +489,18 @@ pub(crate) fn binding_for_source(
                     }
                     let row_sha256 = sha256(crate::provider_prompt::native_notice::payload(&line));
                     let next_offset = offset + line.len() as u64;
-                    let paired_event = peek_codex_paired_event(&mut reader, next_offset, &text);
+                    let (paired_event, paired_pending) =
+                        match peek_codex_paired_event(&mut reader, next_offset, &text) {
+                            PairedEvent::Found(at, hash) => (Some((at, hash)), false),
+                            PairedEvent::Pending => (None, true),
+                            PairedEvent::Absent => (None, false),
+                        };
                     return Lookup::Found(BoundRow {
                         offset,
                         text,
                         row_sha256,
                         paired_event,
+                        paired_pending,
                     });
                 }
             }

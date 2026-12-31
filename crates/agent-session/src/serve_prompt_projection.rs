@@ -5,6 +5,8 @@ pub(in crate::serve) type ProviderLastPromptTrackerOpener = dyn Fn(
         ProviderPromptSource,
         crate::notice::launch::Lookup<crate::notice::launch::BoundRow>,
         Option<crate::conversation::clear_card::Receipt>,
+        Option<std::path::PathBuf>,
+        Option<String>,
     ) -> Option<ProviderLastPromptTracker>
     + Send
     + Sync;
@@ -21,6 +23,8 @@ impl ProviderPromptDiscoveryRegistry {
                 ProviderPromptSource,
                 crate::notice::launch::Lookup<crate::notice::launch::BoundRow>,
                 Option<crate::conversation::clear_card::Receipt>,
+                Option<std::path::PathBuf>,
+                Option<String>,
             ) -> Option<ProviderLastPromptTracker>
             + Send
             + Sync
@@ -244,7 +248,13 @@ impl ProviderPromptDiscoveryRegistry {
                                 &provider.session_id,
                             )
                         });
-                        *tracker = task_opener(task_source.clone(), binding, card);
+                        *tracker = task_opener(
+                            task_source.clone(),
+                            binding,
+                            card,
+                            task_state.clone(),
+                            crate::session_agent_profile(&task_record).map(str::to_owned),
+                        );
                     }
                     rebind_late_launch(
                         &mut tracker,
@@ -323,7 +333,15 @@ fn rebind_late_launch(
     let incomplete = tracker
         .as_ref()
         .is_some_and(ProviderLastPromptTracker::is_incomplete_lookup);
+    let pending_pair = tracker
+        .as_ref()
+        .is_some_and(ProviderLastPromptTracker::has_pending_pair);
+    let unbound_header = tracker
+        .as_ref()
+        .is_some_and(ProviderLastPromptTracker::has_unbound_header_prompt);
     let launch_ready = incomplete
+        || pending_pair
+        || unbound_header
         || (awaiting_launch
             && state
                 .join("sessions")
@@ -341,11 +359,22 @@ fn rebind_late_launch(
         source.path(),
         std::time::Instant::now() + Duration::from_secs(2),
     );
-    if !incomplete && matches!(binding, crate::notice::launch::Lookup::Missing) && card.is_none() {
+    if !incomplete
+        && !pending_pair
+        && !unbound_header
+        && matches!(binding, crate::notice::launch::Lookup::Missing)
+        && card.is_none()
+    {
         return;
     }
-    if incomplete && binding.is_incomplete() {
+    if incomplete && !unbound_header && binding.is_incomplete() {
         return;
     }
-    *tracker = opener(source.clone(), binding, card);
+    *tracker = opener(
+        source.clone(),
+        binding,
+        card,
+        Some(state.to_path_buf()),
+        crate::session_agent_profile(record).map(str::to_owned),
+    );
 }

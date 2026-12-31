@@ -1,5 +1,5 @@
 //! Private producer receipts for Codex terminal (tmux) notice sends.
-use super::launch::{BoundRow, Lookup, peek_codex_paired_event};
+use super::launch::{BoundRow, Lookup, PairedEvent, peek_codex_paired_event};
 use crate::provider_prompt::native_notice::{self, Baseline};
 use crate::send::claude_notice::sha256;
 use crate::{CliContext, SessionRecord};
@@ -88,13 +88,19 @@ pub(crate) fn confirm_and_save(
     text: &str,
     deadline: Instant,
 ) {
-    let limit = deadline.min(Instant::now() + Duration::from_secs(2));
+    let mut pending_row: Option<BoundRow> = None;
     loop {
         if let Some(bound) = scan_after_baseline(baseline, text) {
-            save(context, record, &bound);
-            return;
+            if !bound.paired_pending {
+                save(context, record, &bound);
+                return;
+            }
+            pending_row = Some(bound);
         }
-        if Instant::now() >= limit {
+        if Instant::now() >= deadline {
+            if let Some(bound) = pending_row {
+                save(context, record, &bound);
+            }
             return;
         }
         std::thread::sleep(Duration::from_millis(25));
@@ -124,12 +130,18 @@ fn scan_after_baseline(baseline: &mut Baseline, expected_text: &str) -> Option<B
         {
             let row_sha256 = sha256(native_notice::payload(&line));
             let next_offset = offset + line.len() as u64;
-            let paired_event = peek_codex_paired_event(&mut reader, next_offset, expected_text);
+            let (paired_event, paired_pending) =
+                match peek_codex_paired_event(&mut reader, next_offset, expected_text) {
+                    PairedEvent::Found(at, hash) => (Some((at, hash)), false),
+                    PairedEvent::Pending => (None, true),
+                    PairedEvent::Absent => (None, false),
+                };
             return Some(BoundRow {
                 offset,
                 text: expected_text.to_owned(),
                 row_sha256,
                 paired_event,
+                paired_pending,
             });
         }
         offset += line.len() as u64;
@@ -188,6 +200,7 @@ pub(crate) fn bindings(
                     text: rec.text,
                     row_sha256: rec.row_payload_sha256,
                     paired_event: rec.paired_event,
+                    paired_pending: false,
                 });
             }
         }

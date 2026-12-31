@@ -46,6 +46,7 @@ fn launched_notice(path: &Path, notice: &str) -> crate::notice::launch::BoundRow
         text: notice.to_string(),
         row_sha256: crate::send::claude_notice::sha256(native_notice::payload(line.as_bytes())),
         paired_event: None,
+        paired_pending: false,
     }
 }
 
@@ -61,6 +62,8 @@ fn open(path: &Path, binding: &crate::notice::launch::BoundRow) -> ProviderLastP
         Some(binding),
         None,
         false,
+        None,
+        None,
     )
     .unwrap();
     tracker.tail.claude_fallback_delay = Duration::ZERO;
@@ -152,7 +155,7 @@ fn pasted_header_without_a_binding_still_shows() {
             path: path.clone(),
         };
         let mut tracker = ProviderLastPromptTracker::open_source_with_validation(
-            source, false, None, None, false,
+            source, false, None, None, false, None, None,
         )
         .unwrap();
         tracker.tail.claude_fallback_delay = Duration::ZERO;
