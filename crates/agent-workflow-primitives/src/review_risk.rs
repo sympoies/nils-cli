@@ -69,6 +69,13 @@ impl PathSignals {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReverseRole {
+    Production,
+    Test,
+    Document,
+}
+
 impl TierPolicy {
     pub fn parse(source: &str) -> Result<Self, &'static str> {
         let policy: Self = toml::from_str(source).map_err(|_| "invalid review risk policy")?;
@@ -114,11 +121,45 @@ impl TierPolicy {
         }
     }
 
-    /// The reviewer identifies the undone production paths and the failing test separately.
-    pub fn covers_reverse_check(&self, production: &[String], test: &str) -> bool {
-        !production.is_empty()
-            && production.iter().all(|p| self.signals(p).production())
-            && self.signals(test).test
+    /// Reverse checks must still cover runnable and configuration inputs
+    /// even when excluded from production line accounting.
+    pub fn reverse_role(&self, path: &str) -> ReverseRole {
+        let signals = self.signals(path);
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let extension = name.rsplit_once('.').map(|(_, ext)| ext);
+        if signals.production()
+            || matches!(
+                name,
+                "AGENTS.md" | "build.rs" | "Makefile" | "Dockerfile" | "Jenkinsfile"
+            )
+            || [".github/", "scripts/", ".config/", ".cargo/", "release/"]
+                .iter()
+                .any(|prefix| path.starts_with(prefix))
+            || matches!(
+                extension,
+                Some(
+                    "toml"
+                        | "yaml"
+                        | "yml"
+                        | "json"
+                        | "jsonc"
+                        | "ini"
+                        | "cfg"
+                        | "conf"
+                        | "lock"
+                        | "xml"
+                )
+            )
+        {
+            ReverseRole::Production
+        } else if signals.test {
+            ReverseRole::Test
+        } else if matches!(extension, Some("md" | "rst" | "adoc" | "txt")) {
+            ReverseRole::Document
+        } else {
+            // Ambiguous generated or documentation paths can be tool inputs.
+            ReverseRole::Production
+        }
     }
 
     /// A canonical verdict must cover this entire comparison. Paths alone

@@ -59,7 +59,10 @@ part of the scope command's multi-specialist initial wave.
    head in an isolated checkout, undoes the key production change there and
    reruns the same test. Confirm the expected assertion fails. A setup error
    or build failure does not demonstrate the regression. Restore the change
-   and confirm the test passes.
+   and confirm the test passes. Undo a deletion by restoring the merge-base
+   file. If only tests and documents changed, break the production behavior
+   covered by a changed test. When no changed test survives and no production
+   path changed, account for each deleted test file instead.
 3. Put the comparison and any reverse check beside the findings in the
    [observation envelope](../../crates/forge-cli/docs/specs/forge-review-state-v1.md#review-depth-and-reverse-checks).
    Include the failing test path and all undone paths. Keep private data out

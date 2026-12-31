@@ -285,10 +285,17 @@ pub(crate) fn reverse_blobs<'a, R: BackendRunner>(
     ctx: &ProviderContext,
     head: &str,
     paths: impl Iterator<Item = &'a str>,
+    absent: impl Iterator<Item = &'a str>,
 ) -> Result<std::collections::BTreeMap<String, String>, ForgeError> {
     let repo = ctx.repo.as_deref().ok_or_else(unavailable)?;
     let _scope = crate::identity::api_read_scope(&ctx.host, repo)?;
     let tree = commit_tree(runner, ctx, repo, head, unavailable, unavailable)?;
+    // Only a successful, complete immutable tree can establish absence.
+    for path in absent {
+        if tree.contains_key(path) {
+            return Err(unavailable());
+        }
+    }
     let mut blobs = std::collections::BTreeMap::new();
     for path in paths {
         let entry = tree

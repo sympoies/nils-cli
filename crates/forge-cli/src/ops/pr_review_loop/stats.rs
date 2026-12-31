@@ -12,6 +12,7 @@ const SCHEMA: &str = "pr.review-loop.stats";
 struct Report {
     selected: usize,
     recorded: usize,
+    reverse_check_exemptions: usize,
     replayed: usize,
     untiered: usize,
     missing_ledger: usize,
@@ -39,6 +40,7 @@ struct Distribution {
 #[derive(Debug, Serialize)]
 struct Row {
     number: u64,
+    reverse_check_exempt: bool,
     review_seconds: Option<u64>,
     stops_by_day: BTreeMap<String, usize>,
     source: &'static str,
@@ -103,6 +105,12 @@ fn ledger_row(number: u64, ledger: &pr_review::ReviewLoopStateView) -> Row {
     let tier = chain.last_tier().map(|tier| tier.effective);
     Row {
         number,
+        reverse_check_exempt: chain
+            .records
+            .iter()
+            .rev()
+            .find_map(|row| row.tier.as_ref()?.review.as_ref())
+            .is_some_and(|review| review.reverse_exemption.is_some()),
         source: if tier.is_some() {
             "recorded"
         } else if rounds.is_some() {
@@ -126,6 +134,7 @@ fn ledger_row(number: u64, ledger: &pr_review::ReviewLoopStateView) -> Row {
 impl Report {
     fn push(&mut self, row: Row) {
         self.selected += 1;
+        self.reverse_check_exemptions += usize::from(row.reverse_check_exempt);
         let undated = row.stops - row.stops_by_day.values().sum::<usize>();
         self.undated_stops += undated;
         self.review_time_unavailable += usize::from(row.review_seconds.is_none());
@@ -215,6 +224,7 @@ pub fn run(
             Err(error) => Row {
                 number,
                 source: "unavailable",
+                reverse_check_exempt: false,
                 tier: None,
                 repair_rounds: None,
                 stops: 0,
@@ -281,6 +291,10 @@ fn render(report: &Report) {
     println!(
         "Unavailable review times {}  undated stops {}",
         report.review_time_unavailable, report.undated_stops
+    );
+    println!(
+        "Reverse check exemptions {}",
+        report.reverse_check_exemptions
     );
     for (source, buckets) in [
         ("recorded", &report.by_tier),

@@ -19,6 +19,32 @@ pub struct ReviewEvidence {
     pub head: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverse_check: Option<ReverseCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverse_exemption: Option<Vec<DeletedTest>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeletedTest {
+    pub path: String,
+    pub tests: Vec<String>,
+    pub reason: DeletionReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeletionReason {
+    CoveredBy(String),
+    BehaviorRemoved,
+}
+
+impl DeletedTest {
+    pub(crate) fn valid(&self) -> bool {
+        !self.path.trim().is_empty()
+            && !self.tests.is_empty()
+            && self.tests.iter().all(|test| !test.trim().is_empty())
+            && !matches!(&self.reason, DeletionReason::CoveredBy(name) if name.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +55,11 @@ pub struct ReverseCheck {
     pub production_files: Vec<String>,
     pub test_file: String,
     pub blobs: BTreeMap<String, String>,
+    /// Base modes and blobs for paths verified absent at the head.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test_only: bool,
 }
 
 impl ReverseCheck {
@@ -48,8 +79,11 @@ impl ReverseCheck {
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
                 == self.production_files.len() + 1
-            && self.blobs.len() == self.production_files.len() + 1
-            && self.paths().all(|path| self.blobs.contains_key(path))
+            && self.blobs.len() + self.deleted.len() == self.production_files.len() + 1
+            && self.blobs.contains_key(&self.test_file)
+            && self
+                .paths()
+                .all(|path| self.blobs.contains_key(path) != self.deleted.contains_key(path))
     }
 }
 
@@ -137,6 +171,11 @@ pub(super) fn validate_record(
             &review.head,
             &tier.merge_base,
         )
+        || review.reverse_exemption.as_ref().is_some_and(|entries| {
+            tier.effective != RiskTier::High
+                || review.reverse_check.is_some()
+                || !entries.iter().all(DeletedTest::valid)
+        })
         || review
             .reverse_check
             .as_ref()

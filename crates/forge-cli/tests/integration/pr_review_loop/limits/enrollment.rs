@@ -60,10 +60,13 @@ struct Admission<'a> {
     activation: &'a str,
     rollback: (&'a str, &'a str),
     historical_path: &'a str,
+    before: &'a [(&'a str, &'a str)],
     files: &'a [(&'a str, &'a str)],
+    intermediate: &'a [(&'a str, &'a str)],
     original: &'a [(&'a str, &'a str)],
     unreadable: Option<&'a str>,
     lose_test_at_recheck: bool,
+    truncate_original: bool,
 }
 
 impl Default for Admission<'_> {
@@ -76,10 +79,13 @@ impl Default for Admission<'_> {
             activation: BEFORE,
             rollback: ("2026-07-20T11:59:50Z", "2026-07-20T12:00:02Z"),
             historical_path: "docs/guide.md",
+            before: &[],
             files: &[],
             original: &[],
+            intermediate: &[],
             unreadable: None,
             lose_test_at_recheck: false,
+            truncate_original: false,
         }
     }
 }
@@ -154,12 +160,13 @@ impl Admission<'_> {
             .replace(r#""comments":{"nodes":[]"#,&format!(r#""comments":{{"totalCount":{},"nodes":{}"#,nodes.len(),json!(nodes)))
             .replace("head123",head).replace("  \"api --paginate\"",r#"  "api repos/acme/widgets") echo '{"full_name":"acme/widgets","default_branch":"stable"}' ;;
   "api --paginate""#);
-        let current = tier_retry::with_files(
+        let current = tier_retry::with_trees(
             &script,
             head,
             Some(self.policy),
             self.enabled
                 .then_some(&*ENABLED.replace("role:lead", "login:lead")),
+            self.before,
             self.files,
         );
         let mut script = prior_reads(
@@ -171,16 +178,42 @@ impl Admission<'_> {
             self.historical_path,
         );
         if !self.original.is_empty() {
-            script = tier_retry::with_files(
+            script = tier_retry::with_trees(
                 &current,
                 HEAD,
                 Some(self.policy),
                 Some(ENABLED),
+                self.before,
                 self.original,
             );
         }
+        if !self.intermediate.is_empty() {
+            script = tier_retry::with_trees(
+                &script,
+                REPAIR,
+                Some(self.policy),
+                Some(ENABLED),
+                self.before,
+                self.intermediate,
+            );
+        }
         if let Some(path) = self.unreadable {
-            script = script.replace(&format!("contents/{path}?ref={head}"), "unavailable");
+            script = script
+                .replace(&format!("contents/{path}?ref={head}"), "unavailable")
+                .replace(&format!("contents/{path}?ref={BASE}"), "unavailable");
+        }
+        if self.truncate_original {
+            script = script
+                .lines()
+                .map(|line| {
+                    if line.contains(&format!(r#""sha":"{HEAD}","tree":["#)) {
+                        line.replace("\"truncated\":false", "\"truncated\":true")
+                    } else {
+                        line.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
         }
         if self.lose_test_at_recheck {
             // Only the reverse check reads the historical test. The live test
@@ -283,11 +316,16 @@ impl Admission<'_> {
         let mut comparison = json!({"base_commit":{"sha":BASE},"merge_base_commit":{"sha":BASE},
             "files":[{"filename":self.historical_path,"status":"added","sha":"4".repeat(40),"additions":1,"deletions":0}]});
         if !self.original.is_empty() {
-            comparison["files"] = json!(tier_retry::changed(self.original));
+            comparison["files"] = json!(tier_retry::changed(self.before, self.original));
         }
-        let repair = comparison
+        let mut repair = comparison
             .to_string()
             .replace(self.historical_path, "docs/guide.md");
+        if !self.intermediate.is_empty() {
+            let mut intermediate = comparison.clone();
+            intermediate["files"] = json!(tier_retry::changed(self.before, self.intermediate));
+            repair = intermediate.to_string();
+        }
         if self.history == History::MissingFile {
             comparison["files"] = json!([]);
         }
@@ -336,7 +374,46 @@ JSON
             ),
             1,
         );
-        let stub = stub.gh_gate_stub(&script);
+        let stub = if self.files.is_empty()
+            && self
+                .before
+                .iter()
+                .any(|(path, _)| *path == "tests/queue.rs")
+        {
+            // The independent test-integrity gate also needs a declaration
+            // and the assigned reviewer's confirmation of the exact digest.
+            let body = "## Test changes\n- tests/queue.rs | assertion-change | Retired the queue behavior.\n- tests/queue.rs | deleted-test | Retired the queue behavior.";
+            let script = script.replace(r#""body":"""#, &format!(r#""body":{}"#, json!(body)));
+            let stub = stub.gh_gate_stub(&script);
+            let preview = run_forge_cli_in(
+                &stub,
+                &[
+                    "--provider",
+                    "github",
+                    "--repo",
+                    "acme/widgets",
+                    "--format",
+                    "json",
+                    "pr",
+                    "review-handoff",
+                    "test-changes",
+                    "7",
+                    "--expected-head",
+                    head,
+                ],
+                Some(&repo),
+            );
+            assert_eq!(preview.code, 0, "{} {}", preview.stdout, preview.stderr);
+            let data = parse_envelope(&preview.stdout);
+            let confirmation = data["data"]["confirmation"].as_str().unwrap();
+            stub.write_gate_stub(&script.replace(
+                "<!-- forge-cli:review-handoff:",
+                &format!("{confirmation}\\n<!-- forge-cli:review-handoff:"),
+            ));
+            stub
+        } else {
+            stub.gh_gate_stub(&script)
+        };
         let out = run_forge_cli_in(
             &stub,
             &[

@@ -123,11 +123,18 @@ validation rules, and output schema versions.
 For active, enrolled medium and high PRs, direct merge and queue entry
 require [assigned review evidence](forge-review-state-v1.md#review-depth-and-reverse-checks)
 covering the admitted comparison. Missing coverage fails with
-`review_scope_required`. High also requires a reverse check
-(`review_reverse_check_required`). The merge provider verifies the original
-comparison and reads the named production and test files at the checked
-revision, subsequent ledger heads and current head. A change of content
-or mode, rename, deletion or unreadable file fails with
+`review_scope_required`. High requires a reverse check
+(`review_reverse_check_required`) unless the complete comparison proves no
+production path changed and no changed test survives. Both routes verify
+this exemption and require the assigned reviewer to account for each
+deleted test file.
+
+The merge provider verifies the original comparison. It reads the named
+production and test files at the checked
+revision, subsequent ledger heads and current head. For production deletions
+and old rename paths it verifies the merge-base blob and continued absence.
+A restored path, incomplete read, content or mode change, rename or
+unexpected deletion fails with
 `review_reverse_check_stale`. Repeat the check on the new head. Unrelated
 repairs retain the check.
 

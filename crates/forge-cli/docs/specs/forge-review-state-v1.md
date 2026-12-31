@@ -1001,12 +1001,46 @@ and any reverse evidence into the record digest. A missing binding fails
 with `review_writer_required`. A conflicting writer or generation still
 fails under the handoff rules.
 
-List every undone production file once. Each must be a changed production
-path. The test file must match the repository's test globs and can predate
-the PR. The reviewer attests the command, the observed assertion failure
-and the completeness of the list. The CLI verifies the file roles, tree
-modes and blob contents. It never executes a supplied command. Invalid
-claims fail with `review_reverse_check_invalid`. All fields are public.
+The complete comparison determines the high-tier evidence. Both merge
+routes check it independently, including both endpoints of a rename.
+
+- **Production changed.** List each undone production path once in
+  `production_files`. The failing test must match the test policy and may
+  predate the PR. To undo a deletion, restore the file from the merge base.
+  The ledger records its mode and blob in `deleted` and verifies absence at
+  the reviewed head. The old name of a rename works the same way.
+- **Only non-production files changed and a changed test remains.** Break
+  the production behavior covered by that test. Name the one existing
+  production file in `production_files` and the changed test in `test_file`.
+  The ledger records `test_only` and binds both modes and blobs at the head.
+- **Neither production nor a surviving test changed.** Omit `reverse_check`.
+  The assigned review still covers the whole PR through the full review and
+  any repairs. The tool derives `reverse_exemption` from the comparison.
+  Each deleted test file requires one entry in `review.deleted_tests`.
+  Name its tests and either identify remaining coverage or attest that the
+  behavior was removed. Missing, blank, duplicate or extra file entries fail.
+
+```json
+{
+  "deleted_tests": [
+    {"path": "tests/queue.rs", "tests": ["empty_queue"], "reason": {"covered_by": "queue_boundaries"}},
+    {"path": "tests/legacy.rs", "tests": ["old_format"], "reason": "behavior_removed"}
+  ]
+}
+```
+
+Workflows, scripts, tool settings, the tier policy and unclassified paths
+count as production for reverse checks even when the line count is zero.
+Ambiguous generated and documentation paths require proof. Ordinary
+non-executable documents can qualify for the exemption. These rules leave
+tier classification and production line counting unchanged.
+
+The reviewer attests what was undone, which assertion failed and the
+coverage of deleted tests. The CLI checks the paths, modes and contents
+without executing a supplied command. Symlinks and gitlinks cannot supply
+regular-file evidence. A required check also needs a readable regular test
+at the head. Invalid claims fail with `review_reverse_check_invalid`.
+All fields are public.
 
 #### Merged PR statistics
 
@@ -1015,6 +1049,9 @@ supply `--pr 7,9` instead. Each PR contributes once. Repair rounds come from
 durable state and each distinct stop proposal counts once. Missing chains have
 unknown rounds, while a validated genesis has zero. Failed reads and invalid
 chains appear as unavailable.
+
+The report counts `reverse_check_exemptions` once per merged PR whose
+last assigned review recorded one. Its row has `reverse_check_exempt` set.
 
 Use `--format json` for per-PR rows and coverage. `by_tier` aggregates
 recorded tiers and `replayed_by_tier` aggregates historical classifications.

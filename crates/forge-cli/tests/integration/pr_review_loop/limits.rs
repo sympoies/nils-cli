@@ -32,6 +32,17 @@ fn provider_files(
     config: Option<&str>,
     files: &[(&str, &str)],
 ) {
+    provider_trees(stub, head, policy, config, &[], files);
+}
+
+fn provider_trees(
+    stub: &StubEnv,
+    head: &str,
+    policy: Option<&str>,
+    config: Option<&str>,
+    before: &[(&str, &str)],
+    files: &[(&str, &str)],
+) {
     let posted = stub.tempdir.path().join("ledger.jsonl");
     let approval = stub.tempdir.path().join("approval.json");
     let script = gh_stub_with_head(stub, head).replace(
@@ -57,7 +68,7 @@ PYTHON
   "pr view")"#,posted=posted.display(),approval=approval.display()));
     stub.write_stub(
         "gh",
-        &tier_retry::with_files(&script, head, policy, config, files),
+        &tier_retry::with_trees(&script, head, policy, config, before, files),
     );
 }
 
