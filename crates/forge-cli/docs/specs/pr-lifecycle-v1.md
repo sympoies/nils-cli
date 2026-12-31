@@ -18,8 +18,7 @@ head checks.
 
 ## Shared queue-read contract
 
-`ops::merge_queue::QueueRead` is the single queue object for lifecycle reads
-and future queue consumers such as guarded dequeue preflight (#2469).
+`ops::merge_queue::QueueRead` describes the queue for lifecycle reads.
 `ops::merge_queue::read` reads it without performing any mutation; unsupported
 providers return `None` without a backend call. The GraphQL query shape is
 shared with the existing merge-policy poll.
@@ -38,9 +37,10 @@ shared with the existing merge-policy poll.
 its indexing. Unknown entry fields are individually null. `head_sha` is the
 PR head observed through `mergeQueueEntry.pullRequest.headRefOid`; it is
 separate from the synthetic merge-group commit. It is a read snapshot, not an
-immutable enqueue-time attestation or mutation authorization. A dequeue
-consumer must revalidate the expected head and queue membership at its own
-mutation boundary. Dequeue is outside this change.
+immutable enqueue-time attestation or mutation authorization. [Guarded dequeue](forge-merge-v1.md#pr-dequeue)
+uses `ops::merge_queue::observe` to check the entry and head at the mutation
+boundary. Only explicit false membership and a null entry confirm absence.
+A null lifecycle snapshot alone cannot establish this.
 
 ## Merge-group snapshot
 

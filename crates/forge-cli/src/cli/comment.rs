@@ -121,6 +121,12 @@ pub enum PrCommand {
     /// GitHub also requires checks named by [checks].required in the target
     /// branch's root .forge-cli.toml. Failed, pending or missing names block merge.
     Merge(PrMergeArgs),
+    /// Remove one open GitHub PR from its merge queue, preserving reviews and labels.
+    ///
+    /// GitHub can change the entry between the head check and the write. The
+    /// command checks the head again after one attempt. Use --dry-run to
+    /// inspect the entry without writing.
+    Dequeue(PrDequeueArgs),
     /// Close a PR / MR without merging.
     Close {
         /// Numeric id.

@@ -229,3 +229,27 @@ esac
         "the first pr view attempt must have failed as designed"
     );
 }
+
+#[test]
+fn dequeue_is_a_network_mutation_even_before_preflight() {
+    let out = run_forge_cli(
+        &StubEnv::new(),
+        &[
+            "operation-effect",
+            "--format",
+            "json",
+            "--",
+            "pr",
+            "dequeue",
+            "7",
+            "--expected-head",
+            &"a".repeat(40),
+            "--reason",
+            "base conflict",
+        ],
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let v = parse_envelope(&out.stdout);
+    assert_eq!(v["data"]["operation"], "pr.mutation");
+    assert_eq!(v["data"]["provider_effect"], "network_write");
+}

@@ -18,6 +18,10 @@ describe the code being merged. So after `git commit --amend` and a
 The reflex is to close the PR and open a new one. That is not necessary, and it
 throws away the review timeline, the review-loop ledger, and every thread.
 
+If the current head is queued, follow the
+[queue removal runbook](../../../../docs/runbooks/delivery-and-releases.md#removing-one-queued-pull-request)
+before pushing a repair. Verify the receipt against the queued head.
+
 ## The loop
 
 The baseline is **never** replaced. `bind-delivery` appends a new attestation

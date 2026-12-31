@@ -346,6 +346,9 @@ _forge__cli() {
             forge__cli__help__pr,deliver)
                 cmd="forge__cli__help__pr__deliver"
                 ;;
+            forge__cli__help__pr,dequeue)
+                cmd="forge__cli__help__pr__dequeue"
+                ;;
             forge__cli__help__pr,edit)
                 cmd="forge__cli__help__pr__edit"
                 ;;
@@ -910,6 +913,9 @@ _forge__cli() {
             forge__cli__pr,deliver)
                 cmd="forge__cli__pr__deliver"
                 ;;
+            forge__cli__pr,dequeue)
+                cmd="forge__cli__pr__dequeue"
+                ;;
             forge__cli__pr,edit)
                 cmd="forge__cli__pr__edit"
                 ;;
@@ -978,6 +984,9 @@ _forge__cli() {
                 ;;
             forge__cli__pr__help,deliver)
                 cmd="forge__cli__pr__help__deliver"
+                ;;
+            forge__cli__pr__help,dequeue)
+                cmd="forge__cli__pr__help__dequeue"
                 ;;
             forge__cli__pr__help,edit)
                 cmd="forge__cli__pr__help__edit"
@@ -3237,7 +3246,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__pr)
-            opts="create view list edit comment comment-edit review comments ready review-threads reviews pending-review review-loop review-handoff review-dismiss tasks merge close reopen checks wait-checks deliver"
+            opts="create view list edit comment comment-edit review comments ready review-threads reviews pending-review review-loop review-handoff review-dismiss tasks merge dequeue close reopen checks wait-checks deliver"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3335,6 +3344,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__pr__deliver)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__help__pr__dequeue)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -7597,7 +7620,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help create view list edit comment comment-edit review comments ready review-threads reviews pending-review review-loop review-handoff review-dismiss tasks merge close reopen checks wait-checks deliver help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help create view list edit comment comment-edit review comments ready review-threads reviews pending-review review-loop review-handoff review-dismiss tasks merge dequeue close reopen checks wait-checks deliver help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8084,6 +8107,56 @@ _forge__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        forge__cli__pr__dequeue)
+            opts="-h --expected-head --reason --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --expected-head)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --reason)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --remote)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --provider)
+                    COMPREPLY=($(compgen -W "github gitlab local" -- "${cur}"))
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --repo)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         forge__cli__pr__edit)
             opts="-h --title --body --body-file --base --add-label --remove-label --add-reviewer --allow-language-mismatch --allow-private-terms --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -8163,7 +8236,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__help)
-            opts="create view list edit comment comment-edit review comments ready review-threads reviews pending-review review-loop review-handoff review-dismiss tasks merge close reopen checks wait-checks deliver help"
+            opts="create view list edit comment comment-edit review comments ready review-threads reviews pending-review review-loop review-handoff review-dismiss tasks merge dequeue close reopen checks wait-checks deliver help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8261,6 +8334,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__help__deliver)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__pr__help__dequeue)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

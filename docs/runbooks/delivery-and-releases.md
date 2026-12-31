@@ -337,6 +337,35 @@ repeated read counts against the same provider rate limit.
   the policy read and the one enqueue. A verified identity is reused for 10
   minutes, so the wait adds about one identity verification per 10 minutes.
 
+## Removing one queued pull request
+
+Use `forge-cli pr dequeue` when a known-bad head has a repair ready, a
+queued head conflicts with the base, or an approved change needs to give
+up its place for release work. Confirm the PR head, not the merge-group
+commit. For example, preview a repair before removing the entry.
+
+```bash
+forge-cli pr dequeue 42 --expected-head "$HEAD_SHA" --reason "Repair ready for failing check" --dry-run
+forge-cli pr dequeue 42 --expected-head "$HEAD_SHA" --reason "Repair ready for failing check" --format json
+```
+
+Keep the receipt. Only `outcome=dequeued` confirms that GitHub returned
+the selected entry and a fresh read found the same open head out of the
+queue. GitHub takes only a PR ID as the target. A replacement queued
+between the last head check and removal can be removed instead. Inspect
+the observed head on `dequeue_head_changed`. Never blindly repeat an
+uncertain attempt or assume a missing entry proves who removed it.
+
+[Auto-merge can add an eligible PR to the queue](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/merging-a-pull-request-with-a-merge-queue).
+If it remains active or the PR reappears, check its settings and queue
+state before proceeding. The command leaves auto-merge alone.
+
+Dequeue leaves the PR open with labels, reviews and approval intact. An
+unchanged approved head can return through `pr merge` without a new review
+solely because it yielded. Dequeue replaces neither review nor required
+checks. Follow normal review and check rules for a repaired head.
+See the [outcome guide](../../crates/forge-cli/docs/specs/forge-merge-v1.md#pr-dequeue).
+
 ## Release flow
 
 Before version preparation, write and review `docs/releases/vX.Y.Z.md` in an

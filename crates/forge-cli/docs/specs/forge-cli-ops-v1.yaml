@@ -1605,6 +1605,37 @@ operations:
       dry_run_data:
         review_convergence: resolved<{require, quiet_period, timeout, bots}>
 
+  - id: pr.dequeue
+    schema_version: cli.forge-cli.pr.dequeue.v1
+    summary: Remove one queued GitHub pull request and verify the same open head is out of the queue.
+    inputs:
+      - { name: <id>, type: integer, required: true }
+      - { name: --expected-head, type: string, required: true }
+      - { name: --reason, type: string, required: true }
+    validations: [no_local_path, no_agent_attribution, no_escaped_control_markdown]
+    notes: >-
+      Check the full PR head and queue-associated head immediately before one attempt.
+      GitHub accepts only a PR ID as the target. No automatic retry or deferred replay.
+      Dry-run reads and checks the entry without writing. See forge-merge-v1.md for races and errors.
+    backends:
+      github: { program: gh, argv: [api, graphql, "--hostname <host when host != github.com>", -f, "query=<dequeuePullRequest mutation>", -f, "id={pull_request_node_id}"] }
+      gitlab: unsupported
+      local: unsupported
+    output:
+      data:
+        provider: github
+        repository: string
+        number: integer
+        expected_head: string
+        observed_head: string
+        state: OPEN
+        reason: string
+        outcome: enum<dry_run|dequeued>
+        previous_entry: '{id: string, position: integer, head_sha: string}'
+        merge_queue: '{queued: bool}'
+        auto_merge: bool
+        checks: '{open: bool, queued_before: bool, head_matches: bool}'
+
   - id: pr.close
     schema_version: cli.forge-cli.pr.close.v1
     summary: Close a PR/MR without merging.
