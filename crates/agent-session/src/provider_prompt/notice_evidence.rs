@@ -1,6 +1,6 @@
 use super::{PreviewMessages, ProviderPromptSource};
 use crate::SessionRecord;
-use crate::notice::launch::{self, BoundRow, Lookup};
+use crate::notice::launch::{self, BoundRow};
 use crate::provider_history::{
     HistorySession,
     history_images::native_notices::{Bindings, Decision},
@@ -145,21 +145,21 @@ impl PromptEvidence {
             )
         });
         match notices.classify(session, offset, line, value, false) {
-            Lookup::Found(decision) => {
-                if let Decision::Notice(row) = decision
-                    && notices
-                        .clear_card_binding()
-                        .is_some_and(|card| card.offset == offset)
+            Decision::Notice(row) => {
+                if notices
+                    .clear_card_binding()
+                    .is_some_and(|card| card.offset == offset)
                 {
                     messages.bound_card(row.text, row.timestamp);
                 }
                 true
             }
-            Lookup::Incomplete => {
+            Decision::Suppressed => true,
+            Decision::Incomplete(_) => {
                 self.incomplete = true;
                 true
             }
-            Lookup::Missing => self.incomplete,
+            Decision::Missing => self.incomplete,
         }
     }
 }

@@ -28,7 +28,7 @@ pub(super) use incremental::read_messages_incremental_from_reader;
 pub(super) use incremental::read_messages_incremental_with_notices;
 use upload_ownership::UploadOwnership;
 pub(crate) mod native_notices;
-use crate::notice::launch::Lookup;
+use native_notices::Decision;
 pub(super) mod notice_batch;
 #[path = "upload_references.rs"]
 mod upload_references;
@@ -216,13 +216,13 @@ pub(super) fn read_messages(
         }
         let incomplete = match notices.classify(session, line_offset, &line, &value, include_parts)
         {
-            Lookup::Found(native_notices::Decision::Notice(message)) => {
+            Decision::Notice(message) | Decision::Incomplete(Some(message)) => {
                 messages.push(*message);
                 continue;
             }
-            Lookup::Found(native_notices::Decision::Suppressed) => continue,
-            Lookup::Missing => false,
-            Lookup::Incomplete => true,
+            Decision::Suppressed => continue,
+            Decision::Missing => false,
+            Decision::Incomplete(None) => true,
         };
         let normalized = normalize_message(
             &session.provider,
@@ -394,13 +394,13 @@ fn push_incremental_message_with_notices(
         row_classes::Projection::Ordinary => {}
     }
     let incomplete = match notices.classify(session, line_offset, line, &value, false) {
-        Lookup::Found(native_notices::Decision::Notice(message)) => {
+        Decision::Notice(message) | Decision::Incomplete(Some(message)) => {
             messages.push(*message);
             return false;
         }
-        Lookup::Found(native_notices::Decision::Suppressed) => return false,
-        Lookup::Missing => false,
-        Lookup::Incomplete => true,
+        Decision::Suppressed => return false,
+        Decision::Missing => false,
+        Decision::Incomplete(None) => true,
     };
     if line.len() > MAX_LINE_BYTES
         && image_sources(&value).is_empty()
@@ -508,13 +508,13 @@ pub(super) fn push_reverse_message(
         row_classes::Projection::Ordinary => {}
     }
     let incomplete = match notices.classify(session, line_offset, line, &value, include_parts) {
-        Lookup::Found(native_notices::Decision::Notice(message)) => {
+        Decision::Notice(message) | Decision::Incomplete(Some(message)) => {
             messages.push(*message);
             return;
         }
-        Lookup::Found(native_notices::Decision::Suppressed) => return,
-        Lookup::Missing => false,
-        Lookup::Incomplete => true,
+        Decision::Suppressed => return,
+        Decision::Missing => false,
+        Decision::Incomplete(None) => true,
     };
     let normalized = normalize_message(
         &session.provider,

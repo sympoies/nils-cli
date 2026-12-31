@@ -20,6 +20,10 @@ pub(crate) struct Bindings {
 pub(crate) enum Decision {
     Suppressed,
     Notice(Box<HistoryMessage>),
+    Missing,
+    // Ordinary headers use the usual user projection. Native system input
+    // would otherwise be filtered out, so carry its provisional row here.
+    Incomplete(Option<Box<HistoryMessage>>),
 }
 
 impl Bindings {
@@ -201,27 +205,48 @@ impl Bindings {
         line: &[u8],
         value: &Value,
         include_parts: bool,
-    ) -> Lookup<Decision> {
+    ) -> Decision {
         if session.provider == "codex"
             && value["type"] == "event_msg"
             && value["payload"]["type"] == "user_message"
         {
             match self.paired_event(session, offset, line, value) {
-                Ok(true) => return Lookup::Found(Decision::Suppressed),
+                Ok(true) => return Decision::Suppressed,
                 Err(_) => self.incomplete.set(true),
                 Ok(false) => {}
             }
         } else {
             match self.project(session, offset, line, value, include_parts) {
-                Ok(Some(decision)) => return Lookup::Found(decision),
+                Ok(Some(decision)) => return decision,
                 Err(_) => self.incomplete.set(true),
                 Ok(None) => {}
             }
         }
-        if self.incomplete() && crate::provider_prompt::row_classes::notice::header_input(value) {
-            Lookup::Incomplete
+        if !self.incomplete() {
+            return Decision::Missing;
+        }
+        if session.provider == "claude"
+            && let Some(row) = crate::provider_prompt::native_notice::candidate(
+                value,
+                &session.provider_session_id,
+            )
+        {
+            return Decision::Incomplete(Some(Box::new(HistoryMessage {
+                id: format!("{}-{offset}", session.id),
+                paging_offset: offset,
+                role: "user".into(),
+                row_class: Some(RowClass::Notice),
+                author: Some(Author::Uniform(TextAuthor::Unknown)),
+                text: row.text,
+                timestamp: row.timestamp,
+                parts: include_parts.then(Vec::new),
+                ..Default::default()
+            })));
+        }
+        if crate::provider_prompt::row_classes::notice::header_input(value) {
+            Decision::Incomplete(None)
         } else {
-            Lookup::Missing
+            Decision::Missing
         }
     }
 

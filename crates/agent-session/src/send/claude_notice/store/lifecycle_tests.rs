@@ -689,7 +689,7 @@ fn recovery_f4_archived_event_alone_in_tail_after_large_non_user_row() {
                 &event,
                 false
             ),
-            crate::notice::launch::Lookup::Found(_)
+            crate::provider_history::history_images::native_notices::Decision::Suppressed
         ),
         "tail-only event must match its archived proof across the producer window"
     );

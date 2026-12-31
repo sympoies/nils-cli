@@ -95,7 +95,7 @@ fn cutoff_preview_scan(
         };
         if !matches!(
             notices.classify(session, offset, &line, &value, false),
-            crate::notice::launch::Lookup::Missing
+            history_images::native_notices::Decision::Missing
         ) {
             continue;
         }
