@@ -217,6 +217,9 @@ provider_resolution:
 
 review_state_contract:
   schema: forge-cli.review-loop.v1
+  review_depth:
+    observation: "For active enrolled medium and high PRs, tier.review binds the assigned reviewer and full or repair_diff comparison. A repair requires a prior full review."
+    reverse_check: "High requires production_files, test_file, test and observed_failure from the assigned reviewer. Both merge routes independently verify file roles and contents."
   tier_budgets:
     enrollment: "The first review records tier.review_loop when both the risk policy and the review_loop section exist at the same verified default commit."
     limits: "Ordinary generated-only, low and medium reviews start at one repair. High allows two. Signed replacements retain the highest tier. The no-progress limit starts at two. Stops and receipts survive policy removal."
@@ -1384,8 +1387,8 @@ operations:
       gitlab: unsupported
       local: unsupported
     output:
-      data: object<{selected,recorded,replayed,untiered,missing_ledger,unavailable,by_tier,rows}>
-    notes: "Read only. A missing or invalid chain provides no repair count. Replay is a separate measurement on the provider comparison and grants no admission."
+      data: object<{selected,recorded,replayed,untiered,missing_ledger,unavailable,review_time_unavailable,undated_stops,by_tier,replayed_by_tier,rows}>
+    notes: "Read only. Recorded and replayed tiers have separate repair rounds, review_seconds, stops_by_day and unavailable counts. A missing or invalid chain provides no repair count. Replay is a separate measurement on the provider comparison and grants no admission."
 
   - id: pr.review-loop.inspect
     schema_version: cli.forge-cli.pr.review-loop.inspect.v1

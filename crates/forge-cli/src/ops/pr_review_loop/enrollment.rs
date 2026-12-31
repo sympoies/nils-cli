@@ -215,6 +215,11 @@ impl<R: BackendRunner> Evidence<'_, R> {
         if tier.is_some_and(|t| &t.merge_base != merge_base || t.policy_digest != digest) {
             return Err(wrong_window());
         }
+        if let Some(reverse) = tier.and_then(|t| t.review.as_ref()?.reverse_check.as_ref())
+            && !crate::ops::review_risk::depth::covers(policy, files, reverse)
+        {
+            return Err(crate::ops::review_risk::depth::stale());
+        }
         let proof = tier
             .and_then(|t| t.exemption.as_ref())
             .and_then(|e| pr_review_handoff::no_review::canonical(e.reason));

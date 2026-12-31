@@ -50,6 +50,25 @@ visible during validation. The closed specialist values are `api-contract`,
 `security`, and `testing`; `quick` is accepted as a finding producer but is not
 part of the scope command's multi-specialist initial wave.
 
+## Recording review depth
+
+1. Inspect the PR's tier and assignment. For an enrolled PR, review the
+   entire first comparison. For a repair, compare the last reviewed head
+   with the new head. Review the full change again if the merge base moved.
+2. For high risk, the assigned reviewer runs a focused test on the reviewed
+   head in an isolated checkout, undoes the key production change there and
+   reruns the same test. Confirm the expected assertion fails. A setup error
+   or build failure does not demonstrate the regression. Restore the change
+   and confirm the test passes.
+3. Put the comparison and any reverse check beside the findings in the
+   [observation envelope](../../crates/forge-cli/docs/specs/forge-review-state-v1.md#review-depth-and-reverse-checks).
+   Include the failing test path and all undone paths. Keep private data out
+   of the test command and observed failure.
+4. Run `forge-cli pr review-loop observe <PR> --expected-head <SHA> --findings-file review.json --auto-state --preflight`
+   as the assigned reviewer. Inspect the resulting tier and state before
+   publishing. Repeat a reverse check when a repair changes a covered file.
+   The author cannot supply this evidence for the reviewer.
+
 ## Commands
 
 ```bash

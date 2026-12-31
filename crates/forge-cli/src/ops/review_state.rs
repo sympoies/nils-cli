@@ -21,6 +21,7 @@ use crate::error::ForgeError;
 
 pub mod acceptance;
 pub mod correction;
+pub mod depth;
 pub mod grant;
 pub mod rebase;
 mod stopped_attempt;
@@ -880,6 +881,7 @@ pub fn parse_chain<'a>(
         rebase::validate_record(&ordered, record)?;
         acceptance::validate_record(&ordered, record)?;
         grant::validate_record(&ordered, record)?;
+        depth::validate_record(&ordered, record)?;
         ordered.push((*record).clone());
         let candidates = children
             .get(&Some(digest.clone()))

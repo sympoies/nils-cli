@@ -22,6 +22,16 @@ const COMMON: &[&str] = &[
 ];
 
 fn provider(stub: &StubEnv, head: &str, policy: Option<&str>, config: Option<&str>) {
+    provider_files(stub, head, policy, config, &[]);
+}
+
+fn provider_files(
+    stub: &StubEnv,
+    head: &str,
+    policy: Option<&str>,
+    config: Option<&str>,
+    files: &[(&str, &str)],
+) {
     let posted = stub.tempdir.path().join("ledger.jsonl");
     let approval = stub.tempdir.path().join("approval.json");
     let script = gh_stub_with_head(stub, head).replace(
@@ -47,7 +57,7 @@ PYTHON
   "pr view")"#,posted=posted.display(),approval=approval.display()));
     stub.write_stub(
         "gh",
-        &tier_retry::with_policy(&script, head, policy, config),
+        &tier_retry::with_files(&script, head, policy, config, files),
     );
 }
 

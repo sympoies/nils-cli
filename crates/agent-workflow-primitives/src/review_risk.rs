@@ -114,6 +114,13 @@ impl TierPolicy {
         }
     }
 
+    /// The reviewer identifies the undone production paths and the failing test separately.
+    pub fn covers_reverse_check(&self, production: &[String], test: &str) -> bool {
+        !production.is_empty()
+            && production.iter().all(|p| self.signals(p).production())
+            && self.signals(test).test
+    }
+
     /// A canonical verdict must cover this entire comparison. Paths alone
     /// never establish a release bump or automated fold.
     pub fn classify(

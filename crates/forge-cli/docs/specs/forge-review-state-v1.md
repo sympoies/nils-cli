@@ -959,6 +959,55 @@ With the section absent the CLI makes no additional history reads. Existing
 enrollment and grant replay continue through rollback. Merge verification
 never changes ledger records or their digests.
 
+#### Review depth and reverse checks
+
+While part B is active, an enrolled medium or high PR needs a review
+by its assigned reviewer. Supply `review` beside `findings` on an ordinary
+observation. A findings array can update the budget and finding history,
+but makes no claim about review depth. Approval grants, corrections,
+supersessions and rebase receipts cannot supply a new review.
+
+The first review covers the provider merge base through the exact head.
+For a repair use `"scope": "repair_diff"`, set `base` to the last reviewed
+head and set `head` to the new revision. A repair requires a preceding
+full review and the same merge base. Identical retries keep their original
+range. A missing anchor or wrong endpoint fails with `review_scope_invalid`.
+Review the full comparison again when its merge base changes.
+
+The following high-tier example uses placeholders for the two commit IDs.
+Medium needs only the scope and revisions. For high, the reviewer can
+record the reverse check with either the full review or a later repair.
+
+```json
+{
+  "findings": [],
+  "review": {
+    "scope": "full",
+    "base": "<merge base>",
+    "head": "<reviewed head>",
+    "reverse_check": {
+      "test": "cargo test empty_queue",
+      "observed_failure": "empty_queue panicked when the queue was empty",
+      "production_files": ["src/queue.rs", "src/worker.rs"],
+      "test_file": "tests/queue.rs"
+    }
+  }
+}
+```
+
+The installed session broker must authenticate the assigned reviewer.
+The ledger binds the reviewer digest, assignment generation, comparison
+and any reverse evidence into the record digest. A missing binding fails
+with `review_writer_required`. A conflicting writer or generation still
+fails under the handoff rules.
+
+List every undone production file once. Each must be a changed production
+path. The test file must match the repository's test globs and can predate
+the PR. The reviewer attests the command, the observed assertion failure
+and the completeness of the list. The CLI verifies the file roles, tree
+modes and blob contents. It never executes a supplied command. Invalid
+claims fail with `review_reverse_check_invalid`. All fields are public.
+
 #### Merged PR statistics
 
 `pr review-loop stats --limit 100` reads recent merged PRs. For a fixed cohort,
@@ -967,7 +1016,17 @@ durable state and each distinct stop proposal counts once. Missing chains have
 unknown rounds, while a validated genesis has zero. Failed reads and invalid
 chains appear as unavailable.
 
-Use `--format json` for per-PR rows and coverage.
+Use `--format json` for per-PR rows and coverage. `by_tier` aggregates
+recorded tiers and `replayed_by_tier` aggregates historical classifications.
+`review_seconds` measures elapsed provider time from first to last ordinary
+review observation, excluding grants, exemptions and administrative receipts.
+One observation yields zero seconds. Missing times yield null and count
+toward `review_time_unavailable`. `stops_by_day` uses each proposal's first
+UTC day. `undated_stops` preserves the count when that timestamp is missing.
+Each tier also counts PRs with unknown rounds in `rounds_unavailable`.
+For the 14-day follow-up audit, inspect the selected PRs for later fixes
+or reversions. The ledger has no causal links to those changes.
+
 `--replay` measures untiered comparisons against a built-in sample rubric.
 It records the rubric digest in the report and applies no admission exceptions.
 Replay uses the provider comparison available at measurement time. It never

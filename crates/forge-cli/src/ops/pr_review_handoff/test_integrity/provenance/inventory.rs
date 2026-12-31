@@ -278,3 +278,27 @@ pub(crate) fn authenticated_owner<R: BackendRunner>(
     }
     Ok(super::sha256_digest(viewer.to_ascii_lowercase().as_bytes()))
 }
+
+/// Resolve regular files through the immutable tree, then verify the bytes.
+pub(crate) fn reverse_blobs<'a, R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    head: &str,
+    paths: impl Iterator<Item = &'a str>,
+) -> Result<std::collections::BTreeMap<String, String>, ForgeError> {
+    let repo = ctx.repo.as_deref().ok_or_else(unavailable)?;
+    let _scope = crate::identity::api_read_scope(&ctx.host, repo)?;
+    let tree = commit_tree(runner, ctx, repo, head, unavailable, unavailable)?;
+    let mut blobs = std::collections::BTreeMap::new();
+    for path in paths {
+        let entry = tree
+            .get(path)
+            .filter(|entry| {
+                entry.kind == "blob" && matches!(entry.mode.as_str(), "100644" | "100755")
+            })
+            .ok_or_else(unavailable)?;
+        residual::bytes(runner, ctx, path, head, Some(&entry.sha))?;
+        blobs.insert(path.to_owned(), format!("{}:{}", entry.mode, entry.sha));
+    }
+    Ok(blobs)
+}

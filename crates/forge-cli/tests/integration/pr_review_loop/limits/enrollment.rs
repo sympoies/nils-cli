@@ -60,6 +60,10 @@ struct Admission<'a> {
     activation: &'a str,
     rollback: (&'a str, &'a str),
     historical_path: &'a str,
+    files: &'a [(&'a str, &'a str)],
+    original: &'a [(&'a str, &'a str)],
+    unreadable: Option<&'a str>,
+    lose_test_at_recheck: bool,
 }
 
 impl Default for Admission<'_> {
@@ -72,6 +76,10 @@ impl Default for Admission<'_> {
             activation: BEFORE,
             rollback: ("2026-07-20T11:59:50Z", "2026-07-20T12:00:02Z"),
             historical_path: "docs/guide.md",
+            files: &[],
+            original: &[],
+            unreadable: None,
+            lose_test_at_recheck: false,
         }
     }
 }
@@ -146,12 +154,13 @@ impl Admission<'_> {
             .replace(r#""comments":{"nodes":[]"#,&format!(r#""comments":{{"totalCount":{},"nodes":{}"#,nodes.len(),json!(nodes)))
             .replace("head123",head).replace("  \"api --paginate\"",r#"  "api repos/acme/widgets") echo '{"full_name":"acme/widgets","default_branch":"stable"}' ;;
   "api --paginate""#);
-        let current = tier_retry::with_policy(
+        let current = tier_retry::with_files(
             &script,
             head,
             Some(self.policy),
             self.enabled
                 .then_some(&*ENABLED.replace("role:lead", "login:lead")),
+            self.files,
         );
         let mut script = prior_reads(
             &current,
@@ -161,6 +170,27 @@ impl Admission<'_> {
             Some(ENABLED),
             self.historical_path,
         );
+        if !self.original.is_empty() {
+            script = tier_retry::with_files(
+                &current,
+                HEAD,
+                Some(self.policy),
+                Some(ENABLED),
+                self.original,
+            );
+        }
+        if let Some(path) = self.unreadable {
+            script = script.replace(&format!("contents/{path}?ref={head}"), "unavailable");
+        }
+        if self.lose_test_at_recheck {
+            // Only the reverse check reads the historical test. The live test
+            // also participates in the independent test-integrity gate.
+            let seen = stub.tempdir.path().join("test-read");
+            script = script.replacen("case \"$*\" in", &format!(
+                "case \"$*\" in\n  *\"contents/tests/queue.rs?ref={HEAD}\"*) if test -f {seen}; then exit 1; fi; touch {seen} ;;\nesac\ncase \"$*\" in",
+                seen = seen.display()
+            ),1);
+        }
         let created = |sha: &str| {
             json!({"ref":"refs/heads/stable","activity_type":"branch_creation",
             "after":sha,"before":"0".repeat(40),"timestamp":self.activation})
@@ -252,6 +282,9 @@ impl Admission<'_> {
         }
         let mut comparison = json!({"base_commit":{"sha":BASE},"merge_base_commit":{"sha":BASE},
             "files":[{"filename":self.historical_path,"status":"added","sha":"4".repeat(40),"additions":1,"deletions":0}]});
+        if !self.original.is_empty() {
+            comparison["files"] = json!(tier_retry::changed(self.original));
+        }
         let repair = comparison
             .to_string()
             .replace(self.historical_path, "docs/guide.md");
@@ -294,7 +327,7 @@ JSON
   "api repos/acme/widgets/pulls/7 --jq .created_at") echo 2026-07-20T11:45:00Z; exit 0 ;;
   "api repos/acme/widgets/compare/{BASE}...{REPAIR}"*"map("*) echo '{repair}'; exit 0 ;;
   "api repos/acme/widgets/compare/{BASE}...{HIDDEN}"*) echo '{hidden}'; exit 0 ;;
-  "api repos/acme/widgets/compare/{BASE}...{HEAD}"*) echo '{comparison}'; exit 0 ;;
+  "api repos/acme/widgets/compare/{BASE}...{HEAD}"*"map("*) echo '{comparison}'; exit 0 ;;
   "api repos/acme/widgets/issues/comments/21") cat {approval}; exit $? ;;"#,
                 failure=if self.history==History::Unreadable { "exit 1;" } else { "" },
                 hidden=if self.history==History::Rebased {repair.clone()}else{repair.replace("docs/guide.md","src/protected.rs")},
@@ -336,7 +369,7 @@ JSON
                 (self.queue, !self.queue)
             );
         }
-        if self.history != History::MissingReview {
+        if self.history != History::MissingReview && refusal != Some("review_state_conflict") {
             assert_eq!(history.exists(), self.enabled);
         }
     }
@@ -410,13 +443,30 @@ fn disabled_merges_without_history_reads() {
 
 #[test]
 fn enrolled_reviews_merge_at_every_tier() {
-    for policy in ["docs = ['docs/**']", MEDIUM, HIGH] {
-        Admission {
-            policy,
-            ..Default::default()
-        }
-        .check(&written(policy, Some(ENABLED), &[REPAIR]), None);
+    let low = "docs = ['docs/**']";
+    Admission {
+        policy: low,
+        ..Default::default()
     }
+    .check(&written(low, Some(ENABLED), &[REPAIR]), None);
+    Admission::default().check(
+        &depth::reviewed(written(MEDIUM, Some(ENABLED), &[REPAIR]), REPAIR),
+        None,
+    );
+    let writer = StubEnv::new().gh_stub("");
+    provider_files(
+        &writer,
+        REPAIR,
+        Some(depth::RISK),
+        Some(ENABLED),
+        depth::FILES,
+    );
+    Admission {
+        policy: depth::RISK,
+        files: depth::FILES,
+        ..Default::default()
+    }
+    .check(&depth::checked(writer, REPAIR), None);
 }
 
 fn prior_reads(
@@ -464,6 +514,11 @@ fn grant_case(queue: bool, grant: History, refusal: Option<&str>) {
     fixed[0]["status"] = "fixed".into();
     let out = submit(&writer, FIXED, &fixed.to_string(), &["--auto-state"]);
     assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let writer = if refusal.is_none() {
+        depth::reviewed(writer, FIXED)
+    } else {
+        writer
+    };
     Admission {
         queue,
         history: grant,
@@ -513,7 +568,7 @@ fn accepted_finding() -> StubEnv {
 #[test]
 fn accepted_finding_merges_with_independent_approval() {
     let writer = accepted_finding();
-    Admission::default().check(&writer, None);
+    Admission::default().check(&depth::reviewed(writer, REPAIR), None);
 }
 
 #[test]
@@ -536,15 +591,23 @@ fn policy_must_have_been_published_during_the_observation_window() {
     writer.write_stub("gh", &script);
     let first = submit(&writer, HEAD, "[]", &[]);
     assert_eq!(first.code, 0, "{}", first.stdout);
-    provider(&writer, REPAIR, Some(HIGH), Some(ENABLED));
+    provider_files(
+        &writer,
+        REPAIR,
+        Some(depth::RISK),
+        Some(ENABLED),
+        depth::FILES,
+    );
     let next = submit(&writer, REPAIR, "[]", &["--auto-state"]);
     assert_eq!(next.code, 0, "{}", next.stdout);
+    let writer = depth::checked(writer, REPAIR);
     for (grant, refusal) in [
         (History::Advanced, None),
         (History::Expired, Some("review_policy_window_mismatch")),
     ] {
         Admission {
-            policy: HIGH,
+            policy: depth::RISK,
+            files: depth::FILES,
             history: grant,
             ..Default::default()
         }
@@ -587,7 +650,13 @@ fn successor_with_an_observation_and_bound_pass_can_merge() {
         previous = Some(row.record_digest);
     }
     fs::write(writer.tempdir.path().join("ledger.jsonl"), records).unwrap();
-    let out = submit(&writer, REPAIR, "[]", &["--auto-state"]);
+    let writer = depth::broker(writer, "new-reviewer");
+    let out = submit(
+        &writer,
+        REPAIR,
+        &depth::full(REPAIR).to_string(),
+        &["--auto-state"],
+    );
     assert_eq!(out.code, 0, "{}", out.stdout);
     Admission::default().check(&writer, None);
 }
@@ -635,7 +704,7 @@ fn missing_historical_file_is_not_a_clean_comparison() {
 mod omissions;
 
 fn retarget(queue: bool) {
-    let writer = written(MEDIUM, Some(ENABLED), &[REPAIR]);
+    let writer = depth::reviewed(written(MEDIUM, Some(ENABLED), &[REPAIR]), REPAIR);
     for history in [History::UnknownTarget, History::Retarget] {
         Admission {
             queue,
@@ -667,3 +736,31 @@ fn bound_policy_must_predate_the_observation() {
         Some("review_policy_window_mismatch"),
     );
 }
+
+fn missing_reverse_check(queue: bool) {
+    let writer = written(HIGH, Some(ENABLED), &[REPAIR]);
+    // Digest of this enrolled observation on the pre-depth implementation.
+    assert_eq!(
+        read_records(&writer)[0].record_digest,
+        "sha256:0b10533fdd3fed581d168917e7aa7ccdedcddf9f4467590d203701164df32d2e"
+    );
+    Admission {
+        queue,
+        policy: HIGH,
+        ..Default::default()
+    }
+    .check(&writer, Some("review_reverse_check_required"));
+}
+
+#[test]
+fn direct_refuses_missing_reverse_check() {
+    missing_reverse_check(false);
+}
+
+#[test]
+fn queue_refuses_missing_reverse_check() {
+    missing_reverse_check(true);
+}
+
+#[path = "depth.rs"]
+mod depth;
