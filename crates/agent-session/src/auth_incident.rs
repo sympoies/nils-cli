@@ -5,6 +5,8 @@
 use std::fs;
 pub(crate) mod alert_delivery;
 pub(crate) mod auto_settle;
+mod detection;
+pub(crate) use detection::{Detection, detail};
 mod escalation;
 mod terminal_poll;
 pub(crate) use terminal_poll::{PanePoll, PaneSample, TerminalObservation};
@@ -223,29 +225,34 @@ fn runtime_matches(left: &SessionRecord, right: &SessionRecord) -> bool {
 pub(crate) fn projection(
     context: &CliContext,
     record: &SessionRecord,
+    state: Option<&crate::activity::TurnState>,
 ) -> (
     Option<AuthIncident>,
-    Option<String>,
+    Detection,
     Option<recovery::report::Outcome>,
 ) {
     match read(context, record) {
         Ok(store) => {
+            let detection = Detection::for_runtime(context, &store, record, state);
             let outcome = recovery::report::from_incidents(&store.incidents, record);
             let incident = store.incidents.into_iter().rev().find(|incident| {
                 same_runtime(incident, record) || auto_settle::matches(incident, record)
             });
-            (incident, store.detection_health, outcome)
+            (incident, detection, outcome)
         }
-        Err(_) => (None, Some("degraded_store_unavailable".into()), None),
+        Err(_) => (None, Detection::store_unavailable(), None),
     }
 }
 #[cfg(test)]
 pub(crate) fn view(context: &CliContext, record: &SessionRecord) -> Option<AuthIncident> {
-    projection(context, record).0
+    projection(context, record, None).0
 }
 #[cfg(test)]
 pub(crate) fn detection_health(context: &CliContext, record: &SessionRecord) -> Option<String> {
-    projection(context, record).1
+    let state = crate::activity::state_for_view(context, record);
+    projection(context, record, state.as_ref())
+        .1
+        .auth_detection_health
 }
 
 fn observe_locked(
@@ -379,16 +386,6 @@ fn observe_failure(
         observed_at,
         oauth_revoked,
     );
-    if store.detection_health.as_deref() != Some("degraded_queue_capacity") {
-        store.detection_health = Some(
-            if source == AuthSource::TerminalPattern {
-                "degraded_terminal_fallback"
-            } else {
-                "structured"
-            }
-            .into(),
-        );
-    }
     if serde_json::to_vec(&store).map_err(|_| error())? != before {
         save(context, &current, &store)?;
     }
@@ -675,11 +672,11 @@ fn sample_pane(
                 // Re-arm fallback only after the old status line disappears.
                 store.terminal_auth_runtime = None;
             }
-            if store.detection_health.as_deref() != Some("degraded_queue_capacity") {
-                store.detection_health = Some("degraded_terminal_fallback".into());
-            }
+            store.record_terminal(true);
         }
-        _ => store.detection_health = Some("degraded_source_unavailable".into()),
+        _ => {
+            store.record_terminal(false);
+        }
     }
     if serde_json::to_vec(&store).map_err(|_| error())? != before {
         save(context, &current, &store)?;
@@ -935,8 +932,7 @@ pub(crate) fn tick(
         let current = crate::load_session_record(context, &record.id)?;
         if runtime_matches(&current, record) {
             let mut store = read(context, &current)?;
-            if store.detection_health.as_deref() != Some("degraded_source_unavailable") {
-                store.detection_health = Some("degraded_source_unavailable".into());
+            if store.record_terminal(false) {
                 save(context, &current, &store)?;
             }
         }

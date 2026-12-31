@@ -69,6 +69,10 @@ printf '%s\n' '{"schema_version":"agent-session.codex-auth-broker.v1","account":
         Some("credentials_refreshed")
     );
     assert_eq!(incident.status, "recovered");
+    assert_eq!(
+        crate::auth_incident::detection_health(&context, &record).as_deref(),
+        Some("structured")
+    );
     let response: Value = match &sink.messages[0] {
         Message::Text(text) => serde_json::from_str(text).unwrap(),
         message => panic!("unexpected refresh response: {message:?}"),

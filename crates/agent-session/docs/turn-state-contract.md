@@ -212,6 +212,40 @@ unrecognized health value or an incident that fails typed deserialization.
 `runtime_replaced` results remain in private history because their original
 runtime is omitted from the current projection.
 
+`structured` describes the native detection source for this launch. For Claude,
+an accepted provider hook in the runtime-bound activity snapshot is enough,
+including a primary `SessionStart` that settles startup. A native incident for
+the current launch and generation also counts.
+
+For turn failures, the validated activity view must confirm the failure. If a
+later event has replaced it, the view must retain a current semantic event
+and the bounded journal must show that this launch accepted the failure.
+External refresh incidents are independent of turn activity.
+
+A previous turn carried across restart, a configured provider version or a
+pane capture alone cannot establish the source. A successful capture, a
+capture error or an unavailable tmux
+inventory cannot downgrade confirmed native evidence. A terminal match still
+has source `terminal_pattern` and confidence `inferred`, even on a row with
+`structured` detection. Use the incident source and confidence for recovery
+decisions. Health alone says nothing about credential validity.
+
+Degraded list and board rows include `auth_detection_detail`, an object with
+fixed `reason` and `remedy` strings. It is absent for `structured` and before
+observation. Queue and store errors take precedence over native evidence.
+
+| Health | Reason | Remedy |
+| --- | --- | --- |
+| `degraded_terminal_fallback` (pane captured) | `native_source_unconfirmed` | `check_hooks_and_restart_if_missing` |
+| `degraded_source_unavailable` (capture failed or timed out, or inventory unavailable) | `native_source_unconfirmed` | `check_hooks_and_restart_if_missing` |
+| `degraded_queue_capacity` | `incident_queue_full` | `resolve_pending_incidents_and_notifications` |
+| `degraded_store_unavailable` | `incident_store_unavailable` | `restore_incident_store_access` |
+
+For an unconfirmed Claude source, allow startup or a normal turn to report
+activity. If the runtime lacks the managed hooks, restore the hook configuration
+including `StopFailure`, restart the session and check `agent-session list
+--format json` again.
+
 ## Conversation transitions
 
 `agent-session clear <id> --format json` requires a verified idle interactive
