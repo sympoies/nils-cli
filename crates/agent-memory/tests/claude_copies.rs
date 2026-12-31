@@ -590,6 +590,133 @@ fn a_fork_keeps_only_its_own_literal_marker_prompt() {
     }
 }
 
+fn check_session_link(capture: &'static str, lines: &[Value], expected: &[(&str, &str)]) {
+    let home = TempDir::new().unwrap();
+    let lines = written_by("2.1.310", lines);
+    let sources = [("a", "builder", &[][..]), ("b", "worker", &lines[..])];
+    let run = || {
+        import_with(&home, &sources, |options| {
+            options.capture = capture;
+            options.unchanged = None;
+        })
+    };
+    let snapshot = || {
+        ["builder", "worker"].map(|role| {
+            let path = home
+                .path()
+                .join(format!("archive/{role}/2026-12.host-a.jsonl"));
+            path.try_exists().unwrap().then(|| fs::read(path).unwrap())
+        })
+    };
+    let (first, report) = run();
+    let before = snapshot();
+    let (replay, second) = run();
+    assert_eq!(snapshot(), before);
+    assert_eq!(second.total_written(), 0);
+    assert_eq!(replay, first);
+    assert_eq!(first, stored(expected), "{capture}");
+    assert_eq!(report.total_written(), expected.len());
+}
+
+fn check_foreign_input(capture: &'static str, text: &str) {
+    let mut input = user("input", "a", "first", text.into());
+    input["parentUuid"] = Value::Null;
+    let mut reply = answer("b", "answer");
+    reply["parentUuid"] = "input".into();
+    check_session_link(capture, &[input, reply], &[]);
+}
+
+#[test]
+fn import_rejects_foreign_marker() {
+    check_foreign_input("import", "[Request interrupted by user]");
+}
+
+#[test]
+fn reconcile_rejects_foreign_marker() {
+    check_foreign_input("reconcile", "[Request interrupted by user]");
+}
+
+#[test]
+fn import_rejects_foreign_tool_marker() {
+    check_foreign_input("import", "[Request interrupted by user for tool use]");
+}
+
+#[test]
+fn reconcile_rejects_foreign_tool_marker() {
+    check_foreign_input("reconcile", "[Request interrupted by user for tool use]");
+}
+
+#[test]
+fn import_rejects_foreign_ordinary_prompt() {
+    check_foreign_input("import", "ordinary");
+}
+
+#[test]
+fn reconcile_rejects_foreign_ordinary_prompt() {
+    check_foreign_input("reconcile", "ordinary");
+}
+
+#[test]
+fn a_proven_input_cannot_claim_a_foreign_answer() {
+    for text in [
+        "ordinary",
+        "[Request interrupted by user]",
+        "[Request interrupted by user for tool use]",
+    ] {
+        let input = prompt("a", "first", text);
+        let mut reply = answer("b", "answer");
+        reply.as_object_mut().unwrap().remove("session_id");
+        reply["parentUuid"] = text.into();
+        check_session_link("import", &[input.clone(), reply.clone()], &[("a", text)]);
+        reply.as_object_mut().unwrap().remove("parentUuid");
+        check_session_link("reconcile", &[input, reply], &[("a", text)]);
+    }
+}
+
+#[test]
+fn a_prompt_inherits_proof_only_from_its_own_session() {
+    let parent = answer("b", "parent");
+    for text in [
+        "ordinary",
+        "[Request interrupted by user]",
+        "[Request interrupted by user for tool use]",
+    ] {
+        let mut input = user("input", "a", "first", text.into());
+        input["parentUuid"] = "parent".into();
+        check_session_link("import", &[parent.clone(), input.clone()], &[]);
+        input["sessionId"] = "b".into();
+        check_session_link("import", &[parent.clone(), input], &[("b", text)]);
+    }
+}
+
+#[test]
+fn an_answer_cannot_claim_part_of_a_path_to_a_foreign_input() {
+    let input = user("input", "a", "first", "ordinary".into());
+    let mut queued = row("attachment", "queued", "b");
+    queued["parentUuid"] = "input".into();
+    queued["attachment"] = json!({"type":"queued_command","prompt":"queued text"});
+    let mut reply = answer("b", "answer");
+    reply["parentUuid"] = "queued".into();
+    let lines = written_by("2.1.310", &[input, queued, reply]);
+    let (rows, skipped) = import_all(&[("a", "builder", &[]), ("b", "worker", &lines)]);
+    assert_eq!(rows, stored(&[]));
+    // Both the input and the queued prompt must remain unproven.
+    assert_eq!(skipped, 2);
+}
+
+#[test]
+fn a_missing_session_cannot_bridge_a_parent_chain() {
+    let input = user("input", "b", "first", "ordinary".into());
+    let gap = json!({"type":"attachment","uuid":"gap","parentUuid":"input"});
+    let mut reply = answer("b", "answer");
+    reply["parentUuid"] = "gap".into();
+    check_session_link("import", &[input, gap.clone(), reply.clone()], &[]);
+
+    let input = prompt("b", "first", "input");
+    reply.as_object_mut().unwrap().remove("session_id");
+    check_session_link("import", &[input, gap, reply], &[("b", "input")]);
+}
+
 #[test]
 fn a_copied_prompt_without_an_answer_is_not_stored() {
     let unanswered = |text: &str| prompt("parent", &format!("p-{text}"), text);
