@@ -1851,19 +1851,28 @@ fn safe_removal_ignored_listing_is_bounded_and_the_record_restores() {
     fs::write(target.join(".gitignore"), "build/\n").unwrap();
     fs::create_dir(target.join("build")).unwrap();
     fs::write(target.join("note.txt"), "preserve-me\n").unwrap();
-    // Enough ignored paths that the embedded listing alone exceeds the 8 MiB
-    // bounded-read limit `worktree restore` enforces on the snapshot record,
-    // while the raw inventory itself stays under the same bound.
-    let count = 40_000usize;
+    let bound = listing::bound();
+    let count = if bound == listing::FULL { 40_000 } else { 320 };
+    listing::reserve(&fixture, bound, listing::Output::Record);
     for index in 0..count {
         let name = format!("{index:05}{}.bin", "x".repeat(180));
         fs::write(target.join("build").join(&name), b"x").unwrap();
     }
 
-    // Deleting 40k entries with `git worktree remove --force` runs under the
-    // fixed probe budget, which a slow hosted macOS runner can exhaust
-    // (dirty-checkout-timeout). Removal and restore run under the injected
-    // budget so the outcome does not depend on runner speed.
+    // Raw paths fit, but encoding every path with its size must overflow.
+    let raw = git(
+        target,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+        ],
+    );
+    assert!(raw.len() < bound);
+    assert!(raw.len() + count * r#"{"path":"","bytes":1}"#.len() > bound);
+
     let budget = [LARGE_INDEX_PROBE_BUDGET];
     let options = fixture.options(fixture.repo.path()).with_envs(&budget);
     let result = run_with(
@@ -1888,6 +1897,8 @@ fn safe_removal_ignored_listing_is_bounded_and_the_record_restores() {
     );
     assert_eq!(restored.code, 0, "{}", restored.stdout_text());
     assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
+
+    listing::assert_reserved(&fixture, bound);
 
     // The receipt carries the aggregate count and bytes plus a bounded list,
     // and says the list is truncated.
@@ -2019,13 +2030,19 @@ fn safe_removal_refuses_submodule_whose_side_branch_holds_commits() {
     assert_eq!(fs::read(target.join("note.txt")).unwrap(), b"preserve-me\n");
 }
 
-fn write_large_tracked_tree(target: &Path, count: usize) {
+#[path = "worktree/listing.rs"]
+mod listing;
+
+fn write_large_tracked_tree(fixture: &RemovalFixture, bound: usize) {
+    let target = Path::new(&fixture.target);
+    let count = if bound == listing::FULL { 36_000 } else { 320 };
     for index in 0..count {
         let name = format!("{index:05}{}.bin", "x".repeat(180));
         fs::write(target.join(&name), b"x").unwrap();
     }
     git(target, &["add", "-A"]);
     commit_with_test_identity(target, "large tracked tree");
+    listing::reserve(fixture, bound, listing::Output::Stage);
 }
 
 /// The fixed product probe budget can expire on a slow hosted runner while a
@@ -2040,13 +2057,12 @@ const LARGE_INDEX_PROBE_BUDGET: (&str, &str) =
 fn safe_removal_large_tracked_index_dirty_worktree_is_not_refused() {
     let fixture = RemovalFixture::new();
     let target = Path::new(&fixture.target);
-    // 36,000 stage entries of ~240 bytes each put the `ls-files --stage -z`
-    // listing over the 8 MiB aggregate limit the removal probe enforces.
-    write_large_tracked_tree(target, 36_000);
+    let bound = listing::bound();
+    write_large_tracked_tree(&fixture, bound);
     let stage = git(target, &["ls-files", "--stage", "-z"]);
     assert!(
-        stage.len() > 8 * 1024 * 1024,
-        "premise: the stage listing must exceed the probe bound, got {} bytes",
+        stage.len() + (listing::FULL - bound) > 8 * 1024 * 1024,
+        "premise: the stage listing must exceed the probe bound, got {} bytes before the prefix",
         stage.len()
     );
     fs::write(target.join("note.txt"), "preserve-me\n").unwrap();
@@ -2063,6 +2079,7 @@ fn safe_removal_large_tracked_index_dirty_worktree_is_not_refused() {
         &options,
     );
     assert_eq!(result.code, 0, "{}", result.stdout_text());
+    listing::assert_reserved(&fixture, bound);
     let receipt = parse_json(&result);
     let backup = receipt["data"]["backup_ref"].as_str().unwrap().to_owned();
     let restore_options = fixture.options(fixture.repo.path()).with_envs(&budget);
@@ -2079,11 +2096,12 @@ fn safe_removal_large_tracked_index_dirty_worktree_is_not_refused() {
 fn safe_removal_large_tracked_index_clean_worktree_is_not_refused() {
     let fixture = RemovalFixture::new();
     let target = Path::new(&fixture.target);
-    write_large_tracked_tree(target, 36_000);
+    let bound = listing::bound();
+    write_large_tracked_tree(&fixture, bound);
     let stage = git(target, &["ls-files", "--stage", "-z"]);
     assert!(
-        stage.len() > 8 * 1024 * 1024,
-        "premise: the stage listing must exceed the probe bound, got {} bytes",
+        stage.len() + (listing::FULL - bound) > 8 * 1024 * 1024,
+        "premise: the stage listing must exceed the probe bound, got {} bytes before the prefix",
         stage.len()
     );
 
@@ -2100,6 +2118,7 @@ fn safe_removal_large_tracked_index_clean_worktree_is_not_refused() {
         &options,
     );
     assert_eq!(result.code, 0, "{}", result.stdout_text());
+    listing::assert_reserved(&fixture, bound);
     let receipt = parse_json(&result);
     assert!(
         receipt["data"]["backup_ref"].is_null(),
