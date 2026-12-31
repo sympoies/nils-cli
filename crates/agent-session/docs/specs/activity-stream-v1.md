@@ -321,6 +321,12 @@ event, exactly as the file path ignores it. Ingestion failures return the file
 path's error code and record the same activity diagnostic. Responses never echo
 the capability or payload.
 
+### Runtime exit evidence
+
+For Claude, Codex and agy, a missing tmux session alone cannot establish an
+exit. Confirming that the same launch and generation are alive invalidates a
+previously inferred disappearance. See the [lifecycle journal](../runbooks/lifecycle-journal.md).
+
 ### Stopped Claude runtime
 
 A Claude runtime can exit after launch but before its first readiness event. While activity is

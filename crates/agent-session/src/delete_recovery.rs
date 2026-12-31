@@ -1243,6 +1243,16 @@ fn macos_shared_daemon(
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn macos_pane_matches(record: &SessionRecord, pid: libc::pid_t) -> bool {
+    let (Some(launch), Some(limit)) = (record.launch_id(), macos_argument_limit()) else {
+        return false;
+    };
+    macos_process_arguments(pid, limit).is_ok_and(|bytes| {
+        macos_environment(&bytes).is_some_and(|env| matches_runtime(env, &record.id, launch))
+    })
+}
+
+#[cfg(target_os = "macos")]
 fn macos_process_arguments(pid: libc::pid_t, argument_limit: usize) -> io::Result<Vec<u8>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     // Darwin rejects a procargs buffer larger than KERN_ARGMAX, even

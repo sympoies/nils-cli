@@ -228,9 +228,24 @@ fn only_matching_late_exit_settles_claude_starting() {
     assert_eq!(starting.phase, crate::activity::TurnPhase::Starting);
     let mut stale = current.clone();
     stale.runtime.as_mut().unwrap().generation -= 1;
-    crate::lifecycle::observe_stopped(&st.context, &stale);
+    // The fixture pane is still alive. Model the late wrapper report
+    // explicitly, independently of what an inventory probe can see.
+    let report_exit = |record: &SessionRecord| {
+        crate::lifecycle::record(
+            &st.context,
+            Some(record),
+            &record.id,
+            "exit-observed",
+            "controller",
+            Ok(()),
+            Some(json!({"reason":"runtime-exited","code":1})),
+        );
+    };
+    report_exit(&stale);
     assert_eq!(state().phase, starting.phase);
-    crate::lifecycle::observe_stopped(&st.context, &current);
+    assert!(!crate::lifecycle::observe_stopped(&st.context, &current));
+    assert_eq!(state().phase, starting.phase);
+    report_exit(&current);
     let exited = state();
     assert_eq!(exited.phase, crate::activity::TurnPhase::Unknown);
     assert_eq!(exited.revision, starting.revision);
