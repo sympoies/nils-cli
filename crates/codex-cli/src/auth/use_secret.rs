@@ -51,21 +51,7 @@ pub fn run_with_json(target: &str, output_json: bool) -> Result<i32> {
     };
 
     match accounts::resolve_account(&JwtSecretDir::new(&secret_dir), target) {
-        AccountResolution::Exact(name) => {
-            let (code, auth_file) = apply_secret(&secret_dir, &name, target, output_json)?;
-            if output_json && code == 0 {
-                output::emit_result(
-                    "auth use",
-                    AuthUseResult {
-                        target: target.to_string(),
-                        matched_secret: Some(name),
-                        applied: true,
-                        auth_file: auth_file.unwrap_or_default(),
-                    },
-                )?;
-            }
-            Ok(code)
-        }
+        AccountResolution::Exact(name) => apply_secret(&secret_dir, &name, target, output_json),
         AccountResolution::Ambiguous { candidates } => {
             let message = format!("codex-use: identifier matches multiple secrets: {target}");
             if !output_json {
@@ -92,28 +78,22 @@ fn apply_secret(
     secret_name: &str,
     target: &str,
     output_json: bool,
-) -> Result<(i32, Option<String>)> {
+) -> Result<i32> {
     let source_file = secret_dir.join(secret_name);
     if !source_file.is_file() {
         if !output_json {
             eprintln!("codex: requested secret file not found");
         }
-        return Ok((1, None));
+        return Ok(1);
     }
 
     let auth_file = match paths::resolve_auth_file() {
         Some(path) => path,
-        None => return Ok((1, None)),
+        None => return Ok(1),
     };
 
     let fail = |message: String| {
-        let code = output::account_output("auth use", output_json).fail(
-            "apply-failed",
-            message,
-            None,
-            1,
-        )?;
-        Ok((code, None))
+        output::account_output("auth use", output_json).fail("apply-failed", message, None, 1)
     };
     if let Some(parent) = auth_file.parent()
         && let Err(err) = std::fs::create_dir_all(parent)
@@ -131,15 +111,14 @@ fn apply_secret(
     {
         return fail("codex-use: secret selection changed while waiting for lock".into());
     }
-    if auth_file.is_file() {
+    let refused = if auth_file.is_file() {
         match auth::sync::locked(&auth_file, &locks) {
-            Ok(result) if !output_json => {
-                auth::sync::report(&auth_file, result, false)?;
-            }
-            Ok(_) => {}
+            Ok(result) => auth::sync::refusals(&result, !output_json),
             Err(err) => return fail(format!("codex-use: failed to sync current auth: {err:#}")),
         }
-    }
+    } else {
+        Vec::new()
+    };
 
     let contents = std::fs::read(&source_file)?;
     fs::write_atomic(&auth_file, &contents, fs::SECRET_FILE_MODE)?;
@@ -148,10 +127,21 @@ fn apply_secret(
     let timestamp_path = secret_timestamp_path(&auth_file)?;
     fs::write_timestamp(&timestamp_path, iso.as_deref())?;
 
-    if !output_json {
+    if output_json {
+        output::emit_result(
+            "auth use",
+            AuthUseResult {
+                target: target.to_string(),
+                matched_secret: Some(secret_name.to_string()),
+                applied: true,
+                auth_file: auth_file.display().to_string(),
+                refused,
+            },
+        )?;
+    } else {
         println!("codex: applied stored secret to {}", auth_file.display());
     }
-    Ok((0, Some(auth_file.display().to_string())))
+    Ok(0)
 }
 
 fn secret_timestamp_path(target_file: &Path) -> Result<PathBuf> {

@@ -84,12 +84,10 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
     let min_seconds = min_days.saturating_mul(86_400);
 
     let auth_file = paths::resolve_auth_file();
+    let mut refused = Vec::new();
     if let Some(active) = &auth_file {
         match auth::sync::sync(active) {
-            Ok(result) if !output_json => {
-                auth::sync::report(active, result, false)?;
-            }
-            Ok(_) => {}
+            Ok(result) => refused = auth::sync::refusals(&result, !output_json),
             Err(err) => {
                 return output::account_output("auth auto-refresh", output_json).fail(
                     "sync-failed",
@@ -198,7 +196,13 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
                     } else {
                         RefreshOutputMode::Text
                     };
-                    auth::refresh::local(target.clone(), mode, None, locks)?
+                    auth::refresh::local(
+                        target.clone(),
+                        mode,
+                        None,
+                        locks,
+                        output_json.then_some(&mut refused),
+                    )?
                 } else if output_json {
                     auth::refresh::run_silent(&[])?
                 } else {
@@ -255,6 +259,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
                 failed,
                 min_age_days: min_days,
                 targets: target_results,
+                refused,
             },
         )?;
     } else {
@@ -283,6 +288,7 @@ fn zero_result(enabled: bool, min_age_days: i64) -> AuthAutoRefreshResult {
         failed: 0,
         min_age_days,
         targets: Vec::new(),
+        refused: Vec::new(),
     }
 }
 

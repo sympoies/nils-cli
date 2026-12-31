@@ -109,7 +109,7 @@ fn run_with_mode(
         Ok(locks) => locks,
         Err(err) => return failure(output_mode, "lock-failed", format!("{err:#}"), 1),
     };
-    local(target_file, output_mode, rejected, &locks)
+    local(target_file, output_mode, rejected, &locks, None)
 }
 
 pub(super) fn local(
@@ -117,6 +117,7 @@ pub(super) fn local(
     output_mode: RefreshOutputMode,
     rejected: Option<&str>,
     locks: &CredentialLocks,
+    auto_refusals: Option<&mut Vec<output::AuthSyncRefusal>>,
 ) -> Result<i32> {
     let output_json = output_mode == RefreshOutputMode::Json;
     let output_text = output_mode == RefreshOutputMode::Text;
@@ -322,12 +323,9 @@ pub(super) fn local(
     }
 
     let synced = is_auth_file(&target_file);
-    if synced {
+    let refused = if synced {
         match super::sync::locked(&target_file, locks) {
-            Ok(result) if output_text => {
-                super::sync::report(&target_file, result, false)?;
-            }
-            Ok(_) => {}
+            Ok(result) => super::sync::refusals(&result, output_text),
             Err(err) => {
                 return failure(
                     output_mode,
@@ -337,13 +335,18 @@ pub(super) fn local(
                 );
             }
         }
-    }
+    } else {
+        Vec::new()
+    };
 
-    if output_json {
+    if let Some(all) = auto_refusals {
+        all.extend(refused);
+    } else if output_json {
         output::emit_result(
             "auth refresh",
             AuthRefreshResult {
                 target_file: target_file.display().to_string(),
+                refused,
                 refreshed: true,
                 synced,
                 refreshed_at: Some(now_iso),
@@ -432,6 +435,7 @@ fn run_remote_refresh(
             "auth refresh",
             AuthRefreshResult {
                 target_file: pull.auth_file,
+                refused: Vec::new(),
                 refreshed: true,
                 synced: false,
                 refreshed_at: Some(refreshed_at),

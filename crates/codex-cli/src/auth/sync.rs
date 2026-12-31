@@ -73,11 +73,7 @@ pub(super) fn locked(auth_file: &Path, locks: &CredentialLocks) -> Result<SyncSe
     )?)
 }
 
-pub(super) fn report(
-    auth_file: &Path,
-    sync_result: SyncSecretsResult,
-    output_json: bool,
-) -> Result<i32> {
+fn report(auth_file: &Path, sync_result: SyncSecretsResult, output_json: bool) -> Result<i32> {
     if !sync_result.auth_file_present || !sync_result.auth_identity_present {
         if output_json {
             output::emit_result(
@@ -95,6 +91,7 @@ pub(super) fn report(
         return Ok(0);
     }
 
+    let refused = refusals(&sync_result, !output_json);
     let synced = sync_result.synced;
     let skipped = sync_result.skipped;
     let failed = 0usize;
@@ -103,28 +100,6 @@ pub(super) fn report(
         .into_iter()
         .map(|path| path.display().to_string())
         .collect();
-    let refused: Vec<AuthSyncRefusal> = sync_result
-        .refused
-        .iter()
-        .map(|refused| AuthSyncRefusal {
-            file: refused.path.display().to_string(),
-            reason: refused.reason.code(),
-        })
-        .collect();
-    if !output_json {
-        for refusal in &refused {
-            let recovery = if refusal.reason == SyncRefusal::RefreshOrderUnknown.code() {
-                ". To replace it explicitly, run auth save --yes <name>"
-            } else {
-                ""
-            };
-            eprintln!(
-                "codex: kept {} unchanged ({}): refusing to replace its refresh token{recovery}",
-                refusal.file, refusal.reason
-            );
-        }
-    }
-
     if output_json {
         output::emit_result(
             "auth sync",
@@ -140,4 +115,30 @@ pub(super) fn report(
     }
 
     Ok(0)
+}
+
+pub(super) fn refusals(sync_result: &SyncSecretsResult, output_text: bool) -> Vec<AuthSyncRefusal> {
+    let refused: Vec<AuthSyncRefusal> = sync_result
+        .refused
+        .iter()
+        .map(|refused| AuthSyncRefusal {
+            file: refused.path.display().to_string(),
+            reason: refused.reason.code(),
+        })
+        .collect();
+    if output_text {
+        for refusal in &refused {
+            let recovery = if refusal.reason == SyncRefusal::RefreshOrderUnknown.code() {
+                ". To replace it explicitly, run auth save --yes <name>"
+            } else {
+                ""
+            };
+            eprintln!(
+                "codex: kept {} unchanged ({}): refusing to replace its refresh token{recovery}",
+                refusal.file, refusal.reason
+            );
+        }
+    }
+
+    refused
 }

@@ -287,3 +287,61 @@ fn malformed_exchange_cannot_mark_the_login_refreshed() {
         assert!(!dir.path().join("auth.json.timestamp").exists());
     }
 }
+
+#[test]
+fn refresh_json_reports_nested_sync_refusal() {
+    // Run the test-only exchange in a child so the parent can inspect the
+    // actual command envelope without redirecting other tests' stdout.
+    const CHILD: &str = "NILS_TEST_REFRESH_REFUSAL";
+    if let Ok(action) = std::env::var(CHILD) {
+        let lock = GlobalStateLock::new();
+        let (dir, _env, active, stored) = fixture(&lock);
+        let _enabled = EnvGuard::set(&lock, "CODEX_AUTO_REFRESH_ENABLED", "true");
+        let _age = EnvGuard::set(&lock, "CODEX_AUTO_REFRESH_MIN_DAYS", "5");
+        let initial = login("synthetic-initial", "invalid");
+        fs::write(&active, &initial).unwrap();
+        fs::write(&stored, &initial).unwrap();
+        fs::write(dir.path().join("a.json.timestamp"), "2099-01-01T00:00:00Z").unwrap();
+        EXCHANGE.set(Some(Box::new(|_| {
+            Ok(json!({"refresh_token":"synthetic-new"}).to_string())
+        })));
+        let rc = if action == "refresh" {
+            super::run_with_json(&[], true)
+        } else {
+            crate::auth::auto_refresh::run_with_json(true)
+        };
+        assert_eq!(rc.unwrap(), 0);
+        assert!(EXCHANGE.take().is_none());
+        assert!(fs::read(&stored).unwrap() == initial.as_bytes());
+        return;
+    }
+    for action in ["refresh", "auto-refresh"] {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "auth::refresh::writer_tests::refresh_json_reports_nested_sync_refusal",
+                "--nocapture",
+                "--quiet",
+            ])
+            .env(CHILD, action)
+            .output()
+            .unwrap();
+        assert!(child.status.success());
+        assert!(child.stderr.is_empty());
+        let text = String::from_utf8(child.stdout).unwrap();
+        assert!(!text.contains("synthetic-"));
+        let envelopes: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        assert_eq!(envelopes.len(), 1);
+        let payload = &envelopes[0];
+        assert_eq!(payload["command"], format!("auth {action}"));
+        assert_eq!(payload["ok"], true);
+        let refused = &payload["result"]["refused"];
+        assert!(refused.is_array());
+        assert_eq!(refused.as_array().unwrap().len(), 1);
+        assert_eq!(refused[0]["reason"], "refresh-order-unknown");
+        assert!(refused[0]["file"].as_str().unwrap().ends_with("/a.json"));
+    }
+}

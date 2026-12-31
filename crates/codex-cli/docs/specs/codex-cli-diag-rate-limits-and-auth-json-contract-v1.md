@@ -115,6 +115,10 @@ Stable (safe for strict parsing):
   - `auth refresh`: `target_file`, `refreshed`, `synced`, `refreshed_at`
     - remote-authority mode may additionally include `remote_sync`, `remote_ssh`, and `remote_name`
   - `auth auto-refresh`: `enabled`, `refreshed`, `skipped`, `failed`, `min_age_days`, `targets[*]`
+  - `auth use`, `auth refresh` and `auth auto-refresh` also include `result.refused` when a nested sync keeps a stored login
+    unchanged. Each entry has the same `file` and `reason` as `auth sync`. Auto-refresh includes refusals from both its initial
+    sync and the sync after refreshing the active login. A successful command can still have refusals. The array is omitted
+    when empty.
   - `auth status`: `authenticated`, `prompt_segment_authenticated`, `auth_kind`,
     `reason`, `exists`, `readable`, `parse_ok`, credential presence booleans
   - `auth current`: `auth_file`, `matched`, `matched_secret`, `match_mode`, and optional `email` from the matched stored login's identity claims

@@ -1039,3 +1039,68 @@ fn auth_json_contract_refresh_missing_target_is_structured() {
     assert_eq!(payload["ok"], false);
     assert_eq!(payload["error"]["code"], "target-not-found");
 }
+
+fn check_nested_sync_refusal(action: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let active = dir.path().join("auth.json");
+    let secrets = dir.path().join("secrets");
+    fs::create_dir(&secrets).unwrap();
+    let stored = secrets.join("a.json");
+    let when = "2026-01-01T00:00:00Z";
+    let original = auth_json(PAYLOAD_ALPHA, "a", "synthetic-stored", when);
+    fs::write(&stored, &original).unwrap();
+    fs::write(
+        &active,
+        auth_json(PAYLOAD_ALPHA, "a", "synthetic-active", when),
+    )
+    .unwrap();
+    let mut args = vec!["auth", action, "--json"];
+    if action == "use" {
+        fs::write(
+            secrets.join("b.json"),
+            auth_json(PAYLOAD_BETA, "b", "synthetic-other", when),
+        )
+        .unwrap();
+        args.push("b");
+    }
+    let output = run_with(
+        &args,
+        &[
+            ("CODEX_AUTH_FILE", &active),
+            ("CODEX_SECRET_DIR", &secrets),
+            ("CODEX_SECRET_CACHE_DIR", dir.path()),
+        ],
+        &[
+            ("CODEX_AUTO_REFRESH_ENABLED", "true"),
+            ("CODEX_AUTO_REFRESH_MIN_DAYS", "99999"),
+        ],
+    );
+    assert_eq!(output.code, 0);
+    assert!(output.stderr.is_empty());
+    assert!(!stdout(&output).contains("synthetic-"));
+    let payload: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(payload["command"], format!("auth {action}"));
+    assert_eq!(payload["ok"], true);
+    if action == "use" {
+        assert_eq!(payload["result"]["applied"], true);
+    } else {
+        assert_eq!(payload["result"]["skipped"], 2);
+    }
+    assert!(fs::read(&stored).unwrap() == original.as_bytes());
+    assert_eq!(
+        payload["result"]["refused"],
+        serde_json::json!([
+            {"file":stored,"reason":"refresh-order-unknown"}
+        ])
+    );
+}
+
+#[test]
+fn use_json_reports_nested_sync_refusal() {
+    check_nested_sync_refusal("use");
+}
+
+#[test]
+fn auto_refresh_json_reports_nested_sync_refusal() {
+    check_nested_sync_refusal("auto-refresh");
+}
