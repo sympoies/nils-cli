@@ -15,6 +15,8 @@ const BASE: &str = "3333333333333333333333333333333333333333";
 const BLOB: &str = "4444444444444444444444444444444444444444";
 const POLICY: &str = "docs = ['docs/**']\n";
 const DOC: &str = "docs/guide.md";
+pub(super) const EXECUTABLE_GATE: (&str, &str) = ("docs/gate.md", "#!/bin/sh\nexit 1\n");
+pub(super) const SYMLINK_TEST: (&str, &str) = ("tests/queue.rs", "../src/queue.rs");
 
 pub(super) fn with_original_tier(receipt: ReviewStateRecord) -> ReviewStateRecord {
     receipt
@@ -139,7 +141,13 @@ pub(super) fn with_trees(
                 json!({"type":"file","size":source.len(),"sha":hash}),
             ));
             provider_data.push((format!("git/blobs/{hash}"),json!({"size":source.len(),"sha":hash,"encoding":"base64","content":STANDARD.encode(source)})));
-            entry(path, &hash)
+            let mut file = entry(path, &hash);
+            match (path, source) {
+                EXECUTABLE_GATE => file["mode"] = "100755".into(),
+                SYMLINK_TEST => file["mode"] = "120000".into(),
+                _ => {}
+            }
+            file
         }).collect::<Vec<_>>()
     };
     let base_tree = entries_for(BASE, before);

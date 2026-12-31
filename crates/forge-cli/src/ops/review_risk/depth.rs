@@ -12,6 +12,9 @@ use agent_workflow_primitives::review_risk::{ChangedPath, ReverseRole, TierPolic
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -61,34 +64,45 @@ impl<'a> Changes<'a> {
     fn new(policy: &TierPolicy, files: &'a [ChangedPath]) -> Self {
         let mut changes = Self::default();
         for file in files {
-            // A rename is a removal at its old name and an addition at its new name.
-            for path in file.previous_path.iter().chain([&file.path]) {
-                let removed = path != &file.path || file.new_mode.is_none();
-                let mode = if removed {
-                    &file.old_mode
-                } else {
-                    &file.new_mode
-                };
-                let mode = mode.as_deref().unwrap_or_default();
-                let role = policy.reverse_role(path);
-                match role {
-                    ReverseRole::Document if mode == "100644" => {}
-                    ReverseRole::Production | ReverseRole::Document => {
-                        changes.production.insert(path, mode);
-                        if removed {
-                            changes.deleted.insert(path);
-                        }
-                    }
-                    ReverseRole::Test if removed => {
-                        changes.deleted_tests.insert(path);
-                    }
-                    ReverseRole::Test => {
-                        changes.tests.insert(path);
-                    }
-                }
+            let base = file.old_mode.as_deref();
+            let head = file.new_mode.as_deref();
+            if let Some(old) = &file.previous_path {
+                changes.add(policy, old, base, None);
+                changes.add(policy, &file.path, None, head);
+            } else {
+                changes.add(policy, &file.path, base, head);
             }
         }
         changes
+    }
+
+    fn add(
+        &mut self,
+        policy: &TierPolicy,
+        path: &'a str,
+        base: Option<&'a str>,
+        head: Option<&'a str>,
+    ) {
+        // Both sides determine the role. Evidence uses the surviving mode, or
+        // the merge-base mode for a deletion.
+        let mut modes = base.into_iter().chain(head);
+        match policy.reverse_role(path) {
+            ReverseRole::Document if modes.all(|mode| mode == "100644") => {}
+            ReverseRole::Test if modes.all(|mode| matches!(mode, "100644" | "100755")) => {
+                if head.is_some() {
+                    self.tests.insert(path);
+                } else {
+                    self.deleted_tests.insert(path);
+                }
+            }
+            _ => {
+                self.production
+                    .insert(path, head.or(base).unwrap_or_default());
+                if head.is_none() {
+                    self.deleted.insert(path);
+                }
+            }
+        }
     }
 
     fn exempt(&self) -> bool {
@@ -107,7 +121,9 @@ impl<'a> Changes<'a> {
     }
 
     fn covers(&self, policy: &TierPolicy, proof: &ReverseCheck) -> bool {
-        if policy.reverse_role(&proof.test_file) != ReverseRole::Test {
+        if self.production.contains_key(proof.test_file.as_str())
+            || policy.reverse_role(&proof.test_file) != ReverseRole::Test
+        {
             return false;
         }
         if self.production.is_empty() {

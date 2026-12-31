@@ -125,16 +125,18 @@ impl TierPolicy {
     /// even when excluded from production line accounting.
     pub fn reverse_role(&self, path: &str) -> ReverseRole {
         let signals = self.signals(path);
-        let name = path.rsplit('/').next().unwrap_or(path);
+        // Fold reserved inputs only. Policy globs match the original Git path.
+        let folded = path.to_ascii_lowercase();
+        let (directories, name) = folded.rsplit_once('/').unwrap_or(("", &folded));
         let extension = name.rsplit_once('.').map(|(_, ext)| ext);
         if signals.production()
             || matches!(
                 name,
-                "AGENTS.md" | "build.rs" | "Makefile" | "Dockerfile" | "Jenkinsfile"
+                "agents.md" | "build.rs" | "makefile" | "dockerfile" | "jenkinsfile"
             )
             || [".github/", "scripts/", ".config/", ".cargo/", "release/"]
                 .iter()
-                .any(|prefix| path.starts_with(prefix))
+                .any(|prefix| folded.starts_with(prefix))
             || matches!(
                 extension,
                 Some(
@@ -151,10 +153,27 @@ impl TierPolicy {
                 )
             )
         {
-            ReverseRole::Production
-        } else if signals.test {
-            ReverseRole::Test
-        } else if matches!(extension, Some("md" | "rst" | "adoc" | "txt")) {
+            return ReverseRole::Production;
+        }
+        if signals.test {
+            return ReverseRole::Test;
+        }
+
+        let reserved_dir = directories
+            .split('/')
+            .any(|dir| dir.starts_with('.') || matches!(dir, "scripts" | "release"));
+        let instructions = name.strip_suffix(".md").is_some_and(|stem| {
+            matches!(stem, "skill" | "copilot-instructions")
+                || ["agents", "claude", "gemini"]
+                    .iter()
+                    .any(|prefix| stem.starts_with(prefix))
+        });
+        if !reserved_dir
+            && !instructions
+            && [".md", ".rst", ".adoc"]
+                .iter()
+                .any(|suffix| path.ends_with(suffix))
+        {
             ReverseRole::Document
         } else {
             // Ambiguous generated or documentation paths can be tool inputs.

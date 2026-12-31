@@ -122,11 +122,134 @@ fn queue_accepts_protected_document() {
     admitted(true, &[], &[GUIDE], full(HEAD));
 }
 
+fn require_production_check(queue: bool, old: (&str, &str), new: &str) {
+    let before = [TEST, old];
+    let files = [TEST, (old.0, new)];
+    let stub = writer(&before, &files);
+    record(&stub, HEAD, &full(HEAD));
+    admission(queue, &before, &files).check(&stub, Some("review_reverse_check_required"));
+    admitted(queue, &before, &files, reverse(&[old.0]));
+}
+
+#[test]
+fn direct_requires_docs_cmake_check() {
+    require_production_check(
+        false,
+        ("docs/CMakeLists.txt", "add_subdirectory(main)"),
+        "add_subdirectory(tool)",
+    );
+}
+
+#[test]
+fn queue_requires_docs_cmake_check() {
+    require_production_check(
+        true,
+        ("docs/CMakeLists.txt", "add_subdirectory(main)"),
+        "add_subdirectory(tool)",
+    );
+}
+
+#[test]
+fn direct_requires_generated_cmake_check() {
+    require_production_check(
+        false,
+        ("generated/CMakeLists.txt", "add_subdirectory(main)"),
+        "add_subdirectory(tool)",
+    );
+}
+
+#[test]
+fn queue_requires_generated_cmake_check() {
+    require_production_check(
+        true,
+        ("generated/CMakeLists.txt", "add_subdirectory(main)"),
+        "add_subdirectory(tool)",
+    );
+}
+
+#[test]
+fn direct_requires_dependency_check() {
+    require_production_check(false, ("docs/requirements.txt", "example==1"), "example==2");
+}
+
+#[test]
+fn queue_requires_dependency_check() {
+    require_production_check(true, ("docs/requirements.txt", "example==1"), "example==2");
+}
+
+#[test]
+fn direct_requires_former_executable_check() {
+    require_production_check(false, tier_retry::EXECUTABLE_GATE, "prose");
+}
+
+#[test]
+fn queue_requires_former_executable_check() {
+    require_production_check(true, tier_retry::EXECUTABLE_GATE, "prose");
+}
+
+#[test]
+fn direct_requires_instruction_check() {
+    require_production_check(false, ("docs/Claude.local.md", "old"), "new");
+}
+
+#[test]
+fn queue_requires_instruction_check() {
+    require_production_check(true, ("docs/Claude.local.md", "old"), "new");
+}
+
+#[test]
+fn direct_requires_hidden_directory_check() {
+    require_production_check(false, ("docs/.tools/guide.md", "old"), "new");
+}
+
+#[test]
+fn queue_requires_hidden_directory_check() {
+    require_production_check(true, ("docs/.tools/guide.md", "old"), "new");
+}
+
 fn deleted_test() -> Value {
     let mut input = full(HEAD);
     input["review"]["deleted_tests"] =
         json!([{"path":TEST.0,"tests":["empty_queue"],"reason":{"covered_by":"queue_boundaries"}}]);
     input
+}
+
+fn refuse_deleted_symlink(queue: bool) {
+    // The writer saw a regular test. The merge provider sees a deleted link.
+    let stub = writer(&[TEST], &[]);
+    record(&stub, HEAD, &deleted_test());
+    admission(queue, &[tier_retry::SYMLINK_TEST], &[])
+        .check(&stub, Some("review_reverse_check_stale"));
+}
+
+#[test]
+fn direct_refuses_deleted_symlink_as_test() {
+    refuse_deleted_symlink(false);
+}
+
+#[test]
+fn queue_refuses_deleted_symlink_as_test() {
+    refuse_deleted_symlink(true);
+}
+
+#[test]
+fn replaced_symlink_cannot_witness_a_different_production_change() {
+    let stub = writer(
+        &[tier_retry::SYMLINK_TEST, CODE],
+        &[TEST, (CODE.0, "changed")],
+    );
+    let before = ledger(&stub);
+    let out = submit(
+        &stub,
+        HEAD,
+        &reverse(&[CODE.0]).to_string(),
+        &["--auto-state"],
+    );
+    assert_eq!(
+        parse_envelope(&out.stdout)["error"]["code"],
+        "review_reverse_check_invalid"
+    );
+    assert_eq!(ledger(&stub), before);
 }
 
 #[test]

@@ -1029,11 +1029,28 @@ routes check it independently, including both endpoints of a rename.
 }
 ```
 
-Workflows, scripts, tool settings, the tier policy and unclassified paths
-count as production for reverse checks even when the line count is zero.
-Ambiguous generated and documentation paths require proof. Ordinary
-non-executable documents can qualify for the exemption. These rules leave
-tier classification and production line counting unchanged.
+Reverse checks classify each path at both the merge base and head. A rename
+classifies the old name with its base mode and the new name with its head
+mode. These rules leave tier classification and production line counts
+unchanged. Policy globs are case-sensitive. Reserved names, directories,
+prefixes and configuration suffixes ignore ASCII case.
+
+- Reserved tool inputs, including workflows, gate settings and the tier
+  policy, are production. So are unclassified paths and paths that are
+  symlinks or gitlinks on either side.
+- Otherwise a regular file matching `tests` is a test, including an executable
+  or a `.txt` file. The assigned reviewer judges whether the production code
+  named in a test-only check is what the changed test covers.
+- Of the remaining paths, only `docs` or `generated` matches ending in
+  `.md`, `.rst` or `.adoc` can be documents. Every existing side must have
+  mode `100644`. Exclude `AGENTS*.md`, `CLAUDE*.md`, `GEMINI*.md`, `SKILL.md`
+  and `copilot-instructions.md` at any depth. Exclude paths with any directory
+  starting with a dot or named `scripts` or `release`. All other paths,
+  including ambiguous `.txt` inputs, are production.
+
+Names alone cannot identify Markdown used as tool input. Repositories must
+keep such files, including Markdown that supplies executable examples to CI,
+out of their `docs` and `generated` patterns.
 
 The reviewer attests what was undone, which assertion failed and the
 coverage of deleted tests. The CLI checks the paths, modes and contents
