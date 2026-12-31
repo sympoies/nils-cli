@@ -234,6 +234,7 @@ fn settled(record: &SessionRecord, items: Vec<ItemReceipt>) -> Receipt {
             submission: Some(send_submit::SubmitReport {
                 outcome: send_submit::SubmitOutcome::Submitted,
                 enter_presses: 0,
+                open_dialog: None,
             }),
             guards: None,
             native: None,

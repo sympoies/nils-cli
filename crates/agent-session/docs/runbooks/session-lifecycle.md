@@ -479,7 +479,8 @@ see [Codex conversation switches](../specs/send-v1.md#codex-conversation-switche
 Automatic mailbox wakes wait while the sender confirms the switch. They
 resume against the active binding on success, timeout or sender exit.
 Otherwise, `send` reads the pane back and reports
-`data.submission = { outcome, enter_presses }`:
+`data.submission = { outcome, enter_presses }`, plus `open_dialog` when a
+recognized dialog is what the pane shows after the submitting Enter:
 
 - `submitted` means the text left the Claude Code or Codex composer, or an
   accepted Enter was followed by verified absence of the exact terminal runtime
@@ -494,7 +495,8 @@ Otherwise, `send` reads the pane back and reports
   clear the composer first.
 - `unverified` means the pane could not prove either way: another provider, an
   unrecognized layout, a dialog, or a first line that looks like a numbered
-  choice (`1. …`).
+  choice (`1. …`). When the dialog is a positively recognized selection menu,
+  `submission.open_dialog` names it (currently `"selection-menu"`).
 
 Claude approval attention on the session's Claude Code 2.1.317 binary requires
 `permission list` and `permission answer`; terminal sends are refused with
@@ -521,6 +523,21 @@ app-server prompt, are unaffected. This is a safety default rather than an
 authorization boundary: the attach socket remains an interactive terminal. The
 [Serve API v1 blocked-input contract](../specs/serve-api-v1.md) has the
 per-route table and the exact codes.
+
+Codex `/new` can open a worktree selection menu (`› 1. Use current Git
+worktree …` / `2. Create new Git worktree …` / `enter select · esc back`).
+While that menu is open an unguarded literal-text send is refused with
+`send-dialog-open` (`details.dialog = "selection-menu"`, `safe_to_retry: true`)
+before anything reaches the pane, because the menu takes no typed text and
+Enter would answer the highlighted entry; guarded sends and automatic mailbox
+wakes keep their existing `send-composer-unobservable` refusal.
+
+Named special keys stay admitted and are how the menu gets answered:
+`--key up`/`--key down` move, `--key enter` selects, `--key escape` backs
+out. A send whose Enter opened the menu returns `outcome: "unverified"` with
+`submission.open_dialog: "selection-menu"` — the menu is still open, so the
+new conversation is not ready until the menu is answered. A `/new` that opens
+no menu keeps its ordinary result.
 
 `glance` returns the recent pane tail plus live status as a JSON contract for
 dashboard tiles (cheaper than a full attach).

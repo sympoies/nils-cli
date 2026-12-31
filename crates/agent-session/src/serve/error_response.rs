@@ -97,6 +97,7 @@ pub(crate) fn status_for(error: &CliError) -> StatusCode {
         | "agent-blocked"
         | "auth-quarantined"
         | "send-submit-stuck"
+        | "send-dialog-open"
         | "session-has-live-children" => StatusCode::CONFLICT,
         "composer-not-empty"
         | "composer-unobservable"

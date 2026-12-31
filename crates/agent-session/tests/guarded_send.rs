@@ -35,6 +35,8 @@ mod structured_composer;
 mod terminal_wrap;
 #[path = "guarded_send/tmux_model.rs"]
 mod tmux_model;
+#[path = "guarded_send/worktree_menu.rs"]
+mod worktree_menu;
 use nils_test_support::cmd::{CmdOptions, run_resolved};
 use pretty_assertions::assert_eq;
 include!("guarded_send/fixture.rs");
