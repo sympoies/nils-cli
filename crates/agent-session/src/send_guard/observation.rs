@@ -27,24 +27,40 @@ impl super::Admission<'_> {
         reason: crate::send_submit::Unobserved,
         stage: &str,
     ) -> crate::CliError {
-        use crate::send_submit::Unobserved;
-        let message = match reason {
-            Unobserved::PastePlaceholder => "composer contains a paste placeholder",
-            Unobserved::RegionNotSingleRow => {
-                "multi-row composer cannot be read exactly; send or clear the draft first"
-            }
-            _ => "composer content cannot be observed exactly",
-        };
-        let mut error = self.refusal(
-            "send-composer-unobservable",
-            message,
-            "empty_composer",
+        unobserved_composer(
+            self.record,
+            reason,
             stage,
-        );
-        error.0.details.as_mut().expect("guard details")["observation"] =
-            serde_json::json!(reason.as_str());
-        error
+            stage == "submit" && self.verify_composer,
+        )
     }
+}
+
+pub(super) fn unobserved_composer(
+    record: &crate::SessionRecord,
+    reason: crate::send_submit::Unobserved,
+    stage: &str,
+    pasted: bool,
+) -> crate::CliError {
+    use crate::send_submit::Unobserved;
+    let message = match reason {
+        Unobserved::PastePlaceholder => "composer contains a paste placeholder",
+        Unobserved::RegionNotSingleRow => {
+            "multi-row composer cannot be read exactly; send or clear the draft first"
+        }
+        _ => "composer content cannot be observed exactly",
+    };
+    let mut error = super::refusal(
+        record,
+        "send-composer-unobservable",
+        message,
+        "empty_composer",
+        stage,
+        pasted,
+    );
+    error.0.details.as_mut().expect("guard details")["observation"] =
+        serde_json::json!(reason.as_str());
+    error
 }
 
 fn identity_command(tmux: &Path, session: &str) -> Command {

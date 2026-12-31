@@ -248,7 +248,7 @@ pub(crate) fn closed_record(
         record,
         "stopped".to_string(),
         None,
-        &crate::resolve_tmux_bin(None),
+        (&crate::resolve_tmux_bin(None), None),
         false,
         crate::coordination::CoordinationSummary::default(),
         crate::context_usage::projection(context, record),
@@ -461,6 +461,9 @@ pub(crate) fn project_record(
         })
     {
         projected["auth_detection_health"] = json!(health);
+        if let Some(detail) = crate::auth_incident::detail(health) {
+            projected["auth_detection_detail"] = json!(detail);
+        }
     }
     if let Some(usage) = view
         .get("context_usage")

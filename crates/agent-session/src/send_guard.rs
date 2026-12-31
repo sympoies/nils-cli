@@ -146,6 +146,7 @@ impl Admission<'_> {
     }
 
     pub(crate) fn claim_key(&self) -> Result<key::Attempt, CliError> {
+        self.check_conversation("admission")?;
         key::claim(
             self.context,
             self.record,
@@ -178,6 +179,14 @@ impl Admission<'_> {
 
     pub(crate) fn check_idle_mailbox(&self) -> Result<(), CliError> {
         self.check_with_draft_repair(None, "admission", false, false, true)
+    }
+
+    pub(crate) fn check_conversation(&self, stage: &str) -> Result<(), CliError> {
+        check_claude_conversation(self.context, self.record, stage)
+    }
+
+    fn check_fork(&self, pane: &str, stage: &str) -> Result<(), CliError> {
+        check_fork(self.record, pane, stage)
     }
 
     fn check_with_draft_repair(
@@ -213,7 +222,18 @@ impl Admission<'_> {
             ));
         }
         self.idle(stage)?;
-        if self.args.require_empty_composer || self.verify_composer || pasted_text.is_some() {
+        let observe =
+            self.args.require_empty_composer || self.verify_composer || pasted_text.is_some();
+        if !observe && self.record.agent == "claude" {
+            check_claude_focus(
+                self.context,
+                self.record,
+                self.tmux_bin,
+                stage,
+                self.timeout(stage)?,
+            )?;
+        }
+        if observe {
             let target = format!("{}:0.0", self.record.tmux_session);
             let observed = match self.observe_composer(
                 &target,
@@ -284,6 +304,8 @@ impl Admission<'_> {
                 ));
             }
         }
+        // Hooks can publish a switch during the pane read under the record lock.
+        self.check_conversation(stage)?;
         // An ingest can queue during the pane read; probe again after it.
         self.idle(stage)?;
         self.timeout(stage)?;
@@ -372,6 +394,7 @@ impl Admission<'_> {
                         {
                             reason = send_submit::Unobserved::CaptureFailed;
                             let normal = capture_styled(self.tmux_bin, target, timeout)?;
+                            observation.check_fork(&normal, stage).ok()?;
                             reason = send_submit::Unobserved::PasteNotVerified;
                             if !send_submit::known_multiline_cursor_holds(
                                 "claude",
@@ -389,6 +412,7 @@ impl Admission<'_> {
             } else {
                 let pane = capture_styled(self.tmux_bin, target, timeout);
                 if let Some(pane) = &pane {
+                    self.check_fork(pane, stage)?;
                     if stage == "readiness"
                         && self.record.agent == "codex"
                         && !crate::restart::codex_prompt_ready(pane)
@@ -601,6 +625,10 @@ impl Admission<'_> {
                 ));
             }
         }
+        // Cleanup and retained-input settlement can have no CLI guard flags.
+        if self.args.enabled() || matches!(stage, "cleanup" | "settle") {
+            self.check_conversation(stage)?;
+        }
         Ok(())
     }
 
@@ -803,14 +831,95 @@ impl Admission<'_> {
     }
 
     fn refusal(&self, code: &str, message: &str, guard: &str, stage: &str) -> CliError {
-        CliError::runtime(
+        refusal(
+            self.record,
             code,
             message,
-            Some(json!({"id": self.record.id,
-            "guard": guard, "stage": stage, "atomic": false, "pasted": stage == "submit" && self.verify_composer, "submitted": false,
-            "safe_to_retry": stage == "admission"})),
+            guard,
+            stage,
+            stage == "submit" && self.verify_composer,
         )
     }
+}
+
+fn refusal(
+    record: &SessionRecord,
+    code: &str,
+    message: &str,
+    guard: &str,
+    stage: &str,
+    pasted: bool,
+) -> CliError {
+    CliError::runtime(
+        code,
+        message,
+        Some(json!({"id": record.id,
+            "guard": guard, "stage": stage, "atomic": false, "pasted": pasted, "submitted": false,
+            "safe_to_retry": stage == "admission"})),
+    )
+}
+
+/// Key-only input, native notices and the last check before a direct paste
+/// have no composer proof of their own.
+pub(crate) fn check_claude_focus(
+    context: &CliContext,
+    record: &SessionRecord,
+    tmux: &Path,
+    stage: &str,
+    timeout: Duration,
+) -> Result<(), CliError> {
+    let target = crate::managed_tmux_pane_target(&record.tmux_session);
+    match crate::capture_visible_pane_with_timeout(tmux, &target, timeout) {
+        Some(pane) => check_fork(record, &pane, stage),
+        None => {
+            // For a pending approval, the missing screen is the permission
+            // dialog. Preserve that refusal without authorizing any key.
+            if let Some(_ingress) = activity::pending::probe_lock(context, &record.id)?
+                && activity::claude_attention::has_permission(context, record)?
+            {
+                return Err(crate::cli::permission::unobservable_dialog());
+            }
+            Err(observation::unobserved_composer(
+                record,
+                send_submit::Unobserved::CaptureFailed,
+                stage,
+                false,
+            ))
+        }
+    }
+}
+
+fn check_fork(record: &SessionRecord, pane: &str, stage: &str) -> Result<(), CliError> {
+    if record.agent == "claude" && crate::conversation::unfollowed::fork_composer(pane) {
+        return Err(refusal(
+            record,
+            "conversation-switch-unfollowed",
+            "Return to the main Claude conversation before sending",
+            "conversation",
+            stage,
+            false,
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_claude_conversation(
+    context: &CliContext,
+    record: &SessionRecord,
+    stage: &str,
+) -> Result<(), CliError> {
+    if record.agent != "claude" {
+        return Ok(());
+    }
+    let (code, message) = match crate::conversation::observed_binding_matches(context, record) {
+        Ok(true) => return Ok(()),
+        Ok(false) => ("send-identity-mismatch", "Claude conversation changed"),
+        Err(_) => (
+            "send-identity-unobservable",
+            "Claude conversation cannot be observed",
+        ),
+    };
+    Err(refusal(record, code, message, "identity", stage, false))
 }
 
 pub(crate) const COMPLETION_EVIDENCE_STALLED: &str = "completion-evidence-stalled";

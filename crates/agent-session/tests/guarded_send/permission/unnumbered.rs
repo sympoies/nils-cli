@@ -42,6 +42,20 @@ fn unnumbered_permission_delivers_each_key_once_on_either_selection() {
 }
 
 #[test]
+fn unnumbered_permission_refuses_enter_over_a_focused_fork() {
+    let yes = DIALOG.replace("❯ No\n   Yes", "  No\n ❯ Yes");
+    for dialog in [DIALOG, yes.as_str()] {
+        let (untitled, _) = dialog.split_once(TITLE).unwrap();
+        for screen in [dialog, untitled] {
+            let f = pending(&format!("{}{screen}", fence::FORK));
+            let out = send(&f, &["--key", "enter"]);
+            f.no_delivery();
+            f.refused(&out, "permission-dialog-unobservable");
+        }
+    }
+}
+
+#[test]
 fn unnumbered_permission_requires_the_whole_live_block() {
     const FOOTER: &str = "tab to amend · esc to cancel";
     let f = pending(DIALOG);

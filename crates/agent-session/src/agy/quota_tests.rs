@@ -123,7 +123,9 @@ fn a_quota_error_with_a_background_command_leaves_working() {
     fs::write(h.root.join("after"), done + &banner()).unwrap();
     // The started command is work, so the prompt itself was accepted.
     send(&h, ID, "synthetic body", &[]).unwrap();
-    assert_quota_failure(&h.wait_phase(ID, "waiting"));
+    // The idle bridge's settled readiness can show `waiting` before the
+    // turn is projected: wait for the recorded turn, not the phase alone.
+    assert_quota_failure(&h.wait_next_result(ID, &Value::Null));
     assert_eq!(prompts(&h).len(), 1);
 }
 

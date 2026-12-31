@@ -7,10 +7,49 @@ pub(crate) mod completion_uncertainty;
 pub(super) mod runtime_stopped;
 #[path = "session_ready.rs"]
 mod session_ready;
-pub(crate) use session_ready::{settle_resumed_starting, settle_starting};
+pub(crate) use session_ready::{
+    settle_resumed_starting, settle_starting, settle_starting_observed,
+};
 
 pub fn state_for_view(context: &CliContext, record: &SessionRecord) -> Option<TurnState> {
     read_state(context, record, true)
+}
+
+/// Runtime activation carries last_turn but clears the semantic event.
+/// After a later event, only the original applied receipt proves the source.
+pub(crate) fn has_auth_failure(
+    context: &CliContext,
+    record: &SessionRecord,
+    state: &TurnState,
+    observed_at: &[&str],
+) -> bool {
+    let (Some(runtime), Some(event)) = (&record.runtime, &state.semantic_event) else {
+        return false;
+    };
+    if event.kind == "turn_failed"
+        && observed_at.contains(&event.observed_at.as_str())
+        && state.last_turn.as_ref().is_some_and(|last| {
+            last.completed_at == event.observed_at
+                && last.provider_failure_kind() == Some("authentication")
+        })
+    {
+        return true;
+    }
+    let path = session_dir(context, &record.id).join(ACTIVITY_JOURNAL_FILE);
+    completion_receipts::retained_entries(&path).is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            entry.applied == Some(true)
+                && entry.event.runtime_id == runtime.launch_id
+                && entry.event.provider == record.agent
+                && entry.event.source_kind == SourceKind::ProviderHook
+                && entry.event.kind == TurnEventKind::TurnFailed
+                && matches!(
+                    entry.event.failure_reason.as_deref(),
+                    Some("authentication" | agent_hook::claude_failure::OAUTH_REVOKED_REASON)
+                )
+                && observed_at.contains(&entry.received_at.as_str())
+        })
+    })
 }
 
 /// Quiet presentation uncertainty must not deny active tools or expire leases.

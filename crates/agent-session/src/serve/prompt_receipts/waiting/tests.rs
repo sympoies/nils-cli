@@ -98,6 +98,26 @@ fn a_marker_of_this_boot_belongs_to_a_live_attempt() {
 }
 
 #[test]
+fn an_unreadable_marker_stays_pending_until_its_boot_can_be_identified() {
+    let temp = tempfile::tempdir().unwrap();
+    let context = context(&temp);
+    let receipt = claim(&context, "unreadable");
+    // Invalid UTF-8 forces a read error even when file permissions are ignored.
+    fs::write(marker_path(&context, &receipt), [0xff]).unwrap();
+
+    assert_eq!(abandon_unfinished(&context), 0);
+    assert!(active(&context, &receipt));
+    let pending = store::lookup(&context, &receipt).unwrap().unwrap();
+    assert_eq!(pending.receipt.outcome, Outcome::Pending);
+
+    from_previous_boot(&context, &receipt);
+    assert_eq!(abandon_unfinished(&context), 1);
+    let result = store::lookup(&context, &receipt).unwrap().unwrap();
+    assert_eq!(result.receipt.outcome, Outcome::Refused);
+    assert_eq!(result.receipt.code.as_deref(), Some(ABANDONED_CODE));
+}
+
+#[test]
 fn a_sweep_racing_marker_creation_never_abandons_the_attempt() {
     let temp = tempfile::tempdir().unwrap();
     let context = context(&temp);

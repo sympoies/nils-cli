@@ -461,6 +461,13 @@ there is no automatic `set-model` command or provider-version support claim.
 For current Claude picker scope behavior, see the provider's
 [model configuration documentation](https://code.claude.com/docs/en/model-config#setting-your-model).
 
+Managed Claude sessions disable agent view on launch. If a pane was already
+running during the upgrade, it can still switch conversations through agent
+view without a hook reporting the change. Guarded sends and mailbox wakes
+continue in that pane unless a switch is observed. Return to the bound
+conversation and run `agent-session restart <id>` to apply the launch setting.
+The upgrade never restarts sessions automatically.
+
 For opt-in continuation guards and persisted at-most-once keys, use the
 [Send v1 contract](../specs/send-v1.md). Guarded submissions verify exact input
 and press Enter at most once; the retry behavior below applies to unguarded
@@ -1468,6 +1475,17 @@ Observations must match the active runtime and provider session; auxiliary
 sessions cannot replace primary settings. A changed model without an effort
 observation clears the previous effort. Labels resembling credentials or paths
 are omitted.
+
+To change effort on an existing Claude session, use `/effort` in that session.
+After a matching provider hook reports the change, confirm `reasoning_effort`
+with `agent-session command SESSION_ID --format json`. Claude transcripts omit
+effort, so `refresh` alone cannot recover an unreported change.
+
+Restart, resume and account switches that relaunch the provider reuse the
+observed effort and model choices for the bound conversation. The first
+resolved model leaves a launch alias such as `opus` free to resolve again.
+An explicit switch or a later change from that observed model updates the
+next launch. Settings without a usable observation keep their launch arguments.
 
 ## Public launch switches
 

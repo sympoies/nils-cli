@@ -268,6 +268,241 @@ fn hook_event(context: &CliContext, record: &SessionRecord, id: &str, kind: &str
     crate::activity::ingest_event(context, &record.id, event).unwrap();
 }
 
+fn capture(context: &CliContext, record: &SessionRecord, text: Option<&str>) {
+    use std::os::unix::process::ExitStatusExt;
+    sample_pane(
+        context,
+        record,
+        &mut PanePoll::default(),
+        None,
+        jiff::Timestamp::now(),
+        || {
+            let text = text.ok_or(std::io::ErrorKind::TimedOut)?;
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: text.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            })
+        },
+    )
+    .unwrap();
+}
+
+fn list_row(context: &CliContext, record: &SessionRecord) -> Value {
+    serde_json::to_value(crate::session_view(
+        context,
+        record,
+        Some("running".into()),
+        Some(Path::new("unused")),
+    ))
+    .unwrap()
+}
+
+#[test]
+fn native_hook_survives_pane_observations_until_runtime_replacement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, mut record) = session(&tmp);
+    crate::activity::activate_runtime(&context, &record).unwrap();
+    hook_event(&context, &record, "start", "turn_started");
+    for text in [Some("idle"), None] {
+        capture(&context, &record, text);
+        let row = list_row(&context, &record);
+        assert_eq!(row["auth_detection_health"], "structured");
+        assert!(row.get("auth_detection_detail").is_none());
+        assert!(row.get("auth_incident").is_none());
+    }
+    tick(
+        &context,
+        &record,
+        Path::new("unused"),
+        "fixture",
+        &mut TerminalObservation::Unavailable,
+    )
+    .unwrap();
+    assert_eq!(
+        detection_health(&context, &record).as_deref(),
+        Some("structured")
+    );
+
+    capture(
+        &context,
+        &record,
+        Some("⎿  Invalid authentication credentials · Please run /login\n❯"),
+    );
+    let row = list_row(&context, &record);
+    assert_eq!(row["auth_detection_health"], "structured");
+    assert_eq!(row["auth_incident"]["source"], "terminal_pattern");
+    assert_eq!(row["auth_incident"]["confidence"], "inferred");
+
+    let runtime = record.runtime.as_mut().unwrap();
+    runtime.launch_id = "replacement".into();
+    runtime.generation += 1;
+    crate::write_session_record(&context, &record).unwrap();
+    capture(&context, &record, Some("idle"));
+    assert_eq!(
+        list_row(&context, &record)["auth_detection_health"],
+        "degraded_terminal_fallback"
+    );
+}
+
+#[test]
+fn carried_failed_turn_does_not_prove_a_replacement_hook_works() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, mut record) = session(&tmp);
+    crate::activity::activate_runtime(&context, &record).unwrap();
+    assert!(crate::activity::ingest_provider_hook_input(
+        &context,
+        crate::AgentKind::Claude,
+        None,
+        crate::activity::ProviderHookInput {
+            id: &record.id,
+            runtime_id: "runtime-a",
+            payload: br#"{"hook_event_name":"StopFailure","error":"authentication_failed","session_id":"conversation"}"#,
+            attention_authority: None,
+        },
+    ).unwrap());
+    assert_eq!(
+        list_row(&context, &record)["auth_detection_health"],
+        "structured"
+    );
+    let runtime = record.runtime.as_mut().unwrap();
+    runtime.launch_id = "replacement".into();
+    runtime.generation += 1;
+    crate::write_session_record(&context, &record).unwrap();
+    crate::activity::activate_runtime(&context, &record).unwrap();
+    sample(
+        &context,
+        &record,
+        Path::new("unused"),
+        &mut PanePoll::default(),
+    )
+    .unwrap();
+    let carried = list_row(&context, &record);
+    assert!(carried["auth_detection_health"] != "structured");
+    assert_eq!(carried["auth_incident"]["source"], "claude_stop_failure");
+    fs::write(
+        session_dir(&context, &record.id).join("activity.replay.bin"),
+        b"invalid",
+    )
+    .unwrap();
+    let row = list_row(&context, &record);
+    assert_eq!(
+        row["turn_state"]["diagnostic"]["reason"],
+        "activity_state_unavailable"
+    );
+    assert_eq!(row["auth_incident"], carried["auth_incident"]);
+    assert!(row["auth_detection_health"] != "structured");
+}
+
+#[test]
+fn later_codex_turn_preserves_only_a_current_runtime_failure_as_evidence() {
+    for replace in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (context, mut record) = session(&tmp);
+        record.agent = "codex".into();
+        record.extra.clear();
+        crate::write_session_record(&context, &record).unwrap();
+        crate::activity::activate_runtime(&context, &record).unwrap();
+        let emit = |record: &SessionRecord, turn: &str, kind: &str| {
+            let event = serde_json::from_value(json!({
+                "schema_version": crate::activity::TURN_EVENT_VERSION,
+                "event_id": kind,
+                "runtime_id": record.runtime.as_ref().unwrap().launch_id,
+                "provider": "codex",
+                "provider_session_id": "conversation",
+                "provider_turn_id": turn,
+                "kind": kind,
+                "failure_reason": (kind == "turn_failed").then_some("authentication"),
+                "confidence": "authoritative",
+                "source_kind": "provider_hook",
+            }))
+            .unwrap();
+            crate::activity::ingest_event(&context, &record.id, event).unwrap();
+        };
+        emit(&record, "first", "turn_failed");
+        assert_eq!(
+            list_row(&context, &record)["auth_detection_health"],
+            "structured"
+        );
+        if replace {
+            let runtime = record.runtime.as_mut().unwrap();
+            runtime.launch_id = "replacement".into();
+            runtime.generation += 1;
+            crate::write_session_record(&context, &record).unwrap();
+            crate::activity::activate_runtime(&context, &record).unwrap();
+            sample(
+                &context,
+                &record,
+                Path::new("unused"),
+                &mut PanePoll::default(),
+            )
+            .unwrap();
+        }
+        emit(&record, "next", "turn_started");
+        emit(&record, "next", "turn_completed");
+        let row = list_row(&context, &record);
+        assert_eq!(row["turn_state"]["last_turn"]["outcome"], "completed");
+        assert_eq!(row["auth_incident"]["source"], "codex_app_server");
+        assert_eq!(row["auth_detection_health"] == "structured", !replace);
+    }
+}
+
+#[test]
+fn missing_native_evidence_explains_degradation_on_list_and_board() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, record) = session(&tmp);
+    crate::activity::activate_runtime(&context, &record).unwrap();
+    for (text, expected) in [
+        (Some("idle"), "degraded_terminal_fallback"),
+        (None, "degraded_source_unavailable"),
+    ] {
+        capture(&context, &record, text);
+        let row = list_row(&context, &record);
+        let board = crate::board::project_record(&row, "fixture", None, false).unwrap();
+        for value in [&row, &board] {
+            assert_eq!(value["auth_detection_health"], expected);
+            let detail = &value["auth_detection_detail"];
+            assert_eq!(detail["reason"], "native_source_unconfirmed");
+            assert_eq!(detail["remedy"], "check_hooks_and_restart_if_missing");
+        }
+    }
+}
+
+#[test]
+fn native_hook_cannot_mask_queue_or_store_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, record) = session(&tmp);
+    crate::activity::activate_runtime(&context, &record).unwrap();
+    hook_event(&context, &record, "start", "turn_started");
+    let mut store = read(&context, &record).unwrap();
+    store.detection_health = Some("degraded_queue_capacity".into());
+    save(&context, &record, &store).unwrap();
+    for text in [Some("idle"), None] {
+        capture(&context, &record, text);
+        assert_eq!(
+            detection_health(&context, &record).as_deref(),
+            Some("degraded_queue_capacity")
+        );
+    }
+    tick(
+        &context,
+        &record,
+        Path::new("unused"),
+        "fixture",
+        &mut TerminalObservation::Unavailable,
+    )
+    .unwrap();
+    assert_eq!(
+        detection_health(&context, &record).as_deref(),
+        Some("degraded_queue_capacity")
+    );
+    fs::write(session_dir(&context, &record.id).join(FILE), b"invalid").unwrap();
+    assert_eq!(
+        list_row(&context, &record)["auth_detection_health"],
+        "degraded_store_unavailable"
+    );
+}
+
 #[test]
 fn a_turn_in_flight_at_the_failure_that_completes_leaves_the_restart_scheduled() {
     // started_at < observed_at <= completed_at: the #4199 case. Only the start

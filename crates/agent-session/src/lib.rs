@@ -1228,8 +1228,8 @@ pub struct SessionView {
     turn_state: Option<activity::TurnState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     auth_incident: Option<auth_incident::AuthIncident>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    auth_detection_health: Option<String>,
+    #[serde(flatten)]
+    auth_detection: auth_incident::Detection,
     #[serde(skip_serializing_if = "Option::is_none")]
     auth_recovery: Option<auth_incident::recovery::report::Outcome>,
     #[serde(flatten)]
@@ -5763,7 +5763,7 @@ fn session_view(
         record,
         status,
         last_terminal_activity_at,
-        tmux_bin,
+        (tmux_bin, None),
         false,
         coordination::public_summary(context, &record.id),
         context_usage::projection(context, record),
@@ -5776,7 +5776,7 @@ fn session_view_from_parts(
     record: &SessionRecord,
     status: String,
     last_terminal_activity_at: Option<String>,
-    tmux_bin: &Path,
+    pane @ (tmux_bin, _): (&Path, Option<&TmuxSessionSnapshots>),
     schedule_shadow_sampling: bool,
     coordination_summary: coordination::CoordinationSummary,
     context_usage: Option<context_usage::ContextUsage>,
@@ -5798,8 +5798,8 @@ fn session_view_from_parts(
             last_terminal_activity_at.as_deref(),
         )
     });
-    let (auth_incident, auth_detection_health, auth_recovery) =
-        auth_incident::projection(context, record);
+    let (auth_incident, auth_detection, auth_recovery) =
+        auth_incident::projection(context, record, turn_state.as_ref());
     SessionView {
         native_notice: send::claude_notice::attach::verdict(context, record),
         launch_notice: None,
@@ -5833,7 +5833,7 @@ fn session_view_from_parts(
         bundle: runtime_environment::bundle::Launch::for_record(record),
         cwd: record.cwd.clone(),
         tmux_session: record.tmux_session.clone(),
-        conversation_view: conversation::unfollowed::view(context, record, &status, tmux_bin),
+        conversation_view: conversation::unfollowed::view(context, record, &status, pane),
         runtime_exit: lifecycle::recovery::projection(context, record, &status),
         boot_recovery: runtime_environment::boot_recovery::projection(context, record, tmux_bin),
         session_mode: session_mode::View::for_record(context, record),
@@ -5864,7 +5864,7 @@ fn session_view_from_parts(
             .map(|runtime| runtime.started_at.clone()),
         turn_state,
         auth_incident,
-        auth_detection_health,
+        auth_detection,
         auth_recovery,
         // Populated on demand by the list handler; never computed in the shared
         // collector so the expensive transcript path stays out of the hot build.

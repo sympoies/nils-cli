@@ -1,4 +1,6 @@
 //! Startup readiness shared by provider hooks and observed Codex idle probes.
+use std::time::Duration;
+
 use super::*;
 
 /// Only an unchanged startup can settle; no turn completion is invented and
@@ -9,7 +11,7 @@ pub(crate) fn settle_starting(
     record: &SessionRecord,
     expected_revision: Option<u64>,
 ) -> Result<bool, CliError> {
-    settle_starting_inner(context, record, expected_revision, false)
+    settle_starting_inner(context, record, expected_revision, None, None)
 }
 
 /// Resume recovery must not wait indefinitely behind an activity writer.
@@ -18,24 +20,62 @@ pub(crate) fn settle_resumed_starting(
     record: &SessionRecord,
     expected_revision: u64,
 ) -> Result<bool, CliError> {
-    settle_starting_inner(context, record, Some(expected_revision), true)
+    settle_starting_inner(
+        context,
+        record,
+        Some(expected_revision),
+        Some(Duration::from_millis(250)),
+        None,
+    )
+}
+
+/// An observation made outside the lock can go stale while the settle waits
+/// behind the activity lock: the acquisition is bounded by the remaining
+/// window, and [`revalidate`] re-reads the observation under the lock — taking
+/// its own mutexes only briefly — so neither a closed source nor an expired
+/// window ever receives the authoritative write. A lock timeout is not a
+/// failure here: the caller simply tries again until its window ends.
+pub(crate) fn settle_starting_observed(
+    context: &CliContext,
+    record: &SessionRecord,
+    expected_revision: u64,
+    window_remaining: Duration,
+    revalidate: &dyn Fn() -> bool,
+) -> Result<bool, CliError> {
+    match settle_starting_inner(
+        context,
+        record,
+        Some(expected_revision),
+        Some(window_remaining),
+        Some(revalidate),
+    ) {
+        Err(error) if error.code() == "activity-lock-timeout" => Ok(false),
+        outcome => outcome,
+    }
 }
 
 fn settle_starting_inner(
     context: &CliContext,
     record: &SessionRecord,
     expected_revision: Option<u64>,
-    bounded: bool,
+    lock_timeout: Option<Duration>,
+    revalidate: Option<&dyn Fn() -> bool>,
 ) -> Result<bool, CliError> {
     let Some(runtime) = record.runtime.as_ref() else {
         return Ok(false);
     };
     let dir = session_dir(context, &record.id);
-    let _lock = if bounded {
-        acquire_lock_with_timeout(&dir, std::time::Duration::from_millis(250))?
-    } else {
-        acquire_lock(&dir)?
+    let _lock = match lock_timeout {
+        Some(timeout) => acquire_lock_with_timeout(&dir, timeout)?,
+        None => acquire_lock(&dir)?,
     };
+    // The lock wait can outlive the observation: revalidate under the lock
+    // before any guard or write reads the document.
+    if let Some(revalidate) = revalidate
+        && !revalidate()
+    {
+        return Ok(false);
+    }
     if !matches!(
         runtime_unhealthy_marker(&dir, &runtime.launch_id, runtime.generation),
         RuntimeUnhealthyStatus::Absent

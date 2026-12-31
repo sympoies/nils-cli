@@ -442,3 +442,133 @@ async fn absolute_path_prompt_is_a_plain_busy_reply_but_slash_commands_stay_guar
         );
     }
 }
+
+#[tokio::test]
+async fn queued_codex_attention_refuses_before_dispatch_then_admits_working_turn() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let launch = seed_codex_app_server_session(tmp.path(), ID);
+    let st = state(tmp.path(), Some(TOKEN), empty_composer_tmux(tmp.path()));
+    let mut record = load_session_record(&st.context, ID).unwrap();
+    record.provider_resume = Some(
+        serde_json::from_value(json!({
+            "provider":"codex", "session_id":THREAD, "resume_args":[],
+            "captured_at":"2000-01-01T00:00:00Z", "capture_method":"fixture"
+        }))
+        .unwrap(),
+    );
+    crate::write_session_record(&st.context, &record).unwrap();
+    activity::activate_runtime(&st.context, &record).unwrap();
+    let mut event = busy_event(&launch, "codex");
+    event.provider_session_id = Some(THREAD.into());
+    activity::ingest_event(&st.context, ID, event).unwrap();
+    let (handle, mut commands, ready) = codex_app_server::starting_control_channel();
+    st.codex_controls.lock().unwrap().insert(
+        ID.into(),
+        CodexControlEntry {
+            launch_id: launch.clone(),
+            handle,
+        },
+    );
+    let uri = format!("/sessions/{ID}/prompt/v2");
+    let submit = |key: &str| {
+        let mut request = body(&launch, key);
+        request["require_unblocked"] = true.into();
+        call(router(st.clone()), post_json(&uri, Some(TOKEN), request))
+    };
+    let attention = |kind: &str, reason: &str| {
+        let event = serde_json::from_value(json!({
+            "schema_version": activity::TURN_EVENT_VERSION,
+            "event_id": format!("{kind}-{reason}"), "runtime_id": launch, "provider": "codex",
+            "provider_session_id": THREAD, "provider_turn_id": TURN, "kind": kind, "confidence": "authoritative",
+            "attention_id": reason, "attention_kind": reason
+        }))
+        .unwrap();
+        activity::ingest_event(&st.context, ID, event).unwrap();
+    };
+    let has_dispatch = || {
+        fs::read_dir(session_dir(&st.context, ID))
+            .unwrap()
+            .any(|entry| {
+                entry
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "native-dispatch")
+            })
+    };
+    let pending = tokio::spawn(submit("during-startup"));
+    // Registry, admitted handle and wait_ready's local receiver.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while ready.receiver_count() < 3 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    attention("attention_requested", "authentication");
+    ready.send_replace(codex_app_server::Readiness::Ready { shell: false });
+    let (status, raced) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{raced}");
+    assert_eq!(raced["error"]["code"], "agent-blocked");
+    assert_eq!(raced["error"]["details"]["receipt"]["outcome"], "refused");
+    assert!(commands.try_recv().is_err());
+    assert!(!has_dispatch());
+    attention("attention_requested", "other");
+    attention("attention_cleared", "authentication");
+    assert_eq!(submit("other").await.1["error"]["code"], "agent-blocked");
+    attention("attention_cleared", "other");
+    attention("attention_requested", "approval");
+    let (status, refused) = submit("queued").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["error"]["code"], "agent-blocked");
+    assert_eq!(refused["error"]["details"]["receipt"]["outcome"], "refused");
+    assert!(commands.try_recv().is_err());
+    attention("attention_requested", "clarification");
+    let (status, mixed) = submit("mixed").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(mixed["error"]["code"], "agent-blocked");
+    assert_eq!(mixed["error"]["details"]["receipt"]["outcome"], "refused");
+    assert!(commands.try_recv().is_err());
+    assert!(!has_dispatch());
+    attention("attention_cleared", "approval");
+    let (_, question) = submit("question").await;
+    assert_eq!(question["error"]["code"], "agent-blocked");
+    assert!(commands.try_recv().is_err());
+    assert!(!has_dispatch());
+    let default = tokio::spawn(call(
+        router(st.clone()),
+        post_json(&uri, Some(TOKEN), body(&launch, "default")),
+    ));
+    let Some(codex_app_server::ControlCommand::Prompt { response, .. }) =
+        tokio::time::timeout(Duration::from_secs(5), commands.recv())
+            .await
+            .unwrap()
+    else {
+        panic!("default reply must reach native control");
+    };
+    response.send(Ok(TURN.into())).unwrap();
+    let (status, delivered) = default.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{delivered}");
+    assert_eq!(delivered["data"]["receipt"]["delivery_proof"], "native_ack");
+    assert!(has_dispatch());
+    attention("attention_cleared", "clarification");
+    assert_working(&st);
+    assert_eq!(submit("queued").await.1, refused);
+    let (_, conflict) = call(
+        router(st.clone()),
+        post_json(&uri, Some(TOKEN), body(&launch, "queued")),
+    )
+    .await;
+    assert_eq!(conflict["error"]["code"], "request-id-conflict");
+    let responder = tokio::spawn(async move {
+        let Some(codex_app_server::ControlCommand::Prompt { response, .. }) = commands.recv().await
+        else {
+            panic!("missing native reply");
+        };
+        response.send(Ok(TURN.into())).unwrap();
+    });
+    let (status, accepted) = submit("retry").await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["data"]["receipt"]["delivery_proof"], "native_ack");
+    responder.await.unwrap();
+}

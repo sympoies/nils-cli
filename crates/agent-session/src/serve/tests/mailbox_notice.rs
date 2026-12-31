@@ -464,20 +464,36 @@ async fn codex_quiet_mailbox_wake_admits_verified_idle_and_refuses_unsafe_states
 
 #[tokio::test]
 async fn codex_quiet_mailbox_wake_busy_before_claim() {
-    quiet_wakes(&[("busy", Case::Busy, false)]).await;
+    quiet_wakes(&[
+        ("busy", Case::Busy(""), false),
+        (
+            "busy-interrupted",
+            Case::Busy("\nConversation interrupted"),
+            false,
+        ),
+    ])
+    .await;
 }
 
 #[tokio::test]
 async fn codex_quiet_mailbox_wake_busy_at_write() {
-    quiet_wakes(&[("late-busy", Case::LateBusy, false)]).await;
+    quiet_wakes(&[
+        ("late-busy", Case::LateBusy(""), false),
+        (
+            "late-busy-interrupted",
+            Case::LateBusy("\nConversation interrupted"),
+            false,
+        ),
+    ])
+    .await;
 }
 
 #[derive(Clone, Copy)]
 enum Case {
     Idle,
     SystemError,
-    Busy,
-    LateBusy,
+    Busy(&'static str),
+    LateBusy(&'static str),
     ActiveTool,
     OpenToolInActivity,
     UnavailableCapture,
@@ -565,7 +581,7 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
             Case::Idle | Case::UnavailableCapture | Case::HumanDraft | Case::OpenToolInActivity => {
                 Some("idle")
             }
-            Case::SystemError | Case::Busy | Case::LateBusy => Some("systemError"),
+            Case::SystemError | Case::Busy(_) | Case::LateBusy(_) => Some("systemError"),
             Case::ActiveTool => Some("active"),
             Case::UnavailableProbe => None,
         };
@@ -613,7 +629,7 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
         });
 
         let path = fixture::path(tmp.path(), "beta");
-        if matches!(case, Case::Busy | Case::LateBusy) {
+        if let Case::Busy(extra) | Case::LateBusy(extra) = case {
             codex_app_server::replace_thread_binding(&record, "thread-capacity").unwrap();
             let corpus: Value = serde_json::from_str(include_str!(
                 "../../send_submit/composer/codex-native-captures.json"
@@ -627,8 +643,10 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
                 .unwrap()["capture"]
                 .as_str()
                 .unwrap();
-            let show_busy = || fs::write(tmp.path().join("busy-pane"), busy).unwrap();
-            if matches!(case, Case::Busy) {
+            let (status, prompt) = busy.rsplit_once("to interrupt)").unwrap();
+            let busy = format!("{status}to interrupt){extra}{prompt}");
+            let show_busy = || fs::write(tmp.path().join("busy-pane"), &busy).unwrap();
+            if matches!(case, Case::Busy(_)) {
                 show_busy();
             }
             let mut wake = fixture::Wake {
@@ -640,7 +658,7 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
             let prompted = tokio::select! {
                 result = &mut drain => { result.unwrap(); false },
                 command = wake.commands.recv() => {
-                    if matches!(case, Case::LateBusy) {
+                    if matches!(case, Case::LateBusy(_)) {
                         show_busy();
                     }
                     wake.receive(command.unwrap()).await;
@@ -649,7 +667,7 @@ async fn quiet_wakes(cases: &[(&str, Case, bool)]) {
                 }
             };
             let receipt = wake.receipt();
-            if matches!(case, Case::Busy) {
+            if matches!(case, Case::Busy(_)) {
                 assert_eq!(receipt["attempted_generation"], 0);
                 assert!(!prompted && wake.commands.try_recv().is_err());
             } else {

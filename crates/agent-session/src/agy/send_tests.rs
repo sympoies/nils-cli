@@ -95,7 +95,7 @@ pub(super) fn refused(result: Result<Value, CliError>) -> (String, Value) {
 
 /// The turn state is published before its journal row: wait for the row. The
 /// journal is replaced atomically, so every line that is read is complete.
-fn wait_journal_row(h: &Harness, id: &str, kind: &str) -> Value {
+pub(super) fn wait_journal_row(h: &Harness, id: &str, kind: &str) -> Value {
     let path = crate::session_dir(&h.context, id).join("activity.journal.jsonl");
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

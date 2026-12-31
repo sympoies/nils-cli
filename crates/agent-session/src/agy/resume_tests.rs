@@ -356,9 +356,10 @@ fn resume_loads_the_recorded_conversation_once_without_a_turn() {
     );
     // The replay is history, not a turn, and never reaches the pane.
     assert!(!pane(&h, &record).contains(CANARY));
-    let state = h.turn_state(ID);
+    // The resumed bridge's own idle observation settles the startup phase
+    // without a new turn (#5097).
+    let state = h.wait_phase(ID, "waiting");
     assert_eq!(state["current_turn"], Value::Null);
-    assert_ne!(state["phase"], "working");
 
     // The published processes are bound to the resumed launch: the prior
     // incarnation's processes under the current launch id are refused.

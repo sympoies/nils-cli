@@ -317,9 +317,9 @@ impl Harness {
         }
     }
 
-    /// A send receipt can precede the terminal response. The previous turn's
-    /// waiting state may still be visible until the sender releases the lock.
-    pub(super) fn wait_next_result(&self, id: &str, previous: &Value) -> Value {
+    /// A send receipt can precede turn projection. Startup or the previous
+    /// turn can still show waiting. Pass Value::Null for the first turn.
+    pub(crate) fn wait_next_result(&self, id: &str, previous: &Value) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let state = self.turn_state(id);
@@ -688,7 +688,8 @@ fn launch_runs_an_unattended_command_and_worktree_write() {
     h.touch("finish");
     let candidate = queue_wake(&h, ID);
     assert_eq!(wake(&h, ID, &candidate), super::wake::Outcome::Submitted);
-    let finished = h.wait_phase(ID, "waiting");
+    let finished = h.wait_next_result(ID, &Value::Null);
+    assert_eq!(finished["phase"], "waiting");
     let replies = super::wake_tests::replies(&h);
     assert_eq!(replies.len(), 2);
     for reply in replies {

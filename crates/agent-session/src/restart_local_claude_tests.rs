@@ -356,3 +356,100 @@ fn uncertain_history_and_native_identities_keep_resume() {
     }
     resume(&record);
 }
+
+#[test]
+fn relaunch_settings_restart_passes_the_observed_effort_to_the_provider() {
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let context = context(root);
+    let tmux = fake_tmux(root);
+    let _env = fixture::install(&lock, root, &tmux);
+    fixture::start(&context, root, &tmux, ID).unwrap();
+    let record = load_session_record(&context, ID).unwrap();
+    let launch = launch_id(&record).unwrap();
+    let conversation = record.provider_resume.unwrap().session_id;
+    claude_hook(
+        &context,
+        &launch,
+        json!({"hook_event_name":"ModelSettings","session_id":conversation,"reasoning_effort":"medium"}),
+    );
+    restart_ready(&context, &tmux);
+    let argv = fs::read_to_string(root.join("argv")).unwrap();
+    let mut expected = fixture::args();
+    expected[3] = "medium".into();
+    // A managed launch defaults its final --settings source to refusing peer
+    // messages, so the replayed source carries that key as well.
+    let raw = expected.last_mut().unwrap();
+    let mut settings: serde_json::Value = serde_json::from_str(raw).unwrap();
+    settings["crossSessionInbound"] = json!("refuse");
+    *raw = settings.to_string();
+    assert_eq!(argv.lines().skip(2).collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn relaunch_settings_resume_preserves_an_alias_until_a_model_switch() {
+    for (mut hook, expected) in [
+        (
+            json!({"hook_event_name":"SessionStart","model":"claude-opus-4-6"}),
+            "opus",
+        ),
+        (
+            json!({"hook_event_name":"ModelSettings","model":"claude-sonnet-4-6"}),
+            "claude-sonnet-4-6",
+        ),
+        (
+            json!({"hook_event_name":"PostModelSwitch","to_model":"sonnet"}),
+            "sonnet",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let context = context(tmp.path());
+        let tmux = fake_tmux(tmp.path());
+        let mut record = seed_exited_session(&context, tmp.path());
+        record.agent_args = ["--model", "opus", "--effort", "high"]
+            .map(String::from)
+            .to_vec();
+        crate::write_session_record(&context, &record).unwrap();
+        claude_hook(
+            &context,
+            OLD,
+            json!({
+                "hook_event_name":"ModelSettings", "session_id":CONVERSATION, "effort":"low"
+            }),
+        );
+        if hook["hook_event_name"] == "ModelSettings" {
+            claude_hook(
+                &context,
+                OLD,
+                json!({
+                    "hook_event_name":"SessionStart", "session_id":CONVERSATION, "model":"claude-opus-4-6"
+                }),
+            );
+        }
+        hook["session_id"] = json!(CONVERSATION);
+        hook["effort"] = json!({"level":"medium"});
+        claude_hook(&context, OLD, hook);
+        // An explicit resume waits for provider readiness, so the fixture
+        // reports a SessionStart for the new launch. It carries no model or
+        // effort: those are the values under test.
+        on_relaunch(&context, OLD, |context, launch| {
+            let record = load_session_record(context, ID).unwrap();
+            claude_hook(
+                context,
+                launch,
+                json!({"hook_event_name":"SessionStart","source":"startup",
+                    "session_id":record.provider_resume.unwrap().session_id}),
+            );
+        });
+        crate::resume_session_by_id(&context, ID, &tmux).unwrap();
+        let after = load_session_record(&context, ID).unwrap();
+        assert!(log(tmp.path()).contains(&format!("--model {expected} --effort medium")));
+        assert_eq!(
+            crate::session_model::ModelSettings::for_record(&after)
+                .reasoning_effort
+                .as_deref(),
+            Some("medium")
+        );
+    }
+}

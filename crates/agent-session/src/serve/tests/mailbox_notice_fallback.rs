@@ -669,7 +669,7 @@ async fn restarted_claude_uses_resume_hook_when_native_listing_is_unavailable() 
     assert_single_restart_wake(&fixture).await;
 }
 
-fn allow_notification_retry(fixture: &WakeFixture) {
+pub(super) fn allow_notification_retry(fixture: &WakeFixture) {
     let path = fixture.temp.path().join("coordination/registry.json");
     let mut registry: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     for receipt in registry["notifications"].as_object_mut().unwrap().values_mut() {

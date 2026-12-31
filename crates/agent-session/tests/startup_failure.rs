@@ -7,6 +7,8 @@ use std::process::{Command, Output, Stdio};
 use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::Value;
 
+#[path = "common/claude_env.rs"]
+mod claude_env;
 #[path = "common/serve_fixture.rs"]
 mod serve_fixture;
 
@@ -50,7 +52,8 @@ impl Fixture {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(nils_test_support::bin::resolve("agent-session"));
+        let mut command =
+            crate::claude_env::command(nils_test_support::bin::resolve("agent-session"));
         // No inherited session identity, account broker, or provider credentials.
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("AGENT_SESSION_") {

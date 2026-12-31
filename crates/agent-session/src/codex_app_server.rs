@@ -2426,7 +2426,7 @@ pub(crate) async fn run_control(
                         ).await;
                         let _ = response.send(result.map(|value| usage_snapshot(&value)));
                     }
-                    ControlCommand::Prompt { message, client_message_id, image_input, write, response } => {
+                    ControlCommand::Prompt { message, client_message_id, image_input, write, admission, response } => {
                         if let Err(error) = control_account_ready(
                             &context,
                             &record,
@@ -2438,9 +2438,9 @@ pub(crate) async fn run_control(
                             let _ = response.send(Err(prompt_submit::PromptSubmissionFailure::NotDispatched));
                             continue;
                         }
-                        let write_lock = match mailbox_notice::lock(&context, &thread_id, &message, write.as_deref()).await {
+                        let write_lock = match prompt_submit::write_guard(&context, &thread_id, &message, write.as_deref(), admission).await {
                             Ok(lock) => lock,
-                            Err(error) => { let _ = response.send(Err(mailbox_notice::prompt_failure(&error))); continue; }
+                            Err(error) => { let _ = response.send(Err(error)); continue; }
                         };
                         request_id = request_id.saturating_add(1);
                         let result = prompt_submit::submit_prompt_request(
@@ -3032,13 +3032,9 @@ impl ProxyObserver {
         context: &CliContext,
         record: &SessionRecord,
         thread_id: &str,
-        settings: &Value,
+        settings: Value,
     ) {
-        let settings = project_model_settings(settings);
-        if settings
-            .as_object()
-            .is_none_or(|settings| settings.is_empty())
-        {
+        if settings == json!({}) {
             return;
         }
         let previous = self.model_settings_writer.take();
@@ -3134,7 +3130,8 @@ impl ProxyObserver {
                 self.unfollowed_threads.remove(thread_id);
                 self.reducer = Some(FailureReducer::new(thread_id));
                 self.pending_attention_requests.clear();
-                self.queue_model_settings(context, record, thread_id, &value["result"]);
+                let settings = project_model_settings(&value["result"]);
+                self.queue_model_settings(context, record, thread_id, settings);
             }
             (Some(thread_id), None, true) => {
                 if self.reducer.is_none() {
@@ -3189,9 +3186,12 @@ impl ProxyObserver {
             .and_then(Value::as_str)
             .is_some()
             && let Some(key) = response_key
-            && let Some((thread_id, settings)) = self.pending_model_settings.remove(&key)
+            && let Some((thread_id, mut settings)) = self.pending_model_settings.remove(&key)
         {
-            self.queue_model_settings(context, record, &thread_id, &settings);
+            if let Some(model) = settings.as_object_mut().and_then(|v| v.remove("model")) {
+                settings["to_model"] = model;
+            }
+            self.queue_model_settings(context, record, &thread_id, settings);
         }
         let method = value.get("method").and_then(Value::as_str);
         let attention = matches!(

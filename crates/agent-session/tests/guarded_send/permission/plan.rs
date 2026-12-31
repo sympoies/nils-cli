@@ -174,3 +174,14 @@ fn claude_plan_bypass_dismisses_without_selecting_a_mode() {
 fn claude_plan_bypass_wrapped_option_dismisses_without_selecting_a_mode() {
     check_bypass_plan(NARROW);
 }
+
+#[test]
+fn claude_plan_refuses_escape_over_a_fork() {
+    for plan in [PLAN, BYPASS, NARROW] {
+        let f = pending();
+        fence::pane(&f, &format!("{}{plan}", fence::FORK));
+        let output = send(&f, &["--key", "escape"]);
+        f.no_delivery();
+        f.refused(&output, "permission-dialog-unobservable");
+    }
+}

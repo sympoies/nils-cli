@@ -5,8 +5,9 @@ use send_submit::Unobserved;
 use serde_json::json;
 use std::{path::Path, time::Duration};
 
-// Only the status row immediately above the current prompt is live.
-// Earlier output can quote an interrupt hint or show a completed turn.
+// A stale interruption or queued text can separate the status from the prompt.
+// Beyond the nearest row, require a status-shaped hint in the current turn.
+// A verbatim status there is indistinguishable from a live one, so refuse.
 pub(super) fn codex_busy(pane: &str) -> bool {
     use nils_common::shell::{AnsiStripMode, strip_ansi};
 
@@ -14,8 +15,17 @@ pub(super) fn codex_busy(pane: &str) -> bool {
     let mut rows = plain.lines().rev();
     rows.any(|row| row.starts_with('›'))
         && rows
-            .find(|row| !row.trim().is_empty())
-            .is_some_and(|row| row.to_ascii_lowercase().contains("esc to interrupt"))
+            .take_while(|row| !row.starts_with('›'))
+            .map(str::trim)
+            .filter(|row| !row.is_empty())
+            .enumerate()
+            .any(|(index, row)| {
+                let row = row.to_ascii_lowercase();
+                (index == 0 && row.contains("esc to interrupt"))
+                    || (!row.starts_with('>')
+                        && row.contains('(')
+                        && row.ends_with("esc to interrupt)"))
+            })
 }
 
 pub(super) fn draft_text<'a>(
@@ -50,9 +60,15 @@ pub(crate) fn require_empty_composer_within(
     hold: std::time::Duration,
 ) -> Result<(), CliError> {
     let target = format!("{}:0.0", record.tmux_session);
-    let input = capture_styled(tmux_bin, &target, PANE_OBSERVATION_COMMAND_TIMEOUT)
+    let pane = capture_styled(tmux_bin, &target, PANE_OBSERVATION_COMMAND_TIMEOUT);
+    super::check_claude_conversation(context, record, "admission")?;
+    if let Some(pane) = &pane {
+        super::check_fork(record, pane, "admission")?;
+    }
+    let input = pane
+        .as_deref()
         .ok_or(Unobserved::CaptureFailed)
-        .and_then(|pane| send_submit::direct_composer_observation(&record.agent, &pane));
+        .and_then(|pane| send_submit::direct_composer_observation(&record.agent, pane));
     let draft = input.as_deref().ok().and_then(|text| {
         draft_text(
             &record.agent,

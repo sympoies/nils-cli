@@ -122,3 +122,19 @@ mod identity_reads;
 mod stopped_idle;
 
 mod transaction;
+
+#[test]
+fn codex_busy_survives_intervening_rows() {
+    assert!(composer::codex_busy(
+        "Thinking (10s • esc to interrupt)\nConversation interrupted\n› \n"
+    ));
+    assert!(composer::codex_busy(
+        "• Working (esc to interrupt)\n  queued follow-up\n› \n"
+    ));
+    assert!(!composer::codex_busy(
+        "> Thinking (10s • esc to interrupt)\nThe hint says ‘esc to interrupt’.\nDone.\n› \n"
+    ));
+    assert!(!composer::codex_busy(
+        "• Working (esc to interrupt)\n› Next request\nDone.\n› \n"
+    ));
+}

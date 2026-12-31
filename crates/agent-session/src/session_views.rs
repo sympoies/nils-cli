@@ -199,7 +199,7 @@ fn visit_with_usage(
                     &record,
                     status,
                     last_terminal_activity_at,
-                    &tmux_bin,
+                    (&tmux_bin, snapshots),
                     schedule_shadow_sampling,
                     coordination_registry
                         .as_ref()

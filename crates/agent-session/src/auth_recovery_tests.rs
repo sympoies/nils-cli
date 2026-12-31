@@ -87,6 +87,13 @@ fn publish(root: &Path, n: u64) {
     .unwrap();
 }
 
+/// Each due Claude account check reads the focused pane before broker
+/// selection. No other terminal command may run while the runtime waits.
+fn assert_only_focus_checks(root: &Path, record: &SessionRecord, before: &str, count: usize) {
+    let capture = format!("capture-pane -p -t ={}:0.0\n", record.tmux_session);
+    assert_eq!(log(root), format!("{before}{}", capture.repeat(count)));
+}
+
 fn recovery_receipt(context: &CliContext) -> Value {
     let store: Value = serde_json::from_slice(
         &fs::read(crate::session_dir(context, ID).join("auth-incidents.json")).unwrap(),

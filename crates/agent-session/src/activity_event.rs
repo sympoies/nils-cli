@@ -79,7 +79,7 @@ fn receive_display(
         || data.as_object()?.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "hook_event_name" | "session_id" | "model" | "reasoning_effort"
+                "hook_event_name" | "session_id" | "model" | "to_model" | "reasoning_effort"
             )
         })
     {

@@ -384,6 +384,9 @@ fn observe_retained<'a>(
             .min(crate::PANE_OBSERVATION_COMMAND_TIMEOUT),
     )?;
     let agent = &admission.record.agent;
+    if agent == "claude" && crate::conversation::unfollowed::fork_composer(&pane) {
+        return None;
+    }
     let retained = match send_submit::exact_composer_input(agent, &pane) {
         Some(input) if input.is_empty() => Retained::Absent,
         Some(input) if key::input_digest(&input) == digest => Retained::Exact(input),
@@ -517,7 +520,13 @@ fn recover_retained(
     };
     crate::restart::ensure_not_fenced(context, &record)?;
     codex_app_server::ensure_manual_input_capability(context, &record)?;
-    admission.check(None, "admission")?;
+    // A lost capture here is inconclusive. Recovery still requires both a
+    // retained-input observation and an exact composer check before Enter.
+    if let Err(error) = admission.check(None, "admission")
+        && !(record.agent == "claude" && error.code() == "send-composer-unobservable")
+    {
+        return Err(error);
+    }
     let text = match observe_retained(&admission, input_sha256, original) {
         Some(Retained::Exact(text)) => std::borrow::Cow::Owned(text),
         Some(Retained::WrappedMatch(text)) => std::borrow::Cow::Borrowed(text),
@@ -549,6 +558,7 @@ fn recover_retained(
     }
     .check(Some(&text), "recovery")?;
     // The old proof must be durably unavailable before Enter can reach tmux.
+    admission.check_conversation("recovery")?;
     claim.consume_recovery(context, &record)?;
     if !fenced_enter(tmux, &fence, deadline) {
         return Err(refused());

@@ -42,8 +42,18 @@ pub(crate) struct Write {
 
 pub(crate) struct WriteGuard {
     _record: crate::SessionRecordLock,
-    _quiescence: crate::coordination::SessionQuiescenceGuard,
+    _quiescence: Option<crate::coordination::SessionQuiescenceGuard>,
     pub(super) deadline: Instant,
+}
+
+impl WriteGuard {
+    pub(super) fn prompt(record: crate::SessionRecordLock, deadline: Instant) -> Self {
+        Self {
+            _record: record,
+            _quiescence: None,
+            deadline,
+        }
+    }
 }
 
 pub(super) async fn lock(
@@ -135,7 +145,7 @@ pub(super) async fn lock(
         )?;
         Ok(Some(WriteGuard {
             _record: record_lock,
-            _quiescence: quiescence,
+            _quiescence: Some(quiescence),
             deadline,
         }))
     })
@@ -189,6 +199,7 @@ impl ControlHandle {
             self.sender.send(ControlCommand::Prompt {
                 message: message.to_owned(),
                 image_input: None,
+                admission: None,
                 client_message_id: Some(client.into()),
                 write: Some(Box::new(write)),
                 response,

@@ -35,6 +35,7 @@ pub(crate) enum ControlCommand {
     Prompt {
         message: String,
         image_input: Option<Vec<Value>>,
+        admission: Option<std::sync::Weak<prompt_submit::PendingWrite>>,
         client_message_id: Option<String>,
         write: Option<Box<mailbox_notice::Write>>,
         response: oneshot::Sender<Result<String, prompt_submit::PromptSubmissionFailure>>,
