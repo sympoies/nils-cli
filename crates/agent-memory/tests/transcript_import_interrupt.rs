@@ -135,11 +135,11 @@ fn claude_transcript_lines() -> Vec<Value> {
                 "content": [{"type": "text", "text": "that marker means the user cancelled"}]
             }
         }),
-        // Turn 5: typed user prompt whose exact text is the marker (must NOT count as interrupt)
+        // Turn 5: user prompt whose exact text is the marker, WITHOUT promptSource or origin
+        // (ordinary prompt shape with its own matching promptId and turnPromptId; must NOT count as interrupt)
         json!({
             "type": "user", "uuid": "c-11", "sessionId": "prov-claude-int",
             "promptId": "p-quote-exact", "turnPromptId": "p-quote-exact",
-            "promptSource": "typed",
             "timestamp": "2026-12-10T10:04:00.000Z",
             "message": {"role": "user", "content": "[Request interrupted by user]"}
         }),
@@ -151,15 +151,31 @@ fn claude_transcript_lines() -> Vec<Value> {
                 "content": [{"type": "text", "text": "literal marker explained"}]
             }
         }),
-        // Turn 6 (last turn): interrupted before any text
+        // Turn 6: typed user prompt whose exact text is the tool-use marker
         json!({
             "type": "user", "uuid": "c-13", "sessionId": "prov-claude-int",
+            "promptId": "p-quote-typed", "turnPromptId": "p-quote-typed",
+            "promptSource": "typed",
+            "timestamp": "2026-12-10T10:04:30.000Z",
+            "message": {"role": "user", "content": "[Request interrupted by user for tool use]"}
+        }),
+        json!({
+            "type": "assistant", "uuid": "c-14", "sessionId": "prov-claude-int",
+            "timestamp": "2026-12-10T10:04:31.000Z",
+            "message": {
+                "role": "assistant", "model": "claude-test-1", "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "tool marker explained"}]
+            }
+        }),
+        // Turn 7 (last turn): interrupted before any text
+        json!({
+            "type": "user", "uuid": "c-15", "sessionId": "prov-claude-int",
             "promptId": "p-empty", "turnPromptId": "p-empty",
             "timestamp": "2026-12-10T10:05:00.000Z",
             "message": {"role": "user", "content": "question interrupted before text"}
         }),
         json!({
-            "type": "user", "uuid": "c-14", "sessionId": "prov-claude-int",
+            "type": "user", "uuid": "c-16", "sessionId": "prov-claude-int",
             "promptId": "p-empty",
             "timestamp": "2026-12-10T10:05:01.000Z",
             "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}
@@ -280,7 +296,7 @@ fn claude_reconcile_and_import_restore_cancelled_stop_reason_and_are_idempotent(
             &import_options(&dir, capture_kind),
         )
         .unwrap();
-        assert_eq!(first.total_written(), 12, "{capture_kind}");
+        assert_eq!(first.total_written(), 14, "{capture_kind}");
 
         let rows = read_archive_rows(&dir);
         let finals: Vec<(&str, &str, Option<&str>, Option<bool>)> = rows
@@ -318,6 +334,12 @@ fn claude_reconcile_and_import_restore_cancelled_stop_reason_and_are_idempotent(
                     Some("end_turn"),
                     None,
                 ),
+                (
+                    "p-quote-typed",
+                    "tool marker explained",
+                    Some("end_turn"),
+                    None,
+                ),
                 ("p-empty", "", Some("cancelled"), None),
             ],
             "{capture_kind}"
@@ -339,6 +361,10 @@ fn claude_reconcile_and_import_restore_cancelled_stop_reason_and_are_idempotent(
                     "[Request interrupted by user] appeared in the log",
                 ),
                 ("p-quote-exact", "[Request interrupted by user]"),
+                (
+                    "p-quote-typed",
+                    "[Request interrupted by user for tool use]"
+                ),
                 ("p-empty", "question interrupted before text"),
             ],
             "{capture_kind}"
@@ -353,7 +379,7 @@ fn claude_reconcile_and_import_restore_cancelled_stop_reason_and_are_idempotent(
         )
         .unwrap();
         assert_eq!(second.total_written(), 0, "{capture_kind}");
-        assert_eq!(second.total_skipped(), 12, "{capture_kind}");
+        assert_eq!(second.total_skipped(), 14, "{capture_kind}");
         assert_eq!(fs::read(&path).unwrap(), before, "{capture_kind}");
     }
 }
@@ -539,7 +565,7 @@ fn reconcile_does_not_duplicate_or_change_live_captured_interrupt_rows() {
 
     let report = import(&sources, &opts).unwrap();
     assert_eq!(report.total_skipped(), 4);
-    assert_eq!(report.total_written(), 18);
+    assert_eq!(report.total_written(), 20);
 
     // Every live-captured interrupt row stays untouched and appears exactly once.
     let all_lines: Vec<String> = fs::read_to_string(&path)

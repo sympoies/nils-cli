@@ -149,9 +149,9 @@ text-block content, or an `attachment` row of type `queued_command` (its
   `commandMode` other than `prompt` or a `promptSource` of `system`, or the
   text starts with other machine markup (`<task-notification` and similar);
 - the row is Claude Code's synthetic interrupt marker (`[Request interrupted by user]`
-  or `[Request interrupted by user for tool use]`, with no human `origin` or
-  `promptSource`). A user prompt that quotes the marker text is still a human
-  row.
+  or `[Request interrupted by user for tool use]`) for the active turn, with no
+  human `origin` or `promptSource`. A user prompt that quotes the marker text
+  (including a new turn whose prompt is the exact marker) is still a human row.
 
 An excluded row that states another `promptId` still starts a turn, so its
 answer is keyed to that turn. A prompt that is an agent-session notice is a

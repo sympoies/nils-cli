@@ -68,6 +68,7 @@ pub(super) fn parse(
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
     let mut turn: Option<Turn> = None;
+    let mut last_interrupted: Option<String> = None;
     let mut skipped = SkippedPrompts::default();
     let mut oldest = VersionRange::Unknown;
     let mut old_rows = Vec::new();
@@ -113,12 +114,12 @@ pub(super) fn parse(
         match row["type"].as_str() {
             Some("user") => {
                 if is_interrupt_row(&row) {
+                    let row_prompt_id = row["promptId"].as_str();
                     let matches_turn = |active: &Turn| {
-                        row["promptId"]
-                            .as_str()
-                            .is_none_or(|id| active.id.is_empty() || active.id == id)
+                        row_prompt_id.is_none_or(|id| active.id.is_empty() || active.id == id)
                     };
                     if let Some(active) = turn.as_mut().filter(|active| matches_turn(active)) {
+                        let interrupted_id = (!active.id.is_empty()).then(|| active.id.clone());
                         if let Some(done) = active.final_text.as_mut() {
                             done.stop_reason = Some("cancelled".to_string());
                         } else if let Some(provider) = stated_session(&row) {
@@ -136,9 +137,18 @@ pub(super) fn parse(
                             *unattributed += 1;
                         }
                         flush(&mut turn, build, &mut rows);
+                        last_interrupted = interrupted_id;
+                        continue;
                     }
-                    continue;
+                    // An interrupt row without a new promptId, or repeating the
+                    // just-interrupted turn's promptId, does not start a turn.
+                    if row_prompt_id.is_none()
+                        || row_prompt_id.is_some_and(|id| last_interrupted.as_deref() == Some(id))
+                    {
+                        continue;
+                    }
                 }
+                let prompt = prompt.or_else(|| human_prompt_text(&row));
                 // Injected input runs a turn of its own. Its answer must not
                 // become the answer of the human turn before it.
                 if let Some(id) = row["promptId"].as_str()
@@ -149,6 +159,7 @@ pub(super) fn parse(
                 {
                     flush(&mut turn, build, &mut rows);
                     turn = Some(Turn::new(id));
+                    last_interrupted = None;
                 }
                 let Some(text) = prompt else {
                     continue;
@@ -159,6 +170,7 @@ pub(super) fn parse(
                 // A copied row keeps its original session; one that does
                 // not state it is skipped and counted, never guessed.
                 flush(&mut turn, build, &mut rows);
+                last_interrupted = None;
                 let Some(provider) = stated_session(&row) else {
                     *unattributed += 1;
                     continue;
@@ -356,8 +368,16 @@ pub(super) fn is_interrupt_row(row: &Value) -> bool {
     )
 }
 
-/// The text of a prompt that a human wrote.
+/// The text of a prompt that a human wrote, excluding synthetic interrupt rows.
 pub(super) fn prompt_text(row: &Value) -> Option<String> {
+    if is_interrupt_row(row) {
+        return None;
+    }
+    human_prompt_text(row)
+}
+
+/// The text of a user row that passes all non-interrupt human prompt filters.
+fn human_prompt_text(row: &Value) -> Option<String> {
     if row["type"] != "user"
         || row["isMeta"].as_bool() == Some(true)
         || row["isCompactSummary"].as_bool() == Some(true)
@@ -366,7 +386,6 @@ pub(super) fn prompt_text(row: &Value) -> Option<String> {
         || row["origin"]["kind"].as_str().is_some_and(|k| k != "human")
         || row["promptSource"].as_str() == Some("system")
         || row["isVisibleInTranscriptOnly"].as_bool() == Some(true)
-        || is_interrupt_row(row)
     {
         return None;
     }
