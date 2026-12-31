@@ -682,7 +682,7 @@ paste envelope. Keep `/compact` and other control actions in their existing
 command paths.
 
 Successful fresh start JSON includes `launch_notice`: `written` when the
-private Claude launch receipt was saved, `not-requested` when no notice kind
+private launch receipt was saved, `not-requested` when no notice kind
 was supplied, or `unavailable` when the provider launch cannot bind that receipt.
 It appears at `data.launch_notice` for direct starts and
 `data.session.launch_notice` for Console starts. Receipt write failures still

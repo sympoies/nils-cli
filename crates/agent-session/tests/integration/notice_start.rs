@@ -406,7 +406,7 @@ sys.exit(result.returncode)
         &format!("/history/sessions/{id}/messages?direction=forward"),
     );
     assert_eq!(page["data"]["messages"][0]["role"], "user");
-    fs::write(&receipt_path, original_receipt).unwrap();
+    fs::write(&receipt_path, &original_receipt).unwrap();
     let mut record: serde_json::Value =
         serde_json::from_slice(&fs::read(state.join("sessions/synthetic/session.json")).unwrap())
             .unwrap();
@@ -420,13 +420,22 @@ sys.exit(result.returncode)
         addr,
         &format!("/history/sessions/{id}/messages?direction=forward"),
     );
-    assert_eq!(page["data"]["messages"][0]["role"], "user");
+    assert_eq!(page["data"]["messages"][0]["role"], "notice");
     record["runtime"]["generation"] = serde_json::json!(1);
     fs::write(
         state.join("sessions/synthetic/session.json"),
         serde_json::to_vec(&record).unwrap(),
     )
     .unwrap();
+    let mut wrong_provider: serde_json::Value = serde_json::from_slice(&original_receipt).unwrap();
+    wrong_provider["provider_session_id"] = serde_json::json!("different-provider-session");
+    fs::write(&receipt_path, serde_json::to_vec(&wrong_provider).unwrap()).unwrap();
+    let page = get(
+        addr,
+        &format!("/history/sessions/{id}/messages?direction=forward"),
+    );
+    assert_eq!(page["data"]["messages"][0]["role"], "user");
+    fs::write(&receipt_path, &original_receipt).unwrap();
     let mut changed = row("11111111-1111-4111-8111-111111111111");
     changed["message"]["content"] = serde_json::json!(wrapped.replace("Second line", "Other line"));
     fs::write(
@@ -510,15 +519,34 @@ fn notice_start_stages_exact_encoded_stdin_for_both_providers() {
         assert_eq!(records[0]["kind"], "notice");
         assert_eq!(records[0]["hash"], super::coordination::digest(&expected));
         let receipt = state.join("sessions/synthetic/launch-notice.json");
-        assert_eq!(receipt.is_file(), provider == "claude");
-        assert_eq!(
-            output.stdout_json()["data"]["launch_notice"],
-            if provider == "claude" {
-                "written"
-            } else {
-                "unavailable"
-            }
+        assert!(
+            receipt.is_file(),
+            "{provider} must write launch-notice.json"
         );
+        assert_eq!(output.stdout_json()["data"]["launch_notice"], "written");
+        let receipt_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(receipt_json["launch"]["session_id"], "synthetic");
+        assert_eq!(receipt_json["kind"], "dispatch.bootstrap");
+        assert_eq!(receipt_json["source"], "scheduler");
+        assert_eq!(receipt_json["bytes"], expected.len());
+        assert_eq!(
+            receipt_json["sha256"],
+            super::coordination::digest(&expected)
+        );
+        if provider == "claude" {
+            assert!(
+                receipt_json["provider_session_id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty()),
+                "claude launch receipt must pin provider_session_id: {receipt_json}"
+            );
+        } else {
+            assert!(
+                receipt_json["provider_session_id"].is_null(),
+                "fresh codex launch receipt starts unbound until conversation id capture: {receipt_json}"
+            );
+        }
         assert!(
             super::cli::tmux_calls(&log)
                 .iter()
