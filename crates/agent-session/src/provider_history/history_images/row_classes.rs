@@ -123,7 +123,7 @@ pub(super) fn text_with_receipts(
     Option<classes::shell_command::ShellCommand>,
 ) {
     let (projected, class, shell) = self::text(provider, role, text, value);
-    if incomplete_lookup && role == "user" && class.is_none() && classes::notice::is_header(text) {
+    if incomplete_lookup && role == "user" && class.is_none() {
         (text.to_owned(), Some(classes::RowClass::Notice), None)
     } else {
         (projected, class, shell)

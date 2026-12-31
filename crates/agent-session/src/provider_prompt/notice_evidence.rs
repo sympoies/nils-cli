@@ -1,9 +1,14 @@
+use super::{PreviewMessages, ProviderPromptSource};
+use crate::SessionRecord;
+use crate::notice::launch::{self, BoundRow, Lookup};
+use crate::provider_history::{
+    HistorySession,
+    history_images::native_notices::{Bindings, Decision},
+};
+use serde_json::Value;
 use std::fs;
 use std::path::Path;
-
-use serde_json::Value;
-
-use crate::SessionRecord;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PathStamp {
@@ -81,98 +86,80 @@ impl NoticeEvidenceStamp {
     }
 }
 
-pub(super) fn mask_bound_launch(
-    buffer: &mut [u8],
-    start: u64,
-    binding: &crate::notice::launch::BoundRow,
-) {
-    if let Some(relative) = binding
-        .offset
-        .checked_sub(start)
-        .and_then(|n| usize::try_from(n).ok())
-        && relative < buffer.len()
-        && let Some(end) = buffer[relative..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map(|n| relative + n + 1)
-        && let Ok(value) = serde_json::from_slice::<Value>(&buffer[relative..end])
-        && crate::notice::launch::bound_row(binding, binding.offset, &buffer[relative..end], &value)
-    {
-        buffer[relative..end - 1].fill(b' ');
-    }
-    // Mask the paired Codex user_message event strictly by offset and digest.
-    if let Some((paired_offset, _)) = binding.paired_event.as_ref()
-        && let Some(relative) = paired_offset
-            .checked_sub(start)
-            .and_then(|n| usize::try_from(n).ok())
-        && relative < buffer.len()
-        && let Some(end) = buffer[relative..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map(|n| relative + n + 1)
-        && crate::notice::launch::bound_paired_event(
-            binding.paired_event.as_ref(),
-            *paired_offset,
-            &buffer[relative..end],
-        )
-    {
-        buffer[relative..end - 1].fill(b' ');
-    }
-    // Claude echoes the launch text in `last-prompt` and queue rows.
-    let marker = b"agent-notice:v1";
-    let mut line_start = 0;
-    while line_start < buffer.len() {
-        let line_end = buffer[line_start..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(buffer.len(), |n| line_start + n);
-        let line = &buffer[line_start..line_end];
-        if line.windows(marker.len()).any(|window| window == marker)
-            && serde_json::from_slice::<Value>(line)
-                .is_ok_and(|value| crate::notice::launch::echoes_notice(&value, &binding.text))
-        {
-            buffer[line_start..line_end].fill(b' ');
-        }
-        line_start = line_end + 1;
-    }
+/// Scope the ledger lock and directory scan to one cold read or append batch.
+/// Ordinary text never needs the ledger.
+pub(super) struct PromptEvidence {
+    loaded: Option<(HistorySession, Bindings)>,
+    pub(super) incomplete: bool,
 }
 
-pub(super) fn mask_incomplete_headers(buffer: &mut [u8]) {
-    let marker = b"agent-notice:v1";
-    let mut line_start = 0;
-    while line_start < buffer.len() {
-        let line_end = buffer[line_start..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(buffer.len(), |n| line_start + n);
-        let line = &buffer[line_start..line_end];
-        if line.windows(marker.len()).any(|window| window == marker) {
-            buffer[line_start..line_end].fill(b' ');
-        }
-        line_start = line_end + 1;
-    }
+pub(super) struct PromptRow<'a> {
+    pub(super) offset: u64,
+    pub(super) line: &'a [u8],
+    pub(super) value: &'a Value,
 }
 
-pub(super) fn mask_bound_notices(
-    buffer: &mut [u8],
-    start: u64,
-    session: &crate::provider_history::HistorySession,
-    notices: &crate::provider_history::history_images::native_notices::Bindings,
-) {
-    let mut line_start = 0;
-    while line_start < buffer.len() {
-        let line_end = buffer[line_start..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(buffer.len(), |n| line_start + n);
-        let line_with_nl_end = (line_end + 1).min(buffer.len());
-        let line = &buffer[line_start..line_with_nl_end];
-        let offset = start + line_start as u64;
-        if let Ok(value) = serde_json::from_slice::<Value>(&buffer[line_start..line_end])
-            && notices.is_bound_line(session, offset, line, &value)
-        {
-            buffer[line_start..line_end].fill(b' ');
+impl PromptEvidence {
+    pub(super) fn new(incomplete: bool) -> Self {
+        Self {
+            loaded: None,
+            incomplete,
         }
-        line_start = line_end + 1;
+    }
+
+    pub(super) fn skip(
+        &mut self,
+        source: &ProviderPromptSource,
+        state: Option<&Path>,
+        profile: Option<&str>,
+        launch: Option<&BoundRow>,
+        messages: &mut PreviewMessages,
+        row: PromptRow<'_>,
+    ) -> bool {
+        let PromptRow {
+            offset,
+            line,
+            value,
+        } = row;
+        if let Some(binding) = launch
+            && (launch::bound_row(binding, offset, line, value)
+                || launch::bound_paired_event(binding.paired_event.as_ref(), offset, line)
+                || launch::echoes_notice(value, &binding.text))
+        {
+            return true;
+        }
+        if !super::row_classes::notice::header_input(value) {
+            return false;
+        }
+        let Some(state) = state else {
+            return self.incomplete;
+        };
+        let (session, notices) = self.loaded.get_or_insert_with(|| {
+            Bindings::load_for_source(
+                state,
+                source.provider.as_str(),
+                &source.session_id,
+                profile,
+                &source.path,
+                Instant::now() + Duration::from_secs(2),
+            )
+        });
+        match notices.classify(session, offset, line, value, false) {
+            Lookup::Found(decision) => {
+                if let Decision::Notice(row) = decision
+                    && notices
+                        .clear_card_binding()
+                        .is_some_and(|card| card.offset == offset)
+                {
+                    messages.bound_card(row.text, row.timestamp);
+                }
+                true
+            }
+            Lookup::Incomplete => {
+                self.incomplete = true;
+                true
+            }
+            Lookup::Missing => self.incomplete,
+        }
     }
 }

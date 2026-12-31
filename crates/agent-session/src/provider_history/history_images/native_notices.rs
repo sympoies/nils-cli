@@ -14,13 +14,11 @@ pub(crate) struct Bindings {
     clear_card: Option<BoundRow>,
     /// Codex terminal (tmux) notice rows confirmed by baseline scan.
     terminal: Vec<BoundRow>,
-    incomplete: bool,
-    failed: Cell<bool>,
+    incomplete: Cell<bool>,
 }
 
 pub(crate) enum Decision {
-    NotBound,
-    Rejected,
+    Suppressed,
     Notice(Box<HistoryMessage>),
 }
 
@@ -30,34 +28,34 @@ impl Bindings {
         session: &HistorySession,
         deadline: Instant,
         cache: &store::LiveCache,
-    ) -> Result<Self, HistoryError> {
+    ) -> Self {
         let Some(state) = state else {
-            return Ok(Self::default());
+            return Self::default();
         };
         if !matches!(session.provider.as_str(), "claude" | "codex") {
-            return Ok(Self::default());
+            return Self::default();
         }
-        let reader = store::Reader::open(state, &session.id, deadline, cache)
-            .map_err(|_| HistoryError::Io)?;
+        let reader = store::Reader::open(state, &session.id, deadline, cache);
         let launch_lookup = crate::notice::launch::binding(state, session, deadline);
         let clear_card_lookup = clear_card_binding(state, session, deadline);
         let terminal_lookup = crate::notice::terminal::bindings(
             state,
             &session.provider,
             &session.provider_session_id,
+            &session.transcript_path,
             deadline,
         );
-        let incomplete = launch_lookup.is_incomplete()
+        let incomplete = reader.is_err()
+            || launch_lookup.is_incomplete()
             || clear_card_lookup.is_incomplete()
             || terminal_lookup.is_incomplete();
-        Ok(Self {
-            reader,
+        Self {
+            reader: reader.ok().flatten(),
             launch: launch_lookup.found(),
             clear_card: clear_card_lookup.found(),
             terminal: terminal_lookup.found().unwrap_or_default(),
-            incomplete,
-            failed: Cell::new(false),
-        })
+            incomplete: Cell::new(incomplete),
+        }
     }
 
     pub(crate) fn load_for_source(
@@ -67,7 +65,7 @@ impl Bindings {
         agent_profile: Option<&str>,
         transcript_path: &Path,
         deadline: Instant,
-    ) -> Result<(HistorySession, Self), HistoryError> {
+    ) -> (HistorySession, Self) {
         let session = HistorySession {
             archived_title_mode: crate::display_metadata::TitleMode::Auto,
             id: stable_history_id(provider, agent_profile, provider_session_id),
@@ -97,26 +95,14 @@ impl Bindings {
             &session,
             deadline,
             &store::LiveCache::default(),
-        )?;
-        Ok((session, notices))
+        );
+        (session, notices)
     }
 
     pub(crate) fn has_pending_pair(&self) -> bool {
         self.launch.as_ref().is_some_and(|b| b.paired_pending)
             || self.clear_card.as_ref().is_some_and(|b| b.paired_pending)
-    }
-
-    pub(crate) fn is_bound_line(
-        &self,
-        session: &HistorySession,
-        offset: u64,
-        line: &[u8],
-        value: &Value,
-    ) -> bool {
-        !matches!(
-            self.project(session, offset, line, value, false),
-            Decision::NotBound
-        ) || self.is_bound_codex_event(session, offset, line, value)
+            || self.terminal.iter().any(|b| b.paired_pending)
     }
 
     pub(crate) fn launch_binding(&self) -> Option<&BoundRow> {
@@ -136,11 +122,11 @@ impl Bindings {
     }
 
     pub(crate) fn incomplete(&self) -> bool {
-        self.incomplete
+        self.incomplete.get()
     }
 
     pub(crate) fn needs_preview_scan(&self) -> bool {
-        self.incomplete
+        self.incomplete.get()
             || self.reader.is_some()
             || self.launch.is_some()
             || self.clear_card.is_some()
@@ -148,87 +134,105 @@ impl Bindings {
     }
 
     /// True when `line` at `offset` is the exact paired Codex `user_message` event of a bound notice.
-    pub(crate) fn is_bound_codex_event(
+    fn paired_event(
         &self,
         session: &HistorySession,
         offset: u64,
         line: &[u8],
         value: &Value,
-    ) -> bool {
-        if session.provider != "codex"
-            || value["type"] != "event_msg"
-            || value["payload"]["type"] != "user_message"
-        {
-            return false;
-        }
-        if bound_paired_event(
-            self.launch.as_ref().and_then(|b| b.paired_event.as_ref()),
-            offset,
-            line,
-        ) || bound_paired_event(
-            self.clear_card
-                .as_ref()
-                .and_then(|b| b.paired_event.as_ref()),
-            offset,
-            line,
-        ) || self
-            .terminal
+    ) -> std::io::Result<bool> {
+        if self
+            .launch
             .iter()
+            .chain(&self.clear_card)
+            .chain(&self.terminal)
             .any(|b| bound_paired_event(b.paired_event.as_ref(), offset, line))
         {
-            return true;
+            return Ok(true);
+        }
+        // Native Codex proofs require a client id. Plain typed events
+        // cannot have archived proofs without that association.
+        if value["payload"]["client_id"].as_str().is_none()
+            || !crate::provider_prompt::row_classes::notice::header_input(value)
+        {
+            return Ok(false);
         }
         let Some(reader) = &self.reader else {
-            return false;
+            return Ok(false);
         };
         let hash = sha256(crate::provider_prompt::native_notice::payload(line));
         if reader.live_codex_event_bound(offset, &hash) {
-            return true;
+            return Ok(true);
         }
-        // For archived Codex proofs (including tail-only scans), check the preceding response_item.
-        let Ok(mut file) = fs::File::open(&session.transcript_path) else {
-            return false;
-        };
-        let start = offset.saturating_sub(64 * 1024);
-        if file.seek(SeekFrom::Start(start)).is_err() {
-            return false;
-        }
-        let mut buf = vec![0u8; (offset - start) as usize];
-        if file.read_exact(&mut buf).is_err() {
-            return false;
-        }
+        // Archived proofs are keyed by the response offset. Tail scans
+        // must cover the same association window as the producer.
+        let mut file = fs::File::open(&session.transcript_path)?;
+        let start = offset.saturating_sub(crate::provider_prompt::codex_notice::PAIR_WINDOW);
+        file.seek(SeekFrom::Start(start))?;
+        let mut buf = vec![0; (offset - start) as usize];
+        file.read_exact(&mut buf)?;
         let mut cursor = start;
         for segment in buf.split_inclusive(|b| *b == b'\n') {
-            let line_offset = cursor;
+            let at = cursor;
             cursor += segment.len() as u64;
-            if let Ok(Some(Some(proof))) = reader.proof(line_offset)
+            if !serde_json::from_slice::<Value>(segment)
+                .is_ok_and(|row| crate::provider_prompt::codex_notice::user_response(&row))
+            {
+                continue;
+            }
+            if let Some(Some(proof)) = reader.proof(at)?
                 && proof
                     .codex
                     .as_ref()
                     .is_some_and(|c| c.event_offset == offset && c.event_payload_sha256 == hash)
             {
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
-    pub(crate) fn check(&self) -> Result<(), HistoryError> {
-        if self.failed.get() {
-            Err(HistoryError::Io)
-        } else {
-            Ok(())
-        }
-    }
-
-    pub(crate) fn project(
+    /// A match owns its physical row (or suppresses its paired event). A
+    /// failed lookup can only make a parsed header provisional.
+    pub(crate) fn classify(
         &self,
         session: &HistorySession,
         offset: u64,
         line: &[u8],
         value: &Value,
         include_parts: bool,
-    ) -> Decision {
+    ) -> Lookup<Decision> {
+        if session.provider == "codex"
+            && value["type"] == "event_msg"
+            && value["payload"]["type"] == "user_message"
+        {
+            match self.paired_event(session, offset, line, value) {
+                Ok(true) => return Lookup::Found(Decision::Suppressed),
+                Err(_) => self.incomplete.set(true),
+                Ok(false) => {}
+            }
+        } else {
+            match self.project(session, offset, line, value, include_parts) {
+                Ok(Some(decision)) => return Lookup::Found(decision),
+                Err(_) => self.incomplete.set(true),
+                Ok(None) => {}
+            }
+        }
+        if self.incomplete() && crate::provider_prompt::row_classes::notice::header_input(value) {
+            Lookup::Incomplete
+        } else {
+            Lookup::Missing
+        }
+    }
+
+    fn project(
+        &self,
+        session: &HistorySession,
+        offset: u64,
+        line: &[u8],
+        value: &Value,
+        include_parts: bool,
+    ) -> std::io::Result<Option<Decision>> {
         let bound = self
             .launch
             .as_ref()
@@ -245,75 +249,51 @@ impl Bindings {
                     .iter()
                     .find(|binding| crate::notice::launch::bound_row(binding, offset, line, value))
             });
-        if let Some(binding) = bound {
-            return Decision::Notice(Box::new(HistoryMessage {
-                id: format!("{}-{offset}", session.id),
-                paging_offset: offset,
-                history_turn_id: None,
-                prompt_request: None,
-                row_class: Some(crate::provider_prompt::row_classes::RowClass::Notice),
-                compaction: None,
-                shell_command: None,
-                author: None,
-                role: "notice".into(),
-                text: binding.text.clone(),
-                timestamp: value
-                    .get("timestamp")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                images: Vec::new(),
-                audio: Vec::new(),
-                audio_row: None,
-                parts: include_parts.then(Vec::new),
-                human_prompt: false,
-            }));
-        }
-        let Some(reader) = &self.reader else {
-            return Decision::NotBound;
-        };
-        let proof = match reader.proof(offset) {
-            Ok(proof) => proof,
-            Err(_) => {
-                self.failed.set(true);
-                return Decision::Rejected;
-            }
-        };
-        let Some(proof) = proof else {
-            return Decision::NotBound;
-        };
-        let Some(proof) = proof else {
-            return Decision::Rejected;
-        };
-        if proof.claim.binding.provider_session_id != session.provider_session_id
-            || proof.claim.binding.launch.profile != session.agent_profile
-        {
-            return Decision::Rejected;
-        }
-        let payload = crate::provider_prompt::native_notice::payload(line);
-        if sha256(payload) != proof.row_payload_sha256 {
-            return Decision::Rejected;
-        }
-        let row = if session.provider == "codex" {
-            crate::provider_prompt::codex_notice::project(
-                &session.transcript_path,
-                value,
-                &proof.claim,
-                &proof,
-            )
+        let (text, timestamp) = if let Some(binding) = bound {
+            (binding.text.clone(), projected_timestamp(value))
         } else {
-            crate::provider_prompt::native_notice::row(value, &proof.claim.binding)
+            let Some(reader) = &self.reader else {
+                return Ok(None);
+            };
+            let proof = reader.proof(offset)?;
+            let Some(proof) = proof else {
+                return Ok(None);
+            };
+            let Some(proof) = proof else {
+                return Ok(Some(Decision::Suppressed));
+            };
+            if proof.claim.binding.provider_session_id != session.provider_session_id
+                || proof.claim.binding.launch.profile != session.agent_profile
+            {
+                return Ok(Some(Decision::Suppressed));
+            }
+            let payload = crate::provider_prompt::native_notice::payload(line);
+            if sha256(payload) != proof.row_payload_sha256 {
+                return Ok(Some(Decision::Suppressed));
+            }
+            let row = if session.provider == "codex" {
+                crate::provider_prompt::codex_notice::project(
+                    &session.transcript_path,
+                    value,
+                    &proof.claim,
+                    &proof,
+                )?
+            } else {
+                crate::provider_prompt::native_notice::row(value, &proof.claim.binding)
+            };
+            let Some(row) = row else {
+                return Ok(Some(Decision::Suppressed));
+            };
+            if row.native_uuid != proof.native_uuid
+                || row.text.len() != proof.claim.envelope_bytes
+                || sha256(row.text.as_bytes()) != proof.claim.envelope_sha256
+                || row.timestamp != proof.timestamp
+            {
+                return Ok(Some(Decision::Suppressed));
+            }
+            (row.text, row.timestamp)
         };
-        let Some(row) = row else {
-            return Decision::Rejected;
-        };
-        if row.native_uuid != proof.native_uuid
-            || row.text.len() != proof.claim.envelope_bytes
-            || sha256(row.text.as_bytes()) != proof.claim.envelope_sha256
-            || row.timestamp != proof.timestamp
-        {
-            return Decision::Rejected;
-        }
-        Decision::Notice(Box::new(HistoryMessage {
+        Ok(Some(Decision::Notice(Box::new(HistoryMessage {
             id: format!("{}-{offset}", session.id),
             paging_offset: offset,
             history_turn_id: None,
@@ -323,14 +303,14 @@ impl Bindings {
             shell_command: None,
             author: None,
             role: "notice".into(),
-            text: row.text,
-            timestamp: row.timestamp,
+            text,
+            timestamp,
             images: Vec::new(),
             audio: Vec::new(),
             audio_row: None,
             parts: include_parts.then(Vec::new),
             human_prompt: false,
-        }))
+        }))))
     }
 }
 
@@ -354,7 +334,7 @@ fn clear_card_binding(
         Lookup::Incomplete => return Lookup::Incomplete,
     };
     let Ok(file) = fs::File::open(&session.transcript_path) else {
-        return Lookup::Missing;
+        return Lookup::Incomplete;
     };
     let mut reader = BufReader::new(file.take(CARD_SCAN_BYTES));
     let (mut line, mut offset) = (Vec::new(), 0u64);
@@ -364,7 +344,7 @@ fn clear_card_binding(
             return Lookup::Incomplete;
         }
         let Ok(read) = reader.read_until(b'\n', &mut line) else {
-            return Lookup::Missing;
+            return Lookup::Incomplete;
         };
         if read == 0 {
             return if reader.get_ref().limit() == 0 {
@@ -406,7 +386,11 @@ fn clear_card_binding(
                 let (paired_event, paired_pending) = if session.provider == "codex" {
                     match peek_codex_paired_event(&mut reader, next_offset, logical) {
                         PairedEvent::Found(at, hash) => (Some((at, hash)), false),
+                        PairedEvent::Pending if reader.get_ref().limit() == 0 => {
+                            return Lookup::Incomplete;
+                        }
                         PairedEvent::Pending => (None, true),
+                        PairedEvent::ReadError => return Lookup::Incomplete,
                         PairedEvent::Absent => (None, false),
                     }
                 } else {

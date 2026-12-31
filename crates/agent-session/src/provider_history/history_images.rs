@@ -28,6 +28,7 @@ pub(super) use incremental::read_messages_incremental_from_reader;
 pub(super) use incremental::read_messages_incremental_with_notices;
 use upload_ownership::UploadOwnership;
 pub(crate) mod native_notices;
+use crate::notice::launch::Lookup;
 pub(super) mod notice_batch;
 #[path = "upload_references.rs"]
 mod upload_references;
@@ -213,14 +214,16 @@ pub(super) fn read_messages(
             row_classes::Projection::Hidden => continue,
             row_classes::Projection::Ordinary => {}
         }
-        match notices.project(session, line_offset, &line, &value, include_parts) {
-            native_notices::Decision::Notice(message) => {
+        let incomplete = match notices.classify(session, line_offset, &line, &value, include_parts)
+        {
+            Lookup::Found(native_notices::Decision::Notice(message)) => {
                 messages.push(*message);
                 continue;
             }
-            native_notices::Decision::Rejected => continue,
-            native_notices::Decision::NotBound => {}
-        }
+            Lookup::Found(native_notices::Decision::Suppressed) => continue,
+            Lookup::Missing => false,
+            Lookup::Incomplete => true,
+        };
         let normalized = normalize_message(
             &session.provider,
             &session.provider_session_id,
@@ -255,13 +258,8 @@ pub(super) fn read_messages(
         if text.trim().is_empty() && images.is_empty() && parts.is_empty() {
             continue;
         }
-        let (text, row_class, shell_command) = row_classes::text_with_receipts(
-            &session.provider,
-            &role,
-            &text,
-            &value,
-            notices.incomplete(),
-        );
+        let (text, row_class, shell_command) =
+            row_classes::text_with_receipts(&session.provider, &role, &text, &value, incomplete);
         messages.push(HistoryMessage {
             id: format!("{}-{line_offset}", session.id),
             paging_offset: line_offset,
@@ -395,14 +393,15 @@ fn push_incremental_message_with_notices(
         row_classes::Projection::Hidden => return false,
         row_classes::Projection::Ordinary => {}
     }
-    match notices.project(session, line_offset, line, &value, false) {
-        native_notices::Decision::Notice(message) => {
+    let incomplete = match notices.classify(session, line_offset, line, &value, false) {
+        Lookup::Found(native_notices::Decision::Notice(message)) => {
             messages.push(*message);
             return false;
         }
-        native_notices::Decision::Rejected => return false,
-        native_notices::Decision::NotBound => {}
-    }
+        Lookup::Found(native_notices::Decision::Suppressed) => return false,
+        Lookup::Missing => false,
+        Lookup::Incomplete => true,
+    };
     if line.len() > MAX_LINE_BYTES
         && image_sources(&value).is_empty()
         && value["type"] != "compacted"
@@ -436,18 +435,13 @@ fn push_incremental_message_with_notices(
     } else {
         digest_parts(&[base_id.as_bytes(), row_key(&value).as_bytes()])
     };
-    let (text, row_class, shell_command) = row_classes::text_with_receipts(
-        &session.provider,
-        &role,
-        &text,
-        &value,
-        notices.incomplete(),
-    );
-    let incomplete_header = notices.incomplete()
-        && role == "user"
-        && row_class == Some(RowClass::Notice)
-        && crate::provider_prompt::row_classes::notice::is_header(&text);
-    let id = if row_class.is_some() && !incomplete_header {
+    let (text, row_class, shell_command) =
+        row_classes::text_with_receipts(&session.provider, &role, &text, &value, incomplete);
+    // A header can resolve to a producer-bound row on the next read.
+    // Use its physical ID even while unbound so applied IDs suppress replay.
+    let id = if row_class.is_some()
+        || (role == "user" && crate::provider_prompt::row_classes::notice::header_input(&value))
+    {
         format!("{}-{line_offset}", session.id)
     } else {
         id
@@ -513,14 +507,15 @@ pub(super) fn push_reverse_message(
         row_classes::Projection::Hidden => return,
         row_classes::Projection::Ordinary => {}
     }
-    match notices.project(session, line_offset, line, &value, include_parts) {
-        native_notices::Decision::Notice(message) => {
+    let incomplete = match notices.classify(session, line_offset, line, &value, include_parts) {
+        Lookup::Found(native_notices::Decision::Notice(message)) => {
             messages.push(*message);
             return;
         }
-        native_notices::Decision::Rejected => return,
-        native_notices::Decision::NotBound => {}
-    }
+        Lookup::Found(native_notices::Decision::Suppressed) => return,
+        Lookup::Missing => false,
+        Lookup::Incomplete => true,
+    };
     let normalized = normalize_message(
         &session.provider,
         &session.provider_session_id,
@@ -555,13 +550,8 @@ pub(super) fn push_reverse_message(
     if text.trim().is_empty() && images.is_empty() && parts.is_empty() {
         return;
     }
-    let (text, row_class, shell_command) = row_classes::text_with_receipts(
-        &session.provider,
-        &role,
-        &text,
-        &value,
-        notices.incomplete(),
-    );
+    let (text, row_class, shell_command) =
+        row_classes::text_with_receipts(&session.provider, &role, &text, &value, incomplete);
     messages.push(HistoryMessage {
         id: format!("{}-{line_offset}", session.id),
         paging_offset: line_offset,

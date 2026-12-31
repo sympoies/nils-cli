@@ -25,6 +25,7 @@ struct Record {
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     paired_event: Option<(u64, String)>,
+    paired_pending: bool,
 }
 
 fn file_name(provider_session_id: &str) -> Option<String> {
@@ -59,6 +60,7 @@ pub(crate) fn save(context: &CliContext, record: &SessionRecord, bound: &BoundRo
         row_payload_sha256: bound.row_sha256.clone(),
         text: bound.text.clone(),
         paired_event: bound.paired_event.clone(),
+        paired_pending: bound.paired_pending,
     };
     let Ok(line) = serde_json::to_string(&entry) else {
         return;
@@ -133,7 +135,7 @@ fn scan_after_baseline(baseline: &mut Baseline, expected_text: &str) -> Option<B
             let (paired_event, paired_pending) =
                 match peek_codex_paired_event(&mut reader, next_offset, expected_text) {
                     PairedEvent::Found(at, hash) => (Some((at, hash)), false),
-                    PairedEvent::Pending => (None, true),
+                    PairedEvent::Pending | PairedEvent::ReadError => (None, true),
                     PairedEvent::Absent => (None, false),
                 };
             return Some(BoundRow {
@@ -148,11 +150,35 @@ fn scan_after_baseline(baseline: &mut Baseline, expected_text: &str) -> Option<B
     }
 }
 
+/// A confirmation can finish before the provider appends its event. Revalidate
+/// the saved response before allowing the immediately following line to pair.
+fn resume_pair(path: &Path, row: &mut BoundRow) -> std::io::Result<()> {
+    let mut file = fs::File::open(path)?;
+    file.seek(SeekFrom::Start(row.offset))?;
+    let mut reader = BufReader::new(file.take(MAX_RECEIPT_FILE_BYTES));
+    let mut line = Vec::new();
+    reader.read_until(b'\n', &mut line)?;
+    if !line.ends_with(b"\n") || sha256(native_notice::payload(&line)) != row.row_sha256 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    match peek_codex_paired_event(&mut reader, row.offset + line.len() as u64, &row.text) {
+        PairedEvent::Found(at, hash) => row.paired_event = Some((at, hash)),
+        PairedEvent::Absent => {}
+        PairedEvent::Pending if reader.get_ref().limit() > 0 => return Ok(()),
+        PairedEvent::Pending | PairedEvent::ReadError => {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+    }
+    row.paired_pending = false;
+    Ok(())
+}
+
 /// Load all persisted Codex terminal notice bindings for a conversation.
 pub(crate) fn bindings(
     state: &Path,
     provider: &str,
     provider_session_id: &str,
+    transcript: &Path,
     deadline: Instant,
 ) -> Lookup<Vec<BoundRow>> {
     if provider != "codex" {
@@ -175,10 +201,13 @@ pub(crate) fn bindings(
             return Lookup::Incomplete;
         };
         let path = entry.path().join(DIR).join(&name);
-        let Ok(file) = fs::File::open(&path) else {
-            continue;
+        let file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Lookup::Incomplete,
         };
-        let mut reader = BufReader::new(file.take(MAX_RECEIPT_FILE_BYTES));
+        // One extra byte distinguishes a full final record from a truncated prefix.
+        let mut reader = BufReader::new(file.take(MAX_RECEIPT_FILE_BYTES + 1));
         let mut line = String::new();
         loop {
             line.clear();
@@ -186,22 +215,32 @@ pub(crate) fn bindings(
                 return Lookup::Incomplete;
             }
             let Ok(read) = reader.read_line(&mut line) else {
-                break;
+                return Lookup::Incomplete;
             };
+            if reader.get_ref().limit() == 0 && reader.buffer().is_empty() {
+                return Lookup::Incomplete;
+            }
             if read == 0 {
                 break;
             }
+            if !line.ends_with('\n') {
+                return Lookup::Incomplete;
+            }
             let Ok(rec) = serde_json::from_str::<Record>(&line) else {
-                continue;
+                return Lookup::Incomplete;
             };
             if rec.schema_version == SCHEMA && rec.provider_session_id == provider_session_id {
-                rows.push(BoundRow {
+                let mut row = BoundRow {
                     offset: rec.row_offset,
                     text: rec.text,
                     row_sha256: rec.row_payload_sha256,
                     paired_event: rec.paired_event,
-                    paired_pending: false,
-                });
+                    paired_pending: rec.paired_pending,
+                };
+                if row.paired_pending && resume_pair(transcript, &mut row).is_err() {
+                    return Lookup::Incomplete;
+                }
+                rows.push(row);
             }
         }
     }

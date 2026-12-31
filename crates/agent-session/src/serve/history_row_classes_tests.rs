@@ -741,12 +741,6 @@ async fn unmarked_notices_match_history_paging_and_card() {
                 .map(|case| (case["input"].as_str().unwrap(), false)),
         );
         for (text, notice) in cases {
-            if provider == "claude"
-                && !notice
-                && crate::coordination::is_mailbox_reminder_prompt(text)
-            {
-                continue;
-            }
             let mut record = user(provider, text);
             if provider == "claude" {
                 record["version"] = json!("2.1.3");
@@ -860,17 +854,13 @@ async fn unbound_notice_header_stays_user_row_with_unknown_author_in_history_and
             .find(|s| s["id"] == f.history)
             .unwrap();
         for field in ["first_user_prompt_preview", "prompt_preview"] {
-            if provider == "claude" {
-                assert_eq!(session[field], "actual human", "{provider}: {field}");
-            } else {
-                assert!(
-                    session[field]
-                        .as_str()
-                        .unwrap()
-                        .starts_with("<!-- agent-notice:v1 kind=mailbox.wake"),
-                    "{provider}: {field}"
-                );
-            }
+            assert!(
+                session[field]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("<!-- agent-notice:v1 kind=mailbox.wake"),
+                "{provider}: {field}"
+            );
         }
         let source = crate::provider_prompt::ProviderPromptSource::for_history(
             provider,
@@ -882,14 +872,7 @@ async fn unbound_notice_header_stays_user_row_with_unknown_author_in_history_and
             crate::provider_prompt::ProviderLastPromptTracker::open_source(source).unwrap();
         tracker.refresh();
         let card = serde_json::to_value(tracker.last_message().unwrap()).unwrap();
-        assert_eq!(
-            card["text"],
-            if provider == "claude" {
-                "actual human"
-            } else {
-                marked.as_str()
-            }
-        );
+        assert_eq!(card["text"], marked);
         assert!(card.get("row_class").is_none());
     }
 }

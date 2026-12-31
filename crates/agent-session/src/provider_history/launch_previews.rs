@@ -14,24 +14,19 @@ pub(super) fn enrich_launch_previews(
         LATEST_PREVIEW_SESSION_MAX_BYTES.min(LATEST_PREVIEW_PAGE_MAX_BYTES / sessions.len().max(1));
     for session in sessions {
         let deadline = Instant::now() + SCAN_MAX_DURATION;
-        let notices = match history_images::native_notices::Bindings::load(
+        let notices = history_images::native_notices::Bindings::load(
             Some(state),
             session,
             deadline,
             &reads.live_notices,
-        ) {
-            Ok(notices) => notices,
-            Err(_) => continue,
-        };
+        );
         if notices.needs_preview_scan() {
             let previews = reads.cutoff_previews(session, &notices, budget, deadline, || {
                 read_cutoff_previews(session, &notices, budget, deadline)
             });
             session.first_user_prompt_preview = previews.first.clone();
             session.prompt_preview = previews.first;
-            if let Some(last) = previews.last_override {
-                session.last_user_prompt_preview = last;
-            }
+            session.last_user_prompt_preview = previews.last;
         }
     }
 }
@@ -44,17 +39,14 @@ fn read_cutoff_previews(
 ) -> (CutoffPreviews, bool) {
     let (first, _, head_complete) =
         cutoff_preview_scan(session, notices, 0, MAX_PREVIEW_LINES, deadline);
-    let mut previews = CutoffPreviews {
-        first,
-        last_override: None,
-    };
+    let mut previews = CutoffPreviews { first, last: None };
     let Ok(metadata) = fs::metadata(&session.transcript_path) else {
         return (previews, false);
     };
     let start = metadata.len().saturating_sub(budget as u64);
     let (_, last, tail_complete) =
         cutoff_preview_scan(session, notices, start, usize::MAX, deadline);
-    previews.last_override = Some(last);
+    previews.last = last;
     (
         previews,
         head_complete && tail_complete && !notices.incomplete(),
@@ -85,6 +77,7 @@ fn cutoff_preview_scan(
     let mut complete = true;
     for _ in 0..max_lines {
         if Instant::now() >= deadline {
+            complete = false;
             break;
         }
         let offset = start + available - reader.get_ref().limit() - reader.buffer().len() as u64;
@@ -101,20 +94,15 @@ fn cutoff_preview_scan(
             continue;
         };
         if !matches!(
-            notices.project(session, offset, &line, &value, false),
-            history_images::native_notices::Decision::NotBound
-        ) || notices.is_bound_codex_event(session, offset, &line, &value)
-        {
+            notices.classify(session, offset, &line, &value, false),
+            crate::notice::launch::Lookup::Missing
+        ) {
             continue;
         }
         let Ok(text) = std::str::from_utf8(&line) else {
             continue;
         };
-        let prompt = history_preview_prompt(&session.provider, &session.provider_session_id, text)
-            .filter(|prompt| {
-                !notices.incomplete()
-                    || !crate::provider_prompt::row_classes::notice::is_header(&prompt.text)
-            });
+        let prompt = history_preview_prompt(&session.provider, &session.provider_session_id, text);
         if let Some(prompt) = prompt {
             let text = truncate_chars(prompt.text.trim(), MAX_PREVIEW_CHARS);
             if first.is_none() {

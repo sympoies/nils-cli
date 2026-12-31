@@ -329,8 +329,9 @@ fn unbound_notice_header_snapshot_stays_user_prompt() {
         transcript.as_bytes(),
         ProviderKind::Claude,
         "synthetic",
-        true,
+        0,
         None,
+        |_, _, _, _| false,
     );
     assert_eq!(prompt.unwrap().prompt, notice);
 }

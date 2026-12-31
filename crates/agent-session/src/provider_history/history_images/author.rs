@@ -133,9 +133,7 @@ fn classify(
             _ => return Unknown,
         }
     }
-    if crate::coordination::is_mailbox_reminder_prompt(text)
-        || text.starts_with(crate::provider_prompt::CLAUDE_INTERRUPT_MARKER_PREFIX)
-    {
+    if text.starts_with(crate::provider_prompt::CLAUDE_INTERRUPT_MARKER_PREFIX) {
         return Added;
     }
     if let Some(author) = frame {

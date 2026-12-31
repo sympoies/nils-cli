@@ -493,11 +493,12 @@ prior receipts.
 
 Notices recorded before receipts existed and Claude starts without an explicit
 session id therefore project as ordinary user turns with `author: "unknown"`.
-When a launch, clear-card, or Codex terminal notice receipt lookup cannot finish
-(for example at its deadline, entry cap, or scan bound), unbound header rows
+When a ledger or receipt lookup cannot finish because of a read error,
+deadline, entry cap or byte limit, unresolved header rows
 keep `row_class: "notice"`, `author: "unknown"`, and `human_prompt: false`, stay
 out of previews, and are never cached so a later complete lookup corrects the
-row. Existing receipt-store read failures still fail the History request.
+row without changing its ID. Ordinary text remains visible even when the ledger
+cannot be read. This includes prose that mentions the notice marker.
 Semantic-memory and archive readers retain their content-only header
 classification.
 
@@ -922,8 +923,10 @@ Both controller routes carry the claim's client id; the controller
 reacquires and revalidates the record lock through the actual native write,
 then releases it before provider ingress. A native attempt without exact proof
 stays unconfirmed and cannot be confirmed by a later text/timestamp match.
-Codex terminal-only operator notices remain available without attestation and
-retain the provider user role.
+Codex terminal sends use a separate receipt tied to the confirmed response
+offset and digest. If confirmation ends before the paired event arrives,
+readers recheck the response and only its immediately following complete line.
+An identical later submission remains a user turn.
 
 All new writers require the explicit environment gate
 `AGENT_SESSION_NOTICE_WRITERS=1` in the CLI caller environment. Unset or any

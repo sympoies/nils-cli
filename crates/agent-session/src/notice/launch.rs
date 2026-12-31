@@ -12,6 +12,7 @@ pub(crate) enum PairedEvent {
     Found(u64, String),
     /// Next line is not written yet (EOF or partial line without trailing LF).
     Pending,
+    ReadError,
     /// Next complete line is not the matching `user_message` event.
     Absent,
 }
@@ -193,7 +194,7 @@ fn unwrap_paste(text: &str) -> Option<&str> {
     Some(inner)
 }
 
-fn codex_user_text(value: &Value) -> Option<String> {
+pub(crate) fn codex_user_text(value: &Value) -> Option<String> {
     if value["type"] != "response_item"
         || value["payload"]["type"] != "message"
         || value["payload"]["role"] != "user"
@@ -285,7 +286,7 @@ pub(crate) fn peek_codex_paired_event<R: std::io::BufRead>(
 ) -> PairedEvent {
     let mut next_line = Vec::new();
     let Ok(read) = reader.read_until(b'\n', &mut next_line) else {
-        return PairedEvent::Pending;
+        return PairedEvent::ReadError;
     };
     if read == 0 || !next_line.ends_with(b"\n") {
         return PairedEvent::Pending;
@@ -351,15 +352,17 @@ pub(crate) fn binding_for_source(
             return Lookup::Incomplete;
         };
         let Ok(file_type) = entry.file_type() else {
-            continue;
+            return Lookup::Incomplete;
         };
         if !file_type.is_dir() {
             continue;
         }
-        let Ok(bytes) =
-            crate::send::claude_notice::runtime::private_read(&entry.path().join(FILE), 4096)
-        else {
+        let path = entry.path().join(FILE);
+        if matches!(path.try_exists(), Ok(false)) {
             continue;
+        }
+        let Ok(bytes) = crate::send::claude_notice::runtime::private_read(&path, 4096) else {
+            return Lookup::Incomplete;
         };
         let Ok(receipt) = serde_json::from_slice::<Receipt>(&bytes) else {
             continue;
@@ -376,7 +379,7 @@ pub(crate) fn binding_for_source(
         }
         // Check durable provider identity from the session record (immutable across resume/clear).
         let Ok(record) = crate::load_session_record(&context, &id) else {
-            continue;
+            return Lookup::Incomplete;
         };
         if record.agent != provider {
             continue;
@@ -391,7 +394,7 @@ pub(crate) fn binding_for_source(
     };
     use std::io::{BufRead, Read};
     let Ok(file) = std::fs::File::open(transcript_path) else {
-        return Lookup::Missing;
+        return Lookup::Incomplete;
     };
     let mut reader = std::io::BufReader::new(file.take(1024 * 1024 + 1));
     let mut line = Vec::new();
@@ -402,7 +405,7 @@ pub(crate) fn binding_for_source(
             return Lookup::Incomplete;
         }
         let Ok(read) = reader.read_until(b'\n', &mut line) else {
-            return Lookup::Missing;
+            return Lookup::Incomplete;
         };
         if read == 0 {
             return if reader.get_ref().limit() == 0 {
@@ -492,7 +495,11 @@ pub(crate) fn binding_for_source(
                     let (paired_event, paired_pending) =
                         match peek_codex_paired_event(&mut reader, next_offset, &text) {
                             PairedEvent::Found(at, hash) => (Some((at, hash)), false),
+                            PairedEvent::Pending if reader.get_ref().limit() == 0 => {
+                                return Lookup::Incomplete;
+                            }
                             PairedEvent::Pending => (None, true),
+                            PairedEvent::ReadError => return Lookup::Incomplete,
                             PairedEvent::Absent => (None, false),
                         };
                     return Lookup::Found(BoundRow {

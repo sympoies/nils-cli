@@ -106,8 +106,11 @@ pub(crate) fn receipt(
             return Lookup::Incomplete;
         };
         let path = entry.path().join(DIR).join(&name);
-        let Some(receipt) = read(&path, provider, provider_session_id) else {
+        if matches!(path.try_exists(), Ok(false)) {
             continue;
+        }
+        let Some(receipt) = read(&path, provider, provider_session_id) else {
+            return Lookup::Incomplete;
         };
         if found.is_some() {
             return Lookup::Missing;

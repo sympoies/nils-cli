@@ -509,8 +509,7 @@ fn incomplete_receipt_lookup_preserves_notice_class_without_caching_until_comple
         &session,
         expired,
         &reads.live_notices,
-    )
-    .unwrap();
+    );
     assert!(incomplete_notices.incomplete());
     let first_page = reads
         .latest(&session, &incomplete_notices, 10, false, normal)
@@ -530,8 +529,7 @@ fn incomplete_receipt_lookup_preserves_notice_class_without_caching_until_comple
         &session,
         normal,
         &reads.live_notices,
-    )
-    .unwrap();
+    );
     assert!(!complete_notices.incomplete());
     let second_page = reads
         .latest(&session, &complete_notices, 10, false, normal)

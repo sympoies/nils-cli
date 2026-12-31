@@ -51,7 +51,7 @@ impl ProjectionStamp {
 #[derive(Clone, Debug)]
 pub(super) struct CutoffPreviews {
     pub(super) first: Option<String>,
-    pub(super) last_override: Option<Option<String>>,
+    pub(super) last: Option<String>,
 }
 
 #[derive(Debug)]
@@ -99,7 +99,7 @@ impl HistoryReadCache {
         if let Some(stamp) = stamp
             && complete
             && Instant::now() < deadline
-            && notices.check().is_ok()
+            && !notices.incomplete()
             && stamp.transcript_still_matches(&session.transcript_path)
         {
             let mut cache = self
@@ -155,8 +155,8 @@ impl HistoryReadCache {
             notices,
             deadline,
         )?;
-        notices.check()?;
         if let Some(stamp) = stamp
+            && !notices.incomplete()
             && Instant::now() < deadline
             && stamp.transcript_still_matches(&session.transcript_path)
             && serde_json::to_writer(PageBudget(LATEST_PAGE_CACHE_BYTES), &page).is_ok()

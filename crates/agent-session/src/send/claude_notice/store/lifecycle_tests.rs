@@ -112,6 +112,18 @@ fn archived_fixture_with_live(
     live: &[u8],
     first_seen: Value,
 ) -> Value {
+    let (bytes, row) = pair(archived);
+    archive_pair(context, archived, bytes, live, first_seen);
+    row
+}
+
+fn archive_pair(
+    context: &CliContext,
+    archived: &Claim,
+    pair: Vec<u8>,
+    live: &[u8],
+    first_seen: Value,
+) {
     let parent = context.state_dir.join("history/claude-notices");
     let first = "00000000-0000-4000-8000-000000000001";
     let second = "00000000-0000-4000-8000-000000000002";
@@ -128,7 +140,6 @@ fn archived_fixture_with_live(
     )
     .unwrap();
     private_file(&parent.join(&keys1), b"");
-    let (pair, row) = pair(archived);
     let mut old_segment = header(1, b"", b"");
     old_segment.extend(pair);
     private_file(&parent.join(&segment1), &old_segment);
@@ -167,7 +178,6 @@ fn archived_fixture_with_live(
         &parent.join("layout.json"),
         b"{\"schema_version\":\"agent-session.claude-notice-layout.v1\"}\n",
     );
-    row
 }
 
 #[test]
@@ -629,5 +639,58 @@ fn undated_finished_claims_keep_their_grace_period_then_leave_the_live_cap() {
         result.is_ok(),
         "the persisted old observation permits archival: {:?}",
         result.err()
+    );
+}
+
+#[test]
+fn recovery_f4_archived_event_alone_in_tail_after_large_non_user_row() {
+    use crate::provider_history::history_images::native_notices::Bindings;
+    let root = tempfile::tempdir().unwrap();
+    let context = context(root.path());
+    let text = "<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\nfixture\n";
+    let mut archived = claim(1, Some("key"));
+    archived.binding.provider = "codex".into();
+    archived.binding.module_sha256 = None;
+    archived.binding.provider_version = None;
+    archived.history_id = crate::provider_history::stable_history_id("codex", None, "provider-one");
+    archived.codex = Some(codex::Claim {
+        identity_sha256: "a".repeat(64),
+        client_message_id: "agent-session-test".into(),
+    });
+    let response = json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":text}],"internal_chat_message_metadata_passthrough":
+        {"turn_id":"turn","content_item_kinds":["user.text"]}}});
+    let gap =
+        json!({"type":"event_msg","payload":{"type":"token_count","detail":"x".repeat(70*1024)}});
+    let event = json!({"type":"event_msg","payload":{"type":"user_message","message":text,
+        "client_id":"agent-session-test","images":[],"local_images":[]}});
+    let prefix = format!("{response}\n{gap}\n");
+    let path = root.path().join("rollout.jsonl");
+    fs::write(&path, format!("{prefix}{event}\n")).unwrap();
+    let mut bytes = claim_line(&archived);
+    let hash = sha256(response.to_string().as_bytes());
+    let terminal = json!({"schema_version":SCHEMA,"kind":"terminal","op":archived.op,
+        "claim_sha256":sha256(&bytes),"state":"submitted","native_uuid":hash,"row_offset":0,
+        "row_payload_sha256":hash,"envelope_sha256":archived.envelope_sha256,"confirmation_elapsed_ms":1,
+        "codex":{"event_offset":prefix.len(),"event_payload_sha256":sha256(event.to_string().as_bytes()),"turn_id":"turn"}});
+    bytes.extend(format!("\n{terminal}\n").as_bytes());
+    archive_pair(&context, &archived, bytes, b"", json!({}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    consume(&context, claim(2, Some("warmup")), deadline, || Ok(())).unwrap();
+    let (session, bindings) =
+        Bindings::load_for_source(root.path(), "codex", "provider-one", None, &path, deadline);
+    assert!(!bindings.incomplete());
+    assert!(
+        matches!(
+            bindings.classify(
+                &session,
+                prefix.len() as u64,
+                event.to_string().as_bytes(),
+                &event,
+                false
+            ),
+            crate::notice::launch::Lookup::Found(_)
+        ),
+        "tail-only event must match its archived proof across the producer window"
     );
 }

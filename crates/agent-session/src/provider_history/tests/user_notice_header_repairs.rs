@@ -447,8 +447,7 @@ fn f6_incremental_row_id_stays_stable_across_incomplete_to_complete_reclassifica
         &session,
         expired,
         &reads.live_notices,
-    )
-    .unwrap();
+    );
     assert!(incomplete.incomplete());
     let mut file = fs::File::open(&transcript).unwrap();
     let len = file.metadata().unwrap().len();
@@ -471,8 +470,7 @@ fn f6_incremental_row_id_stays_stable_across_incomplete_to_complete_reclassifica
         &session,
         normal,
         &reads.live_notices,
-    )
-    .unwrap();
+    );
     assert!(!complete.incomplete());
     let mut file2 = fs::File::open(&transcript).unwrap();
     let second = history_images::read_messages_incremental_with_notices(
@@ -789,3 +787,6 @@ fn r2_codex_paired_event_appended_after_initial_lookup_is_bound_and_excluded() {
     assert_eq!(session.first_user_prompt_preview, None);
     assert_eq!(session.last_user_prompt_preview, None);
 }
+
+#[path = "notice_recovery.rs"]
+mod recovery;

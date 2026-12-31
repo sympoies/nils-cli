@@ -5,6 +5,25 @@ pub(crate) fn is_header(text: &str) -> bool {
     text.starts_with("<!-- agent-notice:") && crate::notice::parse_notice(text).is_some()
 }
 
+/// Test the provider input, not arbitrary fields of the serialized record.
+pub(crate) fn header_input(value: &Value) -> bool {
+    let text = match value["type"].as_str() {
+        Some("response_item") => crate::notice::launch::codex_user_text(value),
+        Some("event_msg") if value["payload"]["type"] == "user_message" => {
+            value["payload"]["message"].as_str().map(str::to_owned)
+        }
+        Some("last-prompt") => value["lastPrompt"].as_str().map(str::to_owned),
+        Some("queue-operation") if value["operation"] == "enqueue" => {
+            value["content"].as_str().map(str::to_owned)
+        }
+        _ => super::super::claude_user_message_text(value).or_else(|| {
+            super::super::claude_queued_prompt_text(value).map(|text| text.into_owned())
+        }),
+    };
+    text.as_deref()
+        .is_some_and(|text| is_header(crate::notice::launch::paste_inner(text).unwrap_or(text)))
+}
+
 pub(crate) fn matches(provider: &str, text: &str, value: &Value) -> bool {
     provider == "codex"
         && value

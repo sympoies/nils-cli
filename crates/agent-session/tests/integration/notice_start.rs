@@ -754,3 +754,63 @@ exec {inner} "$@"
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn recovery_f1_resume_pins_late_first_capture_before_generation_change() {
+    use serde_json::{Value, json};
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let state = root.join("state");
+    let home = root.join("codex-home");
+    let (tmux, log) = super::cli::fake_tmux(root);
+    let agent = super::cli::fake_agent(root, "codex");
+    let session = super::cli::write_resumable_session_record_with_agent_bin(
+        &state,
+        "late",
+        "codex",
+        "hs-codex-late",
+        root,
+        &[],
+        Some(&agent),
+    );
+    let path = session.join("session.json");
+    let read = |path: &Path| serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap();
+    let mut record = read(&path);
+    record.as_object_mut().unwrap().remove("provider_resume");
+    fs::write(&path, record.to_string()).unwrap();
+    let text = "<!-- agent-notice:v1 kind=runtime.resume source=fixture -->\n\nLaunch\n";
+    let receipt = session.join("launch-notice.json");
+    fs::write(&receipt, json!({
+        "launch":{"session_id":"late","incarnation":record["runtime"]["launch_id"],"generation":1,"profile":null},
+        "kind":"runtime.resume","source":"fixture","bytes":text.len(),"sha256":super::coordination::digest(text)
+    }).to_string()).unwrap();
+    fs::set_permissions(&receipt, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::create_dir_all(home.join("sessions")).unwrap();
+    let meta = json!({"type":"session_meta","timestamp":"2000-01-01T00:00:30Z",
+        "payload":{"id":"late-thread","cwd":root,"source":"cli","timestamp":"2000-01-01T00:00:30Z"}});
+    fs::write(home.join("sessions/late.jsonl"), format!("{meta}\n")).unwrap();
+    let result = super::cli::run(
+        root,
+        &[
+            "--state-dir",
+            state.to_str().unwrap(),
+            "resume",
+            "late",
+            "--tmux-bin",
+            tmux.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        &[
+            ("CODEX_HOME", home.to_str().unwrap()),
+            ("AGENT_SESSION_FAKE_TMUX_LOG", log.to_str().unwrap()),
+            ("AGENT_SESSION_FAKE_TMUX_HAS_SESSION", "0"),
+        ],
+    );
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    let resumed = read(&path);
+    assert_eq!(resumed["runtime"]["generation"], 2);
+    assert_eq!(resumed["provider_resume"]["session_id"], "late-thread");
+    assert_eq!(read(&receipt)["provider_session_id"], "late-thread");
+}
