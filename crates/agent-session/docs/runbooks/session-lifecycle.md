@@ -864,6 +864,35 @@ again after each coordinator resume. Save the handover ID, exact runtimes
 and each request ID before sending. Retry unanswered calls and
 `handover-in-progress` unchanged with the same request ID.
 
+Verify that neither session has a parent, even if operator rules allow
+one. On [`role-requires-root`](../specs/domain-handover-v1.md#endpoint-parents)
+before binding, no reservation or fence remains. After binding, keep the
+handover open and reconcile conflicting effects. On the named endpoint's
+host an authorized operator can clear its parent with
+`agent-session lineage set-parent ID --clear --if-revision N`. Use the
+current parent revision and add a fresh `--request-id` for lifecycle
+enforcement. Verify both sessions have no parent and retry the pending
+step in the same direction. If repair fails, keep the step pending.
+
+On preview or first forward apply, `handover-evidence-unavailable` with cause
+`endpoint-unsettled` means the [starting endpoint checks](../specs/domain-handover-v1.md#starting-endpoints)
+failed. No pair was bound. Resolve any pending resume on the affected
+host under existing authority.
+
+- For the predecessor, inspect its full ID, creation time and current
+  incarnation, then [resume that same session](#bind-a-resume-or-restart-to-an-inspected-runtime).
+  Verify the new launch succeeded. Check that
+  `agent-session broker status --session ID --format json` shows its
+  incarnation and generation, ready state, available capability and fresh
+  heartbeat. Stop it again under existing authority and retain the record.
+  If it cannot resume successfully and stop cleanly, it cannot use managed
+  handover.
+- For the successor, verify a successful launch and matching ready broker
+  and leave it running.
+
+Refresh both identities and preview again with a new request ID. Never
+change the selector to follow a mismatched broker.
+
 If the successor resumes, or the predecessor resumes during rollback,
 reconcile outstanding effects and use the
 [verified current incarnations](../specs/domain-handover-v1.md#endpoint-resumes)
@@ -908,7 +937,8 @@ Never clear a reservation locally.
    Repeat for new arrivals or remaining children. Require `complete: true`
    and `children: []` together. Retain the predecessor while rollback is needed.
 4. To undo before deletion, have the successor handle ordinary mail from
-   the predecessor, stop the successor and reconcile outstanding deliveries.
+   the predecessor, stop the successor, verify broker revocation and
+   reconcile outstanding deliveries.
    Resume the original predecessor and verify its new incarnation. Swap
    endpoints, keep the handover ID, apply `message transfer --rollback`
    once logically and use `lineage set-parent --rollback` for the listed
@@ -939,7 +969,8 @@ If changes cannot be paused or the result is uncertain, keep the predecessor.
 For `handover-evidence-unavailable` use the verified `machine` and `cause`
 to restore the peer, align policy or repair scan coverage. Check `scan_error`
 even on success. A null `children` value proves nothing. Keep the predecessor
-and retry the same request after repair. A delivery can already be committed.
+and retry the same request after repair if the selectors are unchanged.
+A delivery can already be committed.
 For ordinary mail blocked by `message-forward-loop` follow the
 [recipient recovery steps](../specs/domain-handover-v1.md#carries-and-blocked-mail).
 Have the recipient handle returned copies and collected replies before

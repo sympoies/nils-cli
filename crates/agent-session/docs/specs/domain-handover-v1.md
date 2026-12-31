@@ -177,6 +177,7 @@ key. Report the first failure in machine-key order when several are known.
 | `coverage-gap` | Missing placement proof, changed scope or excluded child host |
 | `policy-mismatch` | Inconsistent lifecycle enforcement |
 | `limit-exceeded` | Non-scan evidence or result exceeds a protocol bound |
+| `endpoint-unsettled` | Cannot establish a matching, settled [starting endpoint](#starting-endpoints) before binding H |
 | `missing-evidence` | Other required proof, trusted transport or durable storage unavailable |
 
 Before those checks or if ownership of the failing machine is uncertain,
@@ -575,6 +576,64 @@ Refuse handover admission while automation is enabled or in flight
 `missing-evidence`). Only separately authorized manual recovery may resume
 an endpoint. H grants no such permission.
 
+### Endpoint parents
+
+Managed handover requires both P and S to have no parent, even when
+[`coordinator_requires_root`](../runbooks/operator-rules.md) is false.
+Each owning daemon checks its own record under the session lock on
+`observe` and `prepare`, before the first binding in each direction and
+again before every effect. With both endpoints at the root, neither can
+descend from a child being moved. This excludes cycles through that child
+and its new parent without a remote ancestry walk. The native limits on
+checking remote depth and unrelated cross-host cycles remain.
+
+Refuse a parented endpoint with `role-requires-root`. An initial refusal
+leaves no reservation or fence. P remains available for ordinary recovery.
+While the pair is reserved, fence every writer that could give either
+endpoint a parent, including parent changes, import, restore and resume.
+If a parent is found after binding, keep H and its fences, leave the step
+pending and preserve the direction and all prior decisions. Name the
+affected endpoint as predecessor or successor only after the
+[disclosure checks](#responses). Keep `details` empty.
+
+The pair fence permits an authorized operator to clear that parent with
+the [native parent writer](session-lineage-work-v2.md#changing-the-parent).
+Reconcile conflicting effects first. Keep the ordinary authority, revision
+and lifecycle checks. After verified readback repeat both endpoint checks
+and continue the same forward or reverse step under H. A denied or
+unverified repair leaves the step pending. H grants no repair authority.
+
+### Starting endpoints
+
+Before binding H, check both endpoints on every forward preview and again
+on the first forward apply, even with no mail. Each owning daemon checks
+on `observe` and repeats on `prepare` for apply. Read the session record
+and committed broker registry under their native locks. Verify the requested
+machine against the owner and the full creation time against the record.
+Require the record and registry entry to agree on the requested session ID
+and incarnation and on the record's positive runtime generation.
+A heartbeat index alone cannot prove this.
+
+Require native stopped proof for P and a revoked broker (state `stopped`
+and empty capability digest). Require the exact live S with a fresh ready
+broker. For each endpoint prove that no earlier resume is unsettled, including
+any launch, carry, cleanup or restoration that could still change the
+result. An empty history under H cannot prove this. A ready broker can
+precede launch success.
+
+Only a successful response attests these checks. The authority requires
+both proofs and matching endpoint observations through preparation.
+Fence changes through the binding decision under [mutation and recovery](#mutation-and-recovery).
+On failure refuse before binding H, reserving the pair or changing mail,
+outbox or lineage. Never bind a separate starting broker.
+
+For rollback verify the [chains](#chain-verification) from the existing
+bases. Check the registry against each verified tip on both calls.
+Require the same revocation proof for stopped S and live readiness for
+resumed P before binding the reverse pair or closing forward admission.
+Missing revocation proof blocks reversal with `handover-evidence-unavailable`
+and `missing-evidence`. Never reset a chain at reversal.
+
 ### Endpoint resumes
 
 Each owning daemon records every [native resume](coordination-mailbox-v1.md#same-session-resume-continuity)
@@ -945,7 +1004,7 @@ is an interim result outside this refusal table.
 | HTTP / exit | Code | Condition |
 | --- | --- | --- |
 | 400 / 64 | `handover-invalid` | Bad media, shape, ID, option combination or identical endpoints |
-| 400 / 64 | `lineage-invalid`, `role-requires-root`, `lineage-depth-exceeded` | Native placement, cycle, root or depth failure |
+| 400 / 64 | `lineage-invalid`, `role-requires-root`, `lineage-depth-exceeded` | Native placement, cycle, root or depth failure. Use `role-requires-root` for a [parented endpoint](#endpoint-parents) |
 | 413 / 64 | `handover-invalid` | Request body exceeds its byte limit |
 | 431 / 64 | `handover-invalid` | Encoded caller or binding header exceeds its limit |
 | 401 / 65 | `coordination-unauthorized` | Missing, invalid, delegated or stale session capability |
@@ -965,8 +1024,19 @@ is an interim result outside this refusal table.
 | 409 / 75 | `handover-reconcile-required` | Unresolved effect or conflicting reservation without a confirmed decision |
 | 503 / 69 | `coordinator-record-missing`, `coordinator-record-invalid` | Absent file, or unreadable, unsafe or malformed file respectively |
 | 503 / 69 | `session-status-unknown`, `coordination-unavailable` | Unverifiable stop or unavailable destination broker respectively |
-| 503 / 69 | `handover-evidence-unavailable` | Required peer, stage, coverage, scan, policy, audit or transport failure, or unavailable native resume proof (including pending recovery, `missing-evidence`). Use the [typed details](#responses) |
+| 503 / 69 | `handover-evidence-unavailable` | Starting endpoint failure (`endpoint-unsettled`), required peer, stage, coverage, scan, policy, audit or transport failure, or unavailable native resume proof under H (including pending recovery, `missing-evidence`). Use the [typed details](#responses) |
 | 503 / 69 | `handover-rollback-unavailable` | Installation lacks reverse support |
+
+Before H is bound, use `handover-evidence-unavailable` with cause
+`endpoint-unsettled` for a missing or mismatched broker entry, unproved
+P revocation or an earlier resume whose settlement cannot be proved.
+A stale request against the record remains `session-incarnation-conflict`.
+Only after the [disclosure checks](#responses), render fixed local guidance
+in HTTP, CLI JSON and text. Match the code, cause and exact message from
+the bound owning daemon, including when both endpoints share a host.
+For P say “Resolve any pending resume. Resume the predecessor successfully
+and stop it again.” For S say “Resolve any pending resume and verify the
+successor is running with a matching ready broker.”
 
 For an authorized caller with a verified failed S tip, include this
 guidance in the `session-incarnation-conflict` message in HTTP, JSON
@@ -1041,7 +1111,11 @@ decision recovery. The companion relay PR defines the placement record
 format, file protection and revision rules under its own security review.
 Enforce placement before permitting an exclusion.
 
-Part 1 implements native evidence and reservations from the first write,
+Part 1 implements the [starting endpoint checks](#starting-endpoints)
+on each owning daemon before binding H, including proof of settlement of
+earlier resumes and the [root checks and writer fence](#endpoint-parents).
+The relay requires both attestations and maps the typed refusal.
+Part 1 also implements native evidence and reservations from the first write,
 including conflicting command refusals, both endpoint histories and
 failed-launch recovery. It must provide the [independent launch evidence](#native-evidence-and-settlement),
 spawn fence, never-launched marker and non-destructive termination recovery
@@ -1057,7 +1131,8 @@ Use B's retained evidence for the broker match and heartbeat expiry.
 Repeat all native stop, process group, capability removal and heartbeat
 checks at replacement. Refuse unverifiable evidence as before.
 
-Part 2 enables the verified return and reverse child changes, including
+Part 2 checks both roots, the verified tips and S revocation before reversal and
+enables the verified return and reverse child changes, including
 advancing the reverse pair after either endpoint resumes. Both parts use
 the same data and error shapes.
 
@@ -1127,6 +1202,25 @@ operator and forwarding behavior remains intact.
   Lose the authority after prepare. Check conflicting native resume, delete
   and role writes refuse across restart and revocation. A stale journal
   cannot release the reservation. Recover the exact decision once.
+- Set `coordinator_requires_root` to false. Refuse S parented to P and
+  remote S parented to P's child D before binding, even with no mail.
+  Check `role-requires-root`, no fence and ordinary P recovery. Race
+  parent writes, import, restore and resume against the reservation.
+  Inject a parent after binding in each direction, including P under a
+  returning child. Verify the named refusal, pending step and unchanged
+  receipts. Clear the parent as operator and continue that step once.
+- Before H, restore record X(N) with revoked broker and carried unread
+  mail at Y(N+1). Then test kept record Y(N+1) with broker and mail at
+  X(N). In both cases require `endpoint-unsettled` for P on preview and
+  first apply. Verify no binding, fence, mail, outbox or lineage change.
+  Repeat without mail, with a missing or unrevoked broker and with an
+  unsettled resume despite matching entries. Resume the same P successfully,
+  stop it cleanly and accept its new identity with fresh request keys.
+- Repeat both mismatches on S and test a ready broker before launch
+  settlement. Change only the generation between observe and prepare.
+  Refuse without effects. Before first rollback withhold S revocation
+  or mismatch either registry tip. Preserve forward admission and the
+  unused reversal until both proofs pass.
 - On both endpoints race automatic recovery with first apply and restart
   the daemon with H open. Verify quota auto-resume, boot recovery and
   automated account changes cannot replace either launch, even after
