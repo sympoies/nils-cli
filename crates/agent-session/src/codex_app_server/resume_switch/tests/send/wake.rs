@@ -4,7 +4,7 @@ use pretty_assertions::assert_eq;
 impl Wake {
     // Hold the control command after the claim, then exercise the receiver's
     // actual write guard and JSON send with a recording sink.
-    async fn receive(&mut self, command: ControlCommand) {
+    pub(crate) async fn receive(&mut self, command: ControlCommand) {
         let (message, client_message_id, write, response) = match command {
             ControlCommand::Prompt {
                 message,

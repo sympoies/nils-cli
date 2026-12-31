@@ -102,36 +102,53 @@ pub(super) async fn lock(
         {
             return Err(refused());
         }
-        let eligible = crate::activity::state_for_view(&context, &current).is_some_and(|turn| {
-            match expected_turn.as_deref() {
-                Some(expected) => {
-                    matches!(
-                        turn.phase,
-                        crate::activity::TurnPhase::Working
-                            | crate::activity::TurnPhase::NeedsInput
-                    ) && turn.source.confidence == crate::activity::Confidence::Authoritative
-                        && turn
-                            .current_turn
-                            .as_ref()
-                            .and_then(|turn| turn.provider_turn_id.as_deref())
-                            == Some(expected)
-                }
-                None => crate::activity::codex_notification_maybe_idle(&turn),
+        let state = crate::activity::state_for_view(&context, &current).ok_or_else(refused)?;
+        let eligible = match expected_turn.as_deref() {
+            Some(expected) => {
+                matches!(
+                    state.phase,
+                    crate::activity::TurnPhase::Working | crate::activity::TurnPhase::NeedsInput
+                ) && state.source.confidence == crate::activity::Confidence::Authoritative
+                    && state
+                        .current_turn
+                        .as_ref()
+                        .and_then(|turn| turn.provider_turn_id.as_deref())
+                        == Some(expected)
             }
-        });
+            None => crate::activity::codex_notification_maybe_idle(&state),
+        };
+        if !eligible {
+            return Err(refused());
+        }
         let composer = idle_composer.map_or(Ok(()), |(tmux, check)| {
             first_wake::check(&context, &current, &tmux, deadline, check)
         });
+        // The turn can change after the claim. Recheck after composer capture
+        // under the record lock, before locking the shared mailbox registry.
+        if composer.is_ok()
+            && expected_turn.is_none()
+            && state
+                .diagnostic
+                .as_ref()
+                .is_some_and(|d| d.reason == "codex_progress_quiet")
+        {
+            idle_probe::probe_idle_conversation_for_notification(
+                &context,
+                &current,
+                &thread_id,
+                Some(deadline),
+            )
+            .map_err(|_| refused())?;
+        }
         let quiescence = crate::coordination::lock_session_quiescence(
             &context,
             &candidate.target_session_id,
             &candidate.target_incarnation,
         )
         .map_err(|_| refused())?;
-        if !eligible
-            || quiescence
-                .codex_notification_block(&context, expected_turn.is_some())
-                .is_some()
+        if quiescence
+            .codex_notification_block(&context, expected_turn.is_some())
+            .is_some()
             || !quiescence.notice_attempt_matches(&candidate)
         {
             return Err(refused());
