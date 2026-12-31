@@ -222,6 +222,12 @@ agrees.
     input.
   - it follows a row that belongs to this file.
 
+  Both directions of proof require the same nonempty `sessionId` on every
+  row of the parent chain. This includes the preceding row when `parentUuid`
+  is unstated. A missing or different ID stops the chain. An answer that
+  cannot reach its input proves none of the intervening rows. These rules
+  apply equally to ordinary prompts and literal interrupt markers.
+
   A row is a copy when it, or a row after it, has one of these marks. This rule
   comes before the ones above:
   - `forkedFrom` (`/branch`, and `fork_session` of the public Agent SDK 0.2.204),

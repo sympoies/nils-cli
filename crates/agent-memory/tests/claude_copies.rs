@@ -570,6 +570,118 @@ const UNMARKED: [(Version, &str); 5] = [
     (V2_1_250, ""),
 ];
 
+/// Imports `lines` under owner `b` in both capture modes, from an empty
+/// archive, then replays the same import. Only the stated rows are stored,
+/// and the replay writes nothing and changes no stored bytes.
+fn check_session_link(capture: &'static str, lines: &[Value], expected: &[(&str, &str)]) {
+    let home = TempDir::new().unwrap();
+    let lines = written_by("2.1.310", lines);
+    let sources = [("a", "builder", &[][..]), ("b", "worker", &lines[..])];
+    let run = || {
+        import_with(&home, &sources, |options| {
+            options.capture = capture;
+            options.unchanged = None;
+        })
+    };
+    let snapshot = || {
+        ["builder", "worker"].map(|role| {
+            let path = home
+                .path()
+                .join(format!("archive/{role}/2026-12.host-a.jsonl"));
+            path.try_exists().unwrap().then(|| fs::read(path).unwrap())
+        })
+    };
+    let (first, report) = run();
+    let before = snapshot();
+    let (replay, second) = run();
+    assert_eq!(snapshot(), before);
+    assert_eq!(second.total_written(), 0);
+    assert_eq!(replay, first);
+    assert_eq!(first, stored(expected), "{capture}");
+    assert_eq!(report.total_written(), expected.len());
+}
+
+/// An input of another session with no proof, and an answer of this session
+/// that links to it. Neither row belongs to either owner.
+fn check_foreign_input(capture: &'static str) {
+    let mut input = user("input", "a", "first", "ordinary".into());
+    input["parentUuid"] = Value::Null;
+    let mut reply = answer("b", "answer");
+    reply["parentUuid"] = "input".into();
+    check_session_link(capture, &[input, reply], &[]);
+}
+
+#[test]
+fn import_rejects_foreign_ordinary_prompt() {
+    check_foreign_input("import");
+}
+
+#[test]
+fn reconcile_rejects_foreign_ordinary_prompt() {
+    check_foreign_input("reconcile");
+}
+
+/// A proven input of session `a` and an answer of session `b` without
+/// `session_id`, linked by `parentUuid` and then by the unstated parent.
+/// Only the proven prompt is stored.
+#[test]
+fn a_proven_input_cannot_claim_a_foreign_answer() {
+    let input = prompt("a", "first", "ordinary");
+    let mut reply = answer("b", "answer");
+    reply.as_object_mut().unwrap().remove("session_id");
+    // The uuid of a prompt is its text, so the reply links to the input.
+    reply["parentUuid"] = "ordinary".into();
+    check_session_link(
+        "import",
+        &[input.clone(), reply.clone()],
+        &[("a", "ordinary")],
+    );
+    reply.as_object_mut().unwrap().remove("parentUuid");
+    check_session_link("reconcile", &[input, reply], &[("a", "ordinary")]);
+}
+
+/// A row inherits proof from its parent only within one session.
+#[test]
+fn a_prompt_inherits_proof_only_from_its_own_session() {
+    let parent = answer("b", "parent");
+    let mut input = user("input", "a", "first", "ordinary".into());
+    input["parentUuid"] = "parent".into();
+    check_session_link("import", &[parent.clone(), input.clone()], &[]);
+    input["sessionId"] = "b".into();
+    check_session_link("import", &[parent.clone(), input], &[("b", "ordinary")]);
+}
+
+/// An answer that cannot reach its input proves none of the rows between
+/// them, here an input of `a` and a queued prompt of `b`.
+#[test]
+fn an_answer_cannot_claim_part_of_a_path_to_a_foreign_input() {
+    let input = user("input", "a", "first", "ordinary".into());
+    let mut queued = row("attachment", "queued", "b");
+    queued["parentUuid"] = "input".into();
+    queued["attachment"] = json!({"type":"queued_command","prompt":"queued text"});
+    let mut reply = answer("b", "answer");
+    reply["parentUuid"] = "queued".into();
+    let lines = written_by("2.1.310", &[input, queued, reply]);
+    let (rows, skipped) = import_all(&[("a", "builder", &[]), ("b", "worker", &lines)]);
+    assert_eq!(rows, stored(&[]));
+    // Both the input and the queued prompt must remain unproven.
+    assert_eq!(skipped, 2);
+}
+
+/// A row without `sessionId` neither carries proof nor joins a proof chain.
+#[test]
+fn a_missing_session_cannot_bridge_a_parent_chain() {
+    let input = user("input", "b", "first", "ordinary".into());
+    let gap = json!({"type":"attachment","uuid":"gap","parentUuid":"input"});
+    let mut reply = answer("b", "answer");
+    reply["parentUuid"] = "gap".into();
+    check_session_link("import", &[input, gap.clone(), reply.clone()], &[]);
+
+    let input = prompt("b", "first", "input");
+    reply.as_object_mut().unwrap().remove("session_id");
+    check_session_link("import", &[input, gap, reply], &[("b", "input")]);
+}
+
 #[test]
 fn a_copied_prompt_without_an_answer_is_not_stored() {
     let unanswered = |text: &str| prompt("parent", &format!("p-{text}"), text);

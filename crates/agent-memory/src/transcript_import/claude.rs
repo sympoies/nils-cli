@@ -92,6 +92,17 @@ pub(super) fn parse(
         let ts = row["timestamp"].as_str().unwrap_or_default();
         let prompt = prompt_text(&row);
         oldest = oldest.min(VersionRange::of(&row));
+        // A sessionless answer cannot inherit ownership, but its text still
+        // supersedes an earlier candidate in the active turn.
+        if origin == Origin::Unproven
+            && stated_session(&row).is_none()
+            && let Some(active) = turn.as_mut()
+            && answer_text(&row).is_some()
+        {
+            *unattributed += 1;
+            active.final_text = None;
+            continue;
+        }
         let reason = match origin {
             Origin::Own => None,
             Origin::MarkedCopy => Some(&mut skipped.marked_copy),
@@ -435,6 +446,6 @@ fn effort(value: &Value) -> Option<String> {
 
 /// The row's own non-empty `sessionId`; a row that does not state one is not
 /// attributed to any session.
-fn stated_session(row: &Value) -> Option<&str> {
+pub(super) fn stated_session(row: &Value) -> Option<&str> {
     row["sessionId"].as_str().filter(|id| !id.is_empty())
 }
