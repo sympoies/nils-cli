@@ -868,12 +868,23 @@ If the successor resumes, or the predecessor resumes during rollback,
 reconcile outstanding effects and use the
 [verified current incarnations](../specs/domain-handover-v1.md#endpoint-resumes)
 with fresh request IDs under the same handover. Never substitute a new session.
-After a failed launch, confirm native stop and broker revocation and
-check which record survived. A restored record permits a retry at the
-failed generation with a new launch ID. A kept record requires the next
-generation. In either case carried mail remains on the failed broker's
-incarnation until the next eligible carry. If recovery is pending, follow
-the [resume exit table](../specs/domain-handover-v1.md#resume-exits-after-broker-replacement).
+After a failed resume, check the [resume exit table](../specs/domain-handover-v1.md#resume-exits).
+A restored record permits a retry at the failed generation with a new
+launch ID. A kept record requires the next generation. Before broker
+replacement, mail stays at the previous broker even if the record
+advanced. After replacement, carried mail stays at the failed broker
+even if the record was restored. On same-boot macOS a retry needs the
+retained evidence for the actual broker whenever the two differ.
+
+If settlement is pending, restore access to the owning daemon's
+independent launch evidence or have it capture the exact live launch.
+Finish native termination and verify exit before the daemon clears the
+termination marker. For a launch that never happened require native
+non-creation proof. Never follow a retry-delete hint to clear a marker.
+A reboot, empty process scan or operator statement cannot replace proof.
+If the required evidence is lost and cannot be recovered, the error
+says “Both sessions remain locked. Nothing was deleted.” Even manual
+reactivation is unavailable. Keep both records and all fences in place.
 
 If a conflicting command reports `handover-reconcile-required`, restore
 the authority and [recover its decision](../specs/domain-handover-v1.md#mutation-and-recovery).
@@ -907,13 +918,13 @@ Never clear a reservation locally.
 Decide on rollback **before resuming a stopped successor**. If rollback
 is likely, leave it stopped and use its last successful launch. A failed
 step cannot be an endpoint, even when the old record was restored.
-After either kind of failed replacement, repair the original successor,
+After any failed step, including a record-only failure, repair the original successor,
 resume it successfully under existing authority and stop it again before
 rollback. If the predecessor fails to resume during rollback, repair and
 resume that same predecessor and verify readiness before continuing.
 If either required launch can never succeed, rollback is impossible.
 Keep the handover open and retain both sessions, mail, journal and fences.
-If the successor cannot start, the operator can still
+If the successor cannot start and settlement is proved, the operator can
 [reactivate the predecessor](#reactivate-the-predecessor-without-rollback).
 
 Before deleting the predecessor, the operator must pause placement changes
@@ -943,8 +954,8 @@ instead of replying to the copy.
 
 ### Reactivate the predecessor without rollback
 
-Use this only after the successor's failed replacement has settled as
-`failed-restored` or `failed-kept`. One authorized operator coordinates
+Use this only after the successor's failed attempt has settled as
+`failed-restored`, `failed-kept` or `failed-record-only`. One authorized operator coordinates
 both hosts from outside managed sessions. This restores service on the
 original predecessor P. It cannot return mail or children from the
 successor S or close the handover.
@@ -953,14 +964,19 @@ successor S or close the handover.
    restore writers on both hosts. Keep automatic recovery disabled.
    Reconcile outstanding effects and reservations. Maintain exclusive
    control through recovery and prevent any launch of S while P is active.
-   If you cannot exclude competing launches, stop here.
+   Only the operator enforces this last condition. There is no native
+   block on manual successor resume. If you cannot exclude competing
+   launches, stop here.
 2. Run `agent-session list --format json` on each owning host. Match both
    full IDs and creation times against the handover. Check the owning
-   daemon's latest audited failure for S. Require native proof that the
-   failed launch Y and its associated processes stopped, its broker was
-   revoked and the record was read back. Use the listed incarnation as SI.
-   After restoration this is the previous launch X. Checking X alone
-   cannot prove Y stopped. Stop on a pending step, gap or changed identity.
+   daemon's latest audited failure for S. Require record readback and
+   native proof that the failed launch Y and its processes stopped or
+   that Y never launched. Confirm termination recovery cleared any marker.
+   For `failed-record-only` verify the unchanged broker and absence of
+   carry. Otherwise require Y's broker revocation. Use the listed
+   incarnation as SI. After restoration this is the previous record.
+   Checking it alone cannot prove Y stopped. Stop on a pending step,
+   gap or changed identity.
 3. On S's host, independently check the listed incarnation with the
    existing operator transfer **preview**. Use the full ID and incarnation
    of the distinct live coordinator C under the same owner. Add
@@ -989,6 +1005,10 @@ successor S or close the handover.
    On refusal or a lost response, inspect both sessions before retrying.
    Repair failed P launches under the [resume rules](../specs/domain-handover-v1.md#endpoint-resumes).
    Never start a substitute, delete either record or release a fence by hand.
+
+Automatic recovery remains off on both sessions while the handover is
+open. After a reboot or quota stop, repeat these checks and resume P
+manually once its launch prerequisites are met. Keep S stopped throughout.
 
 ## Delete a session
 
