@@ -29,12 +29,11 @@ pub fn is_machine_prompt(text: &str) -> bool {
         .any(|prefix| text.starts_with(prefix))
 }
 
-/// Claude writes this `user` row when a turn is interrupted.
-pub(super) const INTERRUPT_MARKER: &str = "[Request interrupted by user";
-
 struct Turn {
     id: String,
     final_text: Option<Final>,
+    model: Option<String>,
+    effort: Option<String>,
     /// A tool call follows the candidate, so the turn has not ended with it.
     open: bool,
 }
@@ -44,6 +43,8 @@ impl Turn {
         Self {
             id: id.to_string(),
             final_text: None,
+            model: None,
+            effort: None,
             open: false,
         }
     }
@@ -111,6 +112,33 @@ pub(super) fn parse(
         }
         match row["type"].as_str() {
             Some("user") => {
+                if is_interrupt_row(&row) {
+                    let matches_turn = |active: &Turn| {
+                        row["promptId"]
+                            .as_str()
+                            .is_none_or(|id| active.id.is_empty() || active.id == id)
+                    };
+                    if let Some(active) = turn.as_mut().filter(|active| matches_turn(active)) {
+                        if let Some(done) = active.final_text.as_mut() {
+                            done.stop_reason = Some("cancelled".to_string());
+                        } else if let Some(provider) = stated_session(&row) {
+                            active.open = false;
+                            active.final_text = Some(Final {
+                                provider: provider.to_string(),
+                                text: String::new(),
+                                ts: ts.to_string(),
+                                uuid: uuid.map(str::to_string),
+                                model: active.model.clone(),
+                                effort: active.effort.clone(),
+                                stop_reason: Some("cancelled".to_string()),
+                            });
+                        } else {
+                            *unattributed += 1;
+                        }
+                        flush(&mut turn, build, &mut rows);
+                    }
+                    continue;
+                }
                 // Injected input runs a turn of its own. Its answer must not
                 // become the answer of the human turn before it.
                 if let Some(id) = row["promptId"].as_str()
@@ -179,6 +207,12 @@ pub(super) fn parse(
             }
             Some("assistant") => {
                 let Some(turn) = turn.as_mut() else { continue };
+                if let Some(model) = row["message"]["model"].as_str() {
+                    turn.model = Some(model.to_string());
+                }
+                if let Some(eff) = effort(&row["effort"]) {
+                    turn.effort = Some(eff);
+                }
                 let mut last_text = None;
                 for block in row["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str() {
@@ -234,6 +268,7 @@ fn flush(turn: &mut Option<Turn>, build: &mut RowBuilder, rows: &mut Vec<Row>) {
         id,
         final_text,
         open,
+        ..
     }) = turn.take()
     else {
         return;
@@ -297,6 +332,30 @@ fn is_clear(row: &Value) -> bool {
     text.is_some_and(|text| text.starts_with("<command-name>/clear<"))
 }
 
+/// Whether `row` is Claude Code's synthetic interrupt marker row.
+/// A user prompt that merely quotes the marker text does not match.
+pub(super) fn is_interrupt_row(row: &Value) -> bool {
+    if row["type"] != "user"
+        || row["isMeta"].as_bool() == Some(true)
+        || row["isCompactSummary"].as_bool() == Some(true)
+        || row["isVisibleInTranscriptOnly"].as_bool() == Some(true)
+        || row["origin"]["kind"].as_str() == Some("human")
+        || matches!(
+            row["promptSource"].as_str(),
+            Some("typed" | "queued" | "suggestion_accepted")
+        )
+    {
+        return false;
+    }
+    let Some(text) = raw_user_text(&row["message"]["content"]) else {
+        return false;
+    };
+    matches!(
+        text.trim(),
+        "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
+    )
+}
+
 /// The text of a prompt that a human wrote.
 pub(super) fn prompt_text(row: &Value) -> Option<String> {
     if row["type"] != "user"
@@ -307,6 +366,7 @@ pub(super) fn prompt_text(row: &Value) -> Option<String> {
         || row["origin"]["kind"].as_str().is_some_and(|k| k != "human")
         || row["promptSource"].as_str() == Some("system")
         || row["isVisibleInTranscriptOnly"].as_bool() == Some(true)
+        || is_interrupt_row(row)
     {
         return None;
     }
@@ -332,20 +392,25 @@ fn queued_text(row: &Value) -> Option<String> {
 
 /// Plain string, or the text blocks of a block list. Any other block kind
 /// (tool results, images) is dropped; a list with no text yields `None`.
+fn raw_user_text(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => Some(
+            blocks
+                .iter()
+                .filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        _ => None,
+    }
+}
+
 fn user_text(content: &Value) -> Option<String> {
-    let text = match content {
-        Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter(|block| block["type"] == "text")
-            .filter_map(|block| block["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => return None,
-    };
+    let text = raw_user_text(content)?;
     let trimmed = text.trim_start();
-    let machine = trimmed.starts_with(INTERRUPT_MARKER) || is_machine_prompt(trimmed);
-    (!trimmed.is_empty() && !machine).then_some(text)
+    (!trimmed.is_empty() && !is_machine_prompt(trimmed)).then_some(text)
 }
 
 /// Lowercase level string, from a string or an object with `level`.

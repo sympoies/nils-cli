@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use super::claude::{INTERRUPT_MARKER, is_command, prompt_text};
+use super::claude::{is_command, is_interrupt_row, prompt_text};
 use super::claude_versions::VersionRange;
 
 /// Where a row comes from.
@@ -230,7 +230,7 @@ impl Part {
                 }
             }
             Some("user") if prompt || is_command(row) => Part::Input { prompt },
-            Some("user") if starts(INTERRUPT_MARKER) => Part::End,
+            Some("user") if is_interrupt_row(row) => Part::End,
             Some("user") if is_output(row) => Part::Between,
             // Such as a shell command, a task notification or an image.
             Some("user") if !hidden => Part::Input { prompt },

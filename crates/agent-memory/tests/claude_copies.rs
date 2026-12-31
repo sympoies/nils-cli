@@ -687,6 +687,7 @@ fn a_session_of_a_version_with_signs_keeps_all_its_turns() {
         "one",
         "one answer",
         "two",
+        "",
         "shell answer",
         "hello answer",
         "job answer",
