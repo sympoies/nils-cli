@@ -765,6 +765,22 @@ agent-session restart <id> --force --stop-timeout 30 --ready-timeout 60
   open the bound conversation, because another managed session is bound to it
   and is not proven stopped (`resume-source-live`, `resume-source-unknown`).
   An account switch keeps its queued intent with the same code.
+- On Linux, restart checks the session’s recorded tmux spawn cgroup and
+  its descendants before typing or stopping anything. Processes in the pane’s
+  POSIX session can use different process groups. Shared Codex daemons need
+  independent ownership evidence. Any other detached member causes
+  `restart-detached-processes`. The original runtime stays running.
+  An incomplete inventory, stale pane identity or interrupted termination
+  returns `restart-boundary-unverified`. Resolve the uncertainty before retrying.
+- For an SSH connection-sharing master, ask its owner to run
+  `ssh -O stop -S <socket> <destination>` to stop accepting new connections.
+  Wait for existing connections to finish and the master to exit, then retry
+  `agent-session restart <id>`. A master may carry other work.
+- These checks also apply to `--force`, running startup recovery and automatic
+  account restarts. If a helper detaches after the check, forced restart targets
+  only the verified tmux session. It never freezes or signals the entire scope.
+  When the session is confirmed stopped and a survivor prevents relaunch,
+  clear the old boundary and run `agent-session resume <id>`.
 - Before the exit command, the restart fences the incarnation: new
   notification attempts and `send` input (`session-restarting`) are refused
   until the old runtime is stopped. A second restart of the session while

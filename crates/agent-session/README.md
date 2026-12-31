@@ -455,6 +455,14 @@ Human-readable text is the default. JSON is opt-in with `--format json` on
 command subcommands. JSON output uses the workspace envelope:
 `schema_version`, `ok`, `data`, optional `warnings`, and `error` on failure.
 
+For [restart](docs/runbooks/session-lifecycle.md#restart-onto-the-installed-provider)
+on Linux, `error.code` is `restart-detached-processes` when detached helpers
+block the stop. `error.details` contains `id` and `blockers`, an array of
+objects with numeric `pid` and string `command` (executable basename or
+`unknown command`). An incomplete scan, unverified pane or interrupted
+termination returns `restart-boundary-unverified` with `id` and no blocker
+list. Both refusals occur before exit and carry no restart receipt.
+
 Recipient notification policy is configured by the destination operator; see
 [the coordination contract](docs/specs/session-coordination-v1.md#recipient-notification-policy)
 for compatible defaults, suppression metadata, and digest reads.
