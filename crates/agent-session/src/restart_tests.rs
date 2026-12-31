@@ -15,6 +15,9 @@ mod claude_exit_tests;
 #[path = "restart_codex_tmux_tests.rs"]
 mod codex_tmux;
 
+#[path = "restart_preflight_tests.rs"]
+pub(super) mod preflight_tests;
+
 #[path = "restart_fixture_tests.rs"]
 mod fixture_tests;
 

@@ -59,6 +59,8 @@ pub(crate) fn ensure_relaunchable(
         Some(&record.id),
     )?);
     crate::startup::claude_settings::launch_args(record, &record.agent_args, None)?;
+    #[cfg(target_os = "linux")]
+    super::preflight::check(context, record, tmux)?;
     let (Some(agent), Some(resume)) =
         (AgentKind::from_name(&record.agent), &record.provider_resume)
     else {
