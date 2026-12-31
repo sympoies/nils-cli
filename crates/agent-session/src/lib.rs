@@ -3168,7 +3168,7 @@ fn run_tmux_new_session(
     #[cfg(target_os = "linux")]
     let pane_start_time = Some(pane_start_time_ticks);
     #[cfg(not(target_os = "linux"))]
-    let pane_start_time = None;
+    let pane_start_time = coordination::process_start(pane_pid as u32);
     let observed_process_group = startup::settled_pane_process_group(pane_pid, &record.id)?;
     let current_process_group = unsafe { libc::getpgrp() };
     let process_group_id = if observed_process_group > 1 {
@@ -14781,7 +14781,7 @@ exit 0
     #[path = "account_switch.rs"]
     mod account_switch;
 
-    fn deletion_identity_script(
+    pub(super) fn deletion_identity_script(
         context: &CliContext,
         record: &super::SessionRecord,
         pane_pid: u32,

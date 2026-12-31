@@ -88,11 +88,17 @@ those rows with the exact generation's stop evidence into `runtime_exit` and an
 explicit Resume action. See
 [unexpected provider exit](session-lifecycle.md#unexpected-provider-exit).
 
-Inventory and controller probes also record a stopped runtime once per
-incarnation when the wrapper cannot report. They retain its exit-status marker
-when available; otherwise the reason is `runtime-disappeared`, unless a
-successful CLI or serve runtime stop is recorded for that exact incarnation and
-generation.
+Inventory and controller probes can record an exit when the wrapper cannot
+report. If a tmux inventory lacks a session, `list` checks the recorded pane
+process. A live pane or an inconclusive process probe leaves the status
+`unknown` without creating an exit record. A confirmed exit retains the
+exit-status marker when available. Otherwise the reason is `runtime-disappeared`
+unless the journal records a successful CLI or serve stop for that runtime.
+
+If the same launch and generation are later confirmed alive, the inferred
+`runtime-disappeared` row remains in the journal for diagnosis. Its marker
+is cleared so the original turn state is visible and a later exit can be
+recorded. Explicit wrapper exits and operator stops remain authoritative.
 
 Broker release is a separate `broker-stop` operation and does not identify an
 operator stop. For sessions stopped before journaling began, missing records cannot

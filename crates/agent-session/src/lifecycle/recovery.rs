@@ -101,11 +101,15 @@ pub(crate) fn projection(
     target: &SessionRecord,
     status: &str,
 ) -> Option<RuntimeExit> {
-    if status != "stopped" {
+    if status == "running" {
+        // An idle session can recover before its next turn starts.
+        super::stopped_observed_at(context, target);
+        return None;
+    }
+    if status != "stopped" || !super::observe_stopped(context, target) {
         return None;
     }
     let runtime = target.runtime.as_ref()?;
-    super::observe_stopped(context, target);
     let journal = super::read(context, &target.id, 1000).ok()?;
     let rows: Vec<_> = journal["records"]
         .as_array()?
