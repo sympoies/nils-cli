@@ -122,6 +122,18 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
                         known_stop_reason(payload["stop_reason"].as_str()).map(str::to_string);
                 }
             }
+            (Some("event_msg"), Some("turn_aborted")) => {
+                let id = payload["turn_id"].as_str();
+                if let Some(active) = turn.as_mut()
+                    && id.is_none_or(|id| id == active.id)
+                {
+                    active.stop_reason = Some("cancelled".to_string());
+                    if active.final_text.is_none() && active.last_text.is_none() {
+                        active.final_text = Some((String::new(), ts.to_string()));
+                    }
+                    flush(&mut turn, build, &mut rows);
+                }
+            }
             _ => {}
         }
     }
