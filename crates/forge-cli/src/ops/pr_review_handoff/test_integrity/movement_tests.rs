@@ -1,0 +1,306 @@
+//! Admission must account for every removal, including siblings of a match.
+use super::*;
+use pretty_assertions::assert_eq;
+
+fn check(diff: &str, body: &str, confirmed: bool) -> Result<(), ForgeError> {
+    let metadata = subject(HEAD, BASE, body);
+    let report = if confirmed {
+        confirmation(diff, BASE, HEAD, body)
+    } else {
+        String::new()
+    };
+    admit(metadata.clone(), metadata, diff, &report)
+}
+
+#[test]
+fn automatic_matches_preserve_the_entire_body() {
+    for (path, old, new) in [
+        (
+            "tests/test_x.py",
+            "def test_old():\n    assert x == 'old'",
+            "def test_new():\n    assert x == 'old'",
+        ),
+        (
+            "src/lib.rs",
+            "#[test] fn old() { assert_eq!(x, 42); }",
+            "#[test] fn new() { assert_eq!(x, 42); }",
+        ),
+        (
+            "api.test.ts",
+            "test('old', () => { expect(x).toBe(42); });",
+            "test('new', () => { expect(x).toBe(42); });",
+        ),
+        (
+            "ApiTest.java",
+            "@Test void old() { assertEquals(42, x); }",
+            "@Test void updated() { assertEquals(42, x); }",
+        ),
+        (
+            "api_test.go",
+            "func TestOld(t *testing.T) { assert.Equal(t, 42, x) }",
+            "func TestNew(t *testing.T) { assert.Equal(t, 42, x) }",
+        ),
+    ] {
+        assert!(check(&patch(path, old, new), "", false).is_ok());
+        let weaker = new.replace("42", "0").replace("'old'", "'other'");
+        let err = check(&patch(path, old, &weaker), "", false).unwrap_err();
+        let detail = declaration_tests::detail(err);
+        assert!(
+            detail.contains("deleted-test:") && detail.contains("assertion-change"),
+            "{path}: {detail}"
+        );
+    }
+}
+
+#[test]
+fn matching_across_files_does_not_absorb_siblings_or_disabled_cases() {
+    let original = "#[test]\nfn before() {\n    assert!(ok);\n}";
+    let moved = original.replace("before", "after");
+    let source = |text: &str| patch("src/a.rs", text, "");
+    let destination = |text: &str| patch("src/b.rs", "", text);
+    let change = source(original) + &destination(&moved);
+    assert!(check(&change, "", false).is_ok());
+    let separate_loss =
+        source(&format!("{original}\nfn helper() {{ assert!(ready); }}")) + &destination(&moved);
+    assert!(
+        declaration_tests::detail(check(&separate_loss, "", false).unwrap_err())
+            .contains("assertion-change")
+    );
+    let mixed = source(&format!("{original}\n#[test] fn missing() {{}}")) + &destination(&moved);
+    let body =
+        "## Test changes\n- src/a.rs | deleted-test:missing | The obsolete case was retired.";
+    check(&mixed, body, true).unwrap();
+    for after in [
+        moved.replace("assert!(ok);", ""),
+        format!("#[ignore]\n{moved}"),
+        moved.replace("#[test]", "#[test] #[ignore]"),
+        format!("#[cfg(any())]\nmod disabled {{\n{moved}\n}}"),
+        format!("{moved}\n{}", moved.replace("after", "duplicate")),
+        moved.trim_end_matches('}').to_owned(),
+    ] {
+        let detail = declaration_tests::detail(
+            check(&(source(original) + &destination(&after)), "", false).unwrap_err(),
+        );
+        assert!(detail.contains("deleted-test:before"), "{detail}");
+    }
+}
+
+const ROW: &str =
+    "- tests/api.rs | consolidated-tests:table | covers `one`, `two`; Cases moved into the table.";
+const TABLE: &str = "#[test]\nfn table() {\n    for value in [1, 2] { check(value); }\n}";
+const REMOVED: &str = "#[test] fn one() {}\n#[test] fn two() {}";
+
+#[test]
+fn consolidation_covers_exact_keys_in_body_and_file() {
+    let body = format!("## Test changes\n{ROW}");
+    let diff = patch("tests/api.rs", REMOVED, TABLE);
+    assert!(check(&diff, &body, true).is_ok());
+    let file = "## Test changes\nDeclaration file: declarations.txt";
+    let runner = || file_runner(&diff, file, Some(ROW));
+    let (reviewed, binding, _) = comparison(&runner(), &context(), 7, HEAD).unwrap();
+    let report = format!(
+        "Test changes confirmed: {} (forge-cli {})",
+        digest(&reviewed, &binding),
+        env!("CARGO_PKG_VERSION")
+    );
+    ensure(
+        &runner(),
+        &context(),
+        7,
+        HEAD,
+        "independent-reviewer",
+        &report,
+        None,
+    )
+    .unwrap();
+    let stale = body.replace("`two`", "`two`, `gone`");
+    let rows = declared_rows(&stale);
+    let findings = diff::detect(&diff).unwrap();
+    let warnings = row_warnings(&findings, &rows);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].ends_with("deleted-test:gone"));
+    let covered = consolidation::coverage(&rows, &findings);
+    assert_eq!(
+        covered,
+        [
+            "- tests/api.rs | consolidated-tests:table\n  - tests/api.rs | deleted-test:one\n  - tests/api.rs | deleted-test:two"
+        ]
+    );
+    for (old, new, missing) in [
+        (
+            format!("{REMOVED}\n#[test] fn third() {{}}"),
+            TABLE.into(),
+            "deleted-test:third",
+        ),
+        (
+            REMOVED.replace("one() {}", "one() { assert!(ok); }"),
+            TABLE.into(),
+            "assertion-change",
+        ),
+        (
+            REMOVED.to_owned(),
+            format!("{TABLE}\n#[ignore]\n#[test] fn later() {{}}"),
+            "new-skip",
+        ),
+    ] {
+        let err = check(&patch("tests/api.rs", &old, &new), &body, false).unwrap_err();
+        assert_eq!(err.kind(), "test_changes_undeclared");
+        assert!(declaration_tests::detail(err).contains(missing));
+    }
+}
+
+#[test]
+fn a_consolidation_target_must_be_unique_enabled_and_present_at_head() {
+    let body = format!("## Test changes\n{ROW}");
+    for (old, new) in [
+        ("", String::new()),
+        (TABLE, String::new()),
+        ("", "#[test] fn table() {}".into()),
+        ("", format!("mod other {{\n{TABLE}\n}}")),
+        ("", format!("#[ignore]\n{TABLE}")),
+        ("", TABLE.replace("#[test]", "#[test] #[ignore]")),
+        ("", format!("{TABLE}\n{TABLE}")),
+        (
+            "",
+            "#[test] fn table() { let msg = \"for x in [1,2] {}\"; }".into(),
+        ),
+    ] {
+        let diff = patch("tests/api.rs", old, &new);
+        let metadata = subject(HEAD, BASE, &body);
+        let runner = ComparisonRunner::new(&diff, [metadata.clone(), metadata]);
+        assert!(
+            validate_for_check(&runner, &context(), 7, HEAD, &body).is_err(),
+            "{new}"
+        );
+        assert!(check(&diff, &body, false).is_err(), "{new}");
+    }
+    for invalid in [
+        ROW.replace("covers", "removed"),
+        ROW.replace("`one`", "one"),
+        ROW.replace("Cases moved into the table.", "short"),
+        ROW.replace(":table", ":"),
+    ] {
+        assert!(
+            validate_declarations(&format!("## Test changes\n{invalid}")).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn unchanged_tables_in_other_files_resolve_only_at_the_reviewed_head() {
+    let diff = patch("tests/api.rs", REMOVED, "");
+    for (path, key, table) in [
+        (
+            "tests/cases.rs",
+            "cases",
+            "#[rstest]\n#[case(1)]\nfn cases(#[case] value: u8) { check(value); }",
+        ),
+        (
+            "tests/cases.rs",
+            "cases",
+            "#[test_case(1)]\nfn cases(value: u8) { check(value); }",
+        ),
+        (
+            "tests/cases.rs",
+            "cases",
+            "const VALUES: [u8; 2] = [1, 2];\n#[test] fn cases() { for v in VALUES { check(v); } }",
+        ),
+        (
+            "tests/test_cases.py",
+            "Suite::test_cases",
+            "class Suite:\n    @pytest.mark.parametrize('v', [1, 2])\n    def test_cases(self, v):\n        check(v)",
+        ),
+        (
+            "cases.test.ts",
+            "it.each('case'",
+            "it.each([1, 2])('case', v => { check(v); });",
+        ),
+    ] {
+        let body = format!(
+            "## Test changes\n{}",
+            ROW.replace(":table", &format!(":{path}#{key}"))
+        );
+        let metadata = subject(HEAD, BASE, &body);
+        let runner = || {
+            let mut runner = ComparisonRunner::new(&diff, [metadata.clone(), metadata.clone()]);
+            let mut file = serde_json::json!({"filename":path});
+            runner.images.add(&mut file, "", table);
+            runner
+        };
+        let (reviewed, binding, _) = comparison(&runner(), &context(), 7, HEAD).unwrap();
+        let report = format!(
+            "Test changes confirmed: {} (forge-cli {})",
+            digest(&reviewed, &binding),
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(
+            ensure(
+                &runner(),
+                &context(),
+                7,
+                HEAD,
+                "independent-reviewer",
+                &report,
+                None
+            )
+            .is_ok(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn whole_file_moves_require_complete_enabled_destinations() {
+    let original = "def test_kept():\n    assert value == 42\n    assert enabled";
+    for (path, after, accepted) in [
+        ("tests/test_new.py", original, true),
+        (
+            "tests/test_new.py",
+            "def test_kept():\n    assert enabled",
+            false,
+        ),
+        ("tests/disabled/test_new.py", original, false),
+        ("api_check.py", original, false),
+    ] {
+        for renamed in [false, true] {
+            let from = "tests/test_old.py";
+            let diff = if renamed {
+                patch(path, original, after).replace(&format!("a/{path}"), &format!("a/{from}"))
+            } else {
+                patch(from, original, "").replace("--- a/", "deleted file mode 100644\n--- a/")
+                    + &patch(path, "", after)
+            };
+            let metadata = subject(HEAD, BASE, "");
+            let mut runner = ComparisonRunner::new(&diff, [metadata.clone(), metadata]);
+            if renamed {
+                runner.images.add(&mut runner.files[0], original, after);
+            } else {
+                runner.files[1]["status"] = serde_json::json!("added");
+            }
+            let (_, _, inspected) = comparison(&runner, &context(), 7, HEAD).unwrap();
+            assert_eq!(
+                inspected.findings.is_empty(),
+                accepted,
+                "{path} {renamed}: {:?}",
+                inspected.findings
+            );
+            if !accepted {
+                assert!(
+                    inspected
+                        .findings
+                        .iter()
+                        .any(|f| f.path == from && f.kind == "deleted-test")
+                );
+            }
+            if original != after {
+                assert!(
+                    inspected
+                        .findings
+                        .iter()
+                        .any(|f| f.kind == "assertion-change")
+                );
+            }
+        }
+    }
+}

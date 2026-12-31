@@ -1316,7 +1316,7 @@ operations:
         approval: object<{state,review_id,review_url,review_author,native_state,reviewed_head}> # admitted check/inspect only; state is source-passed or finally-approved
         # test-changes with --emit-declaration returns declaration instead.
         # Ordinary test-changes instead returns number, head_sha, base_sha, findings,
-        # digest, confirmation, and provenance_import (null without a declaration;
+        # warnings, consolidations, digest, confirmation, and provenance_import (null without a declaration;
         # otherwise repository/commit/mappings/adaptations, file_count,
         # verified_files, manifest_digest, comparison_digest, declaration_digest).
 

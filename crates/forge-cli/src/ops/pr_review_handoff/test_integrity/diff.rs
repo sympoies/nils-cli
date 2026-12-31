@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ForgeError, incomplete, limit};
 
+mod body;
 mod cases;
 mod coverage;
 mod evidence;
+mod movement;
 pub(crate) use evidence::{Images, Inspection};
 mod scopes;
 mod skip_calls;
@@ -36,6 +38,32 @@ pub(crate) fn detect(patch: &str) -> Result<Vec<Finding>, ForgeError> {
     Ok(detect_with_images(patch, |_| Ok(Images::PatchOnly))?.findings)
 }
 
+pub(super) fn head_image(path: &str, source: String) -> evidence::Image {
+    evidence::Image::read(source, Language::of(path), test_path(path)).0
+}
+
+pub(super) fn enabled_table(image: &evidence::Image, key: &str) -> bool {
+    let mut matches = image
+        .cases
+        .iter()
+        .enumerate()
+        .filter(|(_, case)| case.key == key);
+    let Some((index, case)) = matches.next() else {
+        return false;
+    };
+    if matches.next().is_some() {
+        return false;
+    }
+    let source = body::Source::new(image);
+    let limit = image
+        .cases
+        .get(index + 1)
+        .map_or_else(|| image.source.lines().count(), |next| next.line - 1);
+    source
+        .body(case, limit)
+        .is_some_and(|body| source.table(case, &body))
+}
+
 pub(crate) fn scoped_source(path: &str) -> bool {
     Language::of(path).has_scopes()
 }
@@ -60,6 +88,7 @@ pub(super) fn detect_with_images(
         Ok(())
     })?;
     inspection.findings = findings.into_iter().collect();
+    movement::reconcile(&mut inspection);
     Ok(inspection)
 }
 
@@ -243,6 +272,9 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
     let renamed_test =
         !file.deleted && file.old != file.new && source(&file.old) && test_path(&file.old);
     if renamed_test {
+        inspection
+            .renames
+            .insert(file.new.clone(), file.old.clone());
         found.insert(Finding {
             path: file.old.clone(),
             kind: "deleted-test".into(),
