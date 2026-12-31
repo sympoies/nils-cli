@@ -14,8 +14,8 @@
 
 ### Evidence
 
-- The focused test-integrity suite passed 111 unit and 26 integration tests,
-  including literal text, class parameters and unknown registration scopes.
+- The focused test-integrity suite passed 114 unit and 26 integration tests,
+  including multiline literals, class parameters and nested Rust macro input.
 
 ### Links
 

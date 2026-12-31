@@ -295,8 +295,7 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
     let mut new_cases = after.0;
     let mut old_skips = before.2;
     let mut new_skips = after.2;
-    // Only the existing scoped comparison changes the source of findings.
-    // Additional images supply evidence without altering hunk-based detection.
+    // Compare scoped identities only when both complete images are present.
     let scoped = (old_language.has_scopes() || new_language.has_scopes())
         && !file.before.is_empty()
         && matches!(images, Images::Both(..));
@@ -324,24 +323,10 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
         assertion_change |= removed(&old_assertions, &assertions);
         if scoped {
             new_cases = cases;
-            // A scoped name can survive in macro input after the registered
-            // test is gone. Keep discovering those names for deletion checks.
             if new_language == Language::Rust
                 && let Some(before) = inspection.before.get(&file.old)
             {
-                let registered = before
-                    .cases
-                    .iter()
-                    .filter(|case| case.registration == context::Registration::Registered)
-                    .map(|case| &case.key)
-                    .collect::<BTreeSet<_>>();
-                for case in &image.cases {
-                    if case.registration == context::Registration::Nested
-                        && registered.contains(&case.key)
-                    {
-                        new_cases.remove(&case.key);
-                    }
-                }
+                exclude_nested_replacements(before, &image, &mut new_cases);
             }
             new_skips = skips;
         }
@@ -369,6 +354,32 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
     }
     if removed(&new_skips, &old_skips) {
         add("new-skip".into());
+    }
+}
+
+// Discovery includes declarations in macro input. A nested name alone
+// cannot preserve a registration, but it can coexist with a real test.
+fn exclude_nested_replacements(
+    before: &evidence::Image,
+    after: &evidence::Image,
+    cases: &mut Counts,
+) {
+    use context::Registration::{Nested, Registered};
+    let mut missing = before
+        .cases
+        .iter()
+        .filter(|case| case.registration == Registered)
+        .map(|case| &case.key)
+        .collect::<BTreeSet<_>>();
+    for case in &after.cases {
+        if case.registration == Registered {
+            missing.remove(&case.key);
+        }
+    }
+    for case in &after.cases {
+        if case.registration == Nested && missing.contains(&case.key) {
+            cases.remove(&case.key);
+        }
     }
 }
 

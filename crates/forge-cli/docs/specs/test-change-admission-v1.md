@@ -29,8 +29,13 @@ Each finding names an exact repository-relative file and one of:
 | `import-adaptation` | A mapped added file differs from its declared upstream blob; review the full adaptation against upstream |
 
 The detector is a conservative diff heuristic, not a proof of logical
-implication or a language parser. Assertion strengthening can also be flagged. Identical assertions moved within a file and whitespace-only
-assertion edits are canceled; new assertions alone are permitted.
+implication or a language parser. Assertion strengthening can also be flagged.
+New assertions alone are permitted. Moving identical assertions within a file
+or changing code whitespace alone does not require a declaration.
+
+Multiline literals preserve raw lines, including whitespace and comment
+markers. When both file images are available, the detector also compares
+assertions whose opening lines fall outside the diff hunk.
 
 For changed Rust, JavaScript/TypeScript, Python and Java files, the detector
 compares test names and enclosing scopes in the complete pre-image at the
@@ -74,15 +79,16 @@ only the declaration name or enclosing location changes. Comparison keeps
 literal values, assertions and execution attributes.
 
 Python comparison follows continued statements and includes parameter rows
-on the test and every enclosing class. A line inside a multiline literal
-keeps its exact text, even when it starts with a comment marker. An unknown
-decorator or an unresolved enclosing scope keeps the finding.
+on the test and every enclosing class. An unknown decorator or an unresolved
+enclosing scope keeps the finding.
 
 Rust moves and table targets require a recognized test registration at
 crate or inline module level. A conditional compilation guard alone cannot
 register a test. Local functions, associated functions, unknown attributes
 and unresolved conditions on the crate, module or test cannot prove a move
-or a consolidation target.
+or a consolidation target. Macro arguments inside parentheses, brackets or
+braces cannot establish registration. A test name that survives only inside
+a macro still leaves a removal finding.
 
 Incomplete bodies, ambiguous matches and disabled destinations retain their
 findings. A whole test file loses its file-level finding only when all its

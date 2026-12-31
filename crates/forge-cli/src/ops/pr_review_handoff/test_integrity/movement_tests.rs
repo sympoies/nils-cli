@@ -421,6 +421,12 @@ fn macro_tokens_cannot_receive_a_moved_test() {
             }
         }
     }
+    // Adding a same-named macro argument leaves a real sibling registered.
+    let with_sibling = format!("{old}\ndrop_tests!(\n{old}\n);");
+    assert!(
+        check(&patch("tests/api.rs", &old, &with_sibling), "", false).is_ok(),
+        "a registered sibling is still present"
+    );
     assert!(missed.is_empty(), "admitted moves into macros: {missed:?}");
 }
 
