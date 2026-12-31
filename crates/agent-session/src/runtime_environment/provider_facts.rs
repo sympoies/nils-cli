@@ -41,6 +41,11 @@ pub(crate) fn custom_claude_endpoint(args: &[String]) -> bool {
     derive("claude", args, true).custom_claude_endpoint
 }
 
+/// Whether Codex account binding applies to these launch arguments.
+pub(crate) fn codex_account_applicable(args: &[String]) -> bool {
+    derive("codex", args, false).facts.account_applicable
+}
+
 fn derive(agent: &str, args: &[String], ambient: bool) -> Launch {
     let mut custom_claude_endpoint = false;
     let mut facts = Facts {
