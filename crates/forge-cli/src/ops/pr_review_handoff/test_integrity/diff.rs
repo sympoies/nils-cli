@@ -6,6 +6,8 @@ use super::{ForgeError, incomplete, limit};
 
 mod cases;
 mod coverage;
+mod evidence;
+pub(crate) use evidence::{Images, Inspection};
 mod scopes;
 mod skip_calls;
 mod syntax;
@@ -31,24 +33,34 @@ struct File {
 
 #[cfg(test)]
 pub(crate) fn detect(patch: &str) -> Result<Vec<Finding>, ForgeError> {
-    detect_with_images(patch, |_| Ok(None))
+    Ok(detect_with_images(patch, |_| Ok(Images::PatchOnly))?.findings)
 }
 
 pub(crate) fn scoped_source(path: &str) -> bool {
     Language::of(path).has_scopes()
 }
 
-pub(super) fn detect_with_images(
-    patch: &str,
-    mut images: impl FnMut(&str) -> Result<Option<(String, String)>, ForgeError>,
-) -> Result<Vec<Finding>, ForgeError> {
-    let mut findings = BTreeSet::new();
+pub(super) fn paths(patch: &str) -> Result<Vec<String>, ForgeError> {
+    let mut paths = Vec::new();
     inspect(patch, |file| {
-        let images = images(&file.new)?;
-        finish(file, images.as_ref(), &mut findings);
+        paths.push(file.new.clone());
         Ok(())
     })?;
-    Ok(findings.into_iter().collect())
+    Ok(paths)
+}
+
+pub(super) fn detect_with_images(
+    patch: &str,
+    mut images: impl FnMut(&str) -> Result<Images, ForgeError>,
+) -> Result<Inspection, ForgeError> {
+    let mut findings = BTreeSet::new();
+    let mut inspection = Inspection::default();
+    inspect(patch, |file| {
+        finish(file, images(&file.new)?, &mut findings, &mut inspection);
+        Ok(())
+    })?;
+    inspection.findings = findings.into_iter().collect();
+    Ok(inspection)
 }
 
 pub(crate) fn additive_coverage(
@@ -61,7 +73,12 @@ pub(crate) fn additive_coverage(
         all_additive &= !file.change_is_non_additive
             && (coverage::file_adds_coverage(file)
                 || (fixture_review(&file.new) && coverage::file_adds_fixture_coverage(file)));
-        finish(file, None, &mut findings);
+        finish(
+            file,
+            Images::PatchOnly,
+            &mut findings,
+            &mut Inspection::default(),
+        );
         Ok(())
     })?;
     Ok(all_additive && findings.is_empty())
@@ -222,7 +239,7 @@ pub(crate) fn source(path: &str) -> bool {
         .is_some_and(|ext| SOURCE_EXTENSIONS.contains(&ext))
 }
 
-fn finish(file: &File, images: Option<&(String, String)>, found: &mut BTreeSet<Finding>) {
+fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection: &mut Inspection) {
     let renamed_test =
         !file.deleted && file.old != file.new && source(&file.old) && test_path(&file.old);
     if renamed_test {
@@ -236,24 +253,45 @@ fn finish(file: &File, images: Option<&(String, String)>, found: &mut BTreeSet<F
     } else {
         &file.new
     };
-    if path.is_empty() || !source(path) {
-        return;
-    }
     let test = test_path(&file.old) || test_path(&file.new);
     let old_language = Language::of(&file.old);
     let new_language = Language::of(&file.new);
     let before = signals(file.before.iter().map(String::as_str), old_language, test);
     let after = signals(file.after.iter().map(String::as_str), new_language, test);
-    let full = images.map(|(before, after)| {
-        (
-            signals(before.lines(), old_language, test),
-            signals(after.lines(), new_language, test),
-        )
-    });
-    let (old_cases, new_cases, old_skips, new_skips) = match &full {
-        Some((old, new)) => (&old.0, &new.0, &old.2, &new.2),
-        None => (&before.0, &after.0, &before.2, &after.2),
+    let mut old_cases = before.0;
+    let mut new_cases = after.0;
+    let mut old_skips = before.2;
+    let mut new_skips = after.2;
+    // Only the existing scoped comparison changes the source of findings.
+    // Additional images supply evidence without altering hunk-based detection.
+    let scoped = (old_language.has_scopes() || new_language.has_scopes())
+        && !file.before.is_empty()
+        && matches!(images, Images::Both(..));
+    let (old, new) = match images {
+        Images::Both(old, new) => (Some(old), Some(new)),
+        Images::Added(text) => (None, Some(text)),
+        Images::Removed(text) => (Some(text), None),
+        Images::PatchOnly => (None, None),
     };
+    if let Some(old) = old {
+        let (image, cases, skips) = evidence::Image::read(old, old_language, test);
+        if scoped {
+            old_cases = cases;
+            old_skips = skips;
+        }
+        inspection.before.insert(file.old.clone(), image);
+    }
+    if let Some(new) = new {
+        let (image, cases, skips) = evidence::Image::read(new, new_language, test);
+        if scoped {
+            new_cases = cases;
+            new_skips = skips;
+        }
+        inspection.after.insert(file.new.clone(), image);
+    }
+    if !source(path) {
+        return;
+    }
     let mut add = |kind: String| {
         found.insert(Finding {
             path: path.clone(),
@@ -264,14 +302,14 @@ fn finish(file: &File, images: Option<&(String, String)>, found: &mut BTreeSet<F
         add("deleted-test".into());
     } else {
         // One row per removed test, so a declaration cannot cover its siblings.
-        for key in removed_keys(old_cases, new_cases) {
+        for key in removed_keys(&old_cases, &new_cases) {
             add(format!("deleted-test:{key}"));
         }
     }
     if removed(&before.1, &after.1) {
         add("assertion-change".into());
     }
-    if removed(new_skips, old_skips) {
+    if removed(&new_skips, &old_skips) {
         add("new-skip".into());
     }
 }
@@ -292,7 +330,23 @@ fn signals<'a>(
     language: Language,
     test_path: bool,
 ) -> (Counts, Counts, Counts) {
+    scan(lines, language, test_path, |_, _, _, _, _| {})
+}
+
+fn scan<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+    language: Language,
+    test_path: bool,
+    mut record: impl FnMut(&str, &str, usize, usize, usize),
+) -> (Counts, Counts, Counts) {
     let mut tests = Counts::new();
+    let mut begin = (0, 0);
+    let mut add = |scopes: &scopes::Scopes, name: &str, (line, column)| {
+        let key = scopes.key(name);
+        let occurrence = tests.entry(key.clone()).or_default();
+        *occurrence += 1;
+        record(&key, name, *occurrence, line, column);
+    };
     let mut assertions = Counts::new();
     let mut skips = Counts::new();
     let mut test_attribute = false;
@@ -301,10 +355,10 @@ fn signals<'a>(
     let mut scopes = scopes::Scopes::default();
     let mut lexical = syntax::LexicalState::default();
     let mut pending: Option<cases::Pending> = None;
-    for raw in lines {
+    for (index, raw) in lines.into_iter().enumerate() {
         if raw == cases::HUNK {
             if let Some(open) = pending.take() {
-                *tests.entry(scopes.key(&open.untitled())).or_default() += 1;
+                add(&scopes, &open.untitled(), begin);
             }
             scopes = scopes::Scopes::default();
             lexical = syntax::LexicalState::default();
@@ -331,10 +385,10 @@ fn signals<'a>(
             } else {
                 match open.resume(&original) {
                     cases::Step::Done(key) => {
-                        *tests.entry(scopes.key(&key)).or_default() += 1;
+                        add(&scopes, &key, begin);
                         consumed = true;
                     }
-                    cases::Step::Untitled(key) => *tests.entry(scopes.key(&key)).or_default() += 1,
+                    cases::Step::Untitled(key) => add(&scopes, &key, begin),
                     cases::Step::Wait(open) => {
                         pending = Some(open);
                         consumed = true;
@@ -355,21 +409,26 @@ fn signals<'a>(
                 let source = scopes::compact(case_source);
                 let code = scopes::compact(case_code);
                 if javascript_case(&code, &source) {
+                    begin = (index + 1, raw.len() - case_source.trim_start().len());
                     match cases::javascript(&source) {
                         Some(cases::Step::Wait(open)) => pending = Some(open),
                         Some(cases::Step::Done(key) | cases::Step::Untitled(key)) => {
-                            *tests.entry(scopes.key(&key)).or_default() += 1;
+                            add(&scopes, &key, begin);
                         }
                         None => {
                             let key = source.split(['{', ':']).next().unwrap_or(&source);
-                            *tests.entry(scopes.key(key)).or_default() += 1;
+                            add(&scopes, key, begin);
                         }
                     }
                 }
             } else if let Some(name) =
                 declaration(case_code.trim(), language, test_path, &mut test_attribute)
             {
-                *tests.entry(scopes.key(&name)).or_default() += 1;
+                add(
+                    &scopes,
+                    &name,
+                    (index + 1, raw.len() - case_source.trim_start().len()),
+                );
             }
         }
         if language.has_scopes() && language != Language::Python {
@@ -402,7 +461,7 @@ fn signals<'a>(
         }
     }
     if let Some(open) = pending {
-        *tests.entry(scopes.key(&open.untitled())).or_default() += 1;
+        add(&scopes, &open.untitled(), begin);
     }
     if !assertion.is_empty() {
         *assertions.entry(assertion).or_default() += 1;

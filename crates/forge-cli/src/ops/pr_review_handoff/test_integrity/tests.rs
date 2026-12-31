@@ -832,14 +832,14 @@ fn file_declarations_fail_closed_and_confirmation_tracks_contents() {
     let original =
         "- tests/sample.rs | assertion-change | Replacement retains the supported contract.";
     let patch = assertion_patch();
-    let (subject, binding, findings) = comparison(
+    let (subject, binding, inspected) = comparison(
         &file_runner(&patch, body, Some(original)),
         &context(),
         7,
         HEAD,
     )
     .unwrap();
-    validate_subject(&subject, &findings).unwrap();
+    validate_subject(&subject, &inspected.findings).unwrap();
     let report = format!(
         "Test changes confirmed: {} (forge-cli {})",
         digest(&subject, &binding),
@@ -904,14 +904,14 @@ fn file_and_body_rows_combine_and_large_file_is_supported() {
     let body = format!(
         "## Test changes\nDeclaration file: declarations.txt\n- src/lib.rs | deleted-test:contract_0 | {reason}"
     );
-    let (subject, binding, findings) = comparison(
+    let (subject, binding, inspected) = comparison(
         &file_runner(&patch, &body, Some(&rows)),
         &context(),
         7,
         HEAD,
     )
     .unwrap();
-    assert_eq!(findings.len(), 500);
+    assert_eq!(inspected.findings.len(), 500);
     let report = format!(
         "Test changes confirmed: {} (forge-cli {})",
         digest(&subject, &binding),

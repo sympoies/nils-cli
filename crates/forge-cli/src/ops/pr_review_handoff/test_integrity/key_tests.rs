@@ -368,9 +368,9 @@ fn multi_hunk_deletions_use_both_immutable_images() {
         let mut runner =
             ComparisonRunner::new(&patch, [subject(HEAD, BASE, ""), subject(HEAD, BASE, "")]);
         runner.images.add(&mut runner.files[0], &before, &after);
-        let (_, _, findings) = comparison(&runner, &context(), 7, HEAD).unwrap();
+        let (_, _, inspected) = comparison(&runner, &context(), 7, HEAD).unwrap();
         assert_eq!(
-            findings,
+            inspected.findings,
             [diff::Finding {
                 path: path.into(),
                 kind: format!("deleted-test:{expected}"),

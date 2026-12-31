@@ -1,7 +1,7 @@
 //! Enumerate complete metadata before acquiring only inspectable source patches.
 use super::{
     BackendRunner, ChangedFile, ForgeError, ProviderContext, Subject, api, diff, files, incomplete,
-    inspect, limit, residual, residual_patch,
+    inspect, limit, residual,
 };
 
 pub(in super::super) fn comparison<R: BackendRunner>(
@@ -9,7 +9,7 @@ pub(in super::super) fn comparison<R: BackendRunner>(
     ctx: &ProviderContext,
     number: u64,
     subject: &Subject,
-) -> Result<(String, Vec<diff::Finding>), ForgeError> {
+) -> Result<(String, diff::Inspection), ForgeError> {
     // Drop patches in gh, before its stdout reaches the backend capture buffer.
     let files = files(runner, ctx, number, subject, true)?;
     let selected: Vec<_> = files
@@ -33,6 +33,7 @@ pub(in super::super) fn comparison<R: BackendRunner>(
     }
     let repo = ctx.repo.as_deref().ok_or_else(incomplete)?;
     let mut patch = String::new();
+    let mut whole = std::collections::BTreeMap::new();
     let mut merge_base = None;
     for (page, slots) in pages(selected.iter().map(|(index, _)| *index)) {
         let start = page * PAGE;
@@ -88,20 +89,17 @@ pub(in super::super) fn comparison<R: BackendRunner>(
                     &format!("test inspection patch exceeds 4 MiB: {}", file.filename),
                 ));
             }
-            let next = if file.patch.is_some() {
-                residual_patch(&file)
-            } else {
-                if file.status != "added" && merge_base.is_none() {
-                    merge_base = Some(residual::merge_base(runner, ctx, subject)?);
-                }
-                residual::patch(
-                    runner,
-                    ctx,
-                    subject,
-                    merge_base.as_deref().unwrap_or(&subject.base),
-                    &file,
-                )
-            };
+            if file.patch.is_none() && file.status != "added" && merge_base.is_none() {
+                merge_base = Some(residual::merge_base(runner, ctx, subject)?);
+            }
+            let next = residual::patch(
+                runner,
+                ctx,
+                subject,
+                merge_base.as_deref().unwrap_or(&subject.base),
+                &file,
+                &mut whole,
+            );
             let next = next.map_err(|error| {
                 if matches!(
                     error.kind(),
@@ -130,10 +128,10 @@ pub(in super::super) fn comparison<R: BackendRunner>(
             patch.push_str(&next);
         }
     }
-    let findings = inspect(runner, ctx, subject, &files, &mut merge_base, &patch)?;
+    let inspection = inspect(runner, ctx, subject, &files, &mut merge_base, &patch, whole)?;
     // Bind skipped paths to immutable blob IDs without retaining their contents.
     let binding = serde_json::json!({"files": files, "patch": patch, "merge_base": merge_base});
-    Ok((binding.to_string(), findings))
+    Ok((binding.to_string(), inspection))
 }
 
 const PAGE: usize = 100;

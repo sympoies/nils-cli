@@ -14,7 +14,7 @@ fn calls(stub: &StubEnv) -> Vec<String> {
 }
 
 /// Content and blob documents for one immutable source image.
-fn write_image(root: &std::path::Path, name: &str, source: &str) -> String {
+pub(super) fn write_image(root: &std::path::Path, name: &str, source: &str) -> String {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha1::{Digest, Sha1};
     let mut hash = Sha1::new();
