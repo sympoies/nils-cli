@@ -228,6 +228,13 @@ agrees.
   cannot reach its input proves none of the intervening rows. These rules
   apply equally to ordinary prompts and literal interrupt markers.
 
+  An answer without proof is never stored, but it can show that a turn went on.
+  This is so when its parent chain reaches a row of the active turn that belongs
+  to this file, and the `sessionId` is missing or changes on the way. Its text
+  then replaces the answer before it, so the turn has no answer until a later row
+  proves one, and the text is counted. If it only calls a tool, the answer before
+  it is `incomplete`. Any other answer without proof changes nothing.
+
   A row is a copy when it, or a row after it, has one of these marks. This rule
   comes before the ones above:
   - `forkedFrom` (`/branch`, and `fork_session` of the public Agent SDK 0.2.204),

@@ -7,6 +7,9 @@
   session ID before a Claude row claims an input or inherits proof. A row that
   states no sessionId carries no proof in either direction, and an answer that
   cannot reach its input proves none of the intervening rows.
+- An unproven answer that continues the active turn replaces the answer before
+  it, so earlier text is not stored as the completed answer. An unproven answer
+  that no parent chain links to the turn leaves a proven answer in place.
 
 ### Why / context
 
@@ -18,8 +21,8 @@
 ### Evidence
 
 - Six synthetic session-boundary cases in claude_copies failed on the pre-fix
-  baseline f512c9201 and pass after the fix; the full nils-agent-memory suite
-  passes; replay of an unchanged archive writes zero rows.
+  baseline f512c9201, and seven cases for unproven answers failed at 24271a95.
+  All pass after the fix, and a replay of an unchanged archive writes zero rows.
 
 ### Links
 

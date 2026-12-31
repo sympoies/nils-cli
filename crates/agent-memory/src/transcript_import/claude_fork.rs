@@ -67,15 +67,21 @@ enum Part {
     End,
 }
 
-/// The rows of `file` in their real order, and where each comes from.
-pub(super) fn rows(file: &str) -> Vec<(&str, Origin)> {
+/// The rows of `file` in their real order, where each comes from, and how many
+/// rows before it the own row stands that `continues` finds.
+pub(super) fn rows(file: &str) -> Vec<(&str, Origin, Option<usize>)> {
     let lines: Vec<_> = file.lines().filter_map(Line::read).collect();
     let ordered = in_order(&lines);
     let origins = origins(&lines, &ordered);
+    let continues = continues(&lines, &ordered, &origins);
     ordered
         .iter()
         .zip(origins)
-        .map(|((index, _), origin)| (lines[*index].line, origin))
+        .zip(continues)
+        .enumerate()
+        .map(|(row, (((index, _), origin), own))| {
+            (lines[*index].line, origin, own.map(|own| row - own))
+        })
         .collect()
 }
 
@@ -157,6 +163,31 @@ fn origins(lines: &[Line], ordered: &[(usize, Option<usize>)]) -> Vec<Origin> {
         }
     }
     origins
+}
+
+/// The nearest own row that the parents of each row lead to, if the session
+/// changes on the way. Such a row has no proof, but it follows the own row.
+fn continues(
+    lines: &[Line],
+    ordered: &[(usize, Option<usize>)],
+    origins: &[Origin],
+) -> Vec<Option<usize>> {
+    let mut reached: Vec<Option<(usize, bool)>> = Vec::with_capacity(ordered.len());
+    for (index, parent) in ordered {
+        reached.push(parent.and_then(|parent| {
+            let (own, changed) = match origins[parent] {
+                Own => (parent, false),
+                _ => reached[parent]?,
+            };
+            let same = lines[*index].same_session(&lines[ordered[parent].0]);
+            Some((own, changed || !same))
+        }));
+    }
+    let changed = |(own, changed): (usize, bool)| changed.then_some(own);
+    reached
+        .into_iter()
+        .map(|row| row.and_then(changed))
+        .collect()
 }
 
 /// The rows from `parent` back to the input of a turn. If the turn has no input,

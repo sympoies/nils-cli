@@ -5,6 +5,7 @@ use std::fs;
 
 use agent_memory::transcript_import::{
     Harness, ImportOptions, Owner, Owners, Report, SkippedPrompts, Source, VersionRange, import,
+    parse,
 };
 use agent_memory::{ArchiveConfig, Row};
 use pretty_assertions::assert_eq;
@@ -570,6 +571,18 @@ const UNMARKED: [(Version, &str); 5] = [
     (V2_1_250, ""),
 ];
 
+/// The stored file of each role.
+fn archived(home: &TempDir) -> [Option<String>; 2] {
+    ["builder", "worker"].map(|role| {
+        let path = home
+            .path()
+            .join(format!("archive/{role}/2026-12.host-a.jsonl"));
+        path.try_exists()
+            .unwrap()
+            .then(|| fs::read_to_string(path).unwrap())
+    })
+}
+
 /// Imports `lines` under owner `b` in both capture modes, from an empty
 /// archive, then replays the same import. Only the stated rows are stored,
 /// and the replay writes nothing and changes no stored bytes.
@@ -583,18 +596,10 @@ fn check_session_link(capture: &'static str, lines: &[Value], expected: &[(&str,
             options.unchanged = None;
         })
     };
-    let snapshot = || {
-        ["builder", "worker"].map(|role| {
-            let path = home
-                .path()
-                .join(format!("archive/{role}/2026-12.host-a.jsonl"));
-            path.try_exists().unwrap().then(|| fs::read(path).unwrap())
-        })
-    };
     let (first, report) = run();
-    let before = snapshot();
+    let before = archived(&home);
     let (replay, second) = run();
-    assert_eq!(snapshot(), before);
+    assert_eq!(archived(&home), before);
     assert_eq!(second.total_written(), 0);
     assert_eq!(replay, first);
     assert_eq!(first, stored(expected), "{capture}");
@@ -680,6 +685,177 @@ fn a_missing_session_cannot_bridge_a_parent_chain() {
     let input = prompt("b", "first", "input");
     reply.as_object_mut().unwrap().remove("session_id");
     check_session_link("import", &[input, gap, reply], &[("b", "input")]);
+}
+
+/// An answer that states no `session_id`, and `session` as its `sessionId`.
+fn unproven_answer(session: Option<&str>, text: &str, parent: Option<&str>) -> Value {
+    let mut row = answer("b", text);
+    row.as_object_mut().unwrap().remove("session_id");
+    row["sessionId"] = session.into();
+    row["parentUuid"] = parent.into();
+    row
+}
+
+/// A proven prompt of `b`, its answer "early", a row that breaks the proof, and
+/// the answer "late" that continues the turn. The row in between is of another
+/// session, or states none.
+fn broken_turns() -> [Vec<Value>; 2] {
+    [Some("a"), None].map(|session| {
+        let mut gap = row("attachment", "gap", "a");
+        gap["sessionId"] = session.into();
+        gap["parentUuid"] = "early".into();
+        vec![
+            prompt("b", "first", "question"),
+            unproven_answer(Some("b"), "early", Some("question")),
+            gap,
+            unproven_answer(Some("b"), "late", Some("gap")),
+        ]
+    })
+}
+
+/// "late" is not stored, because nothing proves it. "early" did not end the
+/// turn, so it is not stored as the answer either.
+fn check_broken_turns(capture: &'static str) {
+    for lines in broken_turns() {
+        check_session_link(capture, &lines, &[("b", "question")]);
+    }
+}
+
+#[test]
+fn import_does_not_store_the_answer_before_an_unproven_one() {
+    check_broken_turns("import");
+}
+
+#[test]
+fn reconcile_does_not_store_the_answer_before_an_unproven_one() {
+    check_broken_turns("reconcile");
+}
+
+/// The archive already holds "late", from a transcript that proved it.
+#[test]
+fn an_archive_with_the_later_answer_does_not_get_the_earlier_one() {
+    for capture in ["import", "reconcile"] {
+        for lines in broken_turns() {
+            let home = TempDir::new().unwrap();
+            let run = |lines: &[Value]| {
+                let lines = written_by("2.1.310", lines);
+                let sources = [("a", "builder", &[][..]), ("b", "worker", &lines[..])];
+                import_with(&home, &sources, |options| {
+                    options.capture = capture;
+                    options.unchanged = None;
+                })
+            };
+            let mut proven = lines.clone();
+            proven[3]["session_id"] = "b".into();
+            let (rows, _) = run(&proven);
+            assert_eq!(rows, stored(&[("b", "question"), ("b", "late")]));
+            let before = archived(&home);
+            let (_, report) = run(&lines);
+            assert_eq!(archived(&home), before, "{capture}");
+            assert_eq!(report.total_written(), 0);
+        }
+    }
+}
+
+/// The text and `incomplete` mark of each row that `files` yield.
+fn parsed(files: &[&[Value]]) -> Vec<(String, Option<bool>)> {
+    let text = |rows: &&[Value]| {
+        let lines = written_by("2.1.310", rows);
+        let lines: Vec<_> = lines.iter().map(Value::to_string).collect();
+        lines.join("\n")
+    };
+    let files: Vec<_> = files.iter().map(text).collect();
+    let files: Vec<_> = files.iter().map(String::as_str).collect();
+    let owner = Owner {
+        role: "worker".into(),
+        session_id: "session-b".into(),
+        host: "host-a".into(),
+        ..Default::default()
+    };
+    let rows = parse(Harness::Claude, &files, &owner);
+    rows.into_iter()
+        .map(|row| (row.text, row.incomplete))
+        .collect()
+}
+
+/// A tool call that nothing proves also shows that the turn went on.
+#[test]
+fn an_unproven_tool_call_leaves_the_answer_before_it_incomplete() {
+    for mut lines in broken_turns() {
+        lines[3]["message"]["content"] = json!([{"type":"tool_use","name":"Bash","input":{}}]);
+        lines.extend(turn("b", "next"));
+        let rows = [
+            ("question", None),
+            ("early", Some(true)),
+            ("next", None),
+            ("next answer", None),
+        ];
+        let rows = rows.map(|(text, incomplete)| (text.to_string(), incomplete));
+        assert_eq!(parsed(&[&lines]), rows);
+    }
+}
+
+/// An unproven answer that no parent links to the turn says nothing about it.
+fn check_unlinked_answer(capture: &'static str) {
+    for session in [None, Some("b")] {
+        let mut lines = turn("b", "one");
+        lines.push(unproven_answer(session, "unlinked", None));
+        let one = [("b", "one"), ("b", "one answer")];
+        check_session_link(capture, &lines, &one);
+        lines.extend(turn("b", "two"));
+        let both = [&one[..], &[("b", "two"), ("b", "two answer")]].concat();
+        check_session_link(capture, &lines, &both);
+    }
+}
+
+#[test]
+fn import_keeps_a_proven_answer_before_an_unlinked_one() {
+    check_unlinked_answer("import");
+}
+
+#[test]
+fn reconcile_keeps_a_proven_answer_before_an_unlinked_one() {
+    check_unlinked_answer("reconcile");
+}
+
+/// A row that continues an earlier turn is not a part of the last one, also
+/// when a continued file repeats the rows of that turn.
+#[test]
+fn an_unproven_answer_replaces_only_the_answer_of_its_own_turn() {
+    let both = [turn("b", "one"), turn("b", "two")].concat();
+    let after = |text: &str| unproven_answer(None, "more", Some(text));
+    let texts = |files: &[&[Value]]| -> Vec<_> {
+        let rows = parsed(files).into_iter();
+        rows.map(|(text, _)| text).collect()
+    };
+    let all = ["one", "one answer", "two", "two answer"];
+    for (parent, expected) in [("one answer", &all[..]), ("two answer", &all[..3])] {
+        let same_file = [&both[..], &[after(parent)]].concat();
+        assert_eq!(texts(&[&same_file]), expected, "{parent}");
+        assert_eq!(texts(&[&both, &same_file]), expected, "{parent}");
+    }
+    // One session states all rows, so the link that the second file lacks
+    // changes nothing.
+    let mut whole = both.clone();
+    for row in &mut whole {
+        row.as_object_mut().unwrap().remove("session_id");
+    }
+    let more = unproven_answer(Some("b"), "more", Some("two answer"));
+    assert_eq!(texts(&[&whole, &[whole[3].clone(), more]]), all);
+}
+
+/// An answer can prove its prompt after another branch of the turn was read.
+/// The session never changes, so that branch does not replace the answer.
+#[test]
+fn an_unproven_branch_of_the_same_session_keeps_the_proven_answer() {
+    let input = user("question", "b", "first", "question".into());
+    let mut branch = row("attachment", "branch", "b");
+    branch["parentUuid"] = "question".into();
+    let mut proven = answer("b", "proven");
+    proven["parentUuid"] = "question".into();
+    let more = unproven_answer(Some("b"), "more", Some("branch"));
+    let rows = [("b", "question"), ("b", "proven")];
+    check_session_link("import", &[input, branch, proven, more], &rows);
 }
 
 #[test]
