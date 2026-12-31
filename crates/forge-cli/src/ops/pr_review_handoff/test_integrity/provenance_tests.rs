@@ -36,8 +36,10 @@ fn ordinary_cleanup_ignores_large_non_test_deletions() {
             .sum::<usize>()
             > 4 * 1024 * 1024
     );
-    let (_, _, findings) = fixture.inspect().unwrap();
-    assert!(findings.is_empty());
+    let (_, _, inspected) = comparison(&fixture, &fixture.ctx(), 7, HEAD).unwrap();
+    assert!(inspected.findings.is_empty());
+    assert!(inspected.before.is_empty());
+    assert_eq!(inspected.after["tests/contract0.rs"].cases[0].line, 2);
     let calls = fixture.calls.borrow();
     assert!(!calls.iter().any(|call| call.contains("/compare/")));
     // 26 metadata pages, then one patch read for the page holding the tests.
@@ -103,6 +105,7 @@ impl ImportFixture {
 
     fn inspect(&self) -> Result<(Subject, String, Vec<diff::Finding>), ForgeError> {
         comparison(self, &self.ctx(), 7, HEAD)
+            .map(|(subject, binding, inspected)| (subject, binding, inspected.findings))
     }
 }
 
@@ -431,9 +434,12 @@ fn existing_modified_and_deleted_tests_cannot_be_omitted_by_import_mappings() {
         "assert(value === 42);",
         "assert(value);",
     );
-    let (_, _, findings) = fixture.inspect().unwrap();
+    let (_, _, inspected) = comparison(&fixture, &fixture.ctx(), 7, HEAD).unwrap();
+    let deleted = "vendor/tests/import1.test.ts";
+    assert_eq!(inspected.before[deleted].source, "// shared test helper");
+    assert!(!inspected.after.contains_key(deleted));
     assert_eq!(
-        findings,
+        inspected.findings,
         vec![
             diff::Finding {
                 path: "vendor/tests/import0.test.ts".into(),

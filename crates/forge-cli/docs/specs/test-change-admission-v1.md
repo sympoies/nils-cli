@@ -289,10 +289,12 @@ fresh subject read confirms the PR head, base and body are unchanged; a change
 is `test_changes_incomplete`. Provider calls are bounded per run by the
 [provider call budget](forge-review-state-v1.md#provider-call-budget).
 
-Scoped inspection of modified files reads verified UTF-8 blobs by immutable
-merge-base and head, even when the provider supplies a patch. Whole-file
-additions and removals can use their complete patches. The backend response
-ceiling also applies to these image reads.
+Inspection reads verified UTF-8 blobs at the merge base and head for scoped
+source files and Go test files (`*_test.go`), including renames without hunks.
+Whole-file additions and removals can use their complete patches. The backend
+response ceiling also applies to these image reads. The comparison retains
+each scoped key, occurrence, source location and original text internally.
+These additional reads leave finding keys and confirmation inputs unchanged.
 
 The images of up to 25 files arrive in one GraphQL read of the two commits' tree
 entries. An image is used only when it is a regular-file blob, is neither

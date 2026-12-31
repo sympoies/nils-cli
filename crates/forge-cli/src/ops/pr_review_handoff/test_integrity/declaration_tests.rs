@@ -46,8 +46,8 @@ fn emitted_declaration_for_added_and_modified_tests_is_accepted() {
         &patch,
         [subject(HEAD, BASE, body), subject(HEAD, BASE, body)],
     );
-    let (_, _, findings) = comparison(&runner, &context(), 7, HEAD).unwrap();
-    assert_eq!(expected_declaration(&findings), body);
+    let (_, _, inspected) = comparison(&runner, &context(), 7, HEAD).unwrap();
+    assert_eq!(expected_declaration(&inspected.findings), body);
     admit(
         subject(HEAD, BASE, body),
         subject(HEAD, BASE, body),

@@ -470,10 +470,17 @@ fn stale_and_retired_declarations_reach_each_warning_surface() {
         - api_test.go | assertion-change | This row describes an unchanged assertion.\n";
     let fixture = |confirmation: &str| {
         let stub = integrity_fixture(body, confirmation, "contributor");
+        let root = stub.tempdir.path();
+        call_budget::write_image(
+            root,
+            "base-content",
+            "package sample\n\nfunc TestRemoved(t *testing.T) {}",
+        );
+        let head = call_budget::write_image(root, "head-content", "package sample\n");
         write_files(
             &stub,
             &[json!({
-                "filename": "api_test.go", "status": "modified", "sha": HEAD,
+                "filename": "api_test.go", "status": "modified", "sha": head,
                 "additions": 0, "deletions": 1,
                 "patch": "@@ -3 +2,0 @@\n-func TestRemoved(t *testing.T) {}"
             })],

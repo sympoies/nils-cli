@@ -9,7 +9,7 @@ pub(in super::super) fn comparison<R: BackendRunner>(
     ctx: &ProviderContext,
     number: u64,
     subject: &Subject,
-) -> Result<(String, Vec<diff::Finding>), ForgeError> {
+) -> Result<(String, diff::Inspection), ForgeError> {
     // Drop patches in gh, before its stdout reaches the backend capture buffer.
     let files = files(runner, ctx, number, subject, true)?;
     let selected: Vec<_> = files
@@ -130,10 +130,10 @@ pub(in super::super) fn comparison<R: BackendRunner>(
             patch.push_str(&next);
         }
     }
-    let findings = inspect(runner, ctx, subject, &files, &mut merge_base, &patch)?;
+    let inspection = inspect(runner, ctx, subject, &files, &mut merge_base, &patch)?;
     // Bind skipped paths to immutable blob IDs without retaining their contents.
     let binding = serde_json::json!({"files": files, "patch": patch, "merge_base": merge_base});
-    Ok((binding.to_string(), findings))
+    Ok((binding.to_string(), inspection))
 }
 
 const PAGE: usize = 100;

@@ -67,7 +67,12 @@ impl Images {
         use base64::{Engine, engine::general_purpose::STANDARD};
         use sha1::{Digest, Sha1};
         for (commit, source) in [(MERGE_BASE, before), (HEAD, after)] {
-            let path = file["filename"].as_str().unwrap();
+            let path = if commit == MERGE_BASE {
+                file["previous_filename"].as_str()
+            } else {
+                None
+            }
+            .unwrap_or_else(|| file["filename"].as_str().unwrap());
             let mut hash = Sha1::new();
             hash.update(format!("blob {}\0", source.len()));
             hash.update(source);
@@ -213,5 +218,61 @@ fn javascript_cases_are_named_by_their_full_title() {
     assert_eq!(
         deleted_kinds("tests/api.test.ts", before, "it('a: x', () => {});"),
         vec!["deleted-test:it('a:y'", "deleted-test:it('a:z'"]
+    );
+}
+
+#[test]
+fn incomplete_go_images_refuse_comparison() {
+    let diff = patch(
+        "api_test.go",
+        "func TestOld(t *testing.T) {}",
+        "func TestNew(t *testing.T) {}",
+    );
+    let metadata = subject(HEAD, BASE, "");
+    let make_runner = || ComparisonRunner::new(&diff, [metadata.clone(), metadata.clone()]);
+    let mut runner = make_runner();
+    runner
+        .images
+        .0
+        .retain(|path, _| !path.contains("/git/blobs/"));
+    assert!(
+        comparison(&runner, &context(), 7, HEAD).is_err(),
+        "missing Go images must refuse the comparison"
+    );
+    let (_, binding, inspected) = comparison(&make_runner(), &context(), 7, HEAD).unwrap();
+    assert!(serde_json::from_str::<Value>(&binding).unwrap()["merge_base"].is_null());
+    let findings = inspected.findings;
+    assert_eq!(inspected.after["api_test.go"].cases[0].key, "TestNew");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].kind, "deleted-test:TestOld");
+}
+
+#[test]
+fn unchanged_rename_pins_both_paths_and_preserves_scoped_occurrences() {
+    let patch =
+        "diff --git a/tests/a.rs b/tests/b.rs\nrename from tests/a.rs\nrename to tests/b.rs\n";
+    let source = "mod suite {\n    #[test]\n    fn same() { assert_eq!(v, \"}\"); }\n    #[test]\n    fn same() {}\n}";
+    let metadata = subject(HEAD, BASE, "");
+    let mut runner = ComparisonRunner::new(patch, [metadata.clone(), metadata]);
+    runner.files[0]["patch"] = json!("");
+    runner.images.add(&mut runner.files[0], source, source);
+    let (_, _, inspected) = comparison(&runner, &context(), 7, HEAD).unwrap();
+    let image = &inspected.before["tests/a.rs"];
+    assert_eq!(image, &inspected.after["tests/b.rs"]);
+    assert_eq!(image.source, source);
+    assert_eq!(
+        image
+            .cases
+            .iter()
+            .map(|case| (case.key.as_str(), case.occurrence, case.line))
+            .collect::<Vec<_>>(),
+        [("suite::same", 1, 3), ("suite::same", 2, 5)]
+    );
+    assert_eq!(
+        inspected.findings,
+        [diff::Finding {
+            path: "tests/a.rs".into(),
+            kind: "deleted-test".into()
+        }]
     );
 }
