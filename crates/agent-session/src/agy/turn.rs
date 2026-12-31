@@ -34,7 +34,7 @@ use command_exits::CommandExits;
 pub(super) const FIRST_PROMPT_REQUEST: u64 = 100;
 /// Open tool calls tracked per turn. More means the evidence is not bounded.
 pub(super) const OPEN_TOOL_LIMIT: usize = 64;
-/// Progress is projected at most this often, unless the denial count changes.
+/// Denials and attention changes bypass this progress interval.
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(2);
 /// Updates that carry no work. Everything else counts as provider work.
 const METADATA_UPDATES: [&str; 5] = [
@@ -92,6 +92,8 @@ struct Active {
     denials: u32,
     /// Open call IDs and whether each call was identified as an execute call.
     open_tools: BTreeMap<String, bool>,
+    /// Subset of open_tools. A pending question holds its attention sequence.
+    questions: BTreeMap<String, Option<u64>>,
     interrupt: Option<Reply>,
     /// A standalone send waits for the first provider evidence of its turn.
     send: Option<SendReply>,
@@ -214,6 +216,7 @@ impl Tracker {
         Observation {
             request: self.active.as_ref().map_or(0, |active| active.request),
             sequence: self.sequence,
+            question: None,
             kind,
             turn,
             failure: None,
@@ -258,6 +261,7 @@ impl Tracker {
             failure: None,
             denials: 0,
             open_tools: BTreeMap::new(),
+            questions: BTreeMap::new(),
             interrupt: None,
             send: None,
             last_progress: Instant::now(),
@@ -464,7 +468,8 @@ impl Tracker {
             self.confirm_send();
         }
         let active = self.active.as_mut()?;
-        if active.last_progress.elapsed() < PROGRESS_INTERVAL {
+        let attention = id.and_then(|id| active.question_update(id, update, self.sequence + 1));
+        if attention.is_none() && active.last_progress.elapsed() < PROGRESS_INTERVAL {
             return None;
         }
         active.last_progress = Instant::now();
@@ -474,7 +479,12 @@ impl Tracker {
             continuation_refused: None,
             usage_resets_at: None,
         };
-        Some(self.observation(TurnEventKind::Progress, turn))
+        let Some((kind, question)) = attention else {
+            return Some(self.observation(TurnEventKind::Progress, turn));
+        };
+        let mut observation = self.observation(kind, turn);
+        observation.question = Some(question);
+        Some(observation)
     }
 
     fn response(&mut self, message: &Value) -> Option<Observation> {
@@ -574,6 +584,41 @@ impl Tracker {
         }
         self.publish();
         Some(observation)
+    }
+}
+
+impl Active {
+    /// agy 1.6.4 identifies the tool on the first frame. Later updates can
+    /// carry only the call ID and status. Never classify the question text.
+    fn question_update(
+        &mut self,
+        id: &str,
+        update: &Value,
+        sequence: u64,
+    ) -> Option<(TurnEventKind, u64)> {
+        if !self.open_tools.contains_key(id) {
+            return self
+                .questions
+                .remove(id)?
+                .map(|key| (TurnEventKind::AttentionCleared, key));
+        }
+        if update["sessionUpdate"] == "tool_call"
+            && update["kind"] == "other"
+            && update["name"] == "ask_question"
+        {
+            self.questions.entry(id.to_owned()).or_default();
+        }
+        let pending = self.questions.get_mut(id)?;
+        match text(update, "status") {
+            Some("pending") if pending.is_none() => {
+                *pending = Some(sequence);
+                Some((TurnEventKind::AttentionRequested, sequence))
+            }
+            Some("in_progress") => pending
+                .take()
+                .map(|key| (TurnEventKind::AttentionCleared, key)),
+            _ => None,
+        }
     }
 }
 
@@ -1394,6 +1439,7 @@ mod tests {
         let observation = Observation {
             request: FIRST_PROMPT_REQUEST,
             sequence: 1,
+            question: None,
             kind: TurnEventKind::TurnStarted,
             turn: AgyTurn {
                 restricted_denial_count: 0,
@@ -1426,6 +1472,7 @@ mod tests {
         let observation = Observation {
             request: FIRST_PROMPT_REQUEST,
             sequence: 1,
+            question: None,
             kind: TurnEventKind::TurnStarted,
             turn: AgyTurn {
                 restricted_denial_count: 0,
