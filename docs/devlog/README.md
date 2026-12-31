@@ -191,4 +191,15 @@ bullet — is refused by `devlog check` before it can merge or fold.
 
 <!-- devlog-pending-index -->
 
-- [2026-12-29-find-retained-local-claude-conversations-in-history-and-archive-scans-18f579c1ad95de6b-5e1bc](pending/2026-12-29-find-retained-local-claude-conversations-in-history-and-archive-scans-18f579c1ad95de6b-5e1bc.md)
+- [2026-12-31-codex-attention-lost-ack](pending/2026-12-31-codex-attention-lost-ack.md)
+- [2026-12-31-codex-attention-write-lifetime](pending/2026-12-31-codex-attention-write-lifetime.md)
+- [2026-12-31-fold-proof-coverage](pending/2026-12-31-fold-proof-coverage.md)
+- [2026-12-31-issue-4474-codex-attention](pending/2026-12-31-issue-4474-codex-attention.md)
+- [2026-12-31-issue-4600-cleanup-run-id](pending/2026-12-31-issue-4600-cleanup-run-id.md)
+- [2026-12-31-issue-4891-runtime-auth-health](pending/2026-12-31-issue-4891-runtime-auth-health.md)
+- [2026-12-31-issue-5469-claude-final-capture](pending/2026-12-31-issue-5469-claude-final-capture.md)
+- [2026-12-31-issue-5469-claude-fork-dialog-rules](pending/2026-12-31-issue-5469-claude-fork-dialog-rules.md)
+- [2026-12-31-issue-5587-unnumbered-tool-permissions](pending/2026-12-31-issue-5587-unnumbered-tool-permissions.md)
+- [2026-12-31-lifecycle-authority-fixture-timeout](pending/2026-12-31-lifecycle-authority-fixture-timeout.md)
+- [2026-12-31-prompt-marker-read-failure](pending/2026-12-31-prompt-marker-read-failure.md)
+- [2026-12-31-verify-review-enrollment-at-merge](pending/2026-12-31-verify-review-enrollment-at-merge.md)
