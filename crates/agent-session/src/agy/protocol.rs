@@ -679,7 +679,7 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
                 return Err(FrameProblem::Oversized.error(size));
             }
             if chunk.is_empty() {
-                return Err(FrameProblem::InvalidJson.error(size));
+                return Err(FrameProblem::Truncated.error(size));
             }
             if self.size <= FRAME_LIMIT && size > FRAME_LIMIT {
                 let prefix = std::mem::take(&mut self.bytes);
@@ -754,6 +754,7 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
 #[derive(serde::Deserialize, Serialize)]
 enum FrameProblem {
     Oversized,
+    Truncated,
     InvalidJson,
     JsonRpcVersion,
     AcpVersion,
@@ -769,7 +770,7 @@ impl FrameProblem {
     fn error(self, size: usize) -> CliError {
         let reason = match self {
             Self::Oversized => "oversized frame",
-            Self::InvalidJson => "invalid JSON",
+            Self::Truncated | Self::InvalidJson => "invalid JSON",
             Self::JsonRpcVersion => "wrong JSON-RPC version",
             Self::AcpVersion => "wrong protocol version",
         };
@@ -787,6 +788,16 @@ impl FrameProblem {
             })),
         )
     }
+}
+
+/// EOF can follow a prefix in either the drain reader or a reload reader.
+/// A complete malformed frame says nothing about provider exit.
+pub(super) fn provider_output_ended(error: &CliError) -> bool {
+    error.code() == "agy-acp-provider-unavailable"
+        || error
+            .details()
+            .and_then(|details| FrameFailure::deserialize(details).ok())
+            .is_some_and(|frame| matches!(frame.problem, FrameProblem::Truncated))
 }
 
 // Across the bridge/start boundary carry only a known reason and, for frames, a count.

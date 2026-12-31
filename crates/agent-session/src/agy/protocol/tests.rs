@@ -462,6 +462,7 @@ async fn oversized_tool_result_keeps_the_completion_and_next_frame() {
 async fn invalid_provider_frames_report_only_reason_and_wire_size() {
     for (line, reason) in [
         ("synthetic-private\n", "invalid JSON"),
+        ("synthetic-private", "invalid JSON"),
         (
             "{\"jsonrpc\":\"synthetic-private\"}\n",
             "wrong JSON-RPC version",

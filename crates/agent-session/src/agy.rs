@@ -719,7 +719,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         // Either the ACP pipe or the child wait can report the exit first.
         // Keep the matched failure until a live worker has reloaded.
         match result {
-            Err(error) if error.code() == "agy-acp-provider-unavailable" && turns.login_expired() => {
+            Err(error) if turns.login_expired() && protocol::provider_output_ended(&error) => {
                 Err(protocol::login_expired())
             }
             other => other,

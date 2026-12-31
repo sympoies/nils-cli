@@ -57,6 +57,7 @@ exit_front() {
     kill "$worker"
     wait "$worker" 2>/dev/null || :
   fi
+  if [ -e truncated-exit ]; then printf '{"jsonrpc":"2.0",'; fi
   exit 15
 }
 late_call() {
@@ -171,6 +172,10 @@ while IFS= read -r line; do
       fi
       case "$line" in *"\"sessionId\":\"$sid\""*) ;; *) exit 12 ;; esac
       if [ -e hold-reload ]; then gate reload; fi
+      if [ -e malformed-close ]; then
+        printf '%s\n' '{"jsonrpc":"2.0",'
+        continue
+      fi
       if [ -e exit-on-close ]; then
         if [ -e late-on-close ]; then late_call; fi
         exit_front
@@ -1729,6 +1734,47 @@ fn provider_exit_in_reload_with_newer_login() {
 #[test]
 fn provider_exit_in_reload_without_newer_login() {
     exit_during_reload(false);
+}
+
+#[test]
+fn provider_exit_in_wait_mid_frame() {
+    let h = start(
+        &["complete-command", "exit-in-wait", "truncated-exit"],
+        None,
+    );
+    failure_observed(&h);
+    h.wait_file("leave-entered");
+    h.touch("leave-release");
+    assert_expired_exit(&h, "session/prompt");
+}
+
+#[test]
+fn provider_exit_in_reload_mid_frame() {
+    let h = start(
+        &[
+            "complete-command",
+            "hold-reload",
+            "exit-on-close",
+            "truncated-exit",
+        ],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    bridge_entered_reload(&h);
+    h.touch("reload-release");
+    assert_expired_exit(&h, "session/close");
+}
+
+#[test]
+fn malformed_close_frame_after_expiry_keeps_the_protocol_error() {
+    let h = start(
+        &["malformed-close", "hold-reload"],
+        Some("2099-01-01T00:00:00Z"),
+    );
+    bridge_entered_reload(&h);
+    h.touch("reload-release");
+    wait_stopped(&h, "agy-acp-invalid-frame");
+    assert_eq!(methods(&h).last().unwrap(), "session/close");
+    assert_eq!(prompts(&h).len(), 1);
 }
 
 #[test]

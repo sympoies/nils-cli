@@ -17,7 +17,8 @@
 
 - Four synthetic wait and reload cases reproduced the provider-only error on
   main. They now check one initialization, one prompt, one command effect and
-  the expired-login reason with and without a newer login.
+  the expired-login reason with and without a newer login. Both phases also
+  cover exit mid-frame. A complete malformed frame keeps its protocol error.
 
 ### Links
 

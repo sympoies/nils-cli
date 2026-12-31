@@ -340,10 +340,12 @@ frame that remains incomplete at the deadline prevents continuation.
 
 If the ACP front exits during the wait or reload after a matched expiry,
 the session stops with `agy-login-expired`, even with a newer login on disk.
-The bridge never starts another front or sends a continuation after that
-exit. The next user or mailbox message can start a new worker. A worker
-exit alone does not end the wait while the front remains live. An exit
-without a matched expiry keeps its ordinary provider error.
+This also applies when the output ends partway through a frame. A complete
+malformed frame still reports a protocol error. The bridge never starts
+another front or sends a continuation after that exit. The next user
+or mailbox message can start a new worker. A worker exit alone does not end
+the wait while the front remains live. An exit without a matched expiry
+keeps its ordinary provider error.
 
 If the late update arrives before the response to `session/close`, the reload
 finishes but the continuation is not sent. The next send then needs no other
