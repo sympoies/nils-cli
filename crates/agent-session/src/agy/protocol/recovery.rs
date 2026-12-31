@@ -77,7 +77,10 @@ pub(in crate::agy) async fn recover(
             turns.finish_recovery();
             return Ok(());
         }
+        // The read that ended the turn can already have buffered the start
+        // of a late update. Let receive classify it before sending close.
         if frames.bytes.is_empty()
+            && frames.output.buffer().is_empty()
             && let Some(expiry) = login.newer_expiry()
         {
             break expiry;

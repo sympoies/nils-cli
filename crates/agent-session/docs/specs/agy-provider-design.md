@@ -331,8 +331,10 @@ and then needs a new worker. A tool update that arrives after a matched
 expiry, also while a recovery is pending, leads to the same state. The state
 is not idle: shell reservations and interrupts are refused as unavailable.
 
-The bridge reads provider output during the renewal wait. A late tool update
-ends the wait. If the ACP front process exits during the wait or the
+The bridge reads provider output during the renewal wait. Before sending
+close, it finishes any frame already buffered with the end of the failed
+turn, even if the login is already renewed. A late tool update ends the
+wait. If the ACP front process exits during the wait or the
 close/load exchange, the bridge can replace it once for the failed prompt.
 The original renewal deadline stays in force. A worker exit alone does not
 prove that the front process exited.

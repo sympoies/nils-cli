@@ -853,6 +853,25 @@ fn an_unsettled_worker_after_the_renewal_wait_keeps_the_key_and_the_late_call() 
 }
 
 #[test]
+fn renewal_at_recovery_entry_waits_for_a_buffered_partial_update() {
+    // The same write ends the turn and starts a tool update. Make the
+    // renewal visible on the very first check after worker capture.
+    let h = start(&["half-update"], Some("2099-01-01T00:00:00Z"));
+    failure_observed(&h);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        (
+            methods(&h).last().unwrap().as_str(),
+            readiness(&h.context, &record(&h))
+        ),
+        ("session/prompt", Readiness::Busy)
+    );
+    h.touch("half-release");
+    wait_for_admission(&h, Readiness::NeedsWorker);
+    assert_eq!(prompts(&h).len(), 1);
+}
+
+#[test]
 fn a_login_during_a_partial_late_frame_waits_for_its_end() {
     let (h, _wait) = start_with_long_wait(&["half-update"], "60000");
     failure_observed(&h);
