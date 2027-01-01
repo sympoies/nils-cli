@@ -2384,6 +2384,7 @@ mod tests {
                 runtime_identity_digest: String::new(),
                 lost_since_epoch: None,
                 binary_version: None,
+                resume_evidence: None,
             },
         );
         locked.save().expect("persist fixture");

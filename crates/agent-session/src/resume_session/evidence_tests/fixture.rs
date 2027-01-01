@@ -2,8 +2,9 @@
 //! Marker files in the fixture root select one exit of a resume.
 use super::*;
 use crate::coordination::broker::test_support;
+use crate::coordination::resume_link::{self, Position};
+use crate::resume_session::evidence::{Boundary, starting};
 use pretty_assertions::assert_eq;
-use std::os::unix::fs::PermissionsExt;
 
 pub(super) const ID: &str = "resume-evidence";
 pub(super) const OLD: &str = "stopped-incarnation";
@@ -169,6 +170,193 @@ impl Fixture {
         ));
     }
 
+    /// Fail the restoration after a launch that created nothing. Settlement
+    /// has not written yet, so the restoration is the second write.
+    pub(super) fn fail_launch_restoration(&self) {
+        crate::fail_session_record_write_on_nth_call(2);
+    }
+
+    /// Resume until the armed boundary unwinds it.
+    pub(super) fn crash(&self, boundary: Boundary) {
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.resume()))
+            .expect_err("the resume must reach the armed boundary");
+        assert_eq!(unwound.downcast_ref::<Boundary>(), Some(&boundary));
+    }
+
+    /// Stop whatever an interrupted resume left running. Its launch wrapper
+    /// revokes the broker on exit when that broker was committed.
+    pub(super) fn end_runtime(&self) {
+        if self.root.join("pane").exists() {
+            self.exit();
+        }
+    }
+
+    /// Clear the marker an interrupted termination left, as its recovery does.
+    pub(super) fn finish_termination(&self) {
+        let mut record = self.record();
+        record.extra.remove(DELETE_TMUX_TERMINATION_STATE_KEY);
+        write_session_record(&self.context, &record).unwrap();
+    }
+
+    fn edit_registry(&self, edit: impl FnOnce(&mut Value)) {
+        let mut locked = crate::coordination::lock_registry(&self.context).unwrap();
+        let mut registry = serde_json::to_value(&locked.registry).unwrap();
+        edit(&mut registry);
+        locked.registry = serde_json::from_value(registry).unwrap();
+        locked.save().unwrap();
+    }
+
+    pub(super) fn edit_broker(&self, edit: impl FnOnce(&mut Value)) {
+        self.edit_registry(|registry| edit(&mut registry["brokers"][ID]));
+    }
+
+    /// A broker from a release that saved no process identity.
+    pub(super) fn forget_broker_identity(&self, launch: &str) {
+        self.edit_broker(|broker| {
+            assert_eq!(broker["incarnation"], launch);
+            broker.as_object_mut().unwrap().remove("runtime_identity");
+        });
+        self.expire_heartbeat();
+    }
+
+    /// What recovery by the running owner commits: the broker and its unread
+    /// mail move to the record's launch in one registry save.
+    pub(super) fn owner_recovery(&self) {
+        let record = self.record();
+        let current = crate::coordination::incarnation(&record).unwrap();
+        let mut locked = crate::coordination::lock_registry(&self.context).unwrap();
+        resume_link::move_for_test(&self.context, &mut locked.registry, &record, &current);
+        locked.save().unwrap();
+    }
+
+    pub(super) fn unread(&self, id: &str, incarnation: &str) {
+        let now = crate::coordination::now_epoch();
+        self.edit_registry(|registry| {
+            registry["messages"].as_array_mut().unwrap().push(json!({
+                "schema_version": "agent-session.message.v1",
+                "message_id": id,
+                "sender_session_id": "sender",
+                "sender_incarnation": "sender-incarnation",
+                "recipient_session_id": ID,
+                "recipient_incarnation": incarnation,
+                "state": "unread",
+                "revision": 1,
+                "reply_to": null,
+                "reply_depth": 0,
+                "created_at": crate::coordination::timestamp(now),
+                "created_at_epoch": now,
+                "created_at_epoch_millis": now * 1000,
+                "expires_at": crate::coordination::timestamp(now + 86_400),
+                "expires_at_epoch": now + 86_400,
+                "category": "handoff",
+                "body_bytes": 12,
+                "body": "private body"
+            }));
+        });
+    }
+
+    pub(super) fn message(&self, id: &str) -> Value {
+        let registry = self.registry();
+        let rows: Vec<_> = registry["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["message_id"] == id)
+            .collect();
+        assert_eq!(rows.len(), 1, "{id}");
+        rows[0].clone()
+    }
+
+    /// Mail is one unread copy that follows the broker, and the newest carry
+    /// in the evidence names exactly that copy.
+    pub(super) fn assert_one_readable_copy(&self, id: Option<&str>, case: &str) {
+        let Some(id) = id else {
+            return;
+        };
+        let message = self.message(id);
+        assert_eq!(message["state"], "unread", "{case}");
+        assert_eq!(
+            message["recipient_incarnation"],
+            self.broker_position().0.as_str(),
+            "{case}"
+        );
+        let link = &self.registry()["brokers"][ID]["resume_evidence"];
+        if link.is_object() {
+            assert_eq!(
+                link["carried"],
+                json!([{"message_id": id, "revision": message["revision"]}]),
+                "{case}"
+            );
+        }
+    }
+
+    /// Replay every settled step from the first attempt: each starts from the
+    /// positions the one before it left.
+    pub(super) fn assert_chain(&self, case: &str) {
+        let at = |value: &Value| {
+            (
+                value["session_incarnation"].as_str().unwrap().to_string(),
+                value["runtime_generation"].as_u64().unwrap(),
+            )
+        };
+        let attempts = self.attempts();
+        let mut record = at(&attempts[0]["from_record"]);
+        let mut broker = at(&attempts[0]["from_broker"]);
+        for attempt in &attempts {
+            assert_eq!(at(&attempt["from_record"]), record, "{case}");
+            assert_eq!(at(&attempt["from_broker"]), broker, "{case}");
+            let to = at(&attempt["to"]);
+            assert_eq!(to.1, record.1 + 1, "{case}");
+            match attempt["settlement"]["outcome"].as_str().unwrap() {
+                "no-step" => {}
+                "failed-record-only" => record = to,
+                "failed-restored" => broker = to,
+                "failed-kept" | "resumed" => {
+                    record = to.clone();
+                    broker = to;
+                }
+                other => panic!("{case}: {other}"),
+            }
+        }
+        assert_eq!(self.record_position(), record, "{case}");
+        assert_eq!(self.broker_position(), broker, "{case}");
+    }
+
+    pub(super) fn check(&self) -> Result<starting::Endpoint, starting::NotProved> {
+        let record = self.record();
+        let machine = crate::board::machine_identity(None, &self.context);
+        self.check_as(&machine, ID, &record.created_at, &self.record_position().0)
+    }
+
+    pub(super) fn check_as(
+        &self,
+        machine: &str,
+        session_id: &str,
+        session_created_at: &str,
+        session_incarnation: &str,
+    ) -> Result<starting::Endpoint, starting::NotProved> {
+        let authority = crate::lock_exact_session_authority(&self.context, ID)
+            .unwrap()
+            .unwrap();
+        let before = (self.evidence(), self.registry());
+        let result = starting::check(
+            &self.context,
+            &authority,
+            &starting::Expected {
+                machine,
+                session_id,
+                session_created_at,
+                session_incarnation,
+            },
+        );
+        assert_eq!((self.evidence(), self.registry()), before, "read only");
+        result
+    }
+
+    pub(super) fn assert_unproved(&self) {
+        assert!(self.check().is_err());
+    }
+
     /// End the running pane as its provider would: the process leaves, then
     /// the launch wrapper revokes its broker.
     pub(super) fn exit(&self) {
@@ -226,12 +414,33 @@ impl Fixture {
             .unwrap_or(Value::Null)
     }
 
-    /// The newest attempt in the saved evidence.
-    pub(super) fn attempt(&self) -> Value {
+    pub(super) fn edit_evidence(&self, edit: impl FnOnce(&mut Value)) {
+        let mut evidence = self.evidence();
+        edit(&mut evidence);
+        crate::write_private_file(
+            &self.evidence_path(),
+            &serde_json::to_vec(&evidence).unwrap(),
+        )
+        .unwrap();
+    }
+
+    pub(super) fn attempts(&self) -> Vec<Value> {
         self.evidence()["attempts"]
             .as_array()
-            .and_then(|attempts| attempts.last().cloned())
-            .unwrap_or(Value::Null)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The newest attempt in the saved evidence.
+    pub(super) fn attempt(&self) -> Value {
+        self.attempts().pop().unwrap_or(Value::Null)
+    }
+}
+
+pub(super) fn position((launch, generation): &(String, u64)) -> Position {
+    Position {
+        session_incarnation: launch.clone(),
+        runtime_generation: *generation,
     }
 }
 

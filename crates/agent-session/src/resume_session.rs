@@ -1,8 +1,11 @@
 //! Relaunch existing managed sessions, preserving owned lifecycle continuity.
 use super::*;
 
+pub(crate) mod evidence;
 #[cfg(test)]
 mod evidence_tests;
+
+use evidence::Boundary;
 
 pub(super) fn resume_session_by_id(
     context: &CliContext,
@@ -142,6 +145,7 @@ pub(super) fn resume_runtime<T>(
         restart::launch_plan(context, &record)?
     };
     let (agent, resume_args) = (plan.agent, plan.args.clone());
+    evidence::recover(context, &mut record, tmux_bin);
     if recorded_runtime_is_from_prior_boot(&record) {
         record.extra.remove(DELETE_TMUX_TERMINATION_STATE_KEY);
     }
@@ -210,8 +214,12 @@ pub(super) fn resume_runtime<T>(
     runtime_teardown::retire_confirmed_broker(context, &record, tmux_bin, termination_state)?;
     record.extra.remove(DELETE_TMUX_TERMINATION_STATE_KEY);
     let previous_record = record.clone();
-    let previous_runtime =
-        coordination::capture_stopped_runtime(context, &previous_record, tmux_bin)?;
+    let mut evidence = evidence::Recorder::open(context, &previous_record, tmux_bin);
+    let previous_runtime = coordination::capture_stopped_runtime(
+        context,
+        &evidence.broker_record(&previous_record),
+        tmux_bin,
+    )?;
     let app_server_managed = agent == AgentKind::Codex
         && (codex_app_server::runtime_is_supported(&previous_record)
             || codex_account::binding_is_present(&previous_record));
@@ -239,6 +247,8 @@ pub(super) fn resume_runtime<T>(
             .map(|runtime| runtime.extra.clone())
             .unwrap_or_default(),
     });
+    evidence.begin(&record)?;
+    evidence::reached(Boundary::AttemptSaved);
     if matches!(agent, AgentKind::Claude | AgentKind::Codex) {
         session_model::ModelSettings::store_launch(&mut record);
     }
@@ -271,8 +281,10 @@ pub(super) fn resume_runtime<T>(
     provider_continuity::append(&previous_record, &mut record, kind);
     conversation::unfollowed::keep_not_opened(context, &previous_record, &mut record);
     runtime_environment::write_launch_record(context, &mut record)?;
+    evidence::reached(Boundary::RecordWritten);
     drop(admission);
     activity::activate_runtime(context, &record)?;
+    evidence::reached(Boundary::ActivityWritten);
     if let Err(error) = coordination::prepare(context, &record) {
         let _ = write_session_record(context, &previous_record);
         let _ = activity::restore_snapshot(context, &record.id, &previous_activity);
@@ -301,7 +313,8 @@ pub(super) fn resume_runtime<T>(
     let launch_error = match launch {
         Ok(identity) => {
             if let Err(err) = persist_launched_tmux_identity(context, &mut record, &identity) {
-                match recover_failed_tmux_launch(
+                match stop_recorded_launch(
+                    &evidence,
                     context,
                     &mut record,
                     tmux_bin,
@@ -314,12 +327,16 @@ pub(super) fn resume_runtime<T>(
                         return Err(termination_err);
                     }
                 }
-            } else if let Err(err) = establish_coordination_broker_with_previous(
-                context,
-                &record,
-                Some(&previous_runtime),
-            ) {
-                match recover_failed_tmux_launch(
+            } else if let Err(err) = {
+                evidence::reached(Boundary::IdentityPersisted);
+                establish_coordination_broker_with_previous(
+                    context,
+                    &record,
+                    Some(&previous_runtime),
+                )
+            } {
+                match stop_recorded_launch(
+                    &evidence,
                     context,
                     &mut record,
                     tmux_bin,
@@ -332,16 +349,20 @@ pub(super) fn resume_runtime<T>(
                         return Err(termination_err);
                     }
                 }
-            } else if let Err(err) = release_held_runtime(
-                context,
-                &record,
-                LaunchKind::for_restore(plan.restores_history()),
-            )
+            } else if let Err(err) = {
+                evidence::reached(Boundary::BrokerActivated);
+                release_held_runtime(
+                    context,
+                    &record,
+                    LaunchKind::for_restore(plan.restores_history()),
+                )
+            }
             .and_then(|()| {
                 runtime.map_or(Ok(()), |runtime| runtime.wait_resumed(context, &mut record))
             }) {
                 // The agy bridge waits for the released launch gate.
-                match recover_failed_tmux_launch(
+                match stop_recorded_launch(
+                    &evidence,
                     context,
                     &mut record,
                     tmux_bin,
@@ -359,7 +380,8 @@ pub(super) fn resume_runtime<T>(
             }
         }
         Err(err) if tmux_launch_may_have_created_runtime(&err) => {
-            match recover_failed_tmux_launch(
+            match stop_recorded_launch(
+                &evidence,
                 context,
                 &mut record,
                 tmux_bin,
@@ -377,9 +399,13 @@ pub(super) fn resume_runtime<T>(
     };
     if let Some(launch_err) = launch_error {
         let coordination_revoke = contention::revoke_failed_resume(context, &record, &launch_err);
+        evidence::reached(Boundary::Revoked);
         let record_restore = write_session_record(context, &previous_record);
+        evidence::reached(Boundary::RecordRestored);
         let activity_restore = activity::restore_snapshot(context, &record.id, &previous_activity);
+        evidence::reached(Boundary::ActivityRestored);
         let artifact_restore = startup_artifacts.restore();
+        evidence.settle();
         if coordination_revoke.is_err()
             || record_restore.is_err()
             || activity_restore.is_err()
@@ -400,6 +426,9 @@ pub(super) fn resume_runtime<T>(
         }
         return Err(contention::resume_error(launch_err));
     }
+    evidence::reached(Boundary::Released);
+    // Any later readiness wait or stop leaves this success in place.
+    evidence.resumed();
     if let (Ok(previous_incarnation), Ok(current_incarnation)) = (
         coordination::incarnation(&previous_record),
         coordination::incarnation(&record),
@@ -413,6 +442,22 @@ pub(super) fn resume_runtime<T>(
     }
     startup_artifacts.discard();
     Ok(finish(record, bootstrap, true))
+}
+
+/// Native cleanup of this launch. Its stop proof is saved before a rollback can
+/// overwrite the record that holds it.
+fn stop_recorded_launch(
+    evidence: &evidence::Recorder<'_>,
+    context: &CliContext,
+    record: &mut SessionRecord,
+    tmux_bin: &Path,
+    known_identity: Option<&TmuxRuntimeIdentity>,
+    operation: SessionTerminationOperation,
+) -> Result<(), CliError> {
+    recover_failed_tmux_launch(context, record, tmux_bin, known_identity, operation)?;
+    evidence::reached(Boundary::CleanedUp);
+    evidence.stopped(record);
+    Ok(())
 }
 
 pub(super) fn render_resumed_text(result: &SessionView) -> String {

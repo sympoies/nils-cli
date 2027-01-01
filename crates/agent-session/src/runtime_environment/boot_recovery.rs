@@ -357,7 +357,7 @@ pub(crate) fn run_prepare(context: &CliContext, args: PrepareShutdownArgs) -> i3
     }
 }
 
-fn current_boot_id() -> Option<String> {
+pub(crate) fn current_boot_id() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
         crate::linux_boot_id().ok()

@@ -3,8 +3,20 @@ use super::*;
 use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::{Value, json};
 
+use evidence::fail_save_on_nth_call;
+use evidence::starting::NotProved;
+use std::os::unix::fs::PermissionsExt;
+
+mod exits;
+mod failures;
 mod fixture;
-use fixture::{BLOCK_BROKER_GATE, FAIL_LAUNCH, Fixture, GARBLED_LAUNCH, ID, OLD, PRIOR_HEARTBEAT};
+mod gaps;
+mod interruption;
+
+use fixture::{
+    BLOCK_BROKER_GATE, BLOCK_LAUNCH_GATE, FAIL_LAUNCH, Fixture, GARBLED_LAUNCH, HOLD_KILL, ID, OLD,
+    PRIOR_HEARTBEAT, position,
+};
 
 const NOT_CREATED: &str = "duplicate session: as-resume-evidence\n";
 
