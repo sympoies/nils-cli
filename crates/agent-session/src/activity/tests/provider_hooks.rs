@@ -1127,20 +1127,6 @@ fn provider_mapping_uses_only_metadata_and_conservative_finality() {
     .expect("claude event");
     assert_eq!(claude.kind, TurnEventKind::TurnCompleted);
     assert_eq!(claude.confidence, Confidence::Observed);
-
-    let dsh = normalize_provider_hook(
-        AgentKind::Dsh,
-        Some("post_llm_call"),
-        "runtime-1",
-        &json!({
-            "session_id": "provider-session",
-            "assistant_response": "discarded"
-        }),
-    )
-    .expect("DSH mapping")
-    .expect("DSH event");
-    assert_eq!(dsh.kind, TurnEventKind::TurnCompleted);
-    assert_eq!(dsh.confidence, Confidence::Authoritative);
 }
 
 #[test]
@@ -1638,11 +1624,6 @@ fn frozen_provider_fixtures_replay_through_each_adapter() {
                 TurnEventKind::TurnFailed,
             ],
         ),
-        (
-            AgentKind::Dsh,
-            include_str!("../../../tests/fixtures/activity/dsh-events.jsonl"),
-            vec![TurnEventKind::TurnStarted, TurnEventKind::TurnCompleted],
-        ),
     ];
     for (agent, fixture, expected) in cases {
         let normalized = fixture
@@ -1666,7 +1647,6 @@ fn frozen_provider_fixtures_replay_through_each_adapter() {
             let serialized = serde_json::to_string(&event).expect("normalized event json");
             assert!(!serialized.contains("codex-session"));
             assert!(!serialized.contains("claude-session"));
-            assert!(!serialized.contains("dsh-session"));
             assert!(!serialized.contains("tool-1"));
             assert!(!serialized.contains("subagent-secret"));
             assert!(!serialized.contains("rate_limit"));

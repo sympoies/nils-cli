@@ -60,7 +60,6 @@ impl Metric {
 enum Provider {
     Claude,
     Codex,
-    Dsh,
     Unknown,
 }
 
@@ -129,7 +128,6 @@ fn collect_at(
         provider: match record.agent.as_str() {
             "claude" => Provider::Claude,
             "codex" => Provider::Codex,
-            "dsh" => Provider::Dsh,
             _ => Provider::Unknown,
         },
         transcript_scope: "selected_primary_file",

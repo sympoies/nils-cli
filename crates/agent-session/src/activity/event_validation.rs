@@ -62,12 +62,12 @@ pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Re
         }
     }
     // agy reports only through its bridge's correlated turn evidence.
-    if !(matches!(event.provider.as_str(), "codex" | "claude" | "dsh")
+    if !(matches!(event.provider.as_str(), "codex" | "claude")
         || (event.provider == "agy" && event.agy_turn.is_some()))
     {
         return Err(CliError::data(
             "activity-provider-unsupported",
-            "activity event provider must be codex, claude, or dsh",
+            "activity event provider must be codex or claude for provider hooks",
             None,
         ));
     }

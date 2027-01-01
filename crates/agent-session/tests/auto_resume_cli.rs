@@ -131,7 +131,7 @@ fn local_auto_resume_rejects_invalid_mutations_without_writing_state() {
 
 #[test]
 fn local_auto_resume_keeps_shared_provider_and_failover_guards() {
-    let fixture = Fixture::new("dsh");
+    let fixture = Fixture::new("retired");
     assert_eq!(fixture.auto_resume(&[])["supported"], false);
     let refused = fixture.run(&[
         "auto-resume",

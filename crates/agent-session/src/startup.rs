@@ -159,10 +159,6 @@ pub(super) fn start_interactive_tmux(
                 command.arg("--name").arg(title);
             }
         }
-        (None, AgentKind::Dsh) => {
-            // The launch profile's agent_bin owns the whole command line.
-            command.args(provider_launch_args);
-        }
     }
     if crate::claude_structured::is_ours(record) {
         return resume_session::evidence::launch(state_dir, record, || {

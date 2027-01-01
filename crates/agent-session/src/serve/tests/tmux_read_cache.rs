@@ -10,7 +10,7 @@ async fn concurrent_session_reads_share_tmux_inventory() {
     };
     for id in ["first", "second"] {
         let mut record = test_record(id, &format!("hs-{id}"));
-        record.agent = "dsh".into();
+        record.agent = "retired".into();
         fs::create_dir_all(session_dir(&context, id)).unwrap();
         crate::write_session_record(&context, &record).unwrap();
     }
@@ -46,7 +46,7 @@ async fn session_reads_observe_inventory_change_after_refresh_window() {
         host: None,
     };
     let mut record = test_record("first", "hs-first");
-    record.agent = "dsh".into();
+    record.agent = "retired".into();
     fs::create_dir_all(session_dir(&context, "first")).unwrap();
     crate::write_session_record(&context, &record).unwrap();
     let inventory = temp.path().join("inventory");
@@ -148,7 +148,7 @@ fn glance_fixture() -> (tempfile::TempDir, CliContext) {
         host: None,
     };
     let mut record = test_record("first", "hs-first");
-    record.agent = "dsh".into();
+    record.agent = "retired".into();
     fs::create_dir_all(session_dir(&context, "first")).unwrap();
     crate::write_session_record(&context, &record).unwrap();
     (temp, context)
@@ -201,7 +201,7 @@ async fn concurrent_slow_inventory_reads_share_one_spawn() {
     };
     for id in ["first", "second"] {
         let mut record = test_record(id, &format!("hs-{id}"));
-        record.agent = "dsh".into();
+        record.agent = "retired".into();
         fs::create_dir_all(session_dir(&context, id)).unwrap();
         crate::write_session_record(&context, &record).unwrap();
     }
@@ -309,7 +309,7 @@ async fn retitle_collection_observes_transition_during_warm_inventory() {
 async fn stalled_glance_does_not_block_another_target() {
     let (temp, context) = glance_fixture();
     let mut record = test_record("second", "hs-second");
-    record.agent = "dsh".into();
+    record.agent = "retired".into();
     fs::create_dir_all(session_dir(&context, "second")).unwrap();
     crate::write_session_record(&context, &record).unwrap();
     let started = temp.path().join("started");

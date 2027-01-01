@@ -111,16 +111,6 @@ fn build_args(
         session["agent_profile"] = json!(profile);
     }
     if let Some(account) = &args.account {
-        match args.agent {
-            cli::AgentKind::Codex | cli::AgentKind::Claude | cli::AgentKind::Agy => (),
-            _ => {
-                return Err(CliError::usage(
-                    "console-start-account-unsupported",
-                    "--account requires Codex, Claude or agy",
-                    None,
-                ));
-            }
-        };
         session["account"] = json!(account);
     }
     // A service, an operator-level principal, may name any parent; a

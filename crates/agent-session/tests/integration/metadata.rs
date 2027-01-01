@@ -144,7 +144,7 @@ fn metadata_attach_is_revision_fenced_and_exactly_replayable() {
     seed_session(&state_dir, "metadata-target");
     write_private(
         &request,
-        br#"{"schema_version":"agent-session.metadata-attachment.request.v1","label":"acceptance.synthetic","value":"DSH-METADATA-731"}"#,
+        br#"{"schema_version":"agent-session.metadata-attachment.request.v1","label":"acceptance.synthetic","value":"SESSION-METADATA-731"}"#,
     );
 
     let request_arg = request.to_string_lossy().into_owned();
@@ -174,7 +174,7 @@ fn metadata_attach_is_revision_fenced_and_exactly_replayable() {
     assert_eq!(data(&first)["metadata"]["label"], "acceptance.synthetic");
     assert!(data(&first)["metadata"]["attachment_id"].is_string());
     assert!(data(&first)["metadata"].get("value_digest").is_none());
-    assert!(!first.to_string().contains("DSH-METADATA-731"));
+    assert!(!first.to_string().contains("SESSION-METADATA-731"));
 
     let replay = run(&state_dir, &args);
     assert_eq!(replay.code, 0, "stderr={}", replay.stderr_text());
@@ -250,7 +250,7 @@ fn metadata_attach_is_revision_fenced_and_exactly_replayable() {
     );
     let stored_text = serde_json::to_string(&stored).expect("stored session text");
     assert!(!stored_text.contains("metadata-acceptance-001"));
-    assert!(!stored_text.contains("DSH-METADATA-731"));
+    assert!(!stored_text.contains("SESSION-METADATA-731"));
     assert_eq!(
         fs::metadata(state_dir.join("sessions/metadata-target/session.json"))
             .expect("stored session metadata")
@@ -294,7 +294,7 @@ fn metadata_attach_rejects_key_rebinding_and_stale_revisions_without_mutation() 
 
     write_private(
         &request,
-        br#"{"schema_version":"agent-session.metadata-attachment.request.v1","label":"acceptance.synthetic","value":"DSH-METADATA-CHANGED"}"#,
+        br#"{"schema_version":"agent-session.metadata-attachment.request.v1","label":"acceptance.synthetic","value":"SESSION-METADATA-CHANGED"}"#,
     );
     let key_conflict = attach("stable-key", "1");
     assert_eq!(key_conflict.code, 65);
@@ -476,7 +476,7 @@ fn metadata_exact_replay_survives_later_revision() {
     );
     write_private(
         &second_request,
-        br#"{"schema_version":"agent-session.metadata-attachment.request.v1","label":"acceptance.synthetic","value":"DSH-METADATA-SECOND"}"#,
+        br#"{"schema_version":"agent-session.metadata-attachment.request.v1","label":"acceptance.synthetic","value":"SESSION-METADATA-SECOND"}"#,
     );
     let first_arg = first_request.to_string_lossy().into_owned();
     let second_arg = second_request.to_string_lossy().into_owned();
@@ -600,7 +600,7 @@ fn metadata_attach_rejects_capacity_overflow_without_mutation() {
     let before = fs::read(&record_path).expect("capacity record before overflow");
     write_private(
         &request,
-        br#"{"schema_version":"agent-session.metadata-attachment.request.v1","label":"acceptance.synthetic","value":"DSH-METADATA-OVERFLOW"}"#,
+        br#"{"schema_version":"agent-session.metadata-attachment.request.v1","label":"acceptance.synthetic","value":"SESSION-METADATA-OVERFLOW"}"#,
     );
     let request_arg = request.to_string_lossy().into_owned();
     let overflow = run(
@@ -912,7 +912,7 @@ fn concurrent_distinct_mutations_conflict_then_retry_without_lost_updates() {
         ("topic", "alpha-topic", "distinct-alpha-key"),
         (
             "acceptance.synthetic",
-            "DSH-METADATA-BETA",
+            "SESSION-METADATA-BETA",
             "distinct-beta-key",
         ),
     ]
@@ -1037,7 +1037,7 @@ mod lock_open_retry {
     use agent_session::SESSION_LOCK_OPEN_ATTEMPTS;
     use pretty_assertions::assert_eq;
 
-    const REQUEST: &[u8] = br#"{"schema_version":"agent-session.metadata-attachment.request.v1","label":"acceptance.synthetic","value":"DSH-METADATA-731"}"#;
+    const REQUEST: &[u8] = br#"{"schema_version":"agent-session.metadata-attachment.request.v1","label":"acceptance.synthetic","value":"SESSION-METADATA-731"}"#;
 
     fn attach(state_dir: &Path, request: &Path, fault: &str) -> CmdOutput {
         let request_arg = request.to_string_lossy().into_owned();

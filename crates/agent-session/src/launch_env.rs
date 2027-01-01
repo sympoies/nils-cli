@@ -243,14 +243,16 @@ mod tests {
         }
         impl Drop for Server {
             fn drop(&mut self) {
-                let _ = Command::new(&self.tmux)
-                    .arg("-S")
-                    .arg(&self.socket)
-                    .arg("kill-server")
-                    .output();
+                for target in ["=env-fixture", "=keepalive"] {
+                    let _ = Command::new(&self.tmux)
+                        .arg("-S")
+                        .arg(&self.socket)
+                        .args(["kill-session", "-t", target])
+                        .output();
+                }
             }
         }
-        for agent in ["codex", "claude", "dsh"] {
+        for agent in ["codex", "claude", "agy"] {
             let tmp = tempfile::TempDir::new().unwrap();
             let output = tmp.path().join("provider-env");
             let (socket_dir, socket) = nils_test_support::short_socket_path("tmux.sock");

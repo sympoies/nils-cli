@@ -32,9 +32,9 @@ pub(crate) fn with_name<T>(name: &'static str, action: impl FnOnce() -> T) -> T 
     action()
 }
 
-pub(crate) fn dsh_readiness_guidance() -> String {
+pub(crate) fn bridge_readiness_guidance() -> String {
     format!(
-        "The launch profile's own launcher installs the bridge hook for dsh panes; use {} readiness for the authenticated runtime checkpoint contract",
+        "Use {} readiness for the authenticated runtime checkpoint contract",
         executable()
     )
 }
@@ -71,7 +71,7 @@ mod tests {
                 projection["recovery"]["command"],
                 "session-control resume worker"
             );
-            assert!(dsh_readiness_guidance().contains("session-control readiness"));
+            assert!(bridge_readiness_guidance().contains("session-control readiness"));
         });
         assert_eq!(executable(), nils_common::session_binary::NAME);
         assert_eq!(SCHEMA_PREFIX, "agent-session");

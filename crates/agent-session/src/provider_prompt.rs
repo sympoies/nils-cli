@@ -1744,7 +1744,7 @@ pub(crate) fn history_root_for_record(record: &SessionRecord) -> Option<PathBuf>
             .map(|dir| dir.join("sessions"))
             .or_else(codex_sessions_root),
         AgentKind::Claude => claude_projects_root_for_record(record, claude_projects_root()),
-        AgentKind::Agy | AgentKind::Dsh => None,
+        AgentKind::Agy => None,
     }
 }
 
@@ -1781,7 +1781,7 @@ fn resolve_provider_prompt_source_from_roots(
             ProviderKind::Claude,
             claude_source::resolve(claude_root?, &resume.session_id)?,
         ),
-        AgentKind::Agy | AgentKind::Dsh => return None,
+        AgentKind::Agy => return None,
     };
     Some(ProviderPromptSource {
         provider,

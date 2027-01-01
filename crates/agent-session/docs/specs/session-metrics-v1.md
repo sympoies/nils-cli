@@ -14,7 +14,7 @@ There is no CLI selector, subscription, federation operation or new listener.
 | --- | --- |
 | `schema_version` | `"agent-session.session-metrics.v1"` |
 | `observed_at` | RFC3339 UTC collector sample time |
-| `provider` | `claude`, `codex`, `dsh` or `unknown` |
+| `provider` | `claude`, `codex`, or `unknown` |
 | `transcript_scope` | `"selected_primary_file"` |
 | `compaction_scope` | `"retained_transcript"` |
 | `transcript_bytes` | Metric: retained primary file length in bytes, including an unfinished suffix |

@@ -7,9 +7,7 @@ fn run(dir: &Path, args: &[&str]) -> CmdOutput {
 
 #[test]
 fn message_reminder_claims_each_live_unread_generation_once() {
-    // DSH sessions have no serve prompt route; their policy hook claims the
-    // fixed reminder through this command at a safe model-step boundary
-    // (sympoies/nils-cli#2011).
+    // A stored hook-delivered receipt remains claimable exactly once.
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let state_dir = tmp.path().join("state");
     fs::create_dir(&state_dir).expect("state");
@@ -31,7 +29,7 @@ fn message_reminder_claims_each_live_unread_generation_once() {
     // Exercise the hook-only recipient, whose plain route is explicit.
     let path = state_dir.join("sessions/beta/session.json");
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    record["agent"] = json!("dsh");
+    record["agent"] = json!("retired");
     fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
     let body = tmp.path().join("body.txt");
     fs::write(&body, "REMINDER-BODY-CANARY").expect("body");
@@ -271,7 +269,7 @@ fn message_reminder_gives_up_under_lock_contention_without_claiming() {
     );
     let path = state_dir.join("sessions/beta/session.json");
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    record["agent"] = json!("dsh");
+    record["agent"] = json!("retired");
     fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
     let body = tmp.path().join("body.txt");
     fs::write(&body, "contended reminder body").expect("body");

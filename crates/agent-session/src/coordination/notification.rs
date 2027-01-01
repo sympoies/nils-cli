@@ -28,8 +28,7 @@ const REASON_ATTEMPTING: &str = "notification-attempting";
 const REASON_MIGRATED_UNKNOWN: &str = "migrated-attempt-outcome-unknown";
 const REASON_INVALID_STATE: &str = "notification-state-invalid";
 const MAX_ATTEMPT_HISTORY: usize = 8;
-/// serve has no prompt route to the recipient; its policy hook claims the
-/// reminder at the runtime's own safe boundary instead.
+/// Persisted receipts can identify a generation reserved for a hook reminder.
 pub(crate) const REASON_HOOK_DELIVERED: &str = "hook-delivered";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -180,8 +179,8 @@ pub(crate) fn has_pending_content(
 /// its policy hook, under the caller's registry lock.
 ///
 /// Only a live unread generation that serve has not started submitting is
-/// claimable: `queued`, or the `undeliverable`/`hook-delivered` state serve
-/// records for a hook-delivered recipient. The claim records the generation as
+/// claimable: `queued`, or a stored `undeliverable`/`hook-delivered` receipt.
+/// The claim records the generation as
 /// submitted in one step, so neither serve nor a repeated hook call announces
 /// it again; a later send advances the generation.
 pub(crate) fn claim_hook_reminder(

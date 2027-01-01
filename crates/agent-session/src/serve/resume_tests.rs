@@ -149,7 +149,7 @@ async fn target_resume_refusals_preserve_terminal_details_and_never_create() {
         (json!({"agent_profile":"unsupported"}), "resume-unsupported"),
         (json!({"agent_args":["--resume",ID]}), "resume-unsupported"),
         (json!({"resume":"../bad"}), "resume-unsupported"),
-        (json!({"agent":"dsh"}), "resume-unsupported"),
+        (json!({"agent":"retired"}), "resume-unsupported"),
     ] {
         for route in ["/resume-preflight/v1", "/sessions/resume/v1"] {
             let mut body = json!({"agent":"claude","resume":ID});
@@ -507,4 +507,32 @@ async fn serve_agy_model_rejects_conflicting_or_unsupported_selectors() {
         assert_eq!(body["error"]["code"], code);
     }
     assert!(!state.exists());
+}
+
+#[tokio::test]
+async fn unsupported_record_is_refused_before_http_lifecycle_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let (state, _, tmux) = fixture(temp.path());
+    let path = state.join("sessions/source/session.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["runtime"]["kind"] = json!("external-worker");
+    record["runtime"]["agent_profile"] = json!("fixture");
+    fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+    executable(&tmux, "#!/bin/sh\ntouch \"$0.called\"\nexit 1\n");
+    let st = crate::serve::tests::state(&state, Some(TOKEN), tmux);
+    let before = snapshot(temp.path());
+    for (route, body) in [
+        ("/sessions/source/resume", json!({})),
+        (
+            "/sessions",
+            json!({"id":"source","agent":"claude","cwd":temp.path()}),
+        ),
+    ] {
+        let (_, result) = post(router(st.clone()), route, Some(TOKEN), body).await;
+        assert_eq!(
+            result["error"]["code"], "unsupported-agent-profile",
+            "{route} {result}"
+        );
+        assert_eq!(snapshot(temp.path()), before);
+    }
 }

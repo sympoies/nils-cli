@@ -34,7 +34,7 @@ The only accepted JSON shape is:
 {
   "schema_version": "agent-session.metadata-attachment.request.v1",
   "label": "acceptance.synthetic",
-  "value": "DSH-METADATA-731"
+  "value": "SESSION-METADATA-731"
 }
 ```
 
@@ -48,7 +48,7 @@ The request contract is closed:
   registry is a contract review.
 - `value` is 1-256 UTF-8 bytes, has no control or surrounding whitespace, and
   is rejected when it resembles a credential or filesystem path. Values for
-  `acceptance.synthetic` use the `DSH-METADATA-<identifier>` grammar; other
+  `acceptance.synthetic` use the `SESSION-METADATA-<identifier>` grammar; other
   labels accept only lowercase public slugs of at most 64 bytes.
 - Unknown or nested fields are rejected, including environment, command,
   executable, argument, script, path, credential, and arbitrary patch fields.

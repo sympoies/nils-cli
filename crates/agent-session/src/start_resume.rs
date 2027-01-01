@@ -366,7 +366,6 @@ impl Request {
             AgentKind::from_name(&self.agent).ok_or_else(|| refusal("resume-unsupported"))?;
         let id = uuid::Uuid::parse_str(&self.resume).map_err(|_| refusal("resume-unsupported"))?;
         if self.agent_profile.is_some()
-            || agent == AgentKind::Dsh
             || id.to_string() != self.resume
             || (agent == AgentKind::Agy && (!self.agent_args.is_empty() || id.is_nil()))
         {
@@ -532,6 +531,14 @@ fn find_matching_sources(
             continue;
         }
         let observed = read()?;
+        if observed.agent == agent.as_str()
+            && observed
+                .provider_resume
+                .as_ref()
+                .is_some_and(|p| p.session_id == id)
+        {
+            session_model::ensure_supported_session(&observed)?;
+        }
         let matches = |r: &SessionRecord| {
             r.agent == agent.as_str()
                 && r.provider_resume
@@ -547,6 +554,7 @@ fn find_matching_sources(
         }
         sources.push(lock_source(context, &source_id)?);
         let current = read()?;
+        session_model::ensure_supported_session(&current)?;
         if !matches(&current) {
             return Err(refusal("resume-source-unknown"));
         }

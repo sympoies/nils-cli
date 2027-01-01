@@ -206,7 +206,7 @@ fn refresh_without_provider_evidence_keeps_the_recorded_settings() {
 #[test]
 fn refresh_rejects_agents_without_a_provider_transcript() {
     let fixture = Fixture::new();
-    fixture.seed("dsh", &[], json!({}));
+    fixture.seed("retired", &[], json!({}));
 
     let error = refresh(&fixture.context, "refresh-fixture").unwrap_err();
 

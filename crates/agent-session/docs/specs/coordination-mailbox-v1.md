@@ -817,12 +817,9 @@ the same transcript-based reconciliation used by idle submission. Replaced incar
 coordination-off sessions, retained `hermes` records, unmanaged sessions, and other unsupported
 providers are explicitly undeliverable.
 
-DeepSeek Harness (DSH) recipients, meaning an external `dsh` lane or a retained
-DSH session record, have no serve prompt route. serve
-marks their generation `undeliverable` with reason `hook-delivered`. The DSH
-runtime instead calls `agent-hook dispatch --product dsh` at every model step,
-and its prompt-time rule runs the authenticated
-`agent-session message reminder`. Under the registry lock, that command claims
+For an unknown agent, serve marks the generation `undeliverable` with reason
+`provider-unsupported`. The registry can also contain a prior `hook-delivered`
+receipt. Under the registry lock, authenticated `agent-session message reminder` claims
 the exact recipient incarnation's generation when it is live, unread, and
 either `queued` or `undeliverable`/`hook-delivered`. It records the generation
 as `prompt_submitted`, so a generation is announced once whichever owner
@@ -830,16 +827,12 @@ claims it, and returns the same fixed prompt, or `null` when nothing is
 pending. A generation that serve is already submitting is not claimable. A
 later send re-queues the receipt as usual.
 
-Hook delivery is at most once per generation. The claim is persisted before the hook reads the output, so
-a hook child that is killed or abandoned after the save loses that generation's reminder until the next
-send. To keep that window small, the command authenticates, claims, and saves under one registry
-acquisition whose wait is bounded at 1 second, well inside the hook's 5-second child deadline. Under
-contention it fails with `coordination-lock-timeout` without claiming, and the generation stays claimable
-at the next model step.
+The reminder claim is persisted before output. A caller that exits after the
+save can lose that reminder until the next send. The command authenticates,
+claims, and saves under one registry acquisition with a one-second wait.
+On contention it returns `coordination-lock-timeout` without claiming.
 
-The hook appends the text to the model context as a `context` decision and fails open: a refusal,
-timeout, or text that is not the fixed reminder yields no context and never blocks the step. A
-non-app-server Codex generation previously marked `undeliverable` only for `provider-unsupported` may be
+A non-app-server Codex generation previously marked `undeliverable` only for `provider-unsupported` may be
 re-queued by the typed manager-owned worker re-entry macro without allocating a new message generation.
 Prompt acceptance never changes message state; only authenticated inbox/show/ack operations move unread
 mail. Show, ack, and notification processing do not recursively schedule a notification.

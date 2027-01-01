@@ -291,7 +291,7 @@ fn guarded_send_unobservable_capture_and_activity_fail_closed() {
 
 #[test]
 fn guarded_send_unsupported_provider_checks_fail_closed() {
-    let fixture = Fixture::new("dsh");
+    let fixture = Fixture::new("retired");
     for flag in ["--require-idle", "--require-empty-composer"] {
         fixture.refused(&fixture.send(&[flag]), "send-guard-unsupported");
         fixture.no_delivery();

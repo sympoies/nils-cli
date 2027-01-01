@@ -359,7 +359,7 @@ These are proposed later touchpoints; this PR edits documentation only.
 | Native write and receipt consumers | `src/codex_app_server/{guarded,mailbox_notice,prompt_submit}.rs`, `guarded/confirmation.rs`, `src/serve/prompt_receipts/{client_message,reconcile,store}.rs`, `src/send/codex_notice.rs`; preserve current protocol ids, write fences and no-replay behavior. Change only a demonstrated duplicate mapping or affected caller. |
 | Corpus and behavioral tests | Existing files named in T1–T9, plus `src/send_submit/composer/{corpus.rs,real-pane-corpus.json}` and existing native capture fixtures. No second fixture framework. |
 | HTTP live draft clear | #2691's later focused handler/body/receipt module under `src/serve/`; serialize with the existing prompt input boundary and document exact edit-key/request-key semantics before implementation. Existing raw `/send` is not rebranded as guarded clear. |
-| Canonical docs and supported callers | `docs/specs/send-v1.md`, `session-notices-v1.md`, `coordination-mailbox-v1.md`, `serve-prompt-v1.md`, `serve-terminal-v1.md`, lifecycle runbook, and `crates/agent-hook/src/dsh_policy/mailbox_reminder.rs` only if its actual notice contract changes. Inventory every producer/consumer at the selected slice's base. |
+| Canonical docs and supported callers | `docs/specs/send-v1.md`, `session-notices-v1.md`, `coordination-mailbox-v1.md`, `serve-prompt-v1.md`, `serve-terminal-v1.md`, and the lifecycle runbook. Inventory every producer/consumer at the selected slice's base. |
 
 Baselined `src/lib.rs` and `src/serve.rs` cannot grow, even by a module line.
 Any necessary registration must move existing code into an owning module and

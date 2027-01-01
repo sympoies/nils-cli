@@ -327,7 +327,7 @@ pub(crate) fn forward(context: &CliContext, args: MessageForwardArgs) -> Result<
 
 /// Claim the authenticated recipient's pending mailbox reminder.
 ///
-/// A runtime without a serve prompt route (DSH) asks at its own safe model-step
+/// A runtime without a serve prompt route asks at its own safe model-step
 /// boundary. The claim is the same locked generation compare-and-swap serve
 /// uses, so one generation is announced once by exactly one owner; the
 /// returned text is the fixed body-free prompt, or `null` when no live unread

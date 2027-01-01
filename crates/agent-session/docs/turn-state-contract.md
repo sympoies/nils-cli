@@ -446,7 +446,7 @@ Required fields:
 | `schema_version` | exactly `agent-session.turn-event.v1` |
 | `event_id` | opaque id used for idempotency |
 | `runtime_id` | exact active `AGENT_SESSION_RUNTIME_ID` |
-| `provider` | `codex`, `claude`, or `dsh` must match the session; `dsh` is admitted only for the profile-backed pane rule below; `agy` is admitted only with `agy_turn` from its bridge |
+| `provider` | Must match the session. Hooks accept `codex` or `claude`. The `agy` bridge must supply `agy_turn`. |
 | `kind` | `turn_started`, `attention_requested`, `attention_cleared`, `progress`, `stop_observed`, `turn_completed`, or `turn_failed` |
 | `confidence` | `authoritative`, `observed`, or `inferred` |
 
@@ -548,19 +548,9 @@ identity is known it must match; when it is not known, the first non-empty
 projected provider session id binds the runtime; later changes or identity-less
 events are rejected.
 
-A `dsh` event is admitted for a tmux pane only when the persisted session has
-`agent: dsh`, a server-owned runtime launch profile, and an absolute persisted
-agent binary. Profile-less, relative-launcher, and every cross-provider pair
-remain provider mismatches. Provider identifiers use the admitted event
-provider's runtime-scoped projection domain. Native external DSH records continue to take
-turn evidence only from their plugin-owned liveness sidecar. A DSH provider-hook
-event for the exact active runtime generation succeeds only when that sidecar
-already proves a live turn; the result projects the sidecar state and does not
-mutate the activity document. Stale generations, missing or invalid sidecars,
-and every other provider remain fail-closed.
-For a profile-backed pane, `activity hook --agent dsh` maps the DSH bridge's
-`pre_llm_call` and `post_llm_call` callbacks to observed start and authoritative
-completion; DSH has no approval callbacks.
+Provider identifiers use the admitted provider's runtime-scoped projection
+domain. Historical journal entries store provider names as strings. Reading
+an entry does not authorize new events from that provider.
 
 The host receive time is canonical. Provider time is accepted only as inert
 metadata in v1 and never advances state ahead of host observation. Runtime id
