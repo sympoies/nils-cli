@@ -177,6 +177,9 @@ fn read_state(context: &CliContext, record: &SessionRecord, quiet: bool) -> Opti
             if activity_matches_runtime(&document, record)
                 && replay_matches_document(&dir, &document) =>
         {
+            if crate::claude_structured::is_ours(record) {
+                return Some(document.state);
+            }
             super::claude_completion::settle_claude_completion(context, record, &mut document);
             super::codex_completion::recover_completed_snapshot(
                 &dir.join(ACTIVITY_JOURNAL_FILE),

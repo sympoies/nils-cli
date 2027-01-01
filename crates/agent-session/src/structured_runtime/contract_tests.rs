@@ -226,3 +226,6 @@ pub(crate) fn controls<P: Fake>() {
     assert_eq!(refusal.code(), P::RESTART_REFUSAL);
     assert_eq!(fake.writes(), 0);
 }
+
+#[path = "../claude_structured/tests.rs"]
+mod claude;

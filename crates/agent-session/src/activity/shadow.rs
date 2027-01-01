@@ -76,7 +76,7 @@ pub(crate) fn annotate_for_view(
     schedule_sampling: bool,
     window_activity: Option<&str>,
 ) -> TurnState {
-    if !eligible(&record.agent, status, &state) {
+    if crate::claude_structured::is_ours(record) || !eligible(&record.agent, status, &state) {
         state.shadow_observation = None;
         return state;
     }

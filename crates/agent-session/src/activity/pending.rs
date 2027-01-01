@@ -42,7 +42,7 @@ impl Drop for Hold {
 
 pub(super) struct IngressRecordLock {
     _record: SessionRecordLock,
-    _intent: File,
+    _intent: Option<File>,
 }
 
 fn open(context: &CliContext, id: &str) -> Result<File, CliError> {
@@ -60,18 +60,17 @@ pub(super) fn acquire_record(
     context: &CliContext,
     id: &str,
     mode: ActivityLockMode,
+    admission: super::EventAdmission,
 ) -> Result<IngressRecordLock, CliError> {
-    let intent = open(context, id)?;
-    loop {
-        // SAFETY: intent owns this valid file descriptor.
-        if unsafe { libc::flock(intent.as_raw_fd(), libc::LOCK_SH) } == 0 {
-            break;
+    // A private bridge projection is an ordered copy of a transition that
+    // the single writer already admitted. Advertising it as new provider
+    // ingress races the next guarded send after the bridge proved idle.
+    let intent = match admission {
+        super::EventAdmission::Structured(_) => None,
+        super::EventAdmission::Generic | super::EventAdmission::CodexProtocol => {
+            Some(ingress_intent(context, id)?)
         }
-        let err = io::Error::last_os_error();
-        if err.kind() != io::ErrorKind::Interrupted {
-            return Err(lock_error(err));
-        }
-    }
+    };
     let record = match mode {
         ActivityLockMode::Blocking => crate::acquire_session_record_lock(context, id)?,
         ActivityLockMode::NonBlocking => crate::try_acquire_session_record_lock(context, id)?
@@ -90,6 +89,21 @@ pub(super) fn acquire_record(
         _record: record,
         _intent: intent,
     })
+}
+
+fn ingress_intent(context: &CliContext, id: &str) -> Result<File, CliError> {
+    let intent = open(context, id)?;
+    loop {
+        // SAFETY: intent owns this valid file descriptor.
+        if unsafe { libc::flock(intent.as_raw_fd(), libc::LOCK_SH) } == 0 {
+            break;
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(lock_error(err));
+        }
+    }
+    Ok(intent)
 }
 
 pub(crate) fn probe_lock(context: &CliContext, id: &str) -> Result<Option<File>, CliError> {

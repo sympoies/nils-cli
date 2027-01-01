@@ -3,7 +3,7 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `7ef651185fc4d2df1bbbbd8ba2682fa366d3ad69f483dec1d2e5dcc63f5eb8ab`
+- Cargo.lock SHA256: `34cff5a6bfffdb39111bde4bdf74777fef2d6eb75c7763bb08f14e8f9a02ed45`
 - Third-party crates (`source != null`): 460
 
 ## Notice Extraction Policy
@@ -3834,7 +3834,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### zbus 6.10.0
+### zbus 6.12.0
 
 - License: `MIT`
 - Source: `crates.io`
@@ -3842,7 +3842,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### zbus_macros 6.10.0
+### zbus_macros 6.12.0
 
 - License: `MIT`
 - Source: `crates.io`
@@ -3850,7 +3850,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### zbus_utils 6.2.1
+### zbus_utils 6.3.0
 
 - License: `MIT`
 - Source: `crates.io`
@@ -3952,7 +3952,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE-MIT`
 
-### zocket 0.2.2
+### zocket 0.3.0
 
 - License: `MIT`
 - Source: `crates.io`
@@ -3960,7 +3960,7 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - License file references:
   - `LICENSE`
 
-### zruntime 0.3.0
+### zruntime 0.3.1
 
 - License: `MIT`
 - Source: `crates.io`
