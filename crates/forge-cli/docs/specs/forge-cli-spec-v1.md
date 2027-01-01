@@ -702,7 +702,9 @@ See [review publication and thread writes](forge-review-publication-v1.md#pr-rev
 
 ### `pr merge`
 
-See [pull request merge](forge-merge-v1.md#pr-merge) for this contract.
+See [pull request merge](forge-merge-v1.md#pr-merge) for ordinary merges and
+[merge-queue rescue](forge-merge-v1.md#merge-queue-rescue) for the explicit
+GitHub `--bypass-queue` gates.
 
 ### `pr dequeue`
 

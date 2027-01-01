@@ -292,6 +292,15 @@ fn build_snapshot(
 /// GitHub's "latest opinionated review per user" semantics without hiding the
 /// complete bounded review evidence from the standalone read surface.
 fn effective_changes_requested_by(reviews: &[NativeReviewSummary]) -> Vec<String> {
+    effective_opinions(reviews)
+        .filter(|review| review.state.eq_ignore_ascii_case("CHANGES_REQUESTED"))
+        .map(review_display_identity)
+        .collect()
+}
+
+pub(crate) fn effective_opinions<'a>(
+    reviews: impl IntoIterator<Item = &'a NativeReviewSummary>,
+) -> impl Iterator<Item = &'a NativeReviewSummary> {
     let mut latest = BTreeMap::<String, &NativeReviewSummary>::new();
     for review in reviews {
         if !matches!(
@@ -308,11 +317,7 @@ fn effective_changes_requested_by(reviews: &[NativeReviewSummary]) -> Vec<String
             latest.insert(identity, review);
         }
     }
-    latest
-        .into_values()
-        .filter(|review| review.state.eq_ignore_ascii_case("CHANGES_REQUESTED"))
-        .map(review_display_identity)
-        .collect()
+    latest.into_values()
 }
 
 fn review_identity(review: &NativeReviewSummary) -> String {

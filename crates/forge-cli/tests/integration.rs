@@ -42,6 +42,7 @@ mod integration {
     mod pr_deliver_chain;
     mod pr_merge;
     mod pr_merge_admission;
+    mod pr_merge_rescue;
     mod pr_pending_review;
     mod pr_pending_review_recovery;
     mod pr_review;

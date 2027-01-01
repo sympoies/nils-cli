@@ -52,6 +52,32 @@ Invalid heads and reasons fail before the provider request.
 | `auto_merge_active` | Auto-merge could put it back. Inspect the PR before changing that setting. |
 | `dequeue_unknown` | A read was incomplete, the response was lost or ambiguous, or the entry ID did not match. Inspect the PR before any new attempt. |
 
+### Merge-queue rescue
+
+`pr merge <id> --bypass-queue --expected-head <sha> --expected-base <branch>
+--reason-file <path> --dry-run` checks a single GitHub PR. The expected
+head is a full 40-digit commit SHA. The default branch must match exactly.
+The file holds up to 2000 bytes of UTF-8 justification plus an optional final
+newline. The CLI trims whitespace before computing the SHA-256 digest.
+
+Rescue preserves ordinary worktree, freeze, hold, review policy, review thread,
+task and branch dependency checks. It rejects gate overrides, explicit methods
+and queue timeouts. The open, non-draft PR must be mergeable. GitHub must
+report approval and an effective native approval on this exact head from a
+reviewer with verified push access (`authorCanPushToRepository`). Any
+outstanding change request blocks rescue. The required set must be complete
+and nonempty.
+Skipped, neutral, pending and optional checks cannot prove success.
+
+The queue method must be allowed by the repository.
+[Active branch rules](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
+identify applicable rulesets. The CLI reads each through the repository
+endpoint with read fallback disabled. Each queue ruleset must report
+`current_user_can_bypass=pull_requests_only`. A broader or unknown grant,
+incomplete page, or inconsistent response blocks rescue. Preview returns
+individual gate results without a write. Live requests currently refuse with
+`rescue_preview_only`.
+
 ### `pr merge`
 
 - Preconditions enforced before invoking the backend:

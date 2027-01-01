@@ -50,6 +50,8 @@ use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
 use crate::rate_limit::{call_budget, default_runner};
 use crate::validations::{delivery_base_matches, git_status_porcelain, worktree_clean};
 
+mod rescue;
+
 pub const SCHEMA: &str = "pr.merge";
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -111,6 +113,11 @@ pub fn run(
     // The merge gate reads the whole pull request through the designated
     // review, so it carries the provider call budget (sympoies/nils-cli#4568).
     let runner = default_runner().with_call_budget();
+    let runner = if args.bypass_queue {
+        runner.without_read_fallback()
+    } else {
+        runner
+    };
     let workdir = std::env::current_dir().map_err(|e| {
         ForgeError::software(
             schema_err(),
@@ -130,6 +137,16 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     workdir: &std::path::Path,
     remote_url_lookup: F,
 ) -> Result<i32, ForgeError> {
+    if args.bypass_queue != args.reason_file.is_some()
+        || (args.bypass_queue && (args.expected_head_sha.is_none() || args.expected_base.is_none()))
+    {
+        return Err(ForgeError::validation(
+            schema_err(),
+            "rescue_arguments_required",
+            "rescue requires --bypass-queue, --reason-file, --expected-head and --expected-base together",
+            None,
+        ));
+    }
     let ctx = detect(
         global.provider_hint(),
         &global.remote,
@@ -154,6 +171,27 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     pr_hold::validate_config(&cfg)?;
     let policy = resolve_review_convergence_policy(&cfg, args.review_convergence)?;
     ensure_review_convergence_provider(ctx.provider, &policy)?;
+
+    if args.bypass_queue {
+        let digest = rescue::validate(&ctx, args)?;
+        let admission = admit(
+            runner,
+            &SystemClock,
+            global,
+            &ctx,
+            args,
+            workdir,
+            ResolvedMergeSettings {
+                method,
+                delete_branch: false,
+                review_policy: &policy,
+                hold_labels: &cfg.resolve_hold_labels(),
+            },
+            None,
+        );
+        let admission = call_budget::settle(runner, admission)?;
+        return rescue::finish(global, format, admission, digest);
+    }
 
     if global.dry_run {
         if std::env::var("AGENT_REVIEWER_SESSION").is_ok_and(|v| !v.is_empty()) {
@@ -454,7 +492,7 @@ fn admit<R: BackendRunner, C: Clock>(
     worktree_clean(workdir, git_status_porcelain)?;
 
     // Rule 7 + base discovery — fetch pr.view once and reuse.
-    let pr = fetch_pr_view(runner, ctx, args.id)?;
+    let pr = fetch_pr_view(runner, ctx, args.id, args.bypass_queue)?;
     if let Some(expected_base) = args.expected_base.as_deref() {
         delivery_base_matches(expected_base, &pr.base)?;
     }
@@ -517,7 +555,8 @@ fn admit<R: BackendRunner, C: Clock>(
     // Rule 18 — GitHub merge policy: an active repository merge freeze blocks
     // the merge before any provider mutation, and a required merge queue
     // replaces the direct merge API and decides the merge method.
-    let (_, _, method) = apply_merge_policy(runner, ctx, &repo, &pr, args, settings.method)?;
+    let (initial_policy, _, method) =
+        apply_merge_policy(runner, ctx, &repo, &pr, args, settings.method)?;
 
     let no_checks = NoChecksAllowance::resolve(args, ctx, workdir, &global.remote, &pr.base);
 
@@ -526,7 +565,16 @@ fn admit<R: BackendRunner, C: Clock>(
 
     // Rule 8 — TTL-zero required-check re-check. An empty gating set fails
     // closed here: absence of checks is not evidence the head passed any.
-    if named_checks.is_empty() {
+    if args.bypass_queue {
+        rescue::verify(
+            runner,
+            ctx,
+            &pr,
+            &repo,
+            initial_policy.as_ref(),
+            &named_checks,
+        )?;
+    } else if named_checks.is_empty() {
         ensure_required_checks_green(
             runner,
             global,
@@ -700,6 +748,14 @@ fn admit<R: BackendRunner, C: Clock>(
             .as_ref()
             .is_none_or(|cleanup| cleanup.overridden);
 
+    if args.bypass_queue {
+        let fresh = fetch_pr_view(runner, ctx, args.id, true).map_err(|_| rescue::changed())?;
+        if pr != fresh || initial_policy != policy || fetch_repo_view(runner, ctx)? != repo {
+            return Err(rescue::changed());
+        }
+        rescue::verify(runner, ctx, &fresh, &repo, policy.as_ref(), &fresh_checks)?;
+    }
+
     // Make the review-chain CAS the last provider read after policy, holds,
     // and stacked-branch inspection, shared by merge and queue enqueue.
     if let Some(previous) = review_loop.as_ref() {
@@ -719,6 +775,21 @@ fn admit<R: BackendRunner, C: Clock>(
             previous,
             &mut admitted,
         )?);
+    } else if args.bypass_queue
+        && super::pr_merge_review::ensure_merge_ready(
+            runner,
+            ctx,
+            &pr.url,
+            args.id,
+            pr.head_sha.as_deref().ok_or_else(rescue::changed)?,
+            settings.review_policy.require,
+            args.review_convergence,
+            &mut admitted,
+        )?
+        .is_some()
+    {
+        // A ledger may have appeared while the other gates ran.
+        return Err(rescue::changed());
     }
 
     Ok(MergeAdmission {
@@ -748,6 +819,14 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
     carried: Option<super::pr_review_handoff::test_integrity::Comparison>,
 ) -> Result<PrMergePayload, ForgeError> {
     super::pr_review_handoff::ensure_provider(ctx)?;
+    if args.bypass_queue {
+        return Err(ForgeError::validation(
+            schema_err(),
+            "rescue_direct_only",
+            "only pr merge can request queue rescue",
+            None,
+        ));
+    }
     if global.dry_run {
         return Err(ForgeError::software(
             schema_err(),
@@ -884,8 +963,15 @@ fn apply_merge_policy<R: BackendRunner>(
     if ctx.provider != Provider::GitHub {
         return Ok((None, None, configured));
     }
-    let policy =
-        merge_policy::read_policy(runner, ctx, &repo.owner, &repo.name, &pr.base, args.id)?;
+    let policy = merge_policy::read_for_merge(
+        runner,
+        ctx,
+        &repo.owner,
+        &repo.name,
+        &pr.base,
+        args.id,
+        args.bypass_queue,
+    )?;
     let freeze_override = merge_policy::enforce_freeze(
         &policy.freezes,
         &args.allow_merge_freeze,
@@ -1021,10 +1107,14 @@ fn fetch_pr_view<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     id: u64,
+    rescue: bool,
 ) -> Result<PrView, ForgeError> {
-    let call = pr_view_call(ctx, id);
+    let call = pr_view_call(ctx, id, rescue);
     let output = runner.run(&call)?;
     let payload = pr_view::parse_view_output(ctx, &output)?;
+    if rescue {
+        rescue::ensure_subject(ctx, id, &payload, &output.stdout)?;
+    }
     let head_sha = payload.head_sha.clone();
     let body = extract_body(ctx, &output);
     Ok(PrView {
@@ -1040,7 +1130,7 @@ fn fetch_pr_view<R: BackendRunner>(
     })
 }
 
-fn pr_view_call(ctx: &ProviderContext, id: u64) -> BackendCall {
+fn pr_view_call(ctx: &ProviderContext, id: u64, rescue: bool) -> BackendCall {
     let program = BackendProgram::for_provider(ctx.provider);
     let id_str = id.to_string();
     let mut argv: Vec<OsString> = match ctx.provider {
@@ -1052,7 +1142,11 @@ fn pr_view_call(ctx: &ProviderContext, id: u64) -> BackendCall {
             // Diverges from `pr_view::GH_JSON_FIELDS` on purpose: the merge
             // chain needs `body` for the rule-14 task-list gate and fetches
             // `mergeCommit` separately post-merge via `merge_sha_call`.
-            OsString::from(pr_view::GH_JSON_FIELDS),
+            if rescue {
+                format!("{},reviewDecision", pr_view::GH_JSON_FIELDS).into()
+            } else {
+                pr_view::GH_JSON_FIELDS.into()
+            },
         ],
         Provider::GitLab => vec![
             OsString::from("mr"),
@@ -1098,7 +1192,7 @@ fn invoke_merge_with_idempotency_check<R: BackendRunner>(
                 // without consulting the live PR state.
                 return Err(err);
             }
-            match fetch_pr_view(runner, ctx, pr_id) {
+            match fetch_pr_view(runner, ctx, pr_id, false) {
                 Ok(post)
                     if post.state.eq_ignore_ascii_case("merged")
                         && expected_head_sha
@@ -1346,6 +1440,8 @@ mod tests {
             dry_run: true,
         };
         let args = PrMergeArgs {
+            bypass_queue: false,
+            reason_file: None,
             id: 7,
             expected_head_sha: None,
             expected_base: None,

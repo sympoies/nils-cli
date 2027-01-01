@@ -34,7 +34,7 @@ impl ApprovalState {
 impl PublishedApproval {
     pub(super) fn from_review(review: &pr_reviews::NativeReviewSummary, head: &str) -> Self {
         Self {
-            state: if review.state == "APPROVED" && review.commit_sha == head {
+            state: if review.approves(head) {
                 ApprovalState::FinallyApproved
             } else {
                 ApprovalState::SourcePassed

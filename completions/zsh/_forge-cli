@@ -1211,6 +1211,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ;;
 (merge)
 _arguments "${_arguments_options[@]}" : \
+'--reason-file=[UTF-8 rescue justification (1 to 2000 bytes after trimming). Only the digest is reported]:PATH:_files' \
 '--expected-head=[Compare-and-swap head verified by the caller before merge]:SHA:_default' \
 '--expected-base=[Exact target / base branch the provider PR/MR must still use]:BRANCH:_default' \
 '--method=[Merge method override. When omitted, falls back to \`.forge-cli.toml \[merge\].method\` then the spec default \`squash\`]:METHOD:(squash merge rebase)' \
@@ -1229,6 +1230,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 '--repo=[Override the remote-derived repository path. Accepted shapes\: GitHub \`owner/name\`; GitLab \`group\[/subgroup...\]/project\`; Local \`local\:<slug>\` or \`<slug>\`]:REPOSITORY:_default' \
 '--store-root=[Root directory of the file-backed store used by \`--provider local\`. Overrides the \`FORGE_CLI_LOCAL_STORE\` env var]:path:_files' \
 '--caller-site=[Caller label recorded in identity audit records (\`\[a-z0-9._\:-\]\`, at most 64 bytes). Overrides \`FORGE_CALLER_SITE\`]:LABEL:_default' \
+'(--method --queue-timeout --review-convergence --delete-branch-even-if-stacked --allow-non-default-base --allow-no-checks --allow-merge-freeze --allow-unresolved-threads --allow-unchecked-tasks)--bypass-queue[Rescue one approved GitHub PR using its queue method and PR-only authority]' \
 '--keep-branch[Skip the post-merge branch deletion (\`--delete-branch\` on gh, \`--remove-source-branch\` on glab). Mutually exclusive with the implicit-true default; flagging both is \`keep_branch_conflict\`]' \
 '(--keep-branch)--delete-branch-even-if-stacked[Delete the source branch even when open PRs/MRs target it. May close dependents]' \
 '--allow-non-default-base[Allow merges where the PR'\''s base is not the repo'\''s default branch. Without this flag, mismatched bases trigger \`default_branch_protected\`]' \

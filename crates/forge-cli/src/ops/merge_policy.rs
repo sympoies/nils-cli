@@ -105,6 +105,18 @@ pub fn read_policy<R: BackendRunner>(
     base: &str,
     pr: u64,
 ) -> Result<MergePolicy, ForgeError> {
+    read_for_merge(runner, ctx, owner, name, base, pr, false)
+}
+
+pub(crate) fn read_for_merge<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    owner: &str,
+    name: &str,
+    base: &str,
+    pr: u64,
+    rescue: bool,
+) -> Result<MergePolicy, ForgeError> {
     let call = graphql_call(
         ctx,
         POLICY_QUERY,
@@ -113,7 +125,7 @@ pub fn read_policy<R: BackendRunner>(
     );
     let output = runner.run(&call)?;
     let value = parse_json(&output.stdout, "merge policy")?;
-    if lacks_merge_queue_schema(&value) {
+    if !rescue && lacks_merge_queue_schema(&value) {
         return read_freezes_only(runner, ctx, owner, name);
     }
     reject_errors(&value, "merge policy", policy_unavailable)?;
@@ -123,6 +135,18 @@ pub fn read_policy<R: BackendRunner>(
             "merge policy response has no repository",
             None,
         ));
+    }
+    if rescue
+        && (repository["pullRequest"]["state"] != "OPEN"
+            || !repository["pullRequest"]["isInMergeQueue"].is_boolean()
+            || repository["pullRequest"]["id"]
+                .as_str()
+                .is_none_or(str::is_empty)
+            || repository["issues"]["nodes"]
+                .as_array()
+                .is_none_or(|nodes| nodes.iter().any(|node| parse_freeze(node).is_none())))
+    {
+        return Err(policy_unavailable("incomplete rescue policy", None));
     }
     let freezes = repository["issues"]["nodes"]
         .as_array()

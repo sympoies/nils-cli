@@ -1,6 +1,6 @@
 //! `pr reviews` atom — native GitHub review summaries bound to a PR head.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,7 @@ pub(crate) const MAX_PENDING_REVIEW_BODY_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_PENDING_REVIEW_COMMENTS: u64 = 1_000;
 pub(crate) const MAX_PENDING_REVIEW_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 
-const GITHUB_REVIEWS_QUERY: &str = "query($owner: String!, $name: String!, $pr: Int!, $after: String) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefOid reviews(first: 100, after: $after) { nodes { id databaseId url author { login __typename ... on Node { id } } state commit { oid } submittedAt body viewerDidAuthor } pageInfo { hasNextPage endCursor } } } } }";
+const GITHUB_REVIEWS_QUERY: &str = "query($owner: String!, $name: String!, $pr: Int!, $after: String) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefOid reviews(first: 100, after: $after) { nodes { id databaseId url author { login __typename ... on Node { id } } state commit { oid } submittedAt body viewerDidAuthor authorCanPushToRepository } pageInfo { hasNextPage endCursor } } } } }";
 const GITHUB_PENDING_REVIEWS_QUERY: &str = "query($owner: String!, $name: String!, $pr: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefOid reviews(first: 100, after: $after, states: [PENDING]) { nodes { id url author { login } state commit { oid } body viewerDidAuthor viewerCanDelete } pageInfo { hasNextPage endCursor } } } } }";
 const GITHUB_PENDING_REVIEW_TARGET_QUERY: &str = "query($review: ID!) { node(id: $review) { ... on PullRequestReview { id url author { login } state commit { oid } body viewerDidAuthor viewerCanDelete comments(first: 1) { totalCount } pullRequest { number url headRefOid } } } }";
 const GITHUB_PENDING_REVIEW_SNAPSHOT_QUERY: &str = "query($review: ID!, $after: String) { node(id: $review) { ... on PullRequestReview { id url author { login } state commit { oid } body createdAt viewerDidAuthor viewerCanDelete comments(first: 100, after: $after) { totalCount nodes { id url author { login } body createdAt path diffHunk line originalLine startLine originalStartLine subjectType } pageInfo { hasNextPage endCursor } } pullRequest { number url headRefOid } } } }";
@@ -34,7 +34,7 @@ const GITHUB_PENDING_REVIEW_SNAPSHOT_QUERY: &str = "query($review: ID!, $after: 
 struct ReviewPage {
     viewer_login: String,
     head_sha: String,
-    reviews: Vec<NativeReviewSummary>,
+    reviews: Vec<(NativeReviewSummary, Option<bool>)>,
     pending_reviews: Vec<PendingReviewSummary>,
     has_next_page: bool,
     end_cursor: Option<String>,
@@ -66,6 +66,12 @@ pub struct NativeReviewSummary {
     pub submitted_at: String,
     pub summary: String,
     pub summary_truncated: bool,
+}
+
+impl NativeReviewSummary {
+    pub(crate) fn approves(&self, head: &str) -> bool {
+        self.state == "APPROVED" && self.commit_sha == head
+    }
 }
 
 /// One provider-valid draft review. Pending reviews have no `submittedAt` and
@@ -168,6 +174,9 @@ pub struct PrReviewsPayload {
     pub current_head_reviews: Vec<NativeReviewSummary>,
     pub stale_reviews: Vec<NativeReviewSummary>,
     pub pending_reviews: Vec<PendingReviewSummary>,
+    /// Effective push access for each native review, keyed by GitHub review ID.
+    #[serde(skip)]
+    pub(crate) review_push_access: BTreeMap<String, Option<bool>>,
 }
 
 pub fn run(
@@ -549,6 +558,7 @@ pub fn compute_for_pr_with_timeout<R: BackendRunner>(
     let mut seen_cursors = BTreeSet::new();
     let mut expected_head = None;
     let mut expected_viewer = None;
+    let mut review_push_access = BTreeMap::new();
     let mut current_head_reviews = Vec::new();
     let mut stale_reviews = Vec::new();
     let mut pending_reviews = Vec::new();
@@ -585,7 +595,12 @@ pub fn compute_for_pr_with_timeout<R: BackendRunner>(
         }
         let head_sha = expected_head.get_or_insert(page.head_sha);
         pending_reviews.extend(page.pending_reviews);
-        for review in page.reviews {
+        for (review, can_push) in page.reviews {
+            // Duplicate IDs across pages cannot establish a unique permission.
+            review_push_access
+                .entry(review.id.clone())
+                .and_modify(|v| *v = None)
+                .or_insert(can_push);
             if review.commit_sha == head_sha.as_str() {
                 current_head_reviews.push(review);
             } else {
@@ -599,6 +614,7 @@ pub fn compute_for_pr_with_timeout<R: BackendRunner>(
                 url: pr_url.to_string(),
                 head_sha: expected_head.unwrap_or_default(),
                 viewer_login: expected_viewer.unwrap_or_default(),
+                review_push_access,
                 current_head_reviews,
                 stale_reviews,
                 pending_reviews,
@@ -819,7 +835,7 @@ fn parse_github_review_page(output: &BackendSuccess) -> Result<ReviewPage, Forge
             summary,
             summary_truncated,
         };
-        reviews.push(review);
+        reviews.push((review, node["authorCanPushToRepository"].as_bool()));
     }
 
     Ok(ReviewPage {
