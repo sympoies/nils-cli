@@ -533,7 +533,8 @@ run may still be running. Only a confirmed cancellation yields `cancelled`.
 `run cancel <run-id> --merge-group --expected-head <sha> --failed-required-check
 --reason "<text>"` targets exactly one live queue entry. It applies the same
 reason checks as `--current-head`. An absent or shared group commit refuses
-the write. The run must be in progress in the target repository.
+the write. On both reads, the run must belong to the target repository,
+have status `queued` or `in_progress` and have a null conclusion.
 
 The base branch’s active rulesets or branch protection must require the check
 by context and, when specified, app. The latest check on the group commit and
@@ -541,8 +542,8 @@ its job must both report `completed` with conclusion `failure`. The job must
 belong to this run and attempt on the same commit and link to that exact
 check run. A competing result under the same name blocks that evidence.
 Cancelled, skipped, neutral, timed-out, stale, missing and pending results
-do not qualify. A failed macOS partition behind the required `test` gate
-(as in run 51998802150) still refuses cancellation while the gate is pending.
+do not qualify. A failed partition alone does not qualify while the
+required `test` check is pending.
 Job names and retry naming conventions cannot establish finality.
 
 The command reads all REST pages and checks job and check totals. It reads

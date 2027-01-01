@@ -122,6 +122,22 @@ fn live_failure_receipt_and_single_write() {
 }
 
 #[test]
+fn queued_live_failure_cancels_once() {
+    let mut f = fixture();
+    for phase in ["first", "second"] {
+        f[phase]["run"]["status"] = json!("queued");
+    }
+    let (out, calls) = invoke(&f, LIVE);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    let data = &parse_envelope(&out.stdout)["data"];
+    assert_eq!(data["prior_status"], "queued");
+    assert_eq!(data["outcome"], "cancelled");
+    assert_eq!(data["failed_required_check"], "test");
+    assert_eq!(calls.matches("POST ").count(), 1);
+    assert!(calls.ends_with("run\nPOST repos/example/widget/actions/runs/42/cancel\nrun\n"));
+}
+
+#[test]
 fn branch_protection_can_require_a_check() {
     let mut f = fixture();
     for phase in ["first", "second"] {
@@ -262,7 +278,8 @@ fn refuses_incomplete_or_changed_evidence() {
         ("/first/run/head_sha", json!(OTHER), "run_head_mismatch"),
         ("/first/run/run_attempt", Value::Null, changed),
         ("/second/run/run_attempt", json!(3), changed),
-        ("/second/run/status", json!("queued"), changed),
+        ("/second/run/status", json!("waiting"), changed),
+        ("/second/run/conclusion", json!("failure"), changed),
         ("/second/run/head_sha", json!(OTHER), changed),
         ("/second/run", Value::Null, unreadable),
         (

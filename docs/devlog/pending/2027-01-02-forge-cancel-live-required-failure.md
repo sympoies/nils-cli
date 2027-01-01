@@ -15,8 +15,9 @@
 
 ### Evidence
 
-- All 31 focused run_cancel integration tests passed with fake provider
-  responses, including changed attempts and an ambiguous write.
+- Fake provider tests cover queued and in-progress runs, changed attempts
+  and an ambiguous write. The queued case reproduced the refusal before
+  the fix.
 
 ### Links
 

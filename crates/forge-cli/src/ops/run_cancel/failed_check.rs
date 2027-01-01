@@ -45,7 +45,7 @@ pub(super) fn verify(
     run: &Run,
 ) -> Result<Proof, ForgeError> {
     let active = |r: &Run| {
-        r.status == "in_progress"
+        matches!(r.status.as_str(), "queued" | "in_progress")
             && r.conclusion.is_none()
             && r.head_repository
                 .as_ref()
