@@ -119,11 +119,12 @@ impl StructuredRuntime for Claude {
         r: &SessionRecord,
         text: &str,
         wait: Duration,
+        delivery: Option<&str>,
     ) -> Result<Confirmation, SendRefusal> {
         if !is_ours(r) {
             return Err(SendRefusal::TargetChanged);
         }
-        send::dispatch(c, r, text, wait)
+        send::dispatch(c, r, text, wait, delivery)
     }
     fn interrupt(&self, c: &CliContext, r: &SessionRecord) -> Result<Outcome, Refusal> {
         if !is_ours(r) {

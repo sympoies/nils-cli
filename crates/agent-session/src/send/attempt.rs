@@ -1,5 +1,6 @@
 //! Read-back and one-shot recovery of a keyed delivery on its owning host.
 use super::*;
+use crate::structured_runtime::delivery::{self, Proof};
 use clap::{Args, Subcommand, ValueHint};
 use nils_common::cli_contract::OutputFormat;
 use send_guard::key::{self, Claim, Composer, Evidence};
@@ -73,7 +74,32 @@ enum Outcome {
         #[serde(skip)]
         possibly_stranded: bool,
     },
-    Unknown,
+    Unknown {
+        /// Why the turn of the prompt ended without provider work.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<&'static str>,
+        /// Present for a quota error, and null when it names no reset.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resets_at: Option<Option<String>>,
+    },
+}
+
+const UNKNOWN: Outcome = Outcome::Unknown {
+    code: None,
+    resets_at: None,
+};
+
+impl From<Option<Proof>> for Outcome {
+    fn from(proof: Option<Proof>) -> Self {
+        match proof {
+            Some(Proof::ProviderWork) => Self::Submitted,
+            Some(proof) => Self::Unknown {
+                code: proof.code(),
+                resets_at: matches!(proof, Proof::QuotaExhausted { .. }).then(|| proof.resets_at()),
+            },
+            None => UNKNOWN,
+        }
+    }
 }
 
 impl Outcome {
@@ -91,7 +117,7 @@ impl Outcome {
         match self {
             Self::Submitted => "submitted",
             Self::NotSubmitted { .. } => "not_submitted",
-            Self::Unknown => "unknown",
+            Self::Unknown { .. } => "unknown",
         }
     }
 }
@@ -112,7 +138,7 @@ pub(crate) fn run(context: &CliContext, args: AttemptArgs) -> i32 {
         let tmux = resolve_tmux_bin(target.tmux_bin.as_deref());
         let outcome = if recover {
             recover_retained(context, &record, &target, &tmux, original)?;
-            Outcome::Unknown
+            UNKNOWN
         } else {
             status(context, &record, &target, &tmux, original)?
         };
@@ -130,7 +156,10 @@ pub(crate) fn run(context: &CliContext, args: AttemptArgs) -> i32 {
                 recovery_enter_sent: recover,
             },
             |result| {
-                let detail = match result.outcome {
+                let detail = match &result.outcome {
+                    Outcome::Unknown {
+                        code: Some(code), ..
+                    } => format!(" ({code})"),
                     Outcome::NotSubmitted { composer, .. } => format!(" (composer {composer})"),
                     _ if result.recovery_enter_sent => " (one Enter sent)".to_string(),
                     _ => String::new(),
@@ -163,11 +192,12 @@ fn status(
     original: Option<&str>,
 ) -> Result<Outcome, CliError> {
     let Some(claim) = bound_claim(context, record, target)? else {
-        return Ok(Outcome::Unknown);
+        return Ok(UNKNOWN);
     };
     let outcome = match &claim.evidence {
         Evidence::Submitted => Outcome::Submitted,
-        Evidence::Unknown => Outcome::Unknown,
+        Evidence::Unknown => UNKNOWN,
+        Evidence::BridgePending { token } => delivery::read(context, record, token).into(),
         Evidence::NotSubmitted { composer } => {
             let composer = composer_status(context, record, tmux, composer, original);
             let composer = if composer == "occupied"
@@ -211,7 +241,7 @@ fn status(
             {
                 Outcome::Submitted
             } else {
-                Outcome::Unknown
+                UNKNOWN
             }
         }
     };
@@ -227,7 +257,7 @@ fn status(
         })
         .as_ref()
         == Some(&claim);
-    Ok(if unchanged { outcome } else { Outcome::Unknown })
+    Ok(if unchanged { outcome } else { UNKNOWN })
 }
 
 /// A passive, keyless projection for a patrol. Occupancy after a retained

@@ -13,6 +13,9 @@ use super::turn_tests::{Harness, harness_with};
 use super::wake::{Outcome, attempt};
 use crate::coordination::NotificationCandidate;
 
+#[path = "wake_late_tests.rs"]
+mod late_evidence;
+
 const BODY: &str = "synthetic-private-mailbox-body";
 
 /// Every prompt is recorded in `prompts`. A turn emits provider work, asks

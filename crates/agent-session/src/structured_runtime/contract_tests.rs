@@ -110,7 +110,7 @@ pub(crate) fn admission<P: Fake>() {
     let results = std::thread::scope(|scope| {
         let send = || {
             barrier.wait();
-            runtime.send(context, &record, "race", Duration::from_secs(3))
+            runtime.send(context, &record, "race", Duration::from_secs(3), None)
         };
         let other = scope.spawn(send);
         [send(), other.join().unwrap()]
@@ -169,14 +169,26 @@ pub(crate) fn identity<P: Fake>() {
         "00000000-0000-4000-8000-000000000001".into();
     for invalid in [stale, foreign] {
         assert!(matches!(
-            runtime.send(fake.context(), &invalid, "foreign", Duration::from_secs(3)),
+            runtime.send(
+                fake.context(),
+                &invalid,
+                "foreign",
+                Duration::from_secs(3),
+                None
+            ),
             Err(SendRefusal::Unavailable | SendRefusal::TargetChanged)
         ));
     }
     assert_eq!(fake.writes(), 0);
     assert!(fake.second_bridge().is_err());
     assert_eq!(
-        runtime.send(fake.context(), &record, "original", Duration::from_secs(3)),
+        runtime.send(
+            fake.context(),
+            &record,
+            "original",
+            Duration::from_secs(3),
+            None
+        ),
         Ok(Confirmation::ProviderWork)
     );
     assert_eq!(fake.writes(), 1);
@@ -198,7 +210,8 @@ pub(crate) fn exit<P: Fake>() {
             fake.context(),
             &record,
             "after exit",
-            Duration::from_secs(3)
+            Duration::from_secs(3),
+            None
         ),
         Err(SendRefusal::Unavailable)
     );

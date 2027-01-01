@@ -87,6 +87,8 @@ impl Turns<'_> {
                 text,
                 reply,
                 finished,
+                // Control admits a token only for a bridge that advertises it.
+                delivery: _,
             } => {
                 if !reply.is_closed() {
                     self.prompt(input, text, Some((reply, finished))).await?;

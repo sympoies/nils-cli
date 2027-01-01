@@ -2,6 +2,7 @@
 #[cfg(test)]
 pub(crate) mod contract_tests;
 pub(crate) mod control;
+pub(crate) mod delivery;
 mod host;
 
 pub(crate) fn ensure_terminal_writable(

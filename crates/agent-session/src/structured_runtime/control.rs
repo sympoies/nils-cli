@@ -20,6 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{CliContext, CliError, SessionRecord, SessionTerminationFailure, TmuxProcessIdentity};
 
+use super::delivery::{self, Delivery};
 use super::turn::{Confirmation, Outcome, Refusal, SendRefusal, SharedView, View};
 use super::turn::{Reply, SendReply};
 use crate::agy::clear::{ClearRefusal, Cleared, Conversation};
@@ -162,6 +163,9 @@ pub(crate) enum Request {
         text: String,
         /// How long to wait for provider evidence of the prompt.
         wait_ms: u64,
+        /// Names the durable proof to keep for the prompt.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delivery: Option<String>,
     },
     /// Start a fresh conversation on the live connection (#4934).
     Clear {
@@ -210,6 +214,7 @@ pub(crate) enum Command {
         text: String,
         reply: SendReply,
         finished: oneshot::Receiver<()>,
+        delivery: Option<Delivery>,
     },
     /// Start a fresh conversation on the live connection (#4934).
     Clear {
@@ -759,10 +764,36 @@ async fn answer_inner(
                 Response::Readiness { view: *view }
             }),
         (true, Request::ReadyWorker { .. }) => ready_worker(control).await,
-        (true, Request::Send { text, wait_ms, .. }) => {
-            let (finished, wait) = oneshot::channel();
-            send_finished = Some(finished);
-            send_prompt(control, text.clone(), *wait_ms, wait).await
+        (
+            true,
+            Request::Send {
+                text,
+                wait_ms,
+                conversation_id,
+                delivery: token,
+                ..
+            },
+        ) => {
+            let delivery = match token {
+                None => Ok(None),
+                Some(token) if control.spec.extensions.contains(&delivery::CAPABILITY) => {
+                    let launch = &status.binding.launch_id;
+                    conversation_id
+                        .as_deref()
+                        .and_then(|served| Delivery::new(context, id, token, launch, served))
+                        .map(Some)
+                        .ok_or(SendRefusal::Unavailable)
+                }
+                Some(_) => Err(SendRefusal::Unavailable),
+            };
+            match delivery {
+                Ok(delivery) => {
+                    let (finished, wait) = oneshot::channel();
+                    send_finished = Some(finished);
+                    send_prompt(control, text.clone(), *wait_ms, wait, delivery).await
+                }
+                Err(refusal) => Response::SendRefused { refusal },
+            }
         }
         (true, Request::Clear { .. }) => dispatch_clear(control).await,
     };
@@ -840,6 +871,7 @@ async fn send_prompt(
     text: String,
     wait_ms: u64,
     finished: oneshot::Receiver<()>,
+    delivery: Option<Delivery>,
 ) -> Response {
     let refused = |refusal| Response::SendRefused { refusal };
     match control.view.lock().map(|view| *view) {
@@ -854,6 +886,7 @@ async fn send_prompt(
         text,
         reply,
         finished,
+        delivery,
     }) {
         return refused(match error {
             mpsc::error::TrySendError::Full(_) => SendRefusal::Busy,

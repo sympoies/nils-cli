@@ -427,7 +427,13 @@ fn provider_specific_controls_are_isolated() {
     for (runtime, foreign) in [(acp, &record), (stream, &other)] {
         assert!(
             runtime
-                .send(fake.context(), foreign, "wrong", Duration::from_secs(1))
+                .send(
+                    fake.context(),
+                    foreign,
+                    "wrong",
+                    Duration::from_secs(1),
+                    None
+                )
                 .is_err()
         );
     }
@@ -591,7 +597,13 @@ fn interrupt_gap(first: &str, omit_receipt: bool) {
     let outcome = std::thread::scope(|scope| {
         let interrupt = scope.spawn(|| runtime.interrupt(context, &record));
         fake.wait("interrupt-half");
-        let send = runtime.send(context, &record, "during interrupt", Duration::from_secs(3));
+        let send = runtime.send(
+            context,
+            &record,
+            "during interrupt",
+            Duration::from_secs(3),
+            None,
+        );
         assert_eq!(send, Err(SendRefusal::Busy));
         assert_eq!(runtime.interrupt(context, &record), Err(Refusal::Busy));
         assert_eq!(runtime.readiness(context, &record), Readiness::Busy);

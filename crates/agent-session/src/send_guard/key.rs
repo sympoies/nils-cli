@@ -34,6 +34,10 @@ pub(crate) enum Evidence {
         client_id: String,
         input_sha256: String,
     },
+    /// The bridge keeps the proof of the prompt under this token.
+    BridgePending {
+        token: String,
+    },
     Submitted,
 }
 
@@ -144,20 +148,23 @@ pub(crate) fn latest_with_modified(
     load_digest(context, record, &hash?).map(|claim| (claim, modified))
 }
 
-fn load_digest(context: &CliContext, record: &SessionRecord, hash: &str) -> Option<Claim> {
+/// Read a small private file without following a link or blocking on a pipe.
+pub(crate) fn read_private(path: &Path, limit: u64) -> Option<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path(context, record, hash))
+        .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
     let mut bytes = Vec::new();
-    file.take(4097).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > 4096 {
-        return None;
-    }
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+fn load_digest(context: &CliContext, record: &SessionRecord, hash: &str) -> Option<Claim> {
+    let bytes = read_private(&path(context, record, hash), 4096)?;
     let claim: Claim = serde_json::from_slice(&bytes).ok()?;
     (claim.schema_version == SCHEMA
         && claim.key_sha256 == hash
@@ -316,6 +323,24 @@ impl Attempt {
         Ok(())
     }
 
+    /// Name the proof that the bridge keeps for this attempt. The token is
+    /// durable before the prompt can be written.
+    pub(crate) fn prepare_bridge(
+        &mut self,
+        record: &SessionRecord,
+    ) -> Result<Option<String>, CliError> {
+        use crate::structured_runtime::delivery;
+        let Some(writer) = self.0.as_mut().filter(|_| delivery::supported(record)) else {
+            return Ok(None);
+        };
+        let token = delivery::new_token();
+        writer.claim.evidence = Evidence::BridgePending {
+            token: token.clone(),
+        };
+        persist(&writer.path, &writer.claim)?;
+        Ok(Some(token))
+    }
+
     pub(crate) fn submitted(&mut self) {
         if let Some(writer) = self.0.as_mut() {
             writer.before_submit = None;
@@ -343,13 +368,13 @@ fn persist(path: &Path, claim: &Claim) -> Result<(), CliError> {
     sync_parent(path)
 }
 
-fn sync_parent(path: &Path) -> Result<(), CliError> {
+pub(crate) fn sync_parent(path: &Path) -> Result<(), CliError> {
     File::open(path.parent().expect("claim has a parent"))
         .and_then(|dir| dir.sync_all())
         .map_err(persistence_error)
 }
 
-fn persistence_error(err: io::Error) -> CliError {
+pub(crate) fn persistence_error(err: io::Error) -> CliError {
     CliError::runtime(
         "send-idempotency-persist-failed",
         format!("could not persist the delivery claim: {err}"),
