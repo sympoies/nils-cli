@@ -166,6 +166,11 @@ Recovery Git commands use the maximum removal probe budget. An injected
 delay reproduced a second timeout when recovery shared the default 15-second
 removal budget. The original incident's cause remains unknown (#5591).
 
+Only recovery’s recursive `git ls-tree` listing allows 32 MiB of stdout
+and combined output. Other recovery and removal probes retain their 8 MiB
+limits. Stderr remains limited to 1 MiB. Recovery rejects an oversized
+listing or an unterminated record before restoring any listed files.
+
 After a failed restore, the in-place hint requires intact registration,
 matching directory identities, a target that resolves to the expected Git
 directory and no backup omissions. It loads the snapshot or recorded HEAD

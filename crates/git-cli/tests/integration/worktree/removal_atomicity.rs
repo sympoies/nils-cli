@@ -636,3 +636,60 @@ fn gitlink_scan_record_cap_bounds_a_descendant_holding_the_pipes() {
     assert_eq!(error["details"]["worktree_mutation"], "none");
     retried_ok(&fixture);
 }
+
+fn recovery_listing(fixture: &RemovalFixture, suffix: &str) -> Value {
+    let target = Path::new(&fixture.target);
+    fs::write(target.join("gone"), "committed").unwrap();
+    fs::write(target.join("second"), "second").unwrap();
+    fixture.commit();
+    fs::write(target.join("gone"), "snapshot").unwrap();
+    inject(
+        fixture,
+        &format!(
+            r#"*"worktree remove"*) unlink "$last/gone"; unlink "$last/second"; echo later > "$last/README.md"; exit 1 ;;
+*"ls-tree -r -z --full-tree"*) {} "$@" || exit 1; {suffix}; exit $? ;;"#,
+            real_git().display()
+        ),
+    );
+    let error = error_of(fixture);
+    assert!(registered(fixture));
+    assert_eq!(fs::read(target.join("README.md")).unwrap(), b"later\n");
+    error
+}
+
+// Each synthetic gitlink adds exactly 1024 bytes without creating a file.
+fn gitlinks(count: usize) -> String {
+    format!(
+        r#"python3 -c 'import sys
+for i in range({count}):
+    sys.stdout.buffer.write(b"160000 commit " + b"a"*40 + b"\t%08d/"%i + (b"x"*119+b"/")*7 + b"x"*119 + b"\0")'"#
+    )
+}
+
+#[test]
+fn recovery_listing_above_old_cap_restores_missing_snapshot_files() {
+    let fixture = RemovalFixture::new();
+    let error = recovery_listing(&fixture, &gitlinks(8192));
+    assert_eq!(error["details"]["recovery"], "restored");
+    assert_eq!(error["details"]["restored_paths"], 2);
+    let target = Path::new(&fixture.target);
+    assert_eq!(fs::read(target.join("gone")).unwrap(), b"snapshot");
+    assert_eq!(fs::read(target.join("second")).unwrap(), b"second");
+}
+
+#[test]
+fn recovery_listing_rejects_overflow_and_unterminated_records_before_restore() {
+    let cut = r"printf '100644 blob %040d\tREADME.md' 1";
+    for suffix in [gitlinks(32768), cut.to_owned()] {
+        let fixture = RemovalFixture::new();
+        let error = recovery_listing(&fixture, &suffix);
+        assert_eq!(error["details"]["recovery"], "failed");
+        assert_eq!(error["details"]["restored_paths"], 0);
+        let hint = error["hint"].as_str().unwrap();
+        assert!(hint.contains("git checkout-index -z --stdin"));
+        assert!(hint.contains("inside the target root"));
+        let target = Path::new(&fixture.target);
+        assert!(!target.join("gone").try_exists().unwrap());
+        assert!(!target.join("second").try_exists().unwrap());
+    }
+}
