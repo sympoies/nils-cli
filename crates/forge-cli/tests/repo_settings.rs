@@ -888,20 +888,10 @@ fn settings_404_distinguishes_missing_repo_from_refused_write() {
         ("PATCH", "repo_settings_forbidden", 1),
         ("GET", "repo_not_found", 65),
     ] {
-        let env = StubEnv::new()
-            .gh_stub(GH_STUB)
+        let env = stub()
             .env("INITIAL_JSON", private_repo_json())
             .env("FAIL_METHOD", method);
-        let baseline = write_baseline(&env, "[repo]\nhas_wiki = false\n");
-        let binding = [
-            "--provider",
-            "github",
-            "--format",
-            "json",
-            "--baseline",
-            &baseline,
-        ];
-        let out = run_forge_cli(&env, &args("apply", Some("acme/widget"), &binding));
+        let out = run_settings(&env, "apply", "[repo]\nhas_wiki = false\n", &[]);
         let error = &parse_envelope(&out.stdout)["error"];
         assert_eq!(error["code"], code, "{error}");
         assert_eq!(out.code, exit);

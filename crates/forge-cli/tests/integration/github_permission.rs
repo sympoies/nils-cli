@@ -66,6 +66,8 @@ esac
     ));
     let (code, env) = run(&stub, &["pr", "checks", "7"]);
     assert_permission_error(code, &env, "statusCheckRollup", "permission is unknown");
+    let (code, env) = run(&stub, &["pr", "checks", "7", "--required-only=false"]);
+    assert_permission_error(code, &env, "statusCheckRollup", "permission is unknown");
 }
 
 /// Gate path shared by `pr wait-checks` and `pr merge`: the required set is
@@ -180,9 +182,10 @@ fn fallback_refusals_name_the_failed_read() {
         ),
         ("pr view", "headRefOid", "permission is unknown"),
     ] {
-        let stub = fallback_stub(call, DENIED_PROTECTION);
+        let stub = fallback_stub(call, &format!("{DENIED_PROTECTION} private-diagnostic"));
         let (code, env) = run(&stub, &["pr", "checks", "7"]);
         assert_permission_error(code, &env, field, hint);
+        assert!(!env.to_string().contains("private-diagnostic"));
     }
 }
 
@@ -245,4 +248,22 @@ esac
 "#);
     let (code, env) = run(&stub, &["pr", "checks", "7"]);
     assert_permission_error(code, &env, "workflow runs", "actions: read");
+}
+
+#[test]
+fn failed_checks_call_cannot_use_partial_stdout_as_a_verdict() {
+    let stub = StubEnv::new().gh_stub(
+        r#"#!/bin/sh
+echo '[]'
+echo 'GraphQL: Resource not accessible by integration (repository.pullRequest.otherField)' >&2
+exit 1
+"#,
+    );
+    let (code, env) = run(&stub, &["pr", "checks", "7"]);
+    assert_permission_error(
+        code,
+        &env,
+        "repository.pullRequest.otherField",
+        "permission is unknown",
+    );
 }

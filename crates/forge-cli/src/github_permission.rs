@@ -1,12 +1,6 @@
 //! Typed error for GitHub fields the credential is not allowed to read.
 //!
-//! A read-only App installation without `contents: read` is refused
-//! ("Resource not accessible by integration") on private-repository fields such
-//! as the merge commit, the status-check rollup and the branch protection rules
-//! that define the required-check set. That is a configuration problem, not a
-//! transient backend failure, and a verdict must never be inferred from the
-//! data it hides. Callers convert the refusal with [`typed`] so it reaches the
-//! user as `github_permission_denied` naming the field and the permission.
+//! Only name a permission when GitHub documents it for this exact read.
 
 use crate::cli::BINARY;
 use crate::error::ForgeError;
@@ -15,7 +9,17 @@ use nils_common::cli_contract::schema_version_for;
 /// `error.kind` for a field the credential cannot read.
 pub(crate) const KIND: &str = "github_permission_denied";
 
-const PERMISSION_HINT: &str = "grant the GitHub App the `contents: read` permission (needed on private repositories) or use a credential that has it";
+// REST endpoint permissions are listed in forge-github-app-permissions-v1.md.
+// A similarly named GraphQL field need not have the same requirements.
+fn permission(field: &str) -> Option<&'static str> {
+    match field {
+        "check runs" => Some("checks: read"),
+        "commit statuses" => Some("commit statuses: read"),
+        "branch rules" => Some("metadata: read"),
+        "workflow runs" => Some("actions: read"),
+        _ => None,
+    }
+}
 
 pub(crate) fn is_denied(detail: &str) -> bool {
     detail
@@ -29,16 +33,24 @@ fn denied_path(detail: &str) -> Option<&str> {
     let after = &detail[detail.to_ascii_lowercase().find("by integration")? + 14..];
     let inner = after.trim_start().strip_prefix('(')?;
     let path = &inner[..inner.find(')')?];
-    (!path.is_empty() && !path.starts_with("HTTP")).then_some(path)
+    (path.contains('.')
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_')))
+    .then_some(path)
 }
 
 /// Permission error for `field`, which the credential cannot read.
-pub(crate) fn denied(field: &str, detail: Option<String>) -> ForgeError {
+pub(crate) fn denied(field: &str) -> ForgeError {
+    let hint = match permission(field) {
+        Some(grant) => format!("check the GitHub App's `{grant}` permission"),
+        None => "the required GitHub App permission is unknown".to_string(),
+    };
     ForgeError::validation(
         schema_version_for(BINARY, "error", 1),
         KIND,
-        format!("the GitHub credential cannot read {field}; {PERMISSION_HINT}"),
-        detail,
+        format!("the GitHub credential cannot read {field}; {hint}"),
+        None,
     )
 }
 
@@ -55,9 +67,7 @@ pub(crate) fn typed(error: ForgeError, field: &str) -> ForgeError {
     if !is_denied(detail) {
         return error;
     }
-    let field = denied_path(detail).unwrap_or(field).to_string();
-    let detail = detail.trim().to_string();
-    denied(&field, Some(detail))
+    denied(denied_path(detail).unwrap_or(field))
 }
 
 #[cfg(test)]
