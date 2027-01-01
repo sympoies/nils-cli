@@ -3,7 +3,7 @@
 use pretty_assertions::assert_eq;
 use std::path::Path;
 use std::sync::Barrier;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::turn::{Confirmation, Outcome};
 use super::{Readiness, SendRefusal, for_record};
@@ -101,6 +101,24 @@ pub(crate) fn concurrent_retries<P: Fake>() {
     assert_eq!(fake.writes(), 1);
 }
 
+/// The bridge answers an interrupt before activity records the end of the
+/// turn. Until then a guarded send correctly refuses the pending event.
+fn wait_turn_recorded(context: &CliContext, record: &SessionRecord) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let view = crate::activity::activity_status_for_record(context, record).unwrap();
+        let state = serde_json::to_value(view.turn_state).unwrap();
+        if state["current_turn"].is_null()
+            && state["last_turn"].is_object()
+            && !crate::activity::pending::event_pending(context, &record.id).unwrap()
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "turn end not recorded: {state}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 pub(crate) fn admission<P: Fake>() {
     let fake = P::start();
     let context = fake.context();
@@ -132,6 +150,7 @@ pub(crate) fn admission<P: Fake>() {
     // The fake completes normally in response to cancellation.
     assert!(runtime.controls(&record).interrupt);
     assert_eq!(runtime.interrupt(context, &record), Ok(Outcome::Completed));
+    wait_turn_recorded(context, &record);
     fake.guarded("retry").unwrap();
     assert_eq!(fake.writes(), 2);
 }
