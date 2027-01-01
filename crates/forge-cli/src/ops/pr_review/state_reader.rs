@@ -160,7 +160,7 @@ impl ReviewStateComment {
             verified_previous_digest,
             author: self.author.clone(),
             transfer,
-            comment_id: self.comment_id.filter(|_| self.unedited),
+            comment_id: self.comment_id,
         })
     }
 }
@@ -168,6 +168,7 @@ impl ReviewStateComment {
 pub(super) struct LedgerComments {
     pub(super) trusted: Vec<ReviewStateComment>,
     pub(super) candidates: Vec<(usize, ReviewStateComment)>,
+    pub(super) ownership: Vec<OwnershipMarker>,
 }
 
 pub(super) struct ReviewStatePage {
@@ -205,9 +206,9 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
             .map(|s| s.trusted_comments.clone())
             .unwrap_or_default(),
         candidates: Vec::new(),
+        ownership: Vec::new(),
     };
     let mut readable_count = 0;
-    let mut handoff_candidates = Vec::new();
     let mut seen_cursors = BTreeSet::new();
     let mut viewer_login = previous.map(|s| s.viewer_login.clone());
     let mut repository_scope = previous.and_then(|s| s.repository_scope.clone());
@@ -243,7 +244,7 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
         }
         for (offset, comment) in page.candidates {
             if let Some(marker) = comment.ownership_marker(repository, number) {
-                handoff_candidates.push(marker);
+                comments.ownership.push(marker);
             }
             if comment.unedited && comment.comment_id.is_some() {
                 comments
@@ -280,7 +281,7 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
                 &publishers,
                 &snapshot,
                 inspecting_handoff,
-                handoff_candidates,
+                comments.ownership,
             )?;
             return Ok(snapshot);
         }

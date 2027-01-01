@@ -102,7 +102,11 @@ Find the contract by task:
   predecessor belongs to the retained chain. A missing row or denied read
   returns `review_publisher_unavailable` (exit 69) even with `require = false`.
   An unfamiliar login cannot rule out an allowed numeric actor or App ID.
-  Invalid digests and unrelated predecessors do not trigger this check.
+  For an edited marker, the reader uses the comment ID only to identify
+  the publisher. It ignores an unrelated outsider and refuses an allowed
+  or unidentified publisher. The edit cannot enter the chain or supply
+  verified publisher evidence. Invalid digests and unrelated predecessors
+  do not trigger this check.
 - The reader also compares provider logins against the first retained
   comment for each accepted record. A matching login can block a read but
   cannot authorize a record. If the author is missing or the entire ledger

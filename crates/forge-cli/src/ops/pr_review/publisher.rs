@@ -129,6 +129,7 @@ impl<'a> Publishers<'a> {
         let LedgerComments {
             trusted,
             candidates,
+            ownership,
         } = ledger;
         let target = Target::new(&ctx.host, repository).ok();
         let configured = match &target {
@@ -145,7 +146,7 @@ impl<'a> Publishers<'a> {
             configured,
             comments: BTreeMap::new(),
         };
-        if result.binding().is_some() && (!candidates.is_empty() || include_provenance || require) {
+        if result.binding().is_some() {
             let mut ids = BTreeSet::new();
             if include_provenance || require {
                 ids.extend(
@@ -156,6 +157,8 @@ impl<'a> Publishers<'a> {
                 );
             }
             ids.extend(candidates.iter().filter_map(|(_, c)| c.comment_id));
+            // Edited markers need identity evidence but never enter the replay candidates.
+            ids.extend(ownership.iter().filter_map(|marker| marker.comment_id));
             let comments = read_issue_comments(runner, ctx, repository, number, &ids);
             result.comments = comments.unwrap_or_default();
             // The reader checks ownership markers against the selected chain.
@@ -188,6 +191,16 @@ impl<'a> Publishers<'a> {
                 .is_none_or(Option::is_none)
     }
 
+    fn possible_publisher(&self, id: Option<u64>) -> bool {
+        let Some((_, policy)) = self.binding() else {
+            return false;
+        };
+        // Only a known identity outside the policy rules out a publisher.
+        id.and_then(|id| self.comments.get(&id)?.as_ref())
+            .and_then(|row| row.allowed_publisher(policy))
+            != Some(false)
+    }
+
     fn binding(&self) -> Option<(&RepositoryScope, &ReviewHandoffPublishers)> {
         self.scope
             .zip(self.configured.as_ref())
@@ -213,7 +226,7 @@ pub(super) fn verify_publishers(
         .is_some_and(|policy| policy.require);
     // Transfer uncertainty affects every read, including coordinator writes.
     candidates.retain(|marker| {
-        marker.transfer || include_provenance || publishers.missing_comment(marker.comment_id)
+        marker.transfer || include_provenance || publishers.possible_publisher(marker.comment_id)
     });
     let need_provenance = (include_provenance || require)
         && chain
@@ -248,12 +261,12 @@ pub(super) fn verify_publishers(
                 continue;
             }
             // A new login cannot rule out an allowed numeric actor or App.
-            let missing_linked_publisher = publishers.missing_comment(marker.comment_id)
+            let possible_linked_publisher = publishers.possible_publisher(marker.comment_id)
                 && marker
                     .verified_previous_digest
                     .as_ref()
                     .is_some_and(|parent| retained.contains(parent));
-            if missing_linked_publisher
+            if possible_linked_publisher
                 || authors.is_empty()
                 || marker.author.as_ref().is_none_or(|a| authors.contains(a))
             {
@@ -297,6 +310,20 @@ pub(super) fn verify_publishers(
         records,
     }))
 }
+
+impl IssueComment {
+    fn allowed_publisher(&self, policy: &ReviewHandoffPublishers) -> Option<bool> {
+        let actor = self.user.as_ref()?;
+        Some(match &self.performed_via_github_app {
+            Some(app) => policy.allow.contains(&ReviewHandoffPublisher {
+                actor_id: actor.id,
+                app_id: app.id,
+            }),
+            None => actor.kind.as_deref()? == "User" && policy.user_actor_ids.contains(&actor.id),
+        })
+    }
+}
+
 fn verify_publisher(
     scope: &RepositoryScope,
     policy: &ReviewHandoffPublishers,
@@ -318,12 +345,7 @@ fn verify_publisher(
         _ => None,
     };
     let app_id = provider.performed_via_github_app.as_ref().map(|app| app.id);
-    let allowed = match app_id {
-        Some(app_id) => policy
-            .allow
-            .contains(&ReviewHandoffPublisher { actor_id, app_id }),
-        None => actor_type == Some("User") && policy.user_actor_ids.contains(&actor_id),
-    };
+    let allowed = provider.allowed_publisher(policy)?;
     allowed.then(|| Attribution::Available {
         actor_id,
         app_id,

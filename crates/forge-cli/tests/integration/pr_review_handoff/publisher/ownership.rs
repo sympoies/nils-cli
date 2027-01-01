@@ -208,3 +208,179 @@ fn outsider_or_unlinked_marker_preserves_review_under_policy() {
         }
     }
 }
+
+fn edit_second_marker(stub: &StubEnv) {
+    let root = stub.tempdir.path();
+    let edited = json!("2026-07-20T12:00:04Z");
+    let path = root.join("publisher-ledger.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    ledger["data"]["repository"]["pullRequest"]["comments"]["nodes"][2]["lastEditedAt"] =
+        edited.clone();
+    fs::write(path, ledger.to_string()).unwrap();
+
+    let path = root.join("publisher-rest.json");
+    let mut rest: Vec<Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    if let Some(row) = rest.get_mut(2) {
+        row["updated_at"] = edited;
+        fs::write(path, json!(rest).to_string()).unwrap();
+    }
+}
+
+fn ownership_readers(
+    stub: &StubEnv,
+    tip: &str,
+) -> [(&'static str, crate::integration::support::CmdOutput); 6] {
+    let findings = stub.tempdir.path().join("clean.json");
+    fs::write(&findings, "[]").unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = vec![
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "--format",
+            "json",
+        ];
+        cmd.extend_from_slice(args);
+        run_forge_cli(stub, &cmd)
+    };
+    [
+        ("check", check(stub, HEAD)),
+        ("inspect", inspect_handoff(stub)),
+        ("ownership-only", inspection::ownership(stub)),
+        (
+            "observe",
+            run(&[
+                "pr",
+                "review-loop",
+                "observe",
+                "7",
+                "--expected-head",
+                HEAD,
+                "--auto-state",
+                "--findings-file",
+                findings.to_str().unwrap(),
+            ]),
+        ),
+        ("merge", run(&["--dry-run", "pr", "merge", "7"])),
+        (
+            "recover",
+            run(&[
+                "--dry-run",
+                "pr",
+                "review-handoff",
+                "recover",
+                "7",
+                "--expected-head",
+                HEAD,
+                "--expected-state",
+                tip,
+                "--reason",
+                "reviewer-closed",
+            ]),
+        ),
+    ]
+}
+
+#[test]
+fn outsider_edits_preserve_the_review_on_every_read() {
+    let rows = records(handoff(None), Some(HEAD));
+    let tip = &rows[1].record_digest;
+    let mut failures = Vec::new();
+    for marker in ownership_records() {
+        for require in [false, true] {
+            for edited in [false, true] {
+                let stub = second_publisher(&marker, require, "outsider");
+                if edited {
+                    edit_second_marker(&stub);
+                }
+                for (reader, out) in ownership_readers(&stub, tip) {
+                    let result = parse_envelope(&out.stdout);
+                    let view = &result["data"];
+                    let passed = match reader {
+                        // The fixture's writer is not the reviewer. This check follows replay.
+                        "observe" => {
+                            out.code == 65 && result["error"]["code"] == "review_writer_conflict"
+                        }
+                        "merge" | "recover" => out.code == 0 && result["ok"] == true,
+                        _ => {
+                            let status = if reader == "ownership-only" {
+                                "assigned"
+                            } else {
+                                "reviewed"
+                            };
+                            let provenance = &view["publisher_provenance"]["records"];
+                            out.code == 0
+                                && (reader == "check"
+                                    || provenance
+                                        .as_array()
+                                        .is_some_and(|records| records.len() == 2))
+                                && view["status"] == status
+                                && view["state_tip_digest"] == *tip
+                                && view["handoff"]["assignment_generation"] == 1
+                                && view["handoff"]["coordinator_digest"]
+                                    == handoff(None).coordinator_digest
+                        }
+                    };
+                    if !passed {
+                        failures.push(format!("{} require={require} edited={edited} {reader}: exit {} status={} error={}",
+                            marker.payload.kind(), out.code, view["status"], result["error"]["code"]));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "expected outsider markers to preserve the reviewed ledger:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn linked_edits_require_evidence_of_an_outsider_on_every_read() {
+    let rows = records(handoff(None), Some(HEAD));
+    for marker in ownership_records() {
+        for require in [false, true] {
+            for evidence in ["missing", "denied", "allowed"] {
+                let stub = second_publisher(&marker, require, evidence);
+                edit_second_marker(&stub);
+                for (reader, out) in ownership_readers(&stub, &rows[1].record_digest) {
+                    let result = parse_envelope(&out.stdout);
+                    assert_eq!(
+                        (out.code, result["error"]["code"].as_str()),
+                        (69, Some("review_publisher_unavailable")),
+                        "{} require={require} {evidence} {reader}: {}",
+                        marker.payload.kind(),
+                        out.stdout
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_edit_cannot_be_verified_by_an_older_rest_snapshot() {
+    for marker in ownership_records() {
+        let stub = second_publisher(&marker, false, "allowed");
+        let path = stub.tempdir.path().join("publisher-rest.json");
+        let original = fs::read(&path).unwrap();
+        edit_second_marker(&stub);
+        fs::write(path, original).unwrap();
+        assert_refusal(&check(&stub, HEAD), 69, "review_publisher_unavailable");
+    }
+}
+
+#[test]
+fn an_edited_marker_without_a_rest_actor_cannot_be_classified_as_unrelated() {
+    for marker in ownership_records() {
+        let stub = second_publisher(&marker, false, "outsider");
+        edit_second_marker(&stub);
+        let path = stub.tempdir.path().join("publisher-rest.json");
+        let mut rest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        rest[2]["user"] = Value::Null;
+        fs::write(path, rest.to_string()).unwrap();
+        assert_refusal(&check(&stub, HEAD), 69, "review_publisher_unavailable");
+    }
+}

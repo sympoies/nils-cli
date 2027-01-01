@@ -7,6 +7,8 @@
   live successor. Inspection and recovery use the effective owner.
 - Readers ignore unrelated markers. With a bound publisher policy, a valid
   handoff or transfer linked to the retained chain needs REST evidence.
+  The reader checks edited markers by ID to rule out an allowed publisher
+  without admitting the edit to the chain.
   When a transfer races an observation, PR comments preserve both writes.
 
 ### Why / context
@@ -21,7 +23,8 @@
 
 - Synthetic replay and provider tests cover rotation, retained PASS, authority,
   concurrent writes and unverified acknowledgements. The base reader rejected
-  the new record kind.
+  the new record kind. All six readers distinguish edited outsider markers
+  from allowed publishers and missing or denied evidence.
 
 ### Links
 
