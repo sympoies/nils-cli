@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 #[derive(Default)]
 pub(super) struct Managed {
     pub sessions: Vec<HistorySession>,
+    pub pending_agy: HashMap<String, Vec<String>>,
     pub sources: Vec<HistorySource>,
     pub files: Vec<Candidate>,
 }

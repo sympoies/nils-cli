@@ -248,6 +248,7 @@ pub(super) fn scan_catalog(
     CatalogSnapshot {
         sessions,
         incremental_segments,
+        pending_agy: Arc::new(preferred.pending_agy),
         truncated,
     }
 }
@@ -312,6 +313,16 @@ fn managed_sessions(
                 Err(crate::SessionTerminationFailure::ProcessStillRunning)
             );
             agy_rows.push(((live, stopped.is_err()), session));
+            continue;
+        }
+        // Remember only validated bindings that have no history yet. Multiple
+        // managed launches can share a conversation after a resume.
+        if let Some((conversation, _)) = agy::binding(&record) {
+            managed
+                .pending_agy
+                .entry(conversation.to_owned())
+                .or_default()
+                .push(record.id);
             continue;
         }
         let Some(resume) = record.provider_resume.as_ref() else {
