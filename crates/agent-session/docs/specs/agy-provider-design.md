@@ -515,7 +515,9 @@ the recorded attempt. It never sends the prompt again.
 
 1. Before a keyed send, the sender stores a fresh random token in the durable
    claim. The claim already binds the session, its creation, the launch and the
-   conversation. The token travels in the same control request as the prompt.
+   conversation. For the serve route, the token is in the dispatch record of the
+   claim, which has the same binding. The token travels in the same control
+   request as the prompt.
 2. Before it writes the prompt, the bridge creates the private file
    `send-delivery-<token>.json` in the session directory. The file names the
    launch and the conversation that the bridge serves. If the bridge cannot

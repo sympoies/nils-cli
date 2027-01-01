@@ -21,7 +21,7 @@ pub(super) struct AgyBaseline {
 }
 
 impl AgyBaseline {
-    /// Read before dispatch; `None` leaves any unknown outcome unreconcilable.
+    /// Read before dispatch. `None` leaves the transcript out of the proof.
     pub(super) fn capture(context: &CliContext, receipt: &Receipt) -> Option<Self> {
         let claimed = store::claim_payload(context, receipt)?;
         if claimed.is_shell() {
@@ -99,7 +99,7 @@ impl NativeProof {
 }
 
 pub(super) async fn attempt(context: &CliContext, result: ResultRecord) -> ResultRecord {
-    if result.receipt.outcome != Outcome::Unknown {
+    if result.receipt.outcome != Outcome::Unknown || result.receipt.provider_failure.is_some() {
         return result;
     }
     let original = result.clone();
@@ -107,8 +107,8 @@ pub(super) async fn attempt(context: &CliContext, result: ResultRecord) -> Resul
     tokio::task::spawn_blocking(move || {
         if store::claim_payload(&context, &result.receipt).is_some_and(|claim| claim.is_shell()) {
             result
-        } else if result.agy_baseline.is_some() {
-            confirm_agy_history(&context, result)
+        } else if let Some(settled) = bridge::settle(&context, &result) {
+            settled
         } else if result.native_confirmation.is_some() {
             confirm(&context, result)
         } else if let Some(evidence) = evidence::Claude::load(&context, &result.receipt) {
@@ -180,39 +180,23 @@ fn confirm_by_client_id(context: &CliContext, original: ResultRecord) -> ResultR
 }
 
 /// Exactly one new whole user turn with the claimed text since the baseline.
-/// A partial turn, no new turn or several identical ones prove nothing.
-fn confirm_agy_history(context: &CliContext, original: ResultRecord) -> ResultRecord {
-    let confirmed = || -> Option<ResultRecord> {
-        let baseline = original.agy_baseline.as_ref()?;
-        let receipt = &original.receipt;
-        let claimed = store::claim_payload(context, receipt)?;
-        let record = {
-            let _lock = crate::acquire_session_record_lock_timed(
-                context,
-                &receipt.session_id,
-                crate::send_submit::HOLD_BUDGET,
-            )
-            .ok()?;
-            load_session_record(context, &receipt.session_id).ok()?
-        };
-        record
-            .runtime
-            .as_ref()
-            .is_some_and(|r| r.launch_id == receipt.session_incarnation)
-            .then_some(())?;
-        let (conversation, matches) =
-            crate::provider_history::agy::matching_user_turns(&record, |text| {
-                [true, false]
-                    .into_iter()
-                    .any(|require_idle| claimed.matches(text, require_idle))
-            })?;
-        (conversation == baseline.conversation && matches == baseline.matches_before + 1)
-            .then_some(())?;
-        store::publish_confirmed_by_history(context, &original)
-            .ok()
-            .flatten()
-    };
-    confirmed().unwrap_or(original)
+/// agy also writes this row when the turn then ends without work, so it only
+/// adds to the proof of the bridge.
+pub(super) fn agy_row_matches(
+    original: &ResultRecord,
+    record: &SessionRecord,
+    claimed: &store::Payload,
+) -> bool {
+    original.agy_baseline.as_ref().is_some_and(|baseline| {
+        crate::provider_history::agy::matching_user_turns(record, |text| {
+            [true, false]
+                .into_iter()
+                .any(|require_idle| claimed.matches(text, require_idle))
+        })
+        .is_some_and(|(conversation, matches)| {
+            conversation == baseline.conversation && matches == baseline.matches_before + 1
+        })
+    })
 }
 
 fn confirm(context: &CliContext, original: ResultRecord) -> ResultRecord {
