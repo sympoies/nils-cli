@@ -1,5 +1,7 @@
 //! Delimit a complete declaration before comparing it or recognizing a table.
 //! Masking is only for boundaries. The comparison keeps literals and attributes.
+use std::collections::BTreeSet;
+
 use super::evidence::{Case, Form, Image};
 use super::{Language, cases, scopes, skip_marker, syntax::LexicalState};
 
@@ -8,6 +10,8 @@ pub(super) struct Body {
     pub end: usize,
     pub signature: String,
     pub code: String,
+    /// Pytest collects the enclosing classes by default.
+    pub collected: bool,
 }
 
 pub(super) struct Source<'a> {
@@ -17,6 +21,10 @@ pub(super) struct Source<'a> {
     disabled: Vec<bool>,
     python_start: Vec<usize>,
     python_parent: Vec<Option<usize>>,
+    /// Module and class statements that decide whether pytest runs the file.
+    python_marks: String,
+    python_skipped: bool,
+    python_constructors: BTreeSet<usize>,
 }
 
 impl<'a> Source<'a> {
@@ -76,14 +84,55 @@ impl<'a> Source<'a> {
         for (flag, closed) in disabled.iter_mut().zip(lexical_start) {
             *flag |= !closed;
         }
-        Self {
+        let mut source = Self {
+            python_marks: String::new(),
+            python_skipped: false,
+            python_constructors: BTreeSet::new(),
             disabled,
             python_start,
             python_parent,
             raw,
             masked,
             language: image.language,
+        };
+        if source.language == Language::Python {
+            source.python_collection();
         }
+        source
+    }
+
+    /// A test also depends on marks and skips outside its own body.
+    fn python_collection(&mut self) {
+        for line in 0..self.raw.len() {
+            let start = self.python_start[line];
+            let statement = scopes::compact(&self.masked[start]);
+            if start == line && statement.starts_with("def__init__(") {
+                self.python_constructors.extend(self.python_parent[line]);
+            }
+            let mark = statement.starts_with("pytestmark") || statement.starts_with("__test__");
+            let code = scopes::compact(&self.masked[line]);
+            let skip = ["pytest.skip(", "pytest.xfail(", "importorskip(", "SkipTest"]
+                .iter()
+                .any(|call| code.contains(call));
+            if !(mark || skip) || self.python_function(start) {
+                continue;
+            }
+            self.python_skipped |= skip || skip_marker(&self.masked[line], &code, self.language);
+            self.python_marks.push_str(self.raw[line].trim());
+            self.python_marks.push('\n');
+        }
+    }
+
+    fn python_function(&self, line: usize) -> bool {
+        let mut statement = Some(line);
+        while let Some(at) = statement {
+            let code = self.masked[at].trim_start();
+            if code.starts_with("def ") || code.starts_with("async def ") {
+                return true;
+            }
+            statement = self.python_parent[at];
+        }
+        false
     }
 
     fn decorators(&self, line: usize) -> Option<usize> {
@@ -106,6 +155,11 @@ impl<'a> Source<'a> {
     }
 
     pub fn body(&self, case: &Case, limit: usize) -> Option<Body> {
+        // A shell function runs only when something calls it, so an equal
+        // body cannot prove that a renamed or moved test still runs.
+        if self.language == Language::Shell {
+            return None;
+        }
         let line = case.line - 1;
         let mut start = line;
         if self.language == Language::Python {
@@ -289,11 +343,19 @@ impl<'a> Source<'a> {
         }
         // Class decorators affect every method, but their source lines
         // belong to the class and must never be consumed as a moved body.
+        let mut collected = true;
         if self.language == Language::Python {
             let mut child = line;
             while let Some(class) = self.python_parent[child] {
                 let header = self.masked[class].trim_start();
-                if !header.starts_with("class ") || self.disabled[class] {
+                let Some(name) = header.strip_prefix("class ") else {
+                    return None;
+                };
+                // Pytest collects `Test` classes without a constructor and
+                // unittest classes. It ignores a test method in any other.
+                collected &= !self.python_constructors.contains(&class)
+                    && (name.trim_start().starts_with("Test") || name.contains("TestCase"));
+                if self.disabled[class] {
                     return None;
                 }
                 let attributes = self.decorators(class)?..class;
@@ -306,16 +368,22 @@ impl<'a> Source<'a> {
             if self.masked[child].starts_with(char::is_whitespace) {
                 return None;
             }
+            raw.push('\0');
+            raw.push_str(&self.python_marks);
         }
         Some(Body {
             start,
             end: last + 1,
             signature: raw,
             code: compact,
+            collected,
         })
     }
 
     pub fn table(&self, case: &Case, body: &Body) -> bool {
+        if self.python_skipped || !body.collected {
+            return false;
+        }
         let code = body.code.split('{').next().unwrap_or_default();
         match self.language {
             Language::JavaScript if case.form == Form::Each => return true,

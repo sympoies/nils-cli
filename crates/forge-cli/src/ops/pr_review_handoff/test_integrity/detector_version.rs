@@ -22,9 +22,10 @@ const RELEASES: &[((u64, u64, u64), u32)] = &[
     ((1, 46, 8), 2),
     ((1, 47, 0), 3),
     ((1, 47, 22), 4),
+    ((1, 47, 23), 5),
 ];
 
-pub(super) const CURRENT: u32 = 4;
+pub(super) const CURRENT: u32 = 5;
 
 /// Canonical `major.minor.patch` only: no prerelease/build suffix, no leading
 /// zeros.

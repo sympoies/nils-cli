@@ -158,6 +158,15 @@ fn literal_openers_outside_the_diff_hunk_still_protect_assertions() {
             .any(|finding| finding.kind == "assertion-change"),
         "missing full-image assertion change"
     );
+    let shell = "assert_output <<'EOF'\na\nb\nc\nd\n42\nEOF";
+    let metadata = subject(HEAD, BASE, "");
+    let change = patch("tests/runner.sh", "42", "0").replace("-1,1 +1,1", "-6,1 +6,1");
+    let mut runner = ComparisonRunner::new(&change, [metadata.clone(), metadata]);
+    runner
+        .images
+        .add(&mut runner.files[0], shell, &shell.replace("42", "0"));
+    let (_, _, inspected) = comparison(&runner, &context(), 7, HEAD).unwrap();
+    assert_eq!(inspected.findings.len(), 1, "missing full shell image");
 }
 
 #[test]
@@ -296,6 +305,84 @@ fn automatic_matches_require_a_known_execution_context() {
         }
     }
     assert!(missed.is_empty(), "unverified contexts: {missed:?}");
+}
+
+#[test]
+fn python_moves_require_a_destination_that_pytest_collects() {
+    let body = "def test_old():\n    assert ok";
+    let method = "    def test_old(self):\n        assert ok";
+    let mut missed = vec![];
+    let helper = format!("class Helper:\n{method}");
+    let renamed = patch("tests/test_old.py", &helper, &helper.replace("old", "new"));
+    assert!(check(&renamed, "", false).is_ok(), "same class pattern");
+    for (source, path, target, collected) in [
+        (body, "tests/test_new.py", body.to_owned(), true),
+        (body, "tests/helpers.py", body.to_owned(), false),
+        (body, "tests/fixtures/test_new.py", body.to_owned(), true),
+        (
+            body,
+            "tests/test_new.py",
+            format!("pytestmark = pytest.mark.skip\n{body}"),
+            false,
+        ),
+        (
+            body,
+            "tests/test_new.py",
+            format!("pytestmark = [\n    pytest.mark.skip,\n]\n{body}"),
+            false,
+        ),
+        (
+            body,
+            "tests/test_new.py",
+            format!("if missing:\n    pytest.skip('x', allow_module_level=True)\n{body}"),
+            false,
+        ),
+        (
+            body,
+            "tests/test_new.py",
+            format!("def test_other():\n    pytest.skip('x')\n{body}"),
+            true,
+        ),
+        (
+            method,
+            "tests/test_new.py",
+            format!("class TestNew:\n{method}"),
+            true,
+        ),
+        (
+            method,
+            "tests/test_new.py",
+            format!("class Helper:\n{method}"),
+            false,
+        ),
+        (
+            method,
+            "tests/test_new.py",
+            format!("class TestNew:\n    __test__ = False\n{method}"),
+            false,
+        ),
+        (
+            method,
+            "tests/test_new.py",
+            format!("class TestNew:\n    def __init__(self):\n        pass\n{method}"),
+            false,
+        ),
+    ] {
+        let source = if source == method {
+            format!("class TestOld:\n{method}")
+        } else {
+            source.to_owned()
+        };
+        let diff = patch("tests/test_old.py", &source, "") + &patch(path, "", &target);
+        let detail = check(&diff, "", false)
+            .err()
+            .map(declaration_tests::detail)
+            .unwrap_or_default();
+        if detail.contains("deleted-test:") == collected {
+            missed.push((path, target));
+        }
+    }
+    assert!(missed.is_empty(), "wrong destinations: {missed:#?}");
 }
 
 #[test]
@@ -465,11 +552,11 @@ fn consolidation_covers_exact_keys_in_body_and_file() {
     .unwrap();
     let stale = body.replace("`two`", "`two`, `gone`");
     let rows = declared_rows(&stale);
-    let findings = diff::detect(&diff).unwrap();
-    let warnings = row_warnings(&findings, &rows);
+    let inspection = diff::detect_with_images(&diff, |_| Ok(diff::Images::PatchOnly)).unwrap();
+    let warnings = row_warnings(&inspection, &rows);
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].ends_with("deleted-test:gone"));
-    let covered = consolidation::coverage(&rows, &findings);
+    let covered = consolidation::coverage(&rows, &inspection.findings);
     assert_eq!(
         covered,
         [
@@ -585,8 +672,8 @@ fn unchanged_tables_in_other_files_resolve_only_at_the_reviewed_head() {
         ),
         (
             "tests/test_cases.py",
-            "Suite::test_cases",
-            "class Suite:\n    @pytest.mark.parametrize('v', [1, 2])\n    def test_cases(self, v):\n        check(v)",
+            "TestSuite::test_cases",
+            "class TestSuite:\n    @pytest.mark.parametrize('v', [1, 2])\n    def test_cases(self, v):\n        check(v)",
         ),
         (
             "cases.test.ts",
@@ -624,6 +711,40 @@ fn unchanged_tables_in_other_files_resolve_only_at_the_reviewed_head() {
             .is_ok(),
             "{key}"
         );
+    }
+    let table = "@pytest.mark.parametrize('v', [1, 2])\ndef test_cases(v):\n    check(v)";
+    let method = table.replace('\n', "\n    ").replace("(v)", "(self, v)");
+    for (path, key, table) in [
+        ("tests/helpers.py", "test_cases", table.to_owned()),
+        (
+            "tests/test_cases.py",
+            "test_cases",
+            format!("pytestmark = pytest.mark.skip\n{table}"),
+        ),
+        (
+            "tests/test_cases.py",
+            "Helper::test_cases",
+            format!("class Helper:\n    {method}"),
+        ),
+        (
+            "tests/runner.sh",
+            "test_cases",
+            "test_cases() { for v in [ab]; do run $v; done; }".into(),
+        ),
+    ] {
+        let body = format!(
+            "## Test changes\n{}",
+            ROW.replace(":table", &format!(":{path}#{key}"))
+        );
+        let mut runner = ComparisonRunner::new(
+            &diff,
+            [subject(HEAD, BASE, &body), subject(HEAD, BASE, &body)],
+        );
+        runner
+            .images
+            .add(&mut serde_json::json!({"filename":path}), "", &table);
+        let error = validate_for_check(&runner, &context(), 7, HEAD, &body).unwrap_err();
+        assert!(declaration_tests::detail(error).contains(key), "{table}");
     }
 }
 

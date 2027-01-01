@@ -184,8 +184,8 @@ fn stale_and_retired_rows_warn_even_when_every_finding_is_covered() {
         &confirmation(&patch, BASE, HEAD, body),
     )
     .unwrap();
-    let findings = diff::detect(&patch).unwrap();
-    let warnings = row_warnings(&findings, &declared_rows(&declarations(body)));
+    let inspection = diff::detect_with_images(&patch, |_| Ok(diff::Images::PatchOnly)).unwrap();
+    let warnings = row_warnings(&inspection, &declared_rows(&declarations(body)));
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(
         warnings[0].starts_with("Retired file-level form"),

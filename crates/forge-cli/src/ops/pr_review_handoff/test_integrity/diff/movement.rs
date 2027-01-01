@@ -9,6 +9,7 @@ struct Candidate<'a> {
     path: &'a str,
     key: &'a str,
     lines: std::ops::Range<usize>,
+    collected: bool,
 }
 
 fn unmatched<'a>(
@@ -50,11 +51,18 @@ fn unmatched<'a>(
                         path,
                         key: &case.key,
                         lines: body.start..body.end,
+                        collected: body.collected && collected(path, image.language),
                     });
             }
         }
     }
     groups
+}
+
+/// Pytest collects only these file names unless a project configures others.
+pub(super) fn collected(path: &str, language: Language) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    language != Language::Python || name.starts_with("test_") || name.ends_with("_test.py")
 }
 
 fn assertions(image: Option<&Image>, path: &str, excluded: &BTreeSet<usize>) -> Counts {
@@ -86,6 +94,7 @@ pub(super) fn reconcile(inspection: &mut Inspection) {
             .any(|s| matches!(s, "disabled" | "skipped"))
             || (test_path(source.path) && !test_path(target.path) && signature.0 != Language::Rust)
             || (signature.0 == Language::Go && !target.path.ends_with("_test.go"))
+            || (source.collected && !target.collected)
         {
             continue;
         }

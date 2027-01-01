@@ -73,6 +73,30 @@ fn declared_scopes_admit_passing_additive_coverage() {
     git(&repo, &["restore", PRODUCT]);
     commit_comparison(&repo);
     check_routes(&repo, false, "pure addition", BODY);
+
+    let value = "EXPECTED = 1\n";
+    for (helper, source, with_case, required) in [
+        ("tests/conftest.py", value, true, false),
+        ("tests/fixtures/values.py", value, true, false),
+        ("tests/conftest.py", value, false, true),
+        ("tests/helpers.py", value, false, true),
+        ("scripts/test/helpers.py", value, true, true),
+        (
+            "tests/conftest.py",
+            "collect_ignore = ['test_api.py']\n",
+            true,
+            true,
+        ),
+    ] {
+        let temp = TempDir::new().unwrap();
+        let repo = comparison(&temp, SCOPES);
+        write(&repo, helper, source);
+        if with_case {
+            write(&repo, "tests/test_new.py", BASE_TEST);
+        }
+        commit_comparison(&repo);
+        check_routes(&repo, required, helper, BODY);
+    }
 }
 
 #[test]

@@ -87,8 +87,23 @@ fn detects_deleted_files_cases_inline_tests_and_weakened_multiline_assertions() 
 fn flags_supported_new_skip_markers() {
     for (path, marker) in [
         ("src/lib.rs", "#[ignore]"),
+        ("scripts/test-api.sh", "skip 'unavailable'"),
+        ("tests/runner.sh", "exit 77"),
         ("tests/test_api.py", "@pytest.mark.skipif(True)"),
         ("tests/test_api.py", "@pytest.mark.xfail"),
+        ("tests/conftest.py", "collect_ignore = ['test_api.py']"),
+        ("tests/conftest.py", "collect_ignore_glob = ['*']"),
+        (
+            "tests/conftest.py",
+            "def pytest_ignore_collect(path): return True",
+        ),
+        (
+            "tests/conftest.py",
+            "def pytest_collection_modifyitems(items): pass",
+        ),
+        ("tests/test_api.py", "__test__ = False"),
+        ("tests/test_api.py", "pytest.importorskip('api')"),
+        ("tests/test_api.py", "raise unittest.SkipTest('pending')"),
         ("api.test.ts", "test.skip('contract', () => {});"),
         ("api_test.go", "t.Skip(\"pending\")"),
         ("ApiTest.java", "@Disabled"),

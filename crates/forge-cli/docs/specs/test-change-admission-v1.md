@@ -67,8 +67,11 @@ An `it.each` or `test.each` table has one row keyed by its title, for example
 table remain a manual review item.
 
 Skip signals include Rust `#[ignore]`, `#[cfg(any())]`, `#![cfg(any())]`
-and `#[cfg_attr(..., ignore)]`, pytest skip/skipif/xfail, unittest skip,
-JavaScript skip calls, Go `Skip`, and Java `Ignore`/`Disabled`.
+and `#[cfg_attr(..., ignore)]`, pytest skip/skipif/xfail/importorskip,
+unittest skip and `SkipTest`, and the pytest settings that drop tests from
+collection (`__test__ = False`, `collect_ignore`, `pytest_ignore_collect` and
+`pytest_collection_modifyitems`). They also include JavaScript skip calls,
+Go `Skip`, and Java `Ignore`/`Disabled`.
 Source extensions include Rust, Python, JavaScript/TypeScript (`.js`, `.jsx`,
 `.ts`, `.tsx`, `.cjs`, `.mjs`, `.cts`, `.mts`), Go, Java/Kotlin, shell, Ruby,
 C#, and C/C++.
@@ -80,7 +83,12 @@ literal values, assertions and execution attributes.
 
 Python comparison follows continued statements and includes parameter rows
 on the test and every enclosing class. An unknown decorator or an unresolved
-enclosing scope keeps the finding.
+enclosing scope keeps the finding. So do module or class marks and skips that
+differ between the two files.
+
+By default, pytest collects tests from files named `test_*.py` or `*_test.py`,
+and from `Test*` or `TestCase` classes without a constructor. A move from such
+a place to any other place keeps the finding.
 
 Rust moves and table targets require a recognized test registration at
 crate or inline module level. A conditional compilation guard alone cannot
@@ -130,8 +138,10 @@ For every flagged file/kind, add a row under the level-two `Test changes`
 heading in the PR body. Use one `deleted-test:<name>` row per removal or group
 specific keys under a verified table. A file-level `deleted-test` row never
 covers per-test removals in a file that still exists (retired form; the
-`test_changes_undeclared` diagnostic names it). Rows that match no finding are
-listed as stale in the same diagnostic. Retired and stale rows are also warnings
+`test_changes_undeclared` diagnostic names it).
+
+Rows matching neither a finding nor an optional change are listed as stale
+in the same diagnostic. Retired and stale rows are also warnings
 when every finding is covered: the preview prints them and lists them in
 `warnings`, and admission writes them to standard error; they never fail an
 otherwise declared comparison. Give a concrete reason and describe the
@@ -145,6 +155,51 @@ Malformed and mismatched declarations report the exact detected rows with placeh
 - tests/test_old.py | deleted-test | The consolidated API test retains the obsolete case's contract.
 - src/api.rs | deleted-test:rejects_old_token | The remaining token test retains the obsolete case's contract.
 ```
+
+### Shell tests and optional declarations
+
+A shell source file is a test when a path component is `test`, `tests` or
+`__tests__`, when its name starts with `test_`, when the first or last word
+of its name is `test` or `tests`, or when the name contains `.test.` or
+`.spec.`. Examples are `scripts/test-api.sh` and `tests/runner.sh`.
+
+| Kind | Shell signal |
+| --- | --- |
+| `assertion-change` | A removed or edited statement that decides whether the run fails |
+| `new-skip` | A new `skip` command or `exit 77` |
+| `deleted-test:<name>` | A removed `test_*` function, or a removed call to one |
+
+A statement decides the result when it contains one of these outside a
+substitution:
+
+- a `test`, `[`, `[[` or `((` condition, `if`, `elif`, `&&` or `||`
+- `grep`, `egrep`, `fgrep`, `rg`, `cmp`, `diff`, or `jq` with its exit status option
+- `exit` or `return` with a status other than `0`, `set -e`, or `die`
+- a command whose name starts with `fail`, `expect` or `refute`
+
+A name that contains `assert` counts in every position. The body of a helper
+function with such a name is one statement, because a weaker helper weakens
+each test that uses it.
+
+Statements end where the shell ends them. Quoted values, here-documents,
+backslash continuations and open conditions belong to their statement.
+Comments and layout do not. Programs passed in a string or a here-document
+are inspected in their own language when the command names Python, Node.js
+or a shell. Other here-document text counts only when it contains an assertion
+call.
+
+A shell test runs only when something calls it. A renamed or moved function
+therefore keeps its removal row, and a shell function cannot be a table for
+consolidated tests. A plain command that fails only through `set -e`, an early
+`exit 0` and test discovery at run time require manual review.
+
+New tests and assertions require no row. Authors can document them with
+`test-addition` and describe changes to test helpers or fixtures with
+`fixture-change`. A `fixture-change` row is accurate for a file under a
+fixture directory, or for a test file whose tests and assertions stay the
+same. These optional rows avoid a stale warning only for the named change at
+the reviewed head. They never cover a finding or appear in the
+required declaration.
 
 ### Consolidated tests
 
@@ -169,6 +224,8 @@ when there are no findings. The table may be unchanged. Recognized forms are
 JavaScript `.each`, Rust `#[case]` or `#[test_case]`, Python `parametrize`, and
 loops over literal lists or constant lists in the same file. A missing,
 unreadable, ambiguous, disabled or ordinary non-table target fails admission.
+So does a Python target that pytest does not collect by default, or one in a
+file with a skip outside its functions.
 
 ### Committed declarations
 
@@ -340,9 +397,9 @@ is `test_changes_incomplete`. Provider calls are bounded per run by the
 [provider call budget](forge-review-state-v1.md#provider-call-budget).
 
 Inspection reads verified UTF-8 blobs at the merge base and head for scoped
-source files and Go test files (`*_test.go`), including renames without hunks.
-For a whole-file addition or removal, the reconstructed bytes must match the
-provider blob ID, including line endings. A mismatch refuses the comparison.
+source files, Go test files (`*_test.go`) and shell test files, including
+renames without hunks. For a whole-file addition or removal, the
+reconstructed bytes must match the provider blob ID, including line endings. A mismatch refuses the comparison.
 When a patch is omitted, the comparison keeps the exact verified blob bytes.
 A rename to an unsupported extension retains the original test identities
 and the file-level deletion finding. The backend response ceiling applies
