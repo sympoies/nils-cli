@@ -261,9 +261,12 @@ authorizes input. Native wake still requires separate bound idle proof.
 ### Lifecycle states
 
 - `live`: the record exists and its runtime is running (`SessionView.status`
-  is `running`).
-- `stopped`: the record still exists but no runtime is proven running
-  (`SessionView.status` is `stopped`, `missing`, or `unknown`). The session may
+  is `running`), or its launch is still in progress. A launch in progress has
+  `runtime_status: unknown` and `messaging_supported: false`; see
+  [Observation](serve-observation-v1.md).
+- `stopped`: the record still exists, no launch is in progress and no runtime
+  is proven running (`SessionView.status` is `stopped`, `missing`, or
+  `unknown`). The session may
   be resumable. `runtime_status` distinguishes a proven stop from a failed or
   timed-out probe.
 - `closed`: the record was removed and now exists only as a closed-ledger
@@ -316,7 +319,8 @@ The daemon sets `messaging_supported` to `true` only when all hold:
 - federation is configured on this daemon (`AGENT_SESSION_RELAY_URL`,
   `AGENT_SESSION_RELAY_TOKEN`, and `AGENT_SESSION_RELAY_INGRESS_TOKEN`, the
   same condition as `data.coordination.remote_messaging_supported`);
-- `state` is `live` and `session_incarnation` is non-null;
+- `state` is `live`, `runtime_status` is `running` and `session_incarnation`
+  is non-null;
 - `coordination_mode` is not `off` and `coordination_available` is `true`.
 
 The aggregator may additionally require its own registration check, so that
