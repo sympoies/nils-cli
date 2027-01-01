@@ -10014,7 +10014,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff__inspect)
-            opts="-h --expected-head --review-author --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            opts="-h --ownership-only --expected-head --review-author --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

@@ -491,3 +491,31 @@ fn app_distinguishes_empty_comments_from_a_filtered_ledger() {
         "review_ledger_unavailable"
     );
 }
+
+#[test]
+fn ownership_only_rechecks_ledger_completeness_and_trust_on_every_read() {
+    use super::inspection::ownership;
+
+    let stub = publisher_fixture(&records(handoff(None), None), REPOSITORY, |_, _| {});
+    set_reader(&stub, "example-reader", "NONE");
+    assert_unavailable_output(ownership(&stub));
+
+    let path = stub.tempdir.path().join("publisher-ledger.json");
+    let mut ledger: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let comments = &mut ledger["data"]["repository"]["pullRequest"]["comments"];
+    comments["nodes"] = json!([]);
+    fs::write(&path, ledger.to_string()).unwrap();
+    super::assert_refusal(&ownership(&stub), 69, "review_ledger_unavailable");
+
+    ledger["data"]["repository"]["pullRequest"]["comments"]["totalCount"] = json!(0);
+    fs::write(&path, ledger.to_string()).unwrap();
+    let out = ownership(&stub);
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    let data = &parse_envelope(&out.stdout)["data"];
+    assert_eq!(data["status"], "unassigned");
+    assert_eq!(data.get("handoff"), Some(&Value::Null));
+    assert_eq!(data["approval_evaluated"], false);
+
+    fs::remove_file(path).unwrap();
+    super::assert_refusal(&ownership(&stub), 69, "review_ledger_unavailable");
+}

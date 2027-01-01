@@ -167,11 +167,22 @@ The per-provider differences are the protocol and what the broker returns.
 
 Per-session account views add `applicable: boolean`. It is false when the
 configured launch does not use a broker account, even if a broker exists on
-the daemon. Claude custom `ANTHROPIC_BASE_URL` or direct API/auth-token launch
-overrides, Codex `--oss`, and a selected Codex provider explicitly configured
-with `requires_openai_auth=false` are inapplicable. Model names do not decide
-applicability. These views also return `supported: false` and
-`state: "unsupported"` so existing clients hide account controls and badges.
+the daemon. These views also return `supported: false` and `state: "unsupported"`
+so clients hide account controls and badges. Model names do not decide applicability.
+
+Claude custom `ANTHROPIC_BASE_URL` or direct API/auth-token launch overrides
+make accounts inapplicable. For Codex, `--oss` always makes accounts inapplicable.
+Otherwise the selected `model_provider` determines applicability.
+
+- The built-in providers `ollama`, `lmstudio`, `amazon-bedrock`,
+  `amazon-bedrock-runtime` and `gcp` do not use broker accounts.
+- The reserved `openai` provider uses accounts even if an override sets
+  `model_providers.openai.requires_openai_auth=false`.
+- If launch arguments define the selected custom provider under `model_providers.<id>`,
+  accounts apply only with `requires_openai_auth=true`. An omitted key defaults to
+  `false`. Unquoted fields such as `-c model_providers.local.name=Local` also
+  count as a definition. Naming a custom provider alone leaves accounts applicable because its
+  definition may be in `config.toml`, which the daemon does not read.
 
 Ordinary broker backends retain `applicable: true` even if current broker or
 runtime support is unavailable; `supported` still reports current control
@@ -199,7 +210,12 @@ account. `list` returns public `accounts`, while `resolve` returns the exact nic
 `access_token`, `chatgpt_account_id`, and optional `plan`; tokens are resolved on demand and kept in
 memory. The additive list field `selection_strategies` advertises these selectors.
 
-Choosing the automatic default for a new session is intentionally best effort: a daemon paired with an
+A fresh Codex create with inapplicable accounts skips `current_default` and sends
+the initial prompt once at launch. An explicit `account` or `codex_account` returns
+HTTP 400 `codex-account-provider-conflict` before any broker call, session creation
+or launch.
+
+For applicable providers, automatic selection is best effort. A daemon paired with an
 older broker that omits the field, or a broker that cannot list, leaves the new session unbound on the
 host login instead of failing the create. An explicit account, an account switch, and a selector failure
 after capability is advertised remain fail closed.
@@ -397,6 +413,8 @@ for the exact existing conversation. A retained source supplies the original
 broker account and provider root; all matching sources must be proven stopped
 and agree on account, root and cwd. A requested account cannot switch that
 binding. Unknown or unsettled account intent refuses before creation.
+With a proven source binding, requested launch arguments that make accounts
+inapplicable return `resume-unsupported`. Resume never selects the broker default.
 
 The authenticated read-only target check emits
 `cli.agent-session.resume-preflight.v1` with `agent`, `provider_session_id`,
