@@ -351,38 +351,46 @@ mod tests {
 
     #[test]
     fn concurrent_writers_lose_no_record_and_never_exceed_the_bound() {
-        // The test checks record retention and the size bound, not lock speed:
-        // on a busy machine a writer can wait far longer than the production
-        // `LOCK_TIMEOUT` to take the audit lock (#5114).
-        const LOCK_WAIT: Duration = Duration::from_secs(30);
+        // The test checks record retention and the size bound, not lock speed, and
+        // polling for the lock is not fair, so no fixed wait is long enough on
+        // every host (#5285). A wait that times out has written nothing, so the
+        // writer tries again and only the test runner limits the total time.
+        fn until_locked<T>(mut attempt: impl FnMut() -> io::Result<T>) -> T {
+            loop {
+                match attempt() {
+                    Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
+                    result => return result.unwrap(),
+                }
+            }
+        }
+        // 800 records of at most 80 bytes fill at most 32 files, so nothing is
+        // deleted. Each rotation walks every kept name under the lock.
         let limits = Limits {
             max_active_bytes: 2048,
-            kept_rotated: 200,
+            kept_rotated: 32,
         };
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_path_buf();
-        let handles: Vec<_> = (0..8)
-            .map(|t| {
-                let path = path.clone();
-                std::thread::spawn(move || {
+        let path = dir.path();
+        // The scope joins every writer before a panic can remove the directory.
+        std::thread::scope(|scope| {
+            for t in 0..8 {
+                scope.spawn(move || {
                     for i in 0..100 {
-                        append_with_timeout(&path, &line(t * 1000 + i), limits, LOCK_WAIT).unwrap();
+                        let record = line(t * 1000 + i);
+                        until_locked(|| append(path, &record, limits));
                         // Rotation renames the active file away and recreates it
                         // inside the critical section, so an unlocked size read can
                         // catch the file mid-rotation (#5114). Re-taking the advisory
                         // lock makes the observation atomic with respect to rotation,
                         // so the bound assertion fires on every iteration.
-                        let lock = Lock::acquire(&path, LOCK_WAIT).unwrap();
+                        let lock = until_locked(|| Lock::acquire(path, LOCK_TIMEOUT));
                         let active = fs::metadata(path.join(ACTIVE_NAME)).unwrap().len();
                         drop(lock);
                         assert!(active <= limits.max_active_bytes);
                     }
-                })
-            })
-            .collect();
-        for h in handles {
-            h.join().unwrap();
-        }
+                });
+            }
+        });
         let mut seen = BTreeSet::new();
         let mut count = 0;
         for name in files(dir.path()) {
