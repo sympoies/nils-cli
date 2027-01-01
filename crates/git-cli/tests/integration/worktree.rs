@@ -1116,7 +1116,12 @@ fn worktree_add_existing_slug_fails_with_json_error() {
     assert_eq!(json["schema_version"], "cli.git-cli.worktree.add.v1");
     assert_eq!(json["ok"], false);
     assert_eq!(json["error"]["code"], "branch-exists");
-    assert!(json["error"]["hint"].as_str().unwrap().contains("--existing"));
+    assert!(
+        json["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("--existing")
+    );
     assert!(
         json["error"]["message"]
             .as_str()

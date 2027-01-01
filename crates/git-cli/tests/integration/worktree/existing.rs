@@ -1,6 +1,6 @@
 use super::{RemovalFixture, git, git_config_optional, parse_json, run_with_agent_home};
 use nils_test_support::git::commit_file;
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -187,6 +187,16 @@ fn refuses_missing_refs_invalid_expectations_and_conflicting_options() {
     refused(&fixture, &["topic", "--existing"], "missing-existing");
     refused(
         &fixture,
+        &[
+            "topic",
+            "--existing",
+            "origin/main",
+            "--existing=origin/main",
+        ],
+        "duplicate-argument",
+    );
+    refused(
+        &fixture,
         &["topic", "--existing", "origin/main", "--from", "main"],
         "conflicting-arguments",
     );
@@ -261,4 +271,39 @@ fn reports_checkout_drift_and_leaves_worktree_for_inspection() {
     }
     assert_eq!(git(&path, &["rev-parse", "HEAD"]).trim(), actual);
     assert!(git(repo, &["worktree", "list", "--porcelain"]).contains(path.to_str().unwrap()));
+}
+
+#[test]
+fn does_not_recreate_a_branch_that_disappears_before_checkout() {
+    use nils_test_support::cmd::run_with;
+    let fixture = RemovalFixture::new();
+    let repo = fixture.repo.path();
+    git(repo, &["push", "origin", "main:feat/topic"]);
+    let before = snapshot(repo);
+    git(repo, &["branch", "feat/topic"]);
+    fixture.probes.write_exe(
+        "git",
+        r#"#!/bin/sh
+PATH=${PATH#*:}
+case "$*" in
+    *"worktree add "*) git update-ref -d refs/heads/feat/topic || exit 1 ;;
+esac
+exec git "$@"
+"#,
+    );
+    let add = run_with(
+        &fixture.harness.git_cli_bin(),
+        &[
+            "worktree",
+            "add",
+            "topic",
+            "--existing",
+            "origin/feat/topic",
+            "--format",
+            "json",
+        ],
+        &fixture.options(repo),
+    );
+    assert_ne!(add.code, 0, "{}", add.stdout_text());
+    assert_eq!(snapshot(repo), before);
 }
