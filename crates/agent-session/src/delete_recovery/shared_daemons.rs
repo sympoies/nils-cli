@@ -15,24 +15,44 @@ pub(super) struct DaemonPaths {
     excluded: Vec<std::path::PathBuf>,
 }
 
+const COMMON_INSTALL_ROOTS: &[&str] = &[
+    "/bin",
+    "/sbin",
+    "/usr/bin",
+    "/usr/sbin",
+    "/usr/lib",
+    "/usr/libexec",
+    "/usr/local",
+    "/opt/homebrew",
+    "/opt/local",
+    "/nix/store",
+];
+
+fn install_roots_for_os(target_os: &str) -> impl Iterator<Item = &'static str> {
+    // Only Linux uses /home/linuxbrew/.linuxbrew; on macOS, /home is managed
+    // by the automounter and must not be probed during session close.
+    COMMON_INSTALL_ROOTS
+        .iter()
+        .copied()
+        .chain((target_os == "linux").then_some("/home/linuxbrew/.linuxbrew"))
+}
+
 impl DaemonPaths {
     pub(super) fn for_session(cwd: &std::path::Path, state: &std::path::Path) -> Option<Self> {
-        let roots = [
-            "/bin",
-            "/sbin",
-            "/usr/bin",
-            "/usr/sbin",
-            "/usr/lib",
-            "/usr/libexec",
-            "/usr/local",
-            "/opt/homebrew",
-            "/opt/local",
-            "/home/linuxbrew/.linuxbrew",
-            "/nix/store",
-        ]
-        .iter()
-        .filter_map(|root| std::fs::canonicalize(root).ok())
-        .collect();
+        Self::for_session_for_os(cwd, state, std::env::consts::OS, |root| {
+            std::fs::canonicalize(root).ok()
+        })
+    }
+
+    fn for_session_for_os(
+        cwd: &std::path::Path,
+        state: &std::path::Path,
+        target_os: &str,
+        mut resolve_root: impl FnMut(&'static str) -> Option<std::path::PathBuf>,
+    ) -> Option<Self> {
+        let roots = install_roots_for_os(target_os)
+            .filter_map(&mut resolve_root)
+            .collect();
         let cwd = std::fs::canonicalize(cwd).ok()?;
         let worktree = cwd
             .ancestors()
@@ -228,5 +248,52 @@ mod tests {
             assert!(linux_shared_daemon(process, None).is_none());
             std::fs::rename(&hidden, &original).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod platform_root_tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn macos_for_session_does_not_probe_below_home() {
+        let fixture = tempfile::tempdir().unwrap();
+        let cwd = fixture.path().join("cwd");
+        let state = fixture.path().join("state");
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::create_dir(&state).unwrap();
+
+        let mut probed = Vec::new();
+        DaemonPaths::for_session_for_os(&cwd, &state, "macos", |root| {
+            probed.push(root);
+            None
+        })
+        .unwrap();
+
+        let home_roots: Vec<&str> = probed
+            .iter()
+            .copied()
+            .filter(|root| std::path::Path::new(root).starts_with("/home"))
+            .collect();
+        assert_eq!(home_roots, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn linux_for_session_includes_linuxbrew_root() {
+        let fixture = tempfile::tempdir().unwrap();
+        let cwd = fixture.path().join("cwd");
+        let state = fixture.path().join("state");
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::create_dir(&state).unwrap();
+
+        let mut probed = Vec::new();
+        DaemonPaths::for_session_for_os(&cwd, &state, "linux", |root| {
+            probed.push(root);
+            None
+        })
+        .unwrap();
+
+        assert!(probed.contains(&"/home/linuxbrew/.linuxbrew"));
     }
 }
