@@ -673,11 +673,18 @@ GitHub's eventually-consistent auto-close, not a workaround for a broken link.
   connection, so `closing_issue_refs` is always empty there.
 - Pass `--no-issue-closeout` to skip the step entirely.
 
-Designated-review delivery uses `pr review-handoff assign|inspect|check|surrender|recover`.
+Designated-review delivery uses `pr review-handoff assign|inspect|check|surrender|recover|transfer-coordinator`.
 It requires a current-head published review and a reviewer-owned closed ledger;
 mailbox verdicts never replace provider evidence. See the
-[handoff contract](docs/specs/forge-cli-spec-v1.md#pr-review-handoff-assign--inspect--check--surrender--recover)
+[handoff contract](docs/specs/forge-cli-spec-v1.md#pr-review-handoff-assign--inspect--check--surrender--recover--transfer-coordinator)
 for assignment, writer fencing, generation-bound surrender/recovery, and privacy boundaries.
+
+For a planned rotation, upgrade every ledger reader first. The authenticated
+current coordinator can run `pr review-handoff transfer-coordinator <id>
+--expected-head <sha> --expected-state <tip> --to-coordinator-session <uuid>`
+for one active PR. The reviewer, generation, scope and published reviews stay
+intact. See [live coordinator transfer](docs/specs/forge-review-state-v1.md#live-coordinator-transfer)
+for proof, verification and recovery.
 
 GitHub `inspect --format json` reports versioned publisher provenance for retained
 handoff ledgers. See the

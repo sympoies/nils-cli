@@ -5,6 +5,7 @@ use super::{
 };
 use crate::backend::BackendRunner;
 use crate::error::ForgeError;
+use crate::ops::pr_review_handoff::{latest_handoff_digest, transfer};
 use crate::ops::review_state;
 use crate::provider::ProviderContext;
 
@@ -34,6 +35,25 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
     append: ReviewStateAppend<'_>,
     evidence: Option<review_state::tier::TierEvidence>,
 ) -> Result<ReviewLoopAppendResult, ForgeError> {
+    append_checked(runner, ctx, append, evidence, None)
+}
+
+pub(crate) fn append_transfer<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    append: ReviewStateAppend<'_>,
+    proof: transfer::Proof,
+) -> Result<ReviewLoopAppendResult, ForgeError> {
+    append_checked(runner, ctx, append, None, Some(proof))
+}
+
+fn append_checked<R: BackendRunner>(
+    runner: &R,
+    ctx: &ProviderContext,
+    append: ReviewStateAppend<'_>,
+    evidence: Option<review_state::tier::TierEvidence>,
+    proof: Option<transfer::Proof>,
+) -> Result<ReviewLoopAppendResult, ForgeError> {
     let ReviewStateAppend {
         repository,
         number,
@@ -43,8 +63,20 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
         visible_outcome,
         policy_remote,
     } = append;
-    let before = read_review_state_snapshot(runner, ctx, repository, number)?;
+    let snapshot = || {
+        if proof.is_some() {
+            super::state_reader::read_review_state_after(
+                runner, ctx, repository, number, None, true,
+            )
+        } else {
+            read_review_state_snapshot(runner, ctx, repository, number)
+        }
+    };
+    let before = snapshot()?;
     if before.chain.tip_digest.as_deref() != expected_tip {
+        if proof.is_some() {
+            return Err(transfer::conflict());
+        }
         return Err(ForgeError::validation(
             schema_err(),
             "review_state_conflict",
@@ -65,7 +97,13 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
             "the delivery actor changed before publishing the exemption",
         ));
     }
-    if let review_state::ReviewStatePayload::ReviewHandoff { handoff } = &payload {
+    if let review_state::ReviewStatePayload::ReviewCoordinatorTransfer { transfer } = &payload {
+        let current = super::super::pr_view::compute(runner, ctx, number)?;
+        if current.head_sha.as_deref() != Some(expected_head) {
+            return Err(transfer::conflict());
+        }
+        transfer::recheck(&before.chain, transfer, proof.as_ref())?;
+    } else if let review_state::ReviewStatePayload::ReviewHandoff { handoff } = &payload {
         // Assignment and recovery bind a new interval to the provider scope;
         // surrender deliberately retains the old scope for recovery.
         if !handoff.surrendered {
@@ -164,9 +202,16 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
     let marker = record.marker()?;
     let body = review_state::render_state_comment_body(&record, visible_outcome)?;
     let append_result = runner.run(&build_issue_comment_call(ctx, number, &body));
-    let after = read_review_state_snapshot(runner, ctx, repository, number).map_err(|error| {
-        handoff_persistence::verification_error(&record, append_result.is_ok(), error)
-    })?;
+    let acknowledged = append_result.is_ok();
+    let verification_error = |error| {
+        handoff_persistence::verification_error(
+            &record,
+            latest_handoff_digest(&before.chain),
+            acknowledged,
+            error,
+        )
+    };
+    let after = snapshot().map_err(verification_error)?;
     if after
         .chain
         .records
@@ -201,7 +246,6 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
             outcome_posted,
         });
     }
-    let acknowledged = append_result.is_ok();
     let error = match append_result {
         Ok(_) => ForgeError::validation(
             schema_err(),
@@ -211,9 +255,5 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
         ),
         Err(error) => error,
     };
-    Err(handoff_persistence::verification_error(
-        &record,
-        acknowledged,
-        error,
-    ))
+    Err(verification_error(error))
 }

@@ -25,6 +25,7 @@ mod rebase_admission;
 mod retirement_board;
 mod surrender;
 pub mod test_integrity;
+pub(crate) mod transfer;
 use crate::cli::ApprovalPolicy;
 use approval::{Admission, PublishedApproval};
 pub use policy::SupervisorAttestation;
@@ -252,7 +253,7 @@ pub(crate) fn latest(chain: &review_state::ReviewStateChain) -> Option<&ReviewHa
         })
 }
 
-fn latest_handoff_digest(chain: &review_state::ReviewStateChain) -> Option<&str> {
+pub(crate) fn latest_handoff_digest(chain: &review_state::ReviewStateChain) -> Option<&str> {
     chain.records.iter().rev().find_map(|record| {
         matches!(
             record.payload,
@@ -569,6 +570,7 @@ pub(crate) fn ensure_handoff_append(
             }
             return Ok(());
         }
+        transfer::authenticate_successor(chain, &old.coordinator_digest)?;
         if actor != old.coordinator_digest || next.coordinator_digest != old.coordinator_digest {
             return Err(fail(
                 "review_writer_conflict",
@@ -1287,6 +1289,7 @@ fn execute(
         PrReviewHandoffCommand::Check(a) => a.id,
         PrReviewHandoffCommand::Surrender(a) => a.id,
         PrReviewHandoffCommand::Recover(a) => a.id,
+        PrReviewHandoffCommand::TransferCoordinator(a) => a.id,
     };
     let view = pr_view::compute(runner, &ctx, id)?;
     let repository = super::pr_comments::github_repo_slug_from_url(&view.url).ok_or_else(|| {
@@ -1311,11 +1314,12 @@ fn execute(
         )?;
     }
     let inspecting = matches!(args.command, PrReviewHandoffCommand::Inspect(_));
-    let state = if inspecting {
-        pr_review::read_handoff_state_view(runner, &ctx, &repository, id)?
-    } else {
-        pr_review::read_review_loop_state_view(runner, &ctx, &repository, id)?
-    };
+    let state =
+        if inspecting || matches!(args.command, PrReviewHandoffCommand::TransferCoordinator(_)) {
+            pr_review::read_handoff_state_view(runner, &ctx, &repository, id)?
+        } else {
+            pr_review::read_review_loop_state_view(runner, &ctx, &repository, id)?
+        };
     let mut chain = state.chain;
     let mut status = match latest(&chain) {
         Some(h) if h.returned_reason.is_some() => "returned-to-coordinator",
@@ -1428,10 +1432,22 @@ fn execute(
             sync_carry_over = carry;
             status = "reviewed";
         }
+        PrReviewHandoffCommand::TransferCoordinator(a) => {
+            transfer::execute(
+                runner,
+                &ctx,
+                &repository,
+                head,
+                &mut chain,
+                a,
+                global.dry_run,
+            )?;
+        }
         PrReviewHandoffCommand::Assign(a) => {
             require_head(head, &a.expected_head)?;
             require_tip(chain.tip_digest.as_deref(), &a.expected_state)?;
             let coordinator = actor_digest()?;
+            transfer::authenticate_successor(&chain, &coordinator)?;
             if effective_handoff(&chain).is_some_and(|h| h.coordinator_digest != coordinator) {
                 return Err(fail(
                     "review_writer_conflict",
@@ -1609,6 +1625,7 @@ fn execute(
                         "takeover selectors require coordinator-retired",
                     ));
                 }
+                transfer::authenticate_successor(&chain, &h.coordinator_digest)?;
                 if actor != h.coordinator_digest {
                     return Err(fail(
                         "review_writer_conflict",
@@ -1677,17 +1694,7 @@ fn execute(
         url: view.url,
         head_sha: head.to_string(),
         base_sha: base,
-        handoff_digest: chain
-            .records
-            .iter()
-            .rev()
-            .find(|r| {
-                matches!(
-                    r.payload,
-                    review_state::ReviewStatePayload::ReviewHandoff { .. }
-                )
-            })
-            .map(|r| r.record_digest.clone()),
+        handoff_digest: latest_handoff_digest(&chain).map(str::to_owned),
         // The state reader resolves the same latest ReviewHandoff record, so
         // an empty provider creation time stays `null` instead of a
         // substitution (sympoies/nils-cli#5274).

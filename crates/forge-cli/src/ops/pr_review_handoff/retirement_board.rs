@@ -1,4 +1,4 @@
-//! Bounded board reads for the retirement proof shared by preview and append.
+//! Bounded board reads for retirement and live coordinator proofs.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -107,6 +107,47 @@ pub(super) fn read(digest: &str) -> Result<RetirementBoard, ForgeError> {
         return Err(diagnostics::board_unavailable());
     }
     Ok(RetirementBoard { machines, matching })
+}
+
+/// Live transfers only trust the board client installed beside this binary.
+pub(super) fn live_incarnation(digest: &str) -> Option<(String, String)> {
+    let executable = std::env::current_exe()
+        .ok()?
+        .canonicalize()
+        .ok()?
+        .with_file_name(format!("agent-session{}", std::env::consts::EXE_SUFFIX));
+    let view = snapshot(
+        executable.as_os_str(),
+        "live",
+        None,
+        Instant::now() + READ_TIMEOUT,
+    )
+    .ok()?;
+    if !matches!(view.mode.as_str(), Some("relay" | "local")) || !view.retained.is_empty() {
+        return None;
+    }
+    let sources = machine_scope(&view.machines).ok()?;
+    let mut matching = view.records.iter().filter(|row| {
+        row["session_id"]
+            .as_str()
+            .and_then(|id| session_digest(id).ok())
+            .as_deref()
+            == Some(digest)
+    });
+    let row = matching.next()?;
+    let machine = row["machine"].as_str()?;
+    let source = sources.get(machine)?;
+    let incarnation = row["session_incarnation"].as_str()?;
+    if matching.next().is_some()
+        || row["state"] != "live"
+        || row["runtime_status"] != "running"
+        || incarnation.trim().is_empty()
+        || source["available"] != true
+        || !fresh(&source["last_seen_at"])
+    {
+        return None;
+    }
+    Some((machine.to_owned(), incarnation.to_owned()))
 }
 
 fn snapshot(

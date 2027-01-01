@@ -55,7 +55,7 @@ identities and unsupported modes invalidate the comparison.
 Find the contract by task:
 
 - [Review transaction state and pending-review recovery](#review-transaction-state-and-pending-review-recovery)
-- [Designated review handoff](#pr-review-handoff-assign--inspect--check--surrender--recover)
+- [Designated review handoff](#pr-review-handoff-assign--inspect--check--surrender--recover--transfer-coordinator)
 - [Review-loop inspection and repair](#pr-review-loop-inspect--observe--extend--validate)
 - [Pending-review delete compatibility surface](#pr-pending-review-delete-compatibility-surface)
 
@@ -203,7 +203,7 @@ Find the contract by task:
   `pending_review_identity_mismatch`, `pending_review_pr_mismatch`, or
   `pending_review_not_found` with no mutation.
 
-### `pr review-handoff assign` / `inspect` / `check` / `surrender` / `recover`
+### `pr review-handoff assign` / `inspect` / `check` / `surrender` / `recover` / `transfer-coordinator`
 
 The designated-review route is opt-in through `AGENT_REVIEWER_SESSION` or an
 explicit `assign` operation. No assignment preserves the existing self-run
@@ -428,14 +428,14 @@ gate, and commands outside this budget keep their existing behaviour.
   The current recorded coordinator may assign the next generation using the
   durable `state_tip_digest` returned by recovery or fresh inspection.
 
-  For an incorrect assignment, the original coordinator can use
+  For an incorrect assignment, the current coordinator can use
   `--reason reviewer-declined`; this does not require supervisor configuration
   or `--reason coordinator-retired`. Assignment-time validation of a remote
   reviewer session's publishing author remains unavailable: the identity
   policy authenticates the calling session, not an arbitrary remote reviewer.
 - `recover <id> --reason publisher-unavailable --expected-head <sha>
   --expected-state <digest>` releases an assignment whose review publisher is
-  unavailable. Only the recorded original coordinator may call it, using the
+  unavailable. Only the recorded coordinator may call it, using the
   same identity and head/tip CAS rules as reviewer recovery. It appends a trusted
   handoff with `returned_reason: publisher-unavailable`, advances the assignment
   generation, and captures the current provider head/base. It does not publish
@@ -453,6 +453,50 @@ gate, and commands outside this budget keep their existing behaviour.
   reasons and surrender retain their existing behavior. A later `assign` by the
   recorded coordinator starts a fresh generation and restores the designated gate.
   See the [publisher recovery runbook](../runbooks/unavailable-review-publisher.md).
+
+#### Live coordinator transfer
+
+Upgrade all readers and writers before the first transfer. Older readers
+refuse the unknown `review-coordinator-transfer` kind with
+`review_state_conflict`. Never rewrite a retained ledger.
+
+For one active GitHub assignment, use `transfer-coordinator <id>
+--expected-head <sha> --expected-state <tip> --to-coordinator-session <uuid>`.
+Read the current provider head and ledger tip from `inspect`. A repaired head
+may differ from the assigned head. A stale selector at either read returns
+exit 65 and `review_state_conflict`. Inspect again before deciding to proceed.
+
+The installed session broker must authenticate the effective coordinator.
+The installed live board must be complete, at most 60 seconds old, and show
+one running successor with an incarnation and one fresh, available source.
+Supply its full canonical UUID. Neither the coordinator nor the reviewer
+can be the successor. The command checks the same incarnation and source,
+then authenticates the caller again after the final provider reads.
+Environment overrides cannot supply either proof.
+
+No supervisor membership or separate acceptance is required. A stopped
+successor fails admission. After verified read-back, only the successor can
+transfer, refresh scope or perform ordinary recovery. A later stop follows
+the retirement rules below. The transfer grants no publication, approval or
+merge authority. A dry run shows prospective ownership with the durable tip.
+
+One trusted record advances the sequence and tip. Its digest covers
+`payload.transfer.old_coordinator_digest` and `new_coordinator_digest`.
+Session and machine identifiers stay private. Replay changes only
+`handoff.coordinator_digest` for `inspect` and `check`. It preserves the
+assignment generation, reviewer, public author, scope, policy, findings,
+observations, carry-over, `handoff_digest` and inspection's `handoff_created_at`.
+A bound PASS or final approval stays valid under the usual admission checks.
+Newer blocking reviews still take precedence.
+
+GitHub comment appends are not atomic. Identical records deduplicate. A unique
+valid higher-generation recovery wins over a racing transfer. Competing
+transfers or same-generation ledger writes fail closed. A concurrent native
+publication keeps its original assignment binding. If an acknowledged append
+cannot be verified, `review_handoff_persisted_verification_failed` reports
+`persisted: true`, `retryable: false`, the attempted `state_tip_digest` and the
+original `handoff_digest`. Inspect and reconcile ownership before any further
+action. Never retry automatically.
 
 #### Coordinator takeover
 

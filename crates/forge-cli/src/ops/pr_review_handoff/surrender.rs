@@ -27,9 +27,9 @@ pub(super) fn recovery(kind: &str, message: &str) -> &'static str {
         }
         "review_handover_required" | "review_writer_conflict" => {
             if message.contains("repository-configured handoff supervisor") {
-                "recovery=the original coordinator can run `forge-cli pr review-handoff recover --reason reviewer-declined` with the exact --expected-head and --expected-state; coordinator-retired takeover requires a distinct supervisor configured in [review_handoff].supervisors at the provider base; see forge-review-state-v1.md"
+                "recovery=the current coordinator can run `forge-cli pr review-handoff recover --reason reviewer-declined` with the exact --expected-head and --expected-state; coordinator-retired takeover requires a distinct supervisor configured in [review_handoff].supervisors at the provider base; see forge-review-state-v1.md"
             } else {
-                "recovery=the persisted reviewer can run `forge-cli pr review-handoff surrender` with the exact --expected-head and --expected-state; the original coordinator can instead run `forge-cli pr review-handoff recover --reason reviewer-declined` with those selectors, then assign the replacement; do not self-review"
+                "recovery=the persisted reviewer can run `forge-cli pr review-handoff surrender` with the exact --expected-head and --expected-state; the current coordinator can instead run `forge-cli pr review-handoff recover --reason reviewer-declined` with those selectors, then assign the replacement; do not self-review"
             }
         }
         _ => "recovery=return control to the coordinator; do not self-review",

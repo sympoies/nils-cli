@@ -201,15 +201,19 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
         for (offset, comment) in page.candidates {
             // A candidate is evidence of a possible assignment, never authority.
             // Check its digest against the validated chain after publisher selection.
-            if inspecting_handoff
-                && let Ok(Some(record)) = review_state::parse_state_marker(&comment.body)
+            // A reader that overlooks a transfer could admit the outgoing
+            // coordinator again, even when it is not producing inspection JSON.
+            if let Ok(Some(record)) = review_state::parse_state_marker(&comment.body)
                 && record.repository == repository
                 && record.pr == number
-                && matches!(
+                && (matches!(
                     record.payload,
-                    review_state::ReviewStatePayload::ReviewHandoff { .. }
-                        | review_state::ReviewStatePayload::ReviewCoordinatorTransfer { .. }
-                )
+                    review_state::ReviewStatePayload::ReviewCoordinatorTransfer { .. }
+                ) || (inspecting_handoff
+                    && matches!(
+                        record.payload,
+                        review_state::ReviewStatePayload::ReviewHandoff { .. }
+                    )))
             {
                 handoff_candidates.insert(record.record_digest);
             }
