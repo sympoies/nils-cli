@@ -277,23 +277,36 @@ expect_runtime_dir_removed "a failing run removes the runtime directory"
 
 # A setup failure after the first run directory exists must tear every
 # directory the run created down as well, and still exit non-zero. A fake
-# `chmod` first on PATH fails the guard while it makes its private runtime
-# directory, after the run root already exists.
+# `chmod` first on PATH records the runtime directory the guard asks it to
+# set and then fails, after the run root already exists. Asserting on the
+# directory the guard itself recorded keeps the case immune to other guard
+# runs starting or finishing on a shared host in between.
 fail_setup_bin="$work/fail-bin"
 mkdir -p "$fail_setup_bin"
-printf '#!/bin/sh\nexit 1\n' >"$fail_setup_bin/chmod"
+cat >"$fail_setup_bin/chmod" <<EOF
+#!/bin/sh
+last=
+for last in "\$@"; do :; done
+printf '%s\n' "\$last" >'$work/chmod-target'
+exit 1
+EOF
 chmod +x "$fail_setup_bin/chmod"
 setup_tmp="$work/setup-fail-tmp"
 mkdir -p "$setup_tmp"
-guard_dirs_before="$(find /tmp "$setup_tmp" -maxdepth 1 -name 'nils-env-guard.*' | sort)"
 if PATH="$fail_setup_bin:$PATH" TMPDIR="$setup_tmp" bash "$guard" >"$work/out" 2>"$work/err"; then
   echo "FAIL: a setup failure reported success" >&2
   exit 1
 fi
-guard_dirs_after="$(find /tmp "$setup_tmp" -maxdepth 1 -name 'nils-env-guard.*' | sort)"
-if [[ "$guard_dirs_before" != "$guard_dirs_after" ]]; then
-  echo "FAIL: a setup failure left guard directories behind:" >&2
-  printf '%s\n' "$guard_dirs_after" >&2
+if [[ ! -s "$work/chmod-target" ]]; then
+  echo "FAIL: the setup failure never reached the runtime directory chmod" >&2
+  exit 1
+fi
+if [[ -e "$(cat "$work/chmod-target")" ]]; then
+  echo "FAIL: a setup failure left the guard runtime directory behind" >&2
+  exit 1
+fi
+if [[ -n "$(find "$setup_tmp" -maxdepth 1 -name 'nils-env-guard.*')" ]]; then
+  echo "FAIL: a setup failure left a guard directory under the run temp dir" >&2
   exit 1
 fi
 echo "ok: a setup failure removes every directory the run created"
