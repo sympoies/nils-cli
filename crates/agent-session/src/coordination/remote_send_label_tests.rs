@@ -77,6 +77,7 @@ fn add_session(context: &CliContext, id: &str) {
             runtime_identity_digest: String::new(),
             lost_since_epoch: None,
             binary_version: None,
+            resume_evidence: None,
         },
     );
     locked.save().expect("broker");

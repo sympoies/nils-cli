@@ -107,6 +107,8 @@ struct HandoffPayload {
     status: &'static str,
     approval_policy: ApprovalPolicy,
     #[serde(skip_serializing_if = "Option::is_none")]
+    approval_evaluated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     approval: Option<PublishedApproval>,
 }
 
@@ -1331,6 +1333,7 @@ fn execute(
     let mut proposed = None;
     let mut sync_carry_over = None;
     let mut approval = None;
+    let mut approval_evaluated = None;
     let mut approval_policy = latest(&chain)
         .map(|h| h.approval_policy)
         .unwrap_or_default();
@@ -1341,9 +1344,10 @@ fn execute(
                 require_head(head, expected)?;
             }
             if let Some(h) = latest(&chain) {
-                if assignment_digest()?
-                    .as_ref()
-                    .is_some_and(|digest| digest != &h.reviewer_digest)
+                if (!a.ownership_only
+                    && assignment_digest()?
+                        .as_ref()
+                        .is_some_and(|digest| digest != &h.reviewer_digest))
                     || a.review_author
                         .as_ref()
                         .is_some_and(|v| !v.eq_ignore_ascii_case(&h.review_author))
@@ -1366,19 +1370,26 @@ fn execute(
                     "awaiting-designated-review"
                 };
             }
-            sync_carry_over = recorded_carry_over(&chain, head).cloned();
-            if status == "awaiting-designated-review" {
-                approval = inspection::published(
-                    runner,
-                    &ctx,
-                    id,
-                    &view.url,
-                    head,
-                    &chain,
-                    state.handoff_created_at.as_deref(),
-                )?;
-                if approval.is_some() {
-                    status = "reviewed";
+            if a.ownership_only {
+                approval_evaluated = Some(false);
+                if status == "awaiting-designated-review" {
+                    status = "assigned";
+                }
+            } else {
+                sync_carry_over = recorded_carry_over(&chain, head).cloned();
+                if status == "awaiting-designated-review" {
+                    approval = inspection::published(
+                        runner,
+                        &ctx,
+                        id,
+                        &view.url,
+                        head,
+                        &chain,
+                        state.handoff_created_at.as_deref(),
+                    )?;
+                    if approval.is_some() {
+                        status = "reviewed";
+                    }
                 }
             }
         }
@@ -1700,6 +1711,7 @@ fn execute(
         sync_carry_over,
         status,
         approval_policy,
+        approval_evaluated,
         approval,
     };
     let payload = call_budget::settle(runner, Ok(payload))?;

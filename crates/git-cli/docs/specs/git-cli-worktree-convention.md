@@ -17,14 +17,17 @@ $AGENT_HOME/worktrees/<repo-key>/<branch-slug>
   repositories with the same basename.
 - `<branch-slug>` is a filesystem-safe, lowercase slug derived from the user
   argument.
-- The new branch is always `feat/<branch-slug>`.
+- Both modes select `<prefix>/<branch-slug>` from `--kind` and the slug.
+  The default is `feat/<branch-slug>`. Only the built-in prefixes below are
+  supported. Pass a slug without a prefix. An unknown kind or a slash in
+  the slug is an error when opening an existing branch.
 
 If `AGENT_HOME` is unset, the CLI falls back to
 `${XDG_STATE_HOME:-$HOME/.local/state}/agent-runtime-kit`.
 
 ## Commands
 
-- `git-cli worktree add <slug> [--from <ref>] [--kind <kind>] [--format text|json]`
+- `git-cli worktree add <slug> [--from <ref> | --existing <commit-or-remote-branch>] [--kind <kind>] [--format text|json]`
 - `git-cli worktree list [--format text|json]`
 - `git-cli worktree remove <slug-or-path>` accepts `--expect-head <oid>`,
   `--require-clean`, `--ancestor-of <ref>`, `--safe`, `--forge-delivery`,
@@ -44,6 +47,31 @@ default `feature`.
 accepted as a compatibility no-op. Removal prevents known collisions; it does
 not require delivery, network, or provider access. Non-Linux removal requires
 its bounded holder probe to complete without diagnostics.
+
+### Opening an existing branch
+
+Plain `add` creates a branch and refuses an existing branch with exit 65
+and `branch-exists`. To reuse a local branch, give `--existing` a full
+commit ID or a remote-tracking name. For example, to open `fix/topic`
+when it matches `origin/fix/topic`, run the following command.
+
+```bash
+git-cli worktree add topic --kind bug --existing origin/fix/topic
+```
+
+This checks `refs/heads/fix/topic` against the cached
+`refs/remotes/origin/fix/topic` without fetching. The two commits must
+match exactly. A missing ref, a branch held in another worktree or a
+non-empty target directory stops the operation before checkout. The error
+identifies the holder or reports both commits when they differ.
+
+To prevent Git from recreating a branch that disappears during checkout,
+`add` starts detached at the local ref and attaches with `git switch --no-guess`.
+It verifies HEAD after each step. A failed switch leaves the checkout at
+the reported path for inspection. On `worktree-head-mismatch`, inspect that
+worktree before continuing.
+The command leaves it registered and reports both commits. Removing the
+worktree by slug leaves the local branch in place.
 
 ### Delivery evidence
 
@@ -330,16 +358,17 @@ wrappers and CI scripts instead:
 
 ## Upstream Tracking
 
-`add` creates the branch with `--no-track`. The default base ref is the cached
+Plain `add` creates the branch with `--no-track`. The default base ref is the cached
 remote default branch (`origin/main`), and Git's `branch.autoSetupMerge` default
 would otherwise record *that* as the new branch's upstream — leaving
 `branch.<new>.merge = refs/heads/main`. Every consumer that reads `@{upstream}`
 to find the branch head would then resolve the default branch instead, which is
 how `forge-cli pr deliver` came to report an already-pushed head as unpushed.
 
-A managed worktree branch is unpublished, so it has no upstream. The upstream is
-established at publish time by `git-cli push`, which sets it to the branch's own
-ref. See [git-cli remote surfaces](git-cli-remote-surfaces.md).
+A new branch has no upstream. Opening an existing branch preserves its
+upstream, including the absence of one. On publication, `git-cli push`
+targets the remote branch of the same name and sets it as the upstream.
+See [git-cli remote surfaces](git-cli-remote-surfaces.md).
 
 ## Primary Worktree Resolution
 
@@ -364,6 +393,10 @@ workspace envelope:
 - `cli.git-cli.worktree.backup.prune.v1`
 - `cli.git-cli.worktree.prune.v1`
 - `cli.git-cli.worktree.go.v1`
+
+Both add modes return the same fields. With `--existing`, `base_ref` records
+the supplied expectation. `branch-head-mismatch` reports `expected` and
+`actual` in `error.details`. A post-checkout mismatch also includes `path`.
 
 Error responses use stable `error.code` values such as `branch-exists`,
 `worktree-path-exists`, `worktree-not-found`, `refuse-primary-worktree`,

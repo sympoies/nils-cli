@@ -656,7 +656,10 @@ Only `failed-restored` also contains `restored` with the prior record's
 
 Before any writer can publish Y, including provider setup, persist an
 attempt bound to H, R, B and Y outside `session.json`. Save the prior
-record, B's native evidence and the carry history boundary. Serialize
+record, B's native evidence and the carry history boundary. For a record,
+save its identity with machine and full creation time, its generation,
+its current and prior native runtime identities and its stop state. Never
+save its title, arguments or environment values. Serialize
 launch, cleanup, recovery and replacement under the owning locks.
 Fence late writes, including delayed spawn, provisioning and restoration.
 Retain the proofs and settle once before admitting another attempt.
@@ -666,7 +669,19 @@ Only the exclusive native spawn path may consume this marker, durably
 before invoking tmux. Bind the launch to recoverable native evidence
 independent of the session record. Refuse handover admission on a host
 that cannot provide this guarantee. Refuse launch if it cannot persist
-the evidence. Commit broker replacement, its attempt reference and all
+the evidence.
+
+A session that no H binds may launch without saving the attempt only if
+no stale proof can survive. Only a missing file counts as absent. Refuse
+an already consumed or settled attempt. If saved evidence
+cannot be read or validated before spawn, or saving the consumed marker
+fails, remove the file and confirm its absence before invoking tmux.
+Do the same before leaving an attempt unrecorded
+unless the file is absent or readable evidence already shows a gap.
+If removal or verification fails, refuse the launch with
+`resume-evidence-unavailable`. An unrecorded launch stays unproved.
+
+Commit broker replacement, its attempt reference and all
 actual carries in one registry transaction. Reconcile a stale heartbeat
 index from the committed registry before using the broker.
 
@@ -698,11 +713,50 @@ index from the committed registry before using the broker.
 
 If cleanup finds tmux stopped without a saved Y identity, native recovery
 can return `RuntimeIdentityUnavailable`. A missing pane, an empty process
-scan, a reboot, an operator statement or a timeout cannot prove exit or
-non-creation. On missing or conflicting evidence return
+scan, an operator statement or a timeout cannot prove exit or
+non-creation. A reboot can prove exit only through the
+[boot ID rule](#boot-id-rule). On missing or conflicting evidence return
 `handover-evidence-unavailable` with `missing-evidence`. Restore access to
 the original evidence and retry native reconciliation. If proof cannot
 be recovered, keep the attempt pending and both sessions fenced.
+
+#### Boot ID rule
+
+Save the host's boot ID with the attempt before the launch. When the
+saved and the current boot IDs are both readable, valid and different, a
+launch that consumed its marker and never saved an identity counts as
+stopped. A missing, unreadable or malformed boot ID on either side proves
+nothing. Equal boot IDs prove nothing either.
+
+A state directory belongs to one host. Sharing it between hosts is not
+supported, because another host's boot ID would pass this comparison.
+
+#### Evidence gaps
+
+Evidence has a gap when it does not cover some earlier launch. A session
+has one when no readable evidence exists, when its evidence names another
+creation of the session, or when its committed record or broker is not
+where the saved attempts lead. Every broker move stores a link to the
+move in the same registry transaction. A release that does not know the
+link drops it when it saves the registry, so a missing link is a gap too.
+
+A gap ends only when a resume that was recorded completely settles as
+`resumed`. That evidence names the exact record and the exact committed
+broker of the resume. If either one later differs and no attempt explains
+it, a new gap starts. `failed-kept`, `failed-restored`,
+`failed-record-only` and a result without a step never end a gap. An
+attempt that is known to be pending stays pending after the gap ends.
+
+This rule relies on the session record lock. Every launch holds it from
+the first write of Y to the end of its cleanup, so a later resume starts
+only after each earlier launch has finished or left its own evidence. The
+carry history starts at the resume that ended the gap. Claim nothing about
+earlier carries.
+
+A session created by a release that saves this evidence starts without a
+gap. A session from an earlier release must be resumed once by such a
+release before it can take part in a handover. The same applies after a
+downgrade.
 
 #### Resume exits
 
@@ -1249,8 +1303,9 @@ operator and forwarding behavior remains intact.
   Verify a kept unspawned Y can pass the native stopped check and retry.
   Interrupt spawn on both sides of the fence. Recover an exact live Y or
   its retained identity. With neither proof, keep both sessions fenced
-  even after reboot. Check the locked-session and no-deletion message
-  on every surface. Finish interrupted termination before preview.
+  until the [boot ID rule](#boot-id-rule) applies. Check that an equal,
+  missing or malformed boot ID keeps them fenced. Check the
+  locked-session and no-deletion message on every surface. Finish interrupted termination before preview.
 - On S and P keep Y before replacement, then fail again with B unchanged.
   Verify no carry until actual replacement from B and no skipped record
   generation. Follow `failed-restored` with `failed-record-only` at equal

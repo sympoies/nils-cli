@@ -80,6 +80,7 @@ impl Fixture {
                 runtime_identity_digest: evidence.identity_digest,
                 lost_since_epoch: None,
                 binary_version: None,
+                resume_evidence: None,
             },
         );
         locked.save().unwrap();

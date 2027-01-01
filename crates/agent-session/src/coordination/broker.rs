@@ -657,6 +657,14 @@ pub(crate) fn provision_with_previous(
             now,
         );
     }
+    // Provisioning the same launch again moves nothing.
+    let same_launch = previous_broker.is_none() && locked.registry.brokers.contains_key(&record.id);
+    let retained_link = locked
+        .registry
+        .brokers
+        .get(&record.id)
+        .filter(|_| same_launch)
+        .and_then(|broker| broker.resume_evidence.clone());
     super::deleted_codex::supersede(&mut locked.registry, record);
     locked.registry.brokers.insert(
         record.id.clone(),
@@ -679,8 +687,21 @@ pub(crate) fn provision_with_previous(
                 .unwrap_or_default(),
             lost_since_epoch: None,
             binary_version: Some(super::broker_binary_version()),
+            resume_evidence: retained_link,
         },
     );
+    if previous_broker.is_some() || !same_launch {
+        super::resume_link::record_move(
+            &mut locked.registry,
+            record,
+            previous_broker.as_ref(),
+            if prior_record.is_some() {
+                super::resume_link::Writer::Resume
+            } else {
+                super::resume_link::Writer::Created
+            },
+        );
+    }
     if let Err(error) = locked.save() {
         let _ = fs::remove_file(&path);
         if checkpoint_created {
@@ -1930,6 +1951,7 @@ pub(crate) mod test_support {
                 runtime_identity_digest: String::new(),
                 lost_since_epoch: None,
                 binary_version: None,
+                resume_evidence: None,
             },
         );
         locked.save().expect("seed broker");
@@ -2894,6 +2916,7 @@ mod tests {
                     runtime_identity_digest: String::new(),
                     lost_since_epoch: None,
                     binary_version: None,
+                    resume_evidence: None,
                 },
             );
             locked.save().expect("seed broker");

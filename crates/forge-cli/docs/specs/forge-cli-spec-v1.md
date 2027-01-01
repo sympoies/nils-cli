@@ -1461,6 +1461,19 @@ supervisors = ["sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 stale_after = "2h"                   # default minimum coordinator inactivity
 ```
 
+### `forge-cli config check`
+
+Run this read-only command offline from the checkout. It checks the nearest
+`.forge-cli.toml` from the current directory up to the Git root, without
+loading global settings or contacting a provider. Outside Git it checks the
+current directory only. It prints every parser warning. An unknown key alone
+succeeds. A missing file also succeeds and reports that no file was found.
+Any `invalid-config-value:` warning, including read and TOML parse errors,
+returns exit 65 (`invalid_config_value`).
+
+With `--format json`, the `cli.forge-cli.config.check.v1` envelope reports
+`data.found` on success and includes top-level `warnings` whenever present.
+
 ### Global config layer
 
 The same schema may live in a user-global file at
@@ -1801,6 +1814,19 @@ needs its own trusted operator `--attest-role` launch or
 [attested Console root](../../../agent-session/docs/specs/console-attested-create-v1.md).
 Managed children cannot inherit or self-assign this provenance. Digest-only
 policies need no migration and require no role binding.
+
+Each selector must match exactly. A digest has 64 lowercase hexadecimal
+digits after `sha256:`. A role uses the broker's bounded identifier rules.
+The parser keeps distinct valid entries, without trimming or changing case.
+Malformed entries grant no authority. Each warning begins with
+`invalid-config-value:review_handoff.supervisors.<index>` (zero-based).
+It reports only the prefix (`role:`, `sha256:` or `unknown`) and total byte
+length for strings, or `not_a_string` for other entries.
+
+An absent or empty list authorizes nobody. A non-array value or a list with
+no valid entries also authorizes nobody and recovery reports invalid selectors.
+When a mixed list fails to match, recovery names the ignored indexes.
+No other configuration layer can supply a supervisor.
 
 `stale_after` defaults to `2h` (range `60s` to
 `30d`). Takeover requires `--reason coordinator-retired` and a fresh board

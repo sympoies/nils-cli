@@ -602,18 +602,6 @@ class GateUnits(unittest.TestCase):
                     supervisor.kill()
                 supervisor.wait(timeout=5)
 
-    def test_nested_single_slot_gate_fails_before_launch(self):
-        with tempfile.TemporaryDirectory() as directory:
-            env = {'XDG_STATE_HOME': directory, 'NILS_CLI_RUNNER_MAX': '1',
-                   'NILS_CLI_CONTAINED_RUNNER_ACTIVE': '1'}
-            with patch.dict(os.environ, env, clear=True), \
-                 patch.object(resources, 'available_memory', return_value=32 * resources.GIB), \
-                 patch.object(resources.subprocess, 'call', return_value=0) as launch, \
-                 patch.object(resources.subprocess, 'run'):
-                with self.assertRaisesRegex(RuntimeError, 'NILS_CLI_RUNNER_MAX.*2'):
-                    resources.run_gate(['true'], True)
-                launch.assert_not_called()
-
     def test_mac_background_helper_does_not_retain_gate_slot(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

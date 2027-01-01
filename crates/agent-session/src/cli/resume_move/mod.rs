@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 mod args;
 mod claude;
+mod codex;
 pub(crate) mod destination;
 mod source;
 pub(crate) mod source_fence;
@@ -134,10 +135,24 @@ pub struct History {
 
 impl History {
     fn validate(&self, binding: &Binding) -> Result<(), Refusal> {
-        let filename_suffix = format!("{}.jsonl", binding.provider_session_id);
-        let valid_path = match (binding.provider, self.role) {
+        self.role.validate_path(
+            binding.provider,
+            &binding.provider_session_id,
+            &self.relative_path,
+        )?;
+        if self.bytes == 0 || !valid_digest(&self.sha256) {
+            return Err(Refusal::HistoryUnsupported);
+        }
+        Ok(())
+    }
+}
+
+impl HistoryRole {
+    fn validate_path(self, provider: Provider, thread: &str, path: &str) -> Result<(), Refusal> {
+        let filename_suffix = format!("{thread}.jsonl");
+        let valid_path = match (provider, self) {
             (Provider::Codex, HistoryRole::CodexRollout) => {
-                match self.relative_path.split('/').collect::<Vec<_>>().as_slice() {
+                match path.split('/').collect::<Vec<_>>().as_slice() {
                     ["sessions", year, month, day, name] => {
                         decimal_component(year, 4)
                             && decimal_component(month, 2)
@@ -152,12 +167,10 @@ impl History {
                     _ => false,
                 }
             }
-            (Provider::Claude, HistoryRole::ClaudeTranscript) => {
-                self.relative_path == filename_suffix
-            }
+            (Provider::Claude, HistoryRole::ClaudeTranscript) => path == filename_suffix,
             _ => false,
         };
-        if !valid_path || self.bytes == 0 || !valid_digest(&self.sha256) {
+        if !valid_path {
             return Err(Refusal::HistoryUnsupported);
         }
         Ok(())

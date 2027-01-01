@@ -42,6 +42,7 @@ mod receipt_retention;
 mod registry_read;
 mod registry_tmp_cleanup;
 pub(crate) mod remote_exclusion;
+pub(crate) mod resume_link;
 pub use readiness::checkpoint_path_for_state;
 pub(crate) mod remote;
 mod remote_peer_exclusions;
@@ -182,6 +183,9 @@ pub(crate) struct BrokerRecord {
     /// existed, which is compatibility state rather than drift.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary_version: Option<String>,
+    /// How this broker replaced its predecessor. A missing link signals a gap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_evidence: Option<resume_link::BrokerLink>,
 }
 
 /// Release published into broker records created by this binary.
@@ -236,7 +240,10 @@ impl LockedRegistry {
         // Stamp publication as the commit begins, under the lock and after
         // every admission step (sympoies/nils-cli#4863).
         self.stamp_admitted();
-        let bytes = serde_json::to_vec(&self.registry).map_err(|_| store_corrupt())?;
+        let mut bytes = serde_json::to_vec(&self.registry).map_err(|_| store_corrupt())?;
+        if bytes.len() as u64 > MAX_REGISTRY_BYTES && resume_link::drop_links(&mut self.registry) {
+            bytes = serde_json::to_vec(&self.registry).map_err(|_| store_corrupt())?;
+        }
         if bytes.len() as u64 > MAX_REGISTRY_BYTES {
             return Err(quota_exceeded(
                 "coordination registry byte limit exceeded",
@@ -587,7 +594,9 @@ fn render_value_text(value: &Value) -> String {
 }
 
 pub fn provision(context: &CliContext, record: &SessionRecord) -> Result<PathBuf, CliError> {
-    broker::provision(context, record)
+    let capability = broker::provision(context, record)?;
+    crate::resume_session::evidence::created(context, record);
+    Ok(capability)
 }
 
 pub(crate) use broker::{PreviousRuntimeEvidence, capture_stopped_runtime};
@@ -597,7 +606,11 @@ pub(crate) fn provision_with_previous(
     record: &SessionRecord,
     previous: &PreviousRuntimeEvidence,
 ) -> Result<PathBuf, CliError> {
-    broker::provision_with_previous(context, record, Some(previous))
+    let capability = broker::provision_with_previous(context, record, Some(previous))?;
+    crate::resume_session::evidence::reached(
+        crate::resume_session::evidence::Boundary::BrokerCommitted,
+    );
+    Ok(capability)
 }
 
 pub(crate) fn prepare(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
@@ -1993,6 +2006,7 @@ mod tests {
             runtime_identity_digest: String::new(),
             lost_since_epoch: None,
             binary_version: None,
+            resume_evidence: None,
         }
     }
 

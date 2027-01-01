@@ -8,12 +8,8 @@ Ownership: crate-local canonical specification for `nils-agent-hook` and the
 | Need | Canonical owner |
 | --- | --- |
 | Shared schemas, provider ingress, policy registry and writer liveness | This specification |
-| Workspace binding, target-scoped authority and recovery | [Workspace leases](workspace-lease-v1.md) |
-| DSH finish-line request and response operations | [Finish-line operations](dsh-finish-line-v1.md) |
 | Rule precedence, interaction lanes and release skew | [Evaluation and degradation](evaluation-and-degradation-v1.md) |
 | Activity helper selection, setup rollback and governed recovery | [Provider setup and recovery](provider-setup-recovery-v1.md) |
-| Acceptance RPC ordering and provenance | [Finish-line acceptance](finish-line-acceptance-v1.md) |
-| Data policy service | [Data policy](data-policy-v1.md) |
 
 ## Purpose and boundary
 
@@ -32,10 +28,6 @@ The CLI resolves only absolute XDG roots and rejects relative roots.
 | policy bundle | config-selected absolute path, normally below `${XDG_DATA_HOME:-$HOME/.local/share}/agent-hook/policies/` | 1 MiB, regular file, no symlink |
 | runtime state | `${XDG_STATE_HOME:-$HOME/.local/state}/agent-hook/` | directories `0700`, secret files `0600` |
 | provider payload | standard input | 1 MiB of metadata; oversized Claude tool results are replaced by a bounded summary |
-| workspace-lease request | standard input | 256 KiB, strict duplicate-free JSON |
-| workspace-lease state | state-owned per-worktree JSON | 512 KiB, `0600`, keyed private identity |
-| workspace-recovery request | standard input | 64 KiB, strict duplicate-free JSON |
-| workspace-recovery result | standard output | 192 KiB result data, 512 inspected worktrees, 2,048 inspected dirty paths, 16 KiB per path; arrays carry omitted counts when projected |
 | trace | state-owned JSONL | 256 entries, 256 KiB, redacted metadata only |
 | rule inventory | one policy bundle | 512 rules, unique IDs |
 | reason metadata | one aggregate decision | 64 reasons, 256 bytes per code/message |
@@ -73,30 +65,6 @@ above.
   one public boolean fact. It is trusted in exactly one direction: `true` may end
   a turn that is already looping, and it can never grant authority, release a
   claim, or downgrade a proven owner.
-- `agent-hook.finish-line.{open,begin,run,register,admit,observe,verdict,stop,status}.v1`: strict DSH lifecycle
-  requests for the native execution-owned finish line. Their
-  command result schemas use the matching
-  `agent-hook.finish-line.<command>-result.v1` name and the normal
-  `cli.agent-hook.finish-line-<command>.v1` service envelope.
-- `agent-hook.finish-line.{quiesce,release}.v1`: strict internal DSH cleanup and
-  session-retirement requests. Their matching result and service schemas follow
-  the same naming rule, but both commands are intentionally absent from public
-  help and completion.
-- `agent-hook.workspace-lease.{bind,begin,complete,renew,release}.v1`: strict
-  native WorkspaceLease provider requests. Matching results use
-  `agent-hook.workspace-lease.<command>-result.v1` inside the normal
-  `cli.agent-hook.workspace-lease-<command>.v1` service envelope.
-- `agent-hook.workspace-lease.{resolve,bind,begin,complete,renew,release}.v2`:
-  strict target-scoped WorkspaceLease provider requests. Matching results use
-  `agent-hook.workspace-lease.<command>-result.v2` inside the same service
-  envelope. The protocol generation is selected by the request schema; a
-  declared `version` that disagrees with that schema is rejected as an
-  unsupported mixed-version request.
-- `agent-hook.workspace-recovery.inspect.v1` and
-  `agent-hook.workspace-recovery.verify-handoff.v1`: strict read-only dirty
-  checkout inspection and exact clean managed-worktree handoff verification.
-  Both return `agent-hook.workspace-recovery.result.v1` inside the matching
-  `cli.agent-hook.workspace-recovery-<command>.v1` service envelope.
 - `agent-hook.normalized-decision.v1`: aggregate action, ordered reason codes,
   optional bounded context or replacement, shadow observations, config /
   policy digests, and two optional audit fields: `enforcement` (`block`,
@@ -139,8 +107,7 @@ above.
 Service JSON uses the workspace envelope: `schema_version`, `ok`, then `data`;
 failures contain `error.code`, `error.message`, and
 optional redacted `error.details`. Text is the human default except `dispatch`,
-whose default is provider output, and `finish-line` plus `workspace-lease`,
-whose default is service JSON. `--format json` always selects the service
+whose default is provider output. `--format json` always selects the service
 envelope.
 
 ## Provider normalization and rendering
@@ -263,52 +230,6 @@ failures use exit `1`; successful provider-native decisions use exit `0`.
 
 `dispatch --format json` returns the normalized decision envelope and does not
 return raw provider content.
-
-## Native workspace lease
-
-See [Workspace leases and recovery](workspace-lease-v1.md#native-workspace-lease).
-
-### Protocol v2: target-scoped repository authority
-
-See [Workspace leases and recovery](workspace-lease-v1.md#protocol-v2-target-scoped-repository-authority).
-
-## Native workspace recovery
-
-See [Workspace leases and recovery](workspace-lease-v1.md#native-workspace-recovery).
-
-## Native DSH finish line
-
-`agent-hook finish-line <command> --format json` reads exactly one strict JSON
-object from standard input. Version 1 accepts only `product = "dsh"`; every
-request carries bounded non-space ASCII `session_id` and `turn_id` values plus
-an absolute, already-canonical, non-symlink `cwd`. That value must be the exact
-Git top-level resolved independently from both the request and the running
-process; nested directories, nested repositories, unrelated repositories, and
-non-repositories fail closed. Input is capped at 64 KiB; duplicate keys and
-unknown fields fail with exit `65`. Every successful response carries the same
-opaque `correlation_id` for one product/repository/session binding; consumers
-must reject lifecycle responses whose correlation changes.
-
-Finish-line commands default to the versioned service JSON envelope; text is
-available only through an explicit `--format text` selection. Recoverable exit
-`69`/`75` errors include typed `retryable`, `next_action`, and bounded
-`recovery` details.
-
-The DSH plugin routes every foreground Bash request through a non-executing
-`run` probe before any execution. It rejects background Bash before invoking
-the finish-line service. This is an integration boundary: the public
-finish-line request does not accept a caller assertion that a command was
-foreground, background, completed, or successful.
-
-The public CLI surface is exactly `open`, `begin`, `run`, `register`, `admit`,
-`observe`, `verdict`, `stop`, and `status`. Hidden `quiesce` and `release`
-commands exist only for DSH cancellation, failed-execution cleanup, and
-authenticated disposed-session retirement. Both are deliberately absent from
-public help and completion. The four acceptance commands use the exact wire,
-ordering, provenance, verdict, privacy, recovery, and compaction contract in
-[`finish-line-acceptance-v1.md`](finish-line-acceptance-v1.md).
-
-The request and response contracts are in [DSH finish-line operations](dsh-finish-line-v1.md).
 
 ## Serialized policy and capability registry
 

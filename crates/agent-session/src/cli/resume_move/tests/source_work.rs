@@ -108,6 +108,24 @@ fn source_export_holds_the_writer_fence_until_exact_destination_abort() {
     )
     .unwrap();
 
+    let legacy = fs::read(&history).unwrap();
+    fs::write(
+        &history,
+        super::paginated_rollout(&binding.provider_session_id, &root),
+    )
+    .unwrap();
+    assert_eq!(
+        export().err().map(|e| e.code().to_owned()).as_deref(),
+        Some(Refusal::HistoryUnsupported.code())
+    );
+    assert!(
+        !context
+            .state_dir
+            .join("coordination/resume-move-source.v1.json")
+            .exists()
+    );
+    fs::write(&history, legacy).unwrap();
+
     let signed = export().unwrap();
     let proof = fixture
         .verifier
@@ -132,6 +150,36 @@ fn source_export_holds_the_writer_fence_until_exact_destination_abort() {
         .with_env_os("HOME".as_ref(), root.as_os_str())
         .with_env_os("AGENT_HOME".as_ref(), root.join("agent-home").as_os_str())
         .with_env_os("CODEX_HOME".as_ref(), config.as_os_str());
+    let plan = run_resolved(
+        "agent-session",
+        &[
+            "--state-dir",
+            context.state_dir.to_str().unwrap(),
+            "resume-move",
+            "plan",
+            "--session",
+            "source",
+            "--incarnation",
+            &binding.source_incarnation,
+            "--destination",
+            "host-b",
+            "--format",
+            "json",
+        ],
+        &options
+            .clone()
+            .with_env("AGENT_SESSION_RESUME_MOVE_HOST", "host-a"),
+    );
+    assert_eq!(plan.code, 0, "{}", plan.stdout_text());
+    let mut data = plan.stdout_json()["data"].take();
+    // The strict reservation shape was also the unclassified peer's decoder.
+    assert!(serde_json::from_value::<super::source::Plan>(data.clone()).is_err());
+    assert_eq!(
+        data.as_object_mut().unwrap().remove("history_mode"),
+        Some(json!("legacy"))
+    );
+    assert!(serde_json::from_value::<super::source::Plan>(data).is_ok());
+
     for check in [true, false] {
         let mut args = vec![
             "--state-dir",

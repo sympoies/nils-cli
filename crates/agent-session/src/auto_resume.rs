@@ -63,6 +63,10 @@ struct DurableAutoResume {
     blocked_account_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blocked_binding_state: Option<String>,
+    // Random identity of one capacity recovery chain; it shares the lifetime
+    // of that chain's attempt budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery_chain_id: Option<String>,
     #[serde(default)]
     attempt: u32,
     #[serde(default)]
@@ -91,6 +95,10 @@ pub struct AutoResumeView {
     pub(crate) failure_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) failure_class: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery_chain_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) last_failed_turn_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,6 +181,7 @@ fn default_state(now: &str) -> DurableAutoResume {
         blocked_account: None,
         blocked_account_revision: None,
         blocked_binding_state: None,
+        recovery_chain_id: None,
         attempt: 0,
         ever_scheduled: false,
         fallback_schedules: 0,
@@ -193,6 +202,7 @@ fn reset_enabled_recovery(state: &mut DurableAutoResume, now: &str) {
     state.blocked_account = None;
     state.blocked_account_revision = None;
     state.blocked_binding_state = None;
+    state.recovery_chain_id = None;
     state.attempt = 0;
     state.ever_scheduled = false;
     state.fallback_schedules = 0;
@@ -279,6 +289,12 @@ fn view(record: &SessionRecord, state: DurableAutoResume) -> AutoResumeView {
     } else {
         0
     };
+    // A usage recovery reuses the blocked turn, so both references exist only
+    // for a capacity chain.
+    let recovery_chain_id = state
+        .recovery_chain_id
+        .filter(|_| state.recovery_cause.as_deref() == Some(PROVIDER_CAPACITY_CAUSE));
+    let last_failed_turn_id = recovery_chain_id.as_ref().and(state.blocked_turn_id);
     AutoResumeView {
         schema_version: AUTO_RESUME_SCHEMA_VERSION,
         supported: supported(record),
@@ -289,6 +305,8 @@ fn view(record: &SessionRecord, state: DurableAutoResume) -> AutoResumeView {
         scheduled_at: state.scheduled_at,
         failure_reason: state.failure_reason,
         failure_class: state.recovery_cause,
+        recovery_chain_id,
+        last_failed_turn_id,
     }
 }
 
@@ -309,6 +327,8 @@ pub fn view_for_record(context: &CliContext, record: &SessionRecord) -> AutoResu
             scheduled_at: None,
             failure_reason: Some("state_unavailable".to_string()),
             failure_class: None,
+            recovery_chain_id: None,
+            last_failed_turn_id: None,
         };
     }
     let now = Timestamp::now().to_string();
@@ -324,6 +344,8 @@ pub fn view_for_record(context: &CliContext, record: &SessionRecord) -> AutoResu
             scheduled_at: None,
             failure_reason: Some("state_unavailable".to_string()),
             failure_class: None,
+            recovery_chain_id: None,
+            last_failed_turn_id: None,
         },
     }
 }
@@ -420,6 +442,7 @@ fn set_enabled_locked(
     state.blocked_account = None;
     state.blocked_account_revision = None;
     state.blocked_binding_state = None;
+    state.recovery_chain_id = None;
     state.attempt = 0;
     state.ever_scheduled = false;
     state.fallback_schedules = 0;
@@ -537,6 +560,7 @@ pub fn rearm_usage_exhaustion_for_runtime(
         .map(|(account, _)| account.to_string());
     state.blocked_account_revision = blocked_account.map(|(_, revision)| revision);
     state.blocked_binding_state = None;
+    state.recovery_chain_id = None;
     state.attempt = 0;
     state.ever_scheduled = false;
     state.fallback_schedules = 0;
@@ -884,6 +908,7 @@ pub(crate) fn arm_usage_exhaustion(
         .map(|(account, _)| account.to_string());
     state.blocked_account_revision = blocked_account.map(|(_, revision)| revision);
     state.blocked_binding_state = None;
+    state.recovery_chain_id = None;
     if !preserve_recovery_chain {
         state.attempt = 0;
         state.ever_scheduled = false;
@@ -950,6 +975,14 @@ pub(crate) fn arm_provider_capacity(
     }
     let preserve_recovery_chain = state.recovery_cause.as_deref() == Some(PROVIDER_CAPACITY_CAUSE)
         && state.state == "resumed";
+    if !preserve_recovery_chain {
+        state.attempt = 0;
+        state.fallback_schedules = 0;
+        state.recovery_chain_id = None;
+    }
+    state
+        .recovery_chain_id
+        .get_or_insert_with(|| uuid::Uuid::new_v4().simple().to_string());
     if preserve_recovery_chain && state.attempt >= MAX_TRANSIENT_ATTEMPTS {
         state.enabled = false;
         state.state = "terminal_failure".to_string();
@@ -957,12 +990,11 @@ pub(crate) fn arm_provider_capacity(
         state.scheduled_at = None;
         state.next_check_at = None;
         state.failure_reason = Some("capacity_retry_exhausted".to_string());
+        // The disabled terminal state keeps these from arming another attempt.
+        state.blocked_turn_id = Some(blocked_turn_id);
+        state.blocked_revision = Some(blocked_revision);
         write_state(context, &record.id, &state)?;
         return Ok(true);
-    }
-    if !preserve_recovery_chain {
-        state.attempt = 0;
-        state.fallback_schedules = 0;
     }
     let now_epoch = epoch_from_string(now).ok_or_else(|| {
         CliError::data(
@@ -3576,6 +3608,151 @@ mod tests {
             serde_json::to_value(&resumed).unwrap()["failure_class"],
             "provider_capacity"
         );
+    }
+
+    fn public_view(context: &CliContext, record: &SessionRecord) -> serde_json::Value {
+        serde_json::to_value(view_for_record(context, record)).unwrap()
+    }
+
+    fn last_turn_id(context: &CliContext, record: &SessionRecord) -> serde_json::Value {
+        let activity = activity::state_for_view(context, record).unwrap();
+        serde_json::to_value(activity.last_turn.unwrap()).unwrap()["provider_turn_id"].clone()
+    }
+
+    fn submit_scheduled_capacity_attempt(context: &CliContext, record: &SessionRecord) {
+        let state = read_state(context, &record.id, "2030-01-01T00:00:00Z").unwrap();
+        let outcome = tick_for_runtime(
+            context,
+            &record.id,
+            &record.runtime.as_ref().unwrap().launch_id,
+            epoch_from_string(state.scheduled_at.as_deref().unwrap()).unwrap(),
+            &UsageSnapshot {
+                authoritative: false,
+                has_exhausted_windows: false,
+                exhausted_reset_epochs: Vec::new(),
+                soonest_reset_epoch: None,
+            },
+            |_, _lock| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(outcome, TickOutcome::Resumed);
+    }
+
+    #[test]
+    fn capacity_view_names_one_chain_and_the_final_failed_turn() {
+        let lock = GlobalStateLock::new();
+        let _without_broker = EnvGuard::remove(&lock, "AGENT_SESSION_CODEX_ACCOUNT_BROKER");
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (context, record, _) = seed_bound_codex_auto_resume(&tmp);
+        set_enabled(&context, &record.id, true, "2030-01-01T00:00:00Z").unwrap();
+
+        let mut during_chain = Vec::new();
+        for index in 0..MAX_TRANSIENT_ATTEMPTS {
+            ingest_provider_capacity(&context, &record, &format!("capacity-{index}"));
+            during_chain.push((
+                public_view(&context, &record),
+                last_turn_id(&context, &record),
+            ));
+            submit_scheduled_capacity_attempt(&context, &record);
+        }
+        ingest_provider_capacity(&context, &record, "capacity-final");
+        // The turn state reports a derived id, not the raw provider one.
+        let final_turn = last_turn_id(&context, &record);
+        assert_ne!(final_turn, during_chain.last().unwrap().1);
+
+        let state = read_state(&context, &record.id, "2030-01-01T00:00:00Z").unwrap();
+        assert_eq!(state.blocked_turn_id.as_deref(), final_turn.as_str());
+        assert_eq!(
+            state.blocked_revision,
+            Some(
+                activity::state_for_view(&context, &record)
+                    .unwrap()
+                    .revision
+            )
+        );
+        let exhausted = public_view(&context, &record);
+        assert_eq!(exhausted["failure_reason"], "capacity_retry_exhausted");
+        assert_eq!(exhausted["last_failed_turn_id"], final_turn);
+        let chain_id = exhausted["recovery_chain_id"].clone();
+        assert!(chain_id.as_str().is_some_and(|id| !id.is_empty()));
+        for (view, turn_id) in during_chain {
+            assert_eq!(view["recovery_chain_id"], chain_id);
+            assert_eq!(view["last_failed_turn_id"], turn_id);
+        }
+
+        // Recording the final failure starts nothing further.
+        assert_eq!(
+            pending_sessions(&context, i64::from(u32::MAX)).unwrap(),
+            PendingSessions::default()
+        );
+        // A restarted daemon reads the same chain from disk.
+        let restarted = CliContext {
+            state_dir: context.state_dir.clone(),
+            host: None,
+        };
+        assert_eq!(public_view(&restarted, &record), exhausted);
+
+        set_enabled(&context, &record.id, true, "2030-01-01T01:00:00Z").unwrap();
+        let cleared = public_view(&context, &record);
+        assert_eq!(cleared.get("recovery_chain_id"), None);
+        assert_eq!(cleared.get("last_failed_turn_id"), None);
+        ingest_provider_capacity(&context, &record, "capacity-later");
+        let later = public_view(&context, &record);
+        assert_eq!(
+            later["last_failed_turn_id"],
+            last_turn_id(&context, &record)
+        );
+        assert!(later["recovery_chain_id"].is_string());
+        assert_ne!(later["recovery_chain_id"], chain_id);
+    }
+
+    #[test]
+    fn capacity_state_without_a_chain_id_loads_and_gains_one_at_its_next_failure() {
+        let lock = GlobalStateLock::new();
+        let _without_broker = EnvGuard::remove(&lock, "AGENT_SESSION_CODEX_ACCOUNT_BROKER");
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (context, record, _) = seed_bound_codex_auto_resume(&tmp);
+        set_enabled(&context, &record.id, true, "2030-01-01T00:00:00Z").unwrap();
+        ingest_provider_capacity(&context, &record, "capacity-0");
+        submit_scheduled_capacity_attempt(&context, &record);
+        let file = path(&context, &record.id);
+        let mut durable: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        durable.as_object_mut().unwrap().remove("recovery_chain_id");
+        fs::write(&file, serde_json::to_vec(&durable).unwrap()).unwrap();
+
+        let loaded = public_view(&context, &record);
+        assert_eq!(
+            (&loaded["state"], &loaded["attempts"]),
+            (&json!("resumed"), &json!(1))
+        );
+        assert_eq!(loaded.get("recovery_chain_id"), None);
+        assert_eq!(loaded.get("last_failed_turn_id"), None);
+
+        ingest_provider_capacity(&context, &record, "capacity-1");
+        let continued = public_view(&context, &record);
+        assert!(continued["recovery_chain_id"].is_string());
+        assert_eq!(
+            continued["last_failed_turn_id"],
+            last_turn_id(&context, &record)
+        );
+
+        // A usage-exhaustion recovery is not a capacity chain.
+        let revision = activity::state_for_view(&context, &record)
+            .unwrap()
+            .revision;
+        arm_usage_exhaustion(
+            &context,
+            &record.id,
+            "usage-turn".to_string(),
+            revision,
+            "2030-01-01T00:10:00Z",
+        )
+        .unwrap();
+        let usage = public_view(&context, &record);
+        assert_eq!(usage["failure_class"], "usage_exhaustion");
+        assert_eq!(usage.get("recovery_chain_id"), None);
+        assert_eq!(usage.get("last_failed_turn_id"), None);
     }
 
     fn waiting_revision(context: &CliContext, record: &SessionRecord) -> u64 {

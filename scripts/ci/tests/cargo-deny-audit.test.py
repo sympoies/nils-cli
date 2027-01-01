@@ -50,7 +50,7 @@ if [ "$1" = --version ]; then
   exit 0
 fi
 if [ "$1" = metadata ]; then
-  echo '{"workspace_members":["app"],"packages":[{"id":"app","name":"consumer"},{"id":"dep","name":"example","version":"1.0.0"}],"resolve":{"nodes":[{"id":"app","dependencies":["dep"]},{"id":"dep","dependencies":[]}]}}'
+  echo '{"workspace_members":["app"],"packages":[{"id":"app","name":"consumer"},{"id":"dep","name":"example","version":"1.0.0"},{"id":"bus","name":"zbus","version":"6.10.0"}],"resolve":{"nodes":[{"id":"app","dependencies":["dep","bus"]},{"id":"dep","dependencies":[]},{"id":"bus","dependencies":[]}]}}'
   exit 0
 fi
 echo "$@" > invocation
@@ -149,6 +149,59 @@ exit "$STATUS"
         self.assertEqual(json.loads((self.root / 'report.json').read_text()), [
             {'id': ADVISORY['id'], 'package': 'example', 'fixed': ['>=1.1.0'],
              'crates': ['consumer'], 'severity': 'Unknown'}])
+
+    def scheduled_report(self, output, *advisories):
+        diagnostics = [{'type': 'diagnostic', 'fields': {'code': 'vulnerability', 'severity': 'error',
+                        'advisory': advisory}} for advisory in advisories]
+        diagnostics.append({'type': 'summary', 'fields': {'advisories': {'errors': len(advisories)},
+                                                         'bans': {'errors': 0}}})
+        env = self.audit_env(diagnostics='\n'.join(map(json.dumps, diagnostics)))
+        env['REPORT'] = output
+        return subprocess.run([*AUDIT.split(), '--report', 'report.json'], cwd=self.root, env=env,
+                              text=True, capture_output=True)
+
+    def test_schedule_reads_cumulative_reports(self):
+        # cargo-deny 0.22.3 before the zbus update, shortened to the fields used here.
+        yaml = {'advisory': {'id': 'RUSTSEC-2024-0449'}}
+        chrono = {'advisory': {'id': 'RUSTSEC-2026-0543'}}
+        advisory = {'id': 'RUSTSEC-2026-0752', 'package': 'zbus', 'cvss': None}
+        zbus = {'advisory': advisory, 'package': {'name': 'zbus', 'version': '6.10.0'},
+                'versions': {'patched': ['^5.19.3', '>=6.12.0']}}
+        documents = [
+            {'vulnerabilities': [], 'warnings': {'unmaintained': [yaml]}},
+            {'vulnerabilities': [], 'warnings': {'unmaintained': [yaml, chrono]}},
+            {'vulnerabilities': [zbus], 'warnings': {'unmaintained': [yaml, chrono]}},
+        ]
+        result = self.scheduled_report('\n'.join(map(json.dumps, documents)), advisory)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((self.root / 'report.json').read_text()), [
+            {'id': advisory['id'], 'package': 'zbus', 'fixed': ['^5.19.3', '>=6.12.0'],
+             'crates': ['consumer'], 'severity': 'Unknown'}])
+
+    def test_schedule_combines_denied_advisories(self):
+        first = json.loads(self.audit_env()['REPORT'])
+        other = dict(ADVISORY, id='RUSTSEC-2026-0002')
+        second = {'vulnerabilities': [], 'warnings': {'unsound': [
+            dict(first['vulnerabilities'][0], advisory=other, versions={'patched': ['>=2.0.0']})]}}
+        output = '\n'.join(map(json.dumps, [first, first, second]))
+        result = self.scheduled_report(output, ADVISORY, other)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        issues = json.loads((self.root / 'report.json').read_text())
+        self.assertEqual([(i['id'], i['fixed']) for i in issues],
+                         [(ADVISORY['id'], ['>=1.1.0']), (other['id'], ['>=2.0.0'])])
+
+    def test_schedule_rejects_incomplete_reports(self):
+        valid = self.audit_env()['REPORT']
+        missing = dict(ADVISORY, id='RUSTSEC-2026-0002')
+        for suffix, message in [(valid, 'denied advisory RUSTSEC-2026-0002 missing'),
+                                ('trailing text', 'invalid cargo-deny report on line 2'),
+                                ('{"warnings": {}}', 'invalid cargo-deny report on line 2'),
+                                ('{"vulnerabilities": []}', 'invalid cargo-deny report on line 2')]:
+            with self.subTest(suffix=suffix):
+                result = self.scheduled_report(valid + '\n' + suffix, ADVISORY, missing)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse((self.root / 'report.json').exists())
 
     def test_ci_requires_successful_detection_for_warning(self):
         job = CI.split('\n  cargo_deny:\n')[1].split('\n  test_suite:')[0]

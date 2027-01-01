@@ -440,6 +440,12 @@ pub(crate) fn classify(cli: &Cli) -> (&'static str, Effect, ProviderEffect, Vec<
             ProviderEffect::None,
             vec!["identity_policy"],
         ),
+        Some(Command::Config(_)) => (
+            "config.check",
+            read,
+            ProviderEffect::None,
+            vec!["repository_config"],
+        ),
         Some(Command::Completion(_)) => ("completion", read, ProviderEffect::None, Vec::new()),
         Some(Command::OperationEffect(_)) | None => (
             "operation-effect",

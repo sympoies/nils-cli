@@ -3,8 +3,8 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `34cff5a6bfffdb39111bde4bdf74777fef2d6eb75c7763bb08f14e8f9a02ed45`
-- Third-party crates (`source != null`): 460
+- Cargo.lock SHA256: `452bfb568b3df50a955682467537bf2b081f8a68ad489aa6ccb9e2133f0e97f5`
+- Third-party crates (`source != null`): 456
 - Workspace crates (`source == null`, excluded below): 44
 
 ## Notes
@@ -17,13 +17,13 @@ This file documents third-party Rust crate licenses used by this workspace.
 
 | License Expression | Crate Count |
 | --- | ---: |
-| MIT OR Apache-2.0 | 218 |
+| MIT OR Apache-2.0 | 215 |
 | MIT | 98 |
 | Apache-2.0 OR MIT | 27 |
 | Zlib OR Apache-2.0 OR MIT | 21 |
 | Unicode-3.0 | 18 |
 | Unlicense OR MIT | 14 |
-| MIT/Apache-2.0 | 11 |
+| MIT/Apache-2.0 | 10 |
 | ISC | 6 |
 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 5 |
 | Apache-2.0 | 4 |
@@ -163,7 +163,6 @@ This file documents third-party Rust crate licenses used by this workspace.
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | crates.io |
 | getrandom | 0.4.4 | MIT OR Apache-2.0 | crates.io |
 | gif | 0.14.2 | MIT OR Apache-2.0 | crates.io |
-| git2 | 0.22.0 | MIT OR Apache-2.0 | crates.io |
 | graphql-tools | 0.5.15 | MIT | crates.io |
 | harfrust | 0.15.0 | MIT | crates.io |
 | hashbrown | 0.12.3 | MIT OR Apache-2.0 | crates.io |
@@ -232,9 +231,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | kurbo | 0.13.1 | Apache-2.0 OR MIT | crates.io |
 | lazy_static | 1.5.0 | MIT OR Apache-2.0 | crates.io |
 | libc | 0.2.192 | MIT OR Apache-2.0 | crates.io |
-| libgit2-sys | 0.19.0+2.0.0 | MIT OR Apache-2.0 | crates.io |
 | libm | 0.2.16 | MIT | crates.io |
-| libz-sys | 1.1.33 | MIT OR Apache-2.0 | crates.io |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | crates.io |
 | litemap | 0.8.2 | Unicode-3.0 | crates.io |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | crates.io |
@@ -451,7 +448,6 @@ This file documents third-party Rust crate licenses used by this workspace.
 | uuid | 1.29.3 | Apache-2.0 OR MIT | crates.io |
 | uuid-simd | 0.8.0 | MIT | crates.io |
 | valuable | 0.1.1 | MIT | crates.io |
-| vcpkg | 0.2.15 | MIT/Apache-2.0 | crates.io |
 | version_check | 0.9.5 | MIT/Apache-2.0 | crates.io |
 | vsimd | 0.8.0 | MIT | crates.io |
 | walkdir | 2.5.1 | Unlicense/MIT | crates.io |
