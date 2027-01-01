@@ -70,6 +70,26 @@ pub(super) fn guard_text(text: &str, source: &str) -> Result<(), ForgeError> {
     no_escaped_control_markdown(text)?;
     Ok(())
 }
+pub(super) fn validated_reason(op: &str, reason: &str) -> Result<String, ForgeError> {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.len() > 2000 {
+        return Err(invalid(
+            op,
+            "reason_invalid",
+            "reason must contain 1 to 2000 bytes",
+        ));
+    }
+    if crate::backend::redact_tokens(reason) != reason {
+        return Err(invalid(
+            op,
+            "reason_invalid",
+            "reason must not contain credentials",
+        ));
+    }
+    guard_text(reason, "reason")?;
+    Ok(reason.to_owned())
+}
+
 pub(super) fn selector(value: &str, op: &str) -> Result<(), ForgeError> {
     if value.trim().is_empty() || value.starts_with('-') || value.chars().any(char::is_control) {
         return Err(invalid(

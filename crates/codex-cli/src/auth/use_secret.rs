@@ -3,6 +3,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 use crate::auth;
+use crate::auth::active_guard::Replacement;
 use crate::auth::output::{self, AuthUseResult};
 use crate::paths;
 use nils_common::fs;
@@ -10,10 +11,10 @@ use nils_common::provider_runtime::accounts::{self, AccountResolution};
 use nils_common::provider_runtime::auth::JwtSecretDir;
 
 pub fn run(target: &str) -> Result<i32> {
-    run_with_json(target, false)
+    run_with_json(target, false, false)
 }
 
-pub fn run_with_json(target: &str, output_json: bool) -> Result<i32> {
+pub fn run_with_json(target: &str, discard_unsaved: bool, output_json: bool) -> Result<i32> {
     let out = output::account_output("auth use", output_json);
     if target.is_empty() {
         return out.fail(
@@ -51,7 +52,9 @@ pub fn run_with_json(target: &str, output_json: bool) -> Result<i32> {
     };
 
     match accounts::resolve_account(&JwtSecretDir::new(&secret_dir), target) {
-        AccountResolution::Exact(name) => apply_secret(&secret_dir, &name, target, output_json),
+        AccountResolution::Exact(name) => {
+            apply_secret(&secret_dir, &name, target, discard_unsaved, output_json)
+        }
         AccountResolution::Ambiguous { candidates } => {
             let message = format!("codex-use: identifier matches multiple secrets: {target}");
             if !output_json {
@@ -77,6 +80,7 @@ fn apply_secret(
     secret_dir: &Path,
     secret_name: &str,
     target: &str,
+    discard_unsaved: bool,
     output_json: bool,
 ) -> Result<i32> {
     let source_file = secret_dir.join(secret_name);
@@ -120,7 +124,24 @@ fn apply_secret(
         Vec::new()
     };
 
+    // Look after the sync: it can save a rotated token in a matching profile.
+    let outgoing = if discard_unsaved {
+        None
+    } else {
+        match auth::active_guard::protect(&auth_file, &locks, Replacement::Rename) {
+            Ok(outgoing) => Some(outgoing),
+            Err(err) => {
+                return auth::active_guard::refuse("auth use", "codex-use", &err, output_json);
+            }
+        }
+    };
+
     let contents = std::fs::read(&source_file)?;
+    if let Some(outgoing) = &outgoing
+        && let Err(err) = outgoing.ensure_unchanged(&auth_file)
+    {
+        return fail(format!("codex-use: {err:#}"));
+    }
     fs::write_atomic(&auth_file, &contents, fs::SECRET_FILE_MODE)?;
 
     let iso = auth::last_refresh_from_auth_file(&auth_file).unwrap_or(None);
@@ -136,6 +157,11 @@ fn apply_secret(
                 applied: true,
                 auth_file: auth_file.display().to_string(),
                 refused,
+                archived_files: outgoing
+                    .and_then(|outgoing| outgoing.archived)
+                    .map(|path| path.display().to_string())
+                    .into_iter()
+                    .collect(),
             },
         )?;
     } else {

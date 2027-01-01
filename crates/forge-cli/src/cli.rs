@@ -777,7 +777,7 @@ pub struct PrTasksArgs {
 
 #[path = "cli/merge.rs"]
 mod merge;
-pub use merge::PrMergeArgs;
+pub use merge::{PrDequeueArgs, PrMergeArgs};
 
 mod pr_review_get;
 pub use pr_review_get::PrReviewsArgs;
@@ -1837,6 +1837,9 @@ pub(crate) fn dispatch_parsed(cli: Cli) -> i32 {
         Some(Command::Pr(PrArgs {
             command: Some(PrCommand::WaitChecks(args)),
         })) => ops::pr_wait_checks::run(&global, args, format),
+        Some(Command::Pr(PrArgs {
+            command: Some(PrCommand::Dequeue(args)),
+        })) => ops::pr_dequeue::run(&global, args, format),
         Some(Command::Pr(PrArgs {
             command: Some(PrCommand::Merge(args)),
         })) => ops::pr_merge::run(&global, args, format),

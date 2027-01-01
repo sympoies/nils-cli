@@ -127,6 +127,8 @@ pub(super) fn resume_runtime<T>(
     {
         validate_stored_agent_args(&record, AgentKind::Codex)?;
         if let Some(provider_resume) = capture_codex_resume_from_history(&record) {
+            // The receipt belongs to this launch, before resume replaces its generation.
+            notice::launch::bind_codex_session(context, &record, &provider_resume.session_id)?;
             record.provider_resume = Some(provider_resume);
             write_session_record(context, &record)?;
         }

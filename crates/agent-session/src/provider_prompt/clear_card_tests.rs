@@ -70,8 +70,10 @@ fn open(provider: ProviderKind, path: &Path, card: Option<Receipt>) -> ProviderL
         session_id: "synthetic".to_string(),
         path: path.to_path_buf(),
     };
-    let mut tracker =
-        ProviderLastPromptTracker::open_source_with_validation(source, false, None, card).unwrap();
+    let mut tracker = ProviderLastPromptTracker::open_source_with_validation(
+        source, false, None, card, false, None, None,
+    )
+    .unwrap();
     tracker.tail.claude_fallback_delay = Duration::ZERO;
     tracker
 }
@@ -326,5 +328,86 @@ fn claude_pasted_card_without_final_newline_is_a_notice() {
         start(ProviderKind::Claude, &path, &text, true);
         let mut cold = open(ProviderKind::Claude, &path, Some(receipt(receipt_text)));
         assert!(current(&mut cold).is_some(), "{text:?}");
+    }
+}
+
+fn check_stateful_previews(text: &str, card: bool, broken_ledger: bool) {
+    for provider in [ProviderKind::Codex, ProviderKind::Claude] {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path();
+        let path = state.join("source.jsonl");
+        fs::write(&path, "").unwrap();
+        if broken_ledger {
+            fs::create_dir_all(state.join("history/claude-notices/ledger.jsonl")).unwrap();
+        }
+        if card {
+            crate::conversation::clear_card::save(
+                &crate::CliContext {
+                    state_dir: state.into(),
+                    host: None,
+                },
+                "managed",
+                provider.as_str(),
+                "clear",
+                "synthetic",
+                text,
+            )
+            .unwrap();
+            for row in card_rows(provider, text) {
+                append(&path, row);
+            }
+        }
+        let tracker = || {
+            ProviderLastPromptTracker::open_source_unvalidated(
+                ProviderPromptSource::for_history(provider.as_str(), "synthetic", path.clone())
+                    .unwrap(),
+                crate::notice::launch::Lookup::Missing,
+                card.then(|| receipt(text)),
+                Some(state.into()),
+                None,
+            )
+            .unwrap()
+        };
+        let mut warm = tracker();
+        assert_eq!(current(&mut warm), None);
+        match provider {
+            ProviderKind::Codex => {
+                for row in codex_rows(text, "typed") {
+                    append(&path, row);
+                }
+            }
+            ProviderKind::Claude => append(&path, claude_user(text, "typed")),
+        }
+        let observed = [current(&mut tracker()), current(&mut warm)];
+        assert_eq!(
+            observed,
+            [Some(text.to_owned()), Some(text.to_owned())],
+            "{provider:?} cold and live"
+        );
+    }
+}
+
+#[test]
+fn recovery_f3_header_card_does_not_consume_typed_copy() {
+    check_stateful_previews(
+        "<!-- agent-notice:v1 kind=runtime.resume source=fixture -->\n\nCard\n",
+        true,
+        false,
+    );
+}
+
+#[test]
+fn recovery_f10_prose_survives_ledger_error() {
+    check_stateful_previews("Please explain agent-notice:v1", false, true);
+}
+
+#[test]
+fn recovery_f9_typed_mailbox_alert_and_wake_are_prompts() {
+    for kind in ["mailbox.alert", "mailbox.wake"] {
+        let text = crate::notice::NoticeEnvelope::new(kind, "agent-session", None)
+            .unwrap()
+            .encode("Mailbox: 1 report\nRead: inbox\nShow: message")
+            .unwrap();
+        check_stateful_previews(&text, false, false);
     }
 }
