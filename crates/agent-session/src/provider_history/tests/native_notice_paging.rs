@@ -2,6 +2,8 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+mod user_notice_header;
+
 fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -472,14 +474,12 @@ fn history_latest_skips_notice_snapshot_after_real_user_prompt() {
         Some("real prompt")
     );
     assert_eq!(session.prompt_preview.as_deref(), Some("real prompt"));
-    assert_eq!(
-        session.last_user_prompt_preview.as_deref(),
-        Some("real prompt")
-    );
+    // Unbound header-only rows without producer receipts stay ordinary user turns.
+    assert_eq!(session.last_user_prompt_preview.as_deref(), Some(notice));
 }
 
 #[test]
-fn header_only_history_uses_first_receipt_as_cutoff() {
+fn header_only_history_requires_producer_receipt_with_or_without_cutoff() {
     let temp = tempfile::tempdir().unwrap();
     let text = "<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\nreceipt-bound\n";
     let (catalog, id, _) = notice_catalog(temp.path(), text);
@@ -507,18 +507,18 @@ fn header_only_history_uses_first_receipt_as_cutoff() {
         )
         .unwrap();
     assert_eq!(
-        old_page.messages[0].row_class,
-        Some(crate::provider_prompt::row_classes::RowClass::Notice),
-        "pre-receipt history remains a notice even when another history has receipts"
+        old_page.messages[0].row_class, None,
+        "header-only history without receipts stays an ordinary user row"
     );
+    assert!(old_page.messages[0].human_prompt);
     let page = catalog
         .messages_with_parts(&id, None, 10, HistoryMessageDirection::Forward, false)
         .unwrap();
     assert_eq!(
-        page.messages[0].row_class,
-        Some(crate::provider_prompt::row_classes::RowClass::Notice),
-        "header before the first receipt retains the legacy classification"
+        page.messages[0].row_class, None,
+        "unbound header before the first receipt stays a user row"
     );
+    assert!(page.messages[0].human_prompt);
     assert_eq!(
         page.messages[1].row_class,
         Some(crate::provider_prompt::row_classes::RowClass::Notice)
@@ -536,9 +536,12 @@ fn header_only_history_uses_first_receipt_as_cutoff() {
         .unwrap();
     assert_eq!(
         preview.first_user_prompt_preview.as_deref(),
-        Some(text.trim())
+        Some("<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\nhuman words")
     );
-    assert_eq!(preview.prompt_preview.as_deref(), Some(text.trim()));
+    assert_eq!(
+        preview.prompt_preview.as_deref(),
+        Some("<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\nhuman words")
+    );
     assert_eq!(
         preview.last_user_prompt_preview.as_deref(),
         Some(text.trim())
@@ -547,7 +550,7 @@ fn header_only_history_uses_first_receipt_as_cutoff() {
     let later = incremental.messages.last().unwrap();
     assert_eq!(
         later.row_class, None,
-        "incremental history agrees with paged history after the receipt cutoff"
+        "incremental history agrees with paged history"
     );
     assert!(later.human_prompt);
     let latest = catalog
@@ -564,20 +567,19 @@ fn header_only_history_uses_first_receipt_as_cutoff() {
         .messages_with_parts(&id, None, 10, HistoryMessageDirection::Forward, false)
         .unwrap();
     assert_eq!(
-        page.messages[0].row_class,
-        Some(crate::provider_prompt::row_classes::RowClass::Notice),
-        "pre-receipt history retains the header fallback"
+        page.messages[0].row_class, None,
+        "history without receipts keeps header-only rows as user rows"
     );
     let incremental = catalog.incremental_messages(&id, None, 65536).unwrap();
-    assert_eq!(
-        incremental.messages.last().unwrap().row_class,
-        Some(crate::provider_prompt::row_classes::RowClass::Notice)
-    );
+    assert_eq!(incremental.messages.last().unwrap().row_class, None);
     let list = catalog.list("test", None, None, None, 25).unwrap();
     let preview = list
         .sessions
         .iter()
         .find(|session| session.id == id)
         .unwrap();
-    assert!(preview.last_user_prompt_preview.is_none());
+    assert_eq!(
+        preview.last_user_prompt_preview.as_deref(),
+        Some(text.trim())
+    );
 }

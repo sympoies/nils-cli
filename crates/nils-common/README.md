@@ -66,6 +66,10 @@ Workspace-level keep/delete ownership decisions are tracked in
   `forge-cli`'s provider-egress Rule 17.
 - `provider_runtime`: provider-runtime substrate (paths, profiles, auth persistence, exec invocation, JSON/JWT helpers, structured errors)
   used by the Codex CLI without provider-specific UX copy.
+- `provider_runtime::active_guard`: the shared rule for replacing a login. A provider CLI reads the outgoing login and compares
+  it with its stored profiles under the [credential locks](#credential-locks). `protect` then archives a login whose refresh
+  token would be lost in `<secret-dir>/recovery/` (directory `0700`, files `0600`, named by content digest, never overwritten).
+  On an error the caller must keep the login. Provider parsing and user-facing text stay in the CLI.
 - `provider_usage`: stable provider-neutral usage failure reasons plus HTTP/message classification; callers retain provider-specific UX copy.
 - `rate_limits`: shared `diag rate-limits` orchestration. `driver::run` owns flag validation, target selection, `--all`, `--async`,
   `--watch`, `--jobs`, and the JSON collection envelopes; `schema` owns the `*.diag.rate-limits.v1` result shape; `table` renders the

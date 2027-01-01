@@ -97,7 +97,7 @@ impl HistoryCatalog {
             session,
             deadline,
             &self.history_reads.live_notices,
-        )?;
+        );
         let mut page = match direction {
             HistoryMessageDirection::Forward => read_messages(
                 session,
@@ -128,7 +128,6 @@ impl HistoryCatalog {
                 deadline,
             ),
         }?;
-        notices.check()?;
         history_images::notice_batch::expand_rows(&mut page.messages);
         self.project_audio_references(session, &mut page.messages);
         self.project_upload_references(session, &mut page.messages, include_parts);

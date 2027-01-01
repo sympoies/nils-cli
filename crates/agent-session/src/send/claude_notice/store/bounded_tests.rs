@@ -77,7 +77,7 @@ pub(super) fn seed(root: &Path, count: usize, width: usize) -> CliContext {
 }
 
 #[test]
-fn archived_only_receipt_keeps_header_fallback_in_history_readers() {
+fn archived_only_receipt_keeps_unbound_header_as_user_turn_in_history_readers() {
     use crate::provider_history::HistoryMessageDirection;
     use std::io::Write;
     let root = tempfile::tempdir().unwrap();
@@ -102,24 +102,104 @@ fn archived_only_receipt_keeps_header_fallback_in_history_readers() {
     let page = catalog
         .messages(&history, None, 10, HistoryMessageDirection::Forward)
         .unwrap();
-    assert_eq!(
-        page.messages.last().unwrap().row_class,
-        Some(crate::provider_prompt::row_classes::RowClass::Notice)
-    );
+    assert_eq!(page.messages.last().unwrap().row_class, None);
+    assert!(page.messages.last().unwrap().human_prompt);
     let incremental = catalog.incremental_messages(&history, None, 65536).unwrap();
-    assert_eq!(
-        incremental.messages.last().unwrap().row_class,
-        Some(crate::provider_prompt::row_classes::RowClass::Notice)
-    );
+    assert_eq!(incremental.messages.last().unwrap().row_class, None);
     let page = catalog.list("test", None, None, None, 25).unwrap();
-    assert!(
+    assert_eq!(
         page.sessions
             .iter()
             .find(|session| session.id == history)
             .unwrap()
             .last_user_prompt_preview
-            .is_none()
+            .as_deref(),
+        Some("<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\nhuman")
     );
+}
+
+#[test]
+fn native_system_notice_survives_ledger_damage_and_repair() {
+    use crate::notice::launch::Lookup;
+    use crate::provider_history::HistoryMessageDirection::{Forward, Latest};
+    use crate::provider_history::history_images::author::{Author, TextAuthor};
+    use crate::provider_prompt::row_classes::RowClass;
+    use crate::provider_prompt::{
+        ProviderLastPromptRefresh, ProviderLastPromptTracker, ProviderPromptSource,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let context = context(root.path());
+    let (catalog, history) = catalog(root.path());
+    let claim = archived_claim(0);
+    let (receipt, mut other) = pair(&claim);
+    let id = &claim.binding.provider_session_id;
+    let path = root.path().join(format!("provider/project/{id}.jsonl"));
+    let mut transcript = OpenOptions::new().append(true).open(&path).unwrap();
+    other["origin"]["name"] = json!("another-plugin");
+    writeln!(transcript, "{other}").unwrap();
+    other["origin"]["name"] = json!("agent-session-claude-notice");
+    other["message"]["content"] = json!("ordinary system text");
+    writeln!(transcript, "{other}").unwrap();
+
+    let read = || {
+        let session = catalog
+            .list("test", None, None, None, 25)
+            .unwrap()
+            .sessions
+            .remove(0);
+        assert_eq!(session.first_user_prompt_preview, None);
+        assert_eq!(session.last_user_prompt_preview, None);
+        let mut tracker = ProviderLastPromptTracker::open_source_unvalidated(
+            ProviderPromptSource::for_history("claude", id, path.clone()).unwrap(),
+            Lookup::Missing,
+            None,
+            Some(context.state_dir.clone()),
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            tracker.refresh(),
+            ProviderLastPromptRefresh::Current(None)
+        ));
+        [
+            catalog
+                .messages(&history, None, 10, Forward)
+                .unwrap()
+                .messages,
+            catalog
+                .messages(&history, None, 10, Latest)
+                .unwrap()
+                .messages,
+            catalog
+                .incremental_messages(&history, None, 65536)
+                .unwrap()
+                .messages,
+        ]
+    };
+    // A complete lookup without a receipt does not admit system input.
+    assert!(read().iter().all(Vec::is_empty));
+    let ledger = root.path().join("history/claude-notices/ledger.jsonl");
+    let mut damaged = receipt.clone();
+    damaged[0] = b'?';
+    private_file(&ledger, &damaged);
+    let pending = read();
+    assert_eq!(pending.each_ref().map(Vec::len), [1, 1, 1]);
+    for rows in &pending {
+        let row = &rows[0];
+        assert_eq!(row.id, format!("{history}-4"));
+        assert_eq!(row.role, "user");
+        assert_eq!(row.row_class, Some(RowClass::Notice));
+        assert_eq!(row.author, Some(Author::Uniform(TextAuthor::Unknown)));
+        assert!(!row.human_prompt);
+    }
+    fs::write(ledger, receipt).unwrap();
+    for (before, after) in pending.iter().zip(read()) {
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].role, "notice");
+        assert_eq!(after[0].id, before[0].id);
+        assert_eq!(after[0].text, before[0].text);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -173,7 +253,9 @@ fn unchanged_history_polls_do_not_reread_live_notice_segment() {
         "unchanged notice ledger: four History pages read {read} bytes"
     );
 
-    use crate::provider_history::{HistoryError, HistoryMessageDirection};
+    use crate::provider_history::HistoryMessageDirection;
+    use crate::provider_history::history_images::author::{Author, TextAuthor};
+    use crate::provider_prompt::row_classes::RowClass;
     use std::os::unix::fs::FileExt;
     let ledger = root.path().join("history/claude-notices/ledger.jsonl");
     OpenOptions::new()
@@ -182,10 +264,15 @@ fn unchanged_history_polls_do_not_reread_live_notice_segment() {
         .unwrap()
         .write_all_at(b"?", 0)
         .unwrap();
-    assert!(matches!(
-        catalog.messages(&history, None, 10, HistoryMessageDirection::Latest),
-        Err(HistoryError::Io)
-    ));
+    let page = catalog
+        .messages(&history, None, 10, HistoryMessageDirection::Latest)
+        .unwrap();
+    assert_eq!(page.messages.len(), 1);
+    let row = &page.messages[0];
+    assert_eq!(row.role, "user");
+    assert_eq!(row.row_class, Some(RowClass::Notice));
+    assert_eq!(row.author, Some(Author::Uniform(TextAuthor::Unknown)));
+    assert!(!row.human_prompt);
 }
 
 #[cfg(target_os = "linux")]

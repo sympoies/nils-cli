@@ -229,17 +229,12 @@ async fn quotes_duplicates_order_cap_and_role_filter() {
     }
     f.prompt(&text);
     f.prompt("ordinary text");
-    f.prompt(
-        &crate::notice::NoticeEnvelope::new("mailbox.wake", "agent-session", None)
-            .unwrap()
-            .encode("notice /example/no.ogg")
-            .unwrap(),
-    );
     let mut file = fs::OpenOptions::new()
         .append(true)
         .open(&f.transcript)
         .unwrap();
     for payload in [
+        json!({"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\nnotice /example/no.ogg\n</environment_context>"}]}),
         json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"/example/reply.ogg"}]}),
         json!({"type":"message","role":"user","content":[{"type":"input_text","text":"/example/context.ogg"}]}),
         json!({"type":"function_call_output","call_id":"fixture","output":"/example/tool.ogg"}),

@@ -7,6 +7,8 @@ use std::io::{BufRead, BufReader};
 mod first;
 pub(crate) use first::LiveRollout;
 
+pub(crate) const PAIR_WINDOW: u64 = 1024 * 1024;
+
 pub(crate) fn capture(record: &SessionRecord) -> Option<Baseline> {
     let source = ProviderPromptTail::resolve_source(record)?;
     (source.provider == ProviderKind::Codex).then_some(())?;
@@ -85,7 +87,7 @@ fn response(value: &Value, turn: &str) -> Option<Row> {
     })
 }
 
-fn user_response(value: &Value) -> bool {
+pub(crate) fn user_response(value: &Value) -> bool {
     value["type"] == "response_item"
         && value["payload"]["type"] == "message"
         && value["payload"]["role"] == "user"
@@ -108,7 +110,7 @@ fn snapshot(
     if !opened_file_still_current(&baseline.path, file_identity(&metadata))
         || (metadata.dev(), metadata.ino()) != (baseline.stamp.device, baseline.stamp.inode)
         || metadata.len() < baseline.stamp.eof
-        || metadata.len() - baseline.stamp.eof > 1024 * 1024
+        || metadata.len() - baseline.stamp.eof > PAIR_WINDOW
     {
         return Err(());
     }
@@ -210,29 +212,30 @@ pub(crate) fn project(
     value: &Value,
     claim: &store::Claim,
     proof: &store::Confirmed,
-) -> Option<Row> {
-    let codex = claim.codex.as_ref()?;
-    let association = proof.codex.as_ref()?;
+) -> io::Result<Option<Row>> {
+    let (Some(codex), Some(association)) = (&claim.codex, &proof.codex) else {
+        return Ok(None);
+    };
     if association.event_offset <= proof.row_offset
-        || association.event_offset - proof.row_offset > 1024 * 1024
+        || association.event_offset - proof.row_offset > PAIR_WINDOW
     {
-        return None;
+        return Ok(None);
     }
-    let mut row = response(value, &association.turn_id)?;
-    let mut file = File::open(path).ok()?;
-    file.seek(SeekFrom::Start(association.event_offset)).ok()?;
+    let Some(mut row) = response(value, &association.turn_id) else {
+        return Ok(None);
+    };
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(association.event_offset))?;
     let mut line = Vec::new();
-    BufReader::new(file.take(MAX_PROVIDER_LINE_BYTES as u64 + 1))
-        .read_until(b'\n', &mut line)
-        .ok()?;
+    BufReader::new(file.take(MAX_PROVIDER_LINE_BYTES as u64 + 1)).read_until(b'\n', &mut line)?;
     if line.last() != Some(&b'\n') || line.len() > MAX_PROVIDER_LINE_BYTES {
-        return None;
+        return Err(io::ErrorKind::UnexpectedEof.into());
     }
     let payload = native_notice::payload(&line);
     if sha256(payload) != association.event_payload_sha256 {
-        return None;
+        return Ok(None);
     }
-    let event = serde_json::from_slice(payload).ok()?;
+    let event = serde_json::from_slice(payload)?;
     if !event_matches(
         &event,
         &codex.client_message_id,
@@ -240,10 +243,10 @@ pub(crate) fn project(
         &association.turn_id,
         &claim.binding.provider_session_id,
     ) {
-        return None;
+        return Ok(None);
     }
     row.native_uuid = proof.row_payload_sha256.clone();
-    Some(row)
+    Ok(Some(row))
 }
 
 #[cfg(test)]
