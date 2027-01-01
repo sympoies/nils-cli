@@ -94,25 +94,9 @@ Find the contract by task:
   the merge gate. For the self-author comparison only, a terminal GitHub App
   `[bot]` suffix on the authenticated viewer is canonicalized to the comment
   author form. No other login normalization occurs. Unprivileged authors cannot
-  extend the chain by copying public ledger links. The reader ignores
-  unrelated markers, including a correctly linked handoff or transfer
-  when REST evidence identifies an outsider.
-- With a publisher policy bound to the repository, an otherwise untrusted
-  handoff or transfer needs REST evidence if its digest is valid and its
-  predecessor belongs to the retained chain. A missing row or denied read
-  returns `review_publisher_unavailable` (exit 69) even with `require = false`.
-  An unfamiliar login cannot rule out an allowed numeric actor or App ID.
-  For an edited marker, the reader uses the comment ID only to identify
-  the publisher. It ignores an unrelated outsider and refuses an allowed
-  or unidentified publisher. The edit cannot enter the chain or supply
-  verified publisher evidence. Invalid digests and unrelated predecessors
-  do not trigger this check.
-- The reader also compares provider logins against the first retained
-  comment for each accepted record. A matching login can block a read but
-  cannot authorize a record. If the author is missing or the entire ledger
-  is filtered, the reader cannot establish that the marker is unrelated.
-  Without a bound policy, a different login on an otherwise untrusted
-  marker remains unrelated even when the digests link correctly.
+  extend the chain by copying public ledger links. Every reader applies
+  the [ownership table](#excluded-ownership-markers) to excluded handoff
+  and coordinator transfer markers.
 - Every retained review-loop snapshot requires the fields current writers emit:
   `findings` and `extensions`, including empty collections, plus `reopen_count`
   and `threads` on each stored finding. Missing fields return
@@ -147,6 +131,45 @@ Find the contract by task:
   environment-variable values, local paths, and private identity/profile names.
   The durable identity route contains only portable lens names and the semantic
   decision; environment-owned routing resolves the actor outside the receipt.
+
+#### Excluded ownership markers
+
+Apply the first matching row to each otherwise untrusted `review-handoff`
+or `review-coordinator-transfer` marker for this PR after replay. Ignore
+leaves the chain unchanged. Refuse returns `review_publisher_unavailable`
+(exit 69). Empty means no retained records. A provenance read includes both
+inspection modes and the transfer command's initial ownership check.
+
+| Marker and evidence | Ordinary read | Provenance read |
+| --- | --- | --- |
+| Digest already retained or discarded as stale | Ignore | Ignore |
+| Transfer with no author login | Refuse | Refuse |
+| Empty, handoff, bound policy, unedited with an ID and missing REST row or denied read | Refuse | Refuse |
+| Empty, any other handoff | Ignore | Refuse |
+| Empty, transfer, no binding or verified outsider identity | Ignore | Ignore |
+| Empty, any other transfer | Refuse | Refuse |
+| Populated, handoff with no author login, REST identifies an outsider | Ignore | Refuse |
+| Populated, REST identifies an outsider | Ignore | Ignore |
+| Populated, bound policy, valid digest and retained predecessor | Refuse | Refuse |
+| Populated, uncertain author, handoff without a binding | Ignore | Refuse |
+| Populated, any other uncertain author | Refuse | Refuse |
+| All remaining markers | Ignore | Ignore |
+
+A binding requires a matching repository node ID. Both `require` settings
+use this table. An outsider has a usable REST identity outside the bound
+policy. A missing, malformed or duplicate row, a denied read or an
+unidentified actor cannot establish that identity. A parsed row without
+a usable actor differs from a missing row. An edited candidate can be
+identified by ID but cannot enter replay or supply publisher evidence.
+
+An uncertain author has no login, matches a first retained author's login,
+or has no retained login to compare against. Login equality grants no
+authority. A deleted account may have a placeholder REST identity, so
+readers refuse transfers without a login and provenance reads also refuse
+handoffs without a login. Inspection must distinguish a filtered assignment
+from an unassigned PR even if an observation preceded the assignment.
+A transfer alone cannot start a ledger. Required verification of retained
+records still applies independently.
 
 #### Pending-review snapshots and recovery
 
@@ -536,11 +559,10 @@ the attempted digests. Preserve the fork for review. If work must continue,
 use a replacement PR with a fresh assignment and review. Do not edit the
 records or carry approval across PRs.
 
-Every ledger reader returns `review_publisher_unavailable` for an
-unverifiable transfer from a known publisher or a missing author. With a
-bound publisher policy, this also applies when a transfer has a valid digest,
-links to the retained chain and lacks REST evidence. This can delay
-recovery, but prevents silently restoring the outgoing coordinator.
+The [ownership table](#excluded-ownership-markers) prevents an unverifiable
+transfer linked to the retained chain under a bound policy from silently
+restoring the outgoing coordinator. A matching publisher login alone cannot
+authorize a transfer.
 
 #### Coordinator takeover
 
@@ -777,8 +799,8 @@ assignment data. Neither adds a successful status.
 
 - `review_ledger_unavailable` means the comment read failed or was incomplete,
   including a mismatch between readable comments and GraphQL `totalCount`.
-- `review_publisher_unavailable` means inspection could not verify a handoff
-  candidate for this PR or a required publisher. Check the publisher policy
+- `review_publisher_unavailable` means inspection could not establish
+  ownership or verify a required publisher. Check the publisher policy
   and access to the matching unedited REST comments.
 
 For a retained GitHub handoff, `pr review-handoff inspect --format json`

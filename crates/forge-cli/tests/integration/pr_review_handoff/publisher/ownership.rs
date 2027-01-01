@@ -384,3 +384,6 @@ fn an_edited_marker_without_a_rest_actor_cannot_be_classified_as_unrelated() {
         assert_refusal(&check(&stub, HEAD), 69, "review_publisher_unavailable");
     }
 }
+
+#[path = "readers.rs"]
+mod readers;

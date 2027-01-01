@@ -123,15 +123,26 @@ pub(super) struct ReviewStateComment {
     pub(super) unedited: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum OwnershipKind {
+    Handoff,
+    Transfer,
+}
+
 pub(super) struct OwnershipMarker {
     pub(super) digest: String,
     pub(super) verified_previous_digest: Option<String>,
     pub(super) author: Option<String>,
-    pub(super) transfer: bool,
+    pub(super) kind: OwnershipKind,
+    pub(super) replay_candidate: bool,
     pub(super) comment_id: Option<u64>,
 }
 
 impl ReviewStateComment {
+    fn replay_candidate(&self) -> bool {
+        self.unedited && self.comment_id.is_some()
+    }
+
     pub(super) fn ownership_marker(
         &self,
         repository: &str,
@@ -141,9 +152,11 @@ impl ReviewStateComment {
         if record.repository != repository || record.pr != number {
             return None;
         }
-        let transfer = match record.payload {
-            review_state::ReviewStatePayload::ReviewCoordinatorTransfer { .. } => true,
-            review_state::ReviewStatePayload::ReviewHandoff { .. } => false,
+        let kind = match record.payload {
+            review_state::ReviewStatePayload::ReviewCoordinatorTransfer { .. } => {
+                OwnershipKind::Transfer
+            }
+            review_state::ReviewStatePayload::ReviewHandoff { .. } => OwnershipKind::Handoff,
             _ => return None,
         };
         let verified_previous_digest = if record.schema == review_state::REVIEW_STATE_SCHEMA
@@ -159,7 +172,8 @@ impl ReviewStateComment {
             digest: record.record_digest,
             verified_previous_digest,
             author: self.author.clone(),
-            transfer,
+            kind,
+            replay_candidate: self.replay_candidate(),
             comment_id: self.comment_id,
         })
     }
@@ -246,7 +260,7 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
             if let Some(marker) = comment.ownership_marker(repository, number) {
                 comments.ownership.push(marker);
             }
-            if comment.unedited && comment.comment_id.is_some() {
+            if comment.replay_candidate() {
                 comments
                     .candidates
                     .push((comments.trusted.len() + offset, comment));

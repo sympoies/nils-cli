@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::state_reader::{
-    LedgerComments, MAX_REVIEW_STATE_PAGE_BYTES, MAX_REVIEW_STATE_PAGES, OwnershipMarker,
-    ReviewStateComment, ReviewStateSnapshot,
+    LedgerComments, MAX_REVIEW_STATE_PAGE_BYTES, MAX_REVIEW_STATE_PAGES, OwnershipKind,
+    OwnershipMarker, ReviewStateComment, ReviewStateSnapshot,
 };
 use crate::backend::{BackendCall, BackendProgram, BackendRunner};
 use crate::error::ForgeError;
@@ -109,6 +109,13 @@ struct App {
     id: u64,
 }
 
+enum MarkerPublisher {
+    Unbound,
+    Outsider,
+    Unverified,
+    MissingRow,
+}
+
 pub(super) struct Publishers<'a> {
     repository: String,
     scope: Option<&'a RepositoryScope>,
@@ -161,17 +168,17 @@ impl<'a> Publishers<'a> {
             ids.extend(ownership.iter().filter_map(|marker| marker.comment_id));
             let comments = read_issue_comments(runner, ctx, repository, number, &ids);
             result.comments = comments.unwrap_or_default();
-            // The reader checks ownership markers against the selected chain.
-            if candidates.iter().any(|(_, c)| {
-                result.missing_comment(c.comment_id)
-                    && c.ownership_marker(repository, number).is_none()
-            }) {
-                return Err(unavailable());
-            }
             if !candidates.is_empty() {
                 let mut original = std::mem::take(trusted).into_iter();
                 let mut preceding = 0;
                 for (index, comment) in candidates.drain(..) {
+                    // Only ownership markers get a decision after replay. Other
+                    // candidates still require a readable REST row up front.
+                    if result.row(comment.comment_id).is_none()
+                        && comment.ownership_marker(repository, number).is_none()
+                    {
+                        return Err(unavailable());
+                    }
                     if result.attribution(&comment).is_some() {
                         trusted.extend(original.by_ref().take(index - preceding));
                         preceding = index;
@@ -184,21 +191,21 @@ impl<'a> Publishers<'a> {
         Ok(result)
     }
 
-    fn missing_comment(&self, id: Option<u64>) -> bool {
-        self.binding().is_some()
-            && id
-                .and_then(|id| self.comments.get(&id))
-                .is_none_or(Option::is_none)
+    fn row(&self, id: Option<u64>) -> Option<&IssueComment> {
+        self.comments.get(&id?)?.as_ref()
     }
 
-    fn possible_publisher(&self, id: Option<u64>) -> bool {
+    fn marker_publisher(&self, id: Option<u64>) -> MarkerPublisher {
         let Some((_, policy)) = self.binding() else {
-            return false;
+            return MarkerPublisher::Unbound;
         };
-        // Only a known identity outside the policy rules out a publisher.
-        id.and_then(|id| self.comments.get(&id)?.as_ref())
-            .and_then(|row| row.allowed_publisher(policy))
-            != Some(false)
+        match self.row(id) {
+            None => MarkerPublisher::MissingRow,
+            Some(row) => match row.allowed_publisher(policy) {
+                Some(false) => MarkerPublisher::Outsider,
+                Some(true) | None => MarkerPublisher::Unverified,
+            },
+        }
     }
 
     fn binding(&self) -> Option<(&RepositoryScope, &ReviewHandoffPublishers)> {
@@ -209,25 +216,61 @@ impl<'a> Publishers<'a> {
 
     fn attribution(&self, comment: &ReviewStateComment) -> Option<Attribution> {
         let (scope, policy) = self.binding()?;
-        let provider = self.comments.get(&comment.comment_id?)?.as_ref()?;
+        let provider = self.row(comment.comment_id)?;
         verify_publisher(scope, policy, comment, provider)
     }
 }
+
+// This check can refuse a read. Only verified attribution can admit a candidate.
+fn check_ownership_marker(
+    marker: &OwnershipMarker,
+    publisher: MarkerPublisher,
+    retained: &BTreeSet<&String>,
+    stale: &BTreeSet<&String>,
+    authors: &BTreeSet<&String>,
+    include_provenance: bool,
+) -> Result<(), ForgeError> {
+    use MarkerPublisher::*;
+    use OwnershipKind::*;
+
+    if retained.contains(&marker.digest) || stale.contains(&marker.digest) {
+        return Ok(());
+    }
+    let deleted = marker.author.is_none();
+    let uncertain =
+        authors.is_empty() || marker.author.as_ref().is_none_or(|a| authors.contains(a));
+    let linked = marker
+        .verified_previous_digest
+        .as_ref()
+        .is_some_and(|d| retained.contains(d));
+    let refuse = match (marker.kind, retained.is_empty(), publisher) {
+        // A deleted account can have a placeholder REST identity.
+        (Transfer, _, _) if deleted => true,
+        // An assignment may have been filtered along with all its ancestors.
+        (Handoff, true, evidence) => {
+            include_provenance || (marker.replay_candidate && matches!(evidence, MissingRow))
+        }
+        (Transfer, true, Unbound | Outsider) => false,
+        (Transfer, true, MissingRow | Unverified) => true,
+        (_, false, Outsider) => deleted && include_provenance,
+        (Handoff, false, Unbound) => include_provenance && uncertain,
+        (Transfer, false, Unbound) => uncertain,
+        (_, false, MissingRow | Unverified) => linked || uncertain,
+    };
+    if refuse { Err(unavailable()) } else { Ok(()) }
+}
+
 pub(super) fn verify_publishers(
     publishers: &Publishers<'_>,
     snapshot: &ReviewStateSnapshot,
     include_provenance: bool,
-    mut candidates: Vec<OwnershipMarker>,
+    candidates: Vec<OwnershipMarker>,
 ) -> Result<Option<PublisherProvenance>, ForgeError> {
     let chain = &snapshot.chain;
     let require = publishers
         .configured
         .as_ref()
         .is_some_and(|policy| policy.require);
-    // Transfer uncertainty affects every read, including coordinator writes.
-    candidates.retain(|marker| {
-        marker.transfer || include_provenance || publishers.possible_publisher(marker.comment_id)
-    });
     let need_provenance = (include_provenance || require)
         && chain
             .records
@@ -254,24 +297,15 @@ pub(super) fn verify_publishers(
             .iter()
             .filter_map(|digest| first_by_digest.get(*digest)?.author.as_ref())
             .collect();
-        // A login can require verification, never authorize a record. A deleted
-        // author or a wholly filtered ledger cannot establish an unrelated author.
         for marker in candidates {
-            if retained.contains(&marker.digest) || ignored.contains(&marker.digest) {
-                continue;
-            }
-            // A new login cannot rule out an allowed numeric actor or App.
-            let possible_linked_publisher = publishers.possible_publisher(marker.comment_id)
-                && marker
-                    .verified_previous_digest
-                    .as_ref()
-                    .is_some_and(|parent| retained.contains(parent));
-            if possible_linked_publisher
-                || authors.is_empty()
-                || marker.author.as_ref().is_none_or(|a| authors.contains(a))
-            {
-                return Err(unavailable());
-            }
+            check_ownership_marker(
+                &marker,
+                publishers.marker_publisher(marker.comment_id),
+                &retained,
+                &ignored,
+                &authors,
+                include_provenance,
+            )?;
         }
     }
     if !need_provenance {
@@ -414,3 +448,6 @@ pub(super) fn unavailable() -> ForgeError {
         None,
     )
 }
+
+#[cfg(test)]
+mod ownership_tests;
