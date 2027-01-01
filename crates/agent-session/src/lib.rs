@@ -7719,40 +7719,6 @@ fn valid_linux_boot_id(boot_id: &str) -> bool {
     uuid::Uuid::parse_str(boot_id).is_ok_and(|parsed| parsed.to_string() == boot_id)
 }
 
-#[cfg(target_os = "linux")]
-fn linux_process_control_group_path(
-    pid: libc::pid_t,
-) -> Result<Option<PathBuf>, SessionTerminationFailure> {
-    let text = match fs::read_to_string(format!("/proc/{pid}/cgroup")) {
-        Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(SessionTerminationFailure::VerificationFailed),
-    };
-    let mut unified = text.lines().filter_map(|line| {
-        let (hierarchy, rest) = line.split_once(':')?;
-        let (controllers, path) = rest.split_once(':')?;
-        (hierarchy == "0" && controllers.is_empty()).then_some(path)
-    });
-    let Some(path) = unified.next() else {
-        return Ok(None);
-    };
-    if unified.next().is_some() {
-        return Err(SessionTerminationFailure::VerificationFailed);
-    }
-    let path = PathBuf::from(path);
-    if !path.is_absolute()
-        || path.components().any(|component| {
-            matches!(
-                component,
-                std::path::Component::ParentDir | std::path::Component::CurDir
-            )
-        })
-    {
-        return Err(SessionTerminationFailure::VerificationFailed);
-    }
-    Ok(Some(path))
-}
-
 fn valid_tmux_spawn_control_group_path(path: &Path) -> bool {
     if !path.is_absolute()
         || path.components().any(|component| {
@@ -8502,7 +8468,7 @@ struct LinuxProcessIdentity {
 mod linux_process_identity;
 mod process_observation;
 #[cfg(target_os = "linux")]
-use linux_process_identity::read_linux_process_identity;
+use linux_process_identity::{linux_process_control_group_path, read_linux_process_identity};
 
 #[cfg(target_os = "linux")]
 fn linux_process_session_members(
@@ -9001,13 +8967,11 @@ fn linux_control_group_member_pids(
         else {
             continue;
         };
-        let Some(identity) = read_linux_process_identity(pid)? else {
-            continue;
-        };
-        if identity.zombie
-            || linux_process_control_group_path(pid)?.as_deref()
-                != Some(Path::new(&control_group.path))
+        if linux_process_control_group_path(pid)?.as_deref() != Some(Path::new(&control_group.path))
         {
+            continue;
+        }
+        if read_linux_process_identity(pid)?.is_none_or(|identity| identity.zombie) {
             continue;
         }
         if linux_process_control_group(pid)?.as_ref() != Some(control_group) {
@@ -9241,16 +9205,6 @@ fn thaw_pinned_control_group(control_group: &PinnedLinuxControlGroup) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn kill_pinned_control_group(
-    pinned_runtime: &PinnedProcessRuntime,
-) -> Result<(), SessionTerminationFailure> {
-    let Some(control_group) = pinned_runtime.control_group.as_ref() else {
-        return Err(SessionTerminationFailure::RuntimeIdentityUnavailable);
-    };
-    write_control_group_file(&control_group.kill_fd, b"1")
-}
-
-#[cfg(target_os = "linux")]
 fn freeze_pinned_control_group(
     control_group: &mut PinnedLinuxControlGroup,
     timeout: Duration,
@@ -9292,16 +9246,27 @@ fn refresh_pinned_control_group_freeze_ownership(
 }
 
 #[cfg(target_os = "linux")]
-fn write_control_group_file(fd: &OwnedFd, value: &[u8]) -> Result<(), SessionTerminationFailure> {
+fn write_control_group_file_io(fd: &OwnedFd, value: &[u8]) -> io::Result<()> {
     if unsafe { libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_SET) } < 0 {
-        return Err(SessionTerminationFailure::VerificationFailed);
+        return Err(io::Error::last_os_error());
     }
     let written = unsafe { libc::write(fd.as_raw_fd(), value.as_ptr().cast(), value.len()) };
     if written == value.len() as isize {
         Ok(())
+    } else if written < 0 {
+        Err(io::Error::last_os_error())
     } else {
-        Err(SessionTerminationFailure::VerificationFailed)
+        Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "short write to cgroup control file",
+        ))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn write_control_group_file(fd: &OwnedFd, value: &[u8]) -> Result<(), SessionTerminationFailure> {
+    write_control_group_file_io(fd, value)
+        .map_err(|_| SessionTerminationFailure::VerificationFailed)
 }
 
 #[cfg(target_os = "linux")]

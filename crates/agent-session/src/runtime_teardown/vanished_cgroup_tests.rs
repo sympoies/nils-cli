@@ -171,3 +171,31 @@ fn only_an_observed_removal_proves_the_scope_stopped() {
         SessionTerminationFailure::VerificationFailed
     )));
 }
+
+#[test]
+fn enodev_waits_for_in_flight_scope_unlink_and_fails_closed_otherwise() {
+    let mut attempts = 0;
+    assert!(super::scope_removal_proves_stop_within(
+        Duration::from_millis(200),
+        || {
+            attempts += 1;
+            Ok(attempts >= 2)
+        }
+    ));
+    assert_eq!(attempts, 2);
+
+    assert!(!super::scope_removal_proves_stop_within(
+        Duration::from_millis(30),
+        || Ok(false)
+    ));
+
+    let mut error_attempts = 0;
+    assert!(!super::scope_removal_proves_stop_within(
+        Duration::from_secs(5),
+        || {
+            error_attempts += 1;
+            Err(SessionTerminationFailure::VerificationFailed)
+        }
+    ));
+    assert_eq!(error_attempts, 1);
+}
