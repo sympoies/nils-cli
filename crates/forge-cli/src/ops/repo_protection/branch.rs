@@ -25,7 +25,7 @@ const GET:&str="query ForgeProtectionGet($id:ID!){
  fragment Pull on BypassPullRequestAllowanceConnection{nodes{actor{... on Node{id}}} pageInfo{hasNextPage endCursor}}";
 const ACTORS:&str="query ForgeProtectionActors($id:ID!,$cursor:String!){
  node(id:$id){__typename ... on BranchProtectionRule{
- id pattern repository{nameWithOwner}
+ id pattern repository{nameWithOwner viewerCanAdminister}
  actors:CONNECTION(first:100,after:$cursor){nodes{actor{... on Node{id}}} pageInfo{hasNextPage endCursor}}
  }}}";
 
@@ -65,10 +65,18 @@ fn valid(rule: &Value) -> bool {
         && FLAGS.iter().all(|&key| rule[key].is_boolean())
         && ALLOWANCES.iter().all(|&(_, key)| strings(&rule[key]))
         && nonempty(&rule["pattern"])
-        && rule["requiredApprovingReviewCount"]
-            .as_u64()
-            .is_some_and(|n| i32::try_from(n).is_ok())
-        && strings(&rule["requiredDeploymentEnvironments"])
+        && rule
+            .get("requiredApprovingReviewCount")
+            .is_some_and(|count| {
+                (count.is_null() && rule["requiresApprovingReviews"] == false)
+                    || count.as_u64().is_some_and(|n| i32::try_from(n).is_ok())
+            })
+        && rule
+            .get("requiredDeploymentEnvironments")
+            .is_some_and(|environments| {
+                (environments.is_null() && rule["requiresDeployments"] == false)
+                    || strings(environments)
+            })
         && rule["requiredStatusChecks"]
             .as_array()
             .is_some_and(|checks| {
@@ -161,6 +169,7 @@ fn owned(node: &Value, id: &str, repo: &str) -> bool {
     node["__typename"] == "BranchProtectionRule"
         && node["id"] == id
         && owner(&node["repository"], repo)
+        && node["repository"]["viewerCanAdminister"] == true
 }
 fn get(ctx: &ProviderContext, repo: &str, id: &str, op: &str) -> Result<Value, ForgeError> {
     github_write::selector(id, op)?;
@@ -178,7 +187,14 @@ fn get(ctx: &ProviderContext, repo: &str, id: &str, op: &str) -> Result<Value, F
         .and_then(Value::as_array_mut)
         .ok_or_else(|| unknown(op))?;
     for check in checks {
-        *check = json!({"context":string(&check["context"],op)?,"appId":string(&check["app"]["id"],op)?});
+        // Omitting appId on update lets GitHub infer a recent app. Keep an
+        // explicitly unbound check distinct from a missing response field.
+        let app_id = match check.get("app") {
+            Some(Value::Null) => "any",
+            Some(app) => string(&app["id"], op)?,
+            None => return Err(unknown(op)),
+        };
+        *check = json!({"context":string(&check["context"],op)?,"appId":app_id});
     }
     for (connection, key) in ALLOWANCES {
         let mut ids = Vec::new();
