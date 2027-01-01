@@ -35,7 +35,8 @@ impl Invocation {
     }
 }
 
-#[derive(serde::Serialize)]
+#[derive(Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub rest: u64,
     pub graphql: u64,

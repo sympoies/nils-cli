@@ -15,6 +15,8 @@ maintenance). Two backends ship together: GitHub (wraps `gh`) and GitLab
 
 JSON envelopes include [GitHub call counts](docs/specs/forge-cli-spec-v1.md#github-call-counts)
 in `provider_calls`. Text output omits them.
+Upgrade `forge-cli` and `agent-hook` together. An older `agent-hook` rejects
+the new field in read-only operation descriptors.
 
 ## Quick start
 

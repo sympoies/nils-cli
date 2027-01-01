@@ -48,7 +48,11 @@ pub(crate) fn emit_parse_error(
         schema_version_for(binary, "error", 1),
         EnvelopeError::new(code, message),
     );
-    println!("{}", to_json(&envelope).expect("serializable parse error"));
+    let _ = writeln!(
+        io::stdout().lock(),
+        "{}",
+        to_json(&envelope).expect("serializable parse error")
+    );
     exit::USAGE
 }
 

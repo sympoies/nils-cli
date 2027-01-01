@@ -292,6 +292,20 @@ fn pr_review_help_distinguishes_thread_file_posting_and_validate() {
 }
 
 #[test]
+fn json_parse_error_preserves_usage_exit_when_stdout_is_closed() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut cmd = std::process::Command::new(super::support::forge_cli_bin());
+    let _home = nils_test_support::hermetic::isolate(&mut cmd);
+    let output = cmd
+        .args(["--format", "json", "pr", "review-threads"])
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(64));
+}
+
+#[test]
 fn pr_review_threads_missing_subcommand_preserves_json_error_envelope() {
     let stub = StubEnv::new();
     let out = run_forge_cli(&stub, &["--format", "json", "pr", "review-threads"]);
