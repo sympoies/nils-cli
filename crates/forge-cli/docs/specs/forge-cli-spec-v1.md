@@ -1545,8 +1545,8 @@ Eligible source paths are under the root `test/`, `tests/`, and `__tests__/`
 directories or the Cargo workspace layout `crates/<crate>/tests/`. New files
 must contain recognized test cases, with one exception. A new Python helper
 such as `conftest.py` or a module under `fixtures/` qualifies when this diff
-also adds a Python test case under the same dedicated test root. A helper
-alone still requires evidence.
+also adds a Python test case that pytest collects under the same dedicated
+test root. A helper alone still requires evidence.
 
 Existing files may gain standalone single-line assertions or self-contained
 test bodies. The gate recognizes

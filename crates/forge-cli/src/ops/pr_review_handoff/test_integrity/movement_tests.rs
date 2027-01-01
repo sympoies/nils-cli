@@ -358,6 +358,24 @@ fn python_moves_require_a_destination_that_pytest_collects() {
         (
             method,
             "tests/test_new.py",
+            format!("class HelperTestCase:\n{method}"),
+            false,
+        ),
+        (
+            method,
+            "tests/test_new.py",
+            format!("class Helper(TestCaseMixin):\n{method}"),
+            false,
+        ),
+        (
+            method,
+            "tests/test_new.py",
+            format!("class Helper(Mixin, unittest.TestCase):\n{method}"),
+            true,
+        ),
+        (
+            method,
+            "tests/test_new.py",
             format!("class TestNew:\n    __test__ = False\n{method}"),
             false,
         ),

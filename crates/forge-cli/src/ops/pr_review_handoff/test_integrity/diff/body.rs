@@ -154,6 +154,40 @@ impl<'a> Source<'a> {
         Some(start)
     }
 
+    /// Whether pytest collects the classes around a Python statement, and
+    /// their decorators. The decorators affect every method, but their lines
+    /// belong to the class and must never be consumed as a moved body.
+    fn classes(&self, line: usize) -> Option<(bool, String)> {
+        let (mut collected, mut decorators) = (true, String::new());
+        let mut child = line;
+        while let Some(class) = self.python_parent[child] {
+            let header = self.masked[class].trim_start();
+            let name = header.strip_prefix("class ")?;
+            // Pytest collects `Test` classes without a constructor and
+            // unittest classes. It ignores a test method in any other.
+            collected &= !self.python_constructors.contains(&class)
+                && (name.trim_start().starts_with("Test") || unittest_class(name));
+            if self.disabled[class] {
+                return None;
+            }
+            let attributes = self.decorators(class)?..class;
+            if !attributes.is_empty() {
+                decorators.push('\0');
+                decorators.push_str(&self.raw[attributes].join("\n"));
+            }
+            child = class;
+        }
+        let top = !self.masked[child].starts_with(char::is_whitespace);
+        top.then_some((collected, decorators))
+    }
+
+    pub fn collects(&self, case: &Case) -> bool {
+        !self.python_skipped
+            && self
+                .classes(case.line - 1)
+                .is_some_and(|(collected, _)| collected)
+    }
+
     pub fn body(&self, case: &Case, limit: usize) -> Option<Body> {
         // A shell function runs only when something calls it, so an equal
         // body cannot prove that a renamed or moved test still runs.
@@ -341,31 +375,11 @@ impl<'a> Source<'a> {
                 .join("\n");
             raw.push('\n');
         }
-        // Class decorators affect every method, but their source lines
-        // belong to the class and must never be consumed as a moved body.
         let mut collected = true;
         if self.language == Language::Python {
-            let mut child = line;
-            while let Some(class) = self.python_parent[child] {
-                let header = self.masked[class].trim_start();
-                let name = header.strip_prefix("class ")?;
-                // Pytest collects `Test` classes without a constructor and
-                // unittest classes. It ignores a test method in any other.
-                collected &= !self.python_constructors.contains(&class)
-                    && (name.trim_start().starts_with("Test") || name.contains("TestCase"));
-                if self.disabled[class] {
-                    return None;
-                }
-                let attributes = self.decorators(class)?..class;
-                if !attributes.is_empty() {
-                    raw.push('\0');
-                    raw.push_str(&self.raw[attributes].join("\n"));
-                }
-                child = class;
-            }
-            if self.masked[child].starts_with(char::is_whitespace) {
-                return None;
-            }
+            let (classes, decorators) = self.classes(line)?;
+            collected = classes;
+            raw.push_str(&decorators);
             raw.push('\0');
             raw.push_str(&self.python_marks);
         }
@@ -498,4 +512,18 @@ fn disabled_scopes(lines: &[String], language: Language) -> Vec<bool> {
             disabled
         })
         .collect()
+}
+
+/// A class with an unknown base is not assumed to be a unittest class.
+fn unittest_class(header: &str) -> bool {
+    header
+        .split_once('(')
+        .and_then(|(_, rest)| rest.rsplit_once(')'))
+        .is_some_and(|(bases, _)| {
+            bases.split(',').any(|base| {
+                let base = base.trim();
+                let name = base.strip_prefix("unittest.").unwrap_or(base);
+                matches!(name, "TestCase" | "IsolatedAsyncioTestCase")
+            })
+        })
 }

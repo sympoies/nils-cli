@@ -7,6 +7,11 @@
 use super::{Counts, Language, cases, signals};
 use std::mem::take;
 
+/// Bounds for source that nests quotes and substitutions. Past them the rest
+/// of the statement counts as an assertion and a skip, so a row is required.
+const MAX_FRAMES: usize = 32;
+const MAX_EMBEDDED: usize = 4;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Open {
     Single,
@@ -89,6 +94,8 @@ struct Reader<'a> {
     substitutions: usize,
     braces: usize,
     heredocs: Vec<(String, bool)>,
+    /// Bytes of embedded programs, which repeat the text that they nest.
+    embedded: usize,
     statement: Statement,
     definitions: Vec<(String, usize)>,
     calls: Vec<String>,
@@ -98,11 +105,13 @@ struct Reader<'a> {
 
 /// The result has the same shape as the line scanner. Calls count with
 /// their definition, because a shell test that nothing calls does not run.
+/// A call has its own key after a NUL: another NUL for a direct call, or the
+/// command that receives the name. One cannot replace the other.
 pub(super) fn scan<'a>(
     lines: impl IntoIterator<Item = &'a str>,
     test_path: bool,
     nested: bool,
-    mut define: impl FnMut(&str, usize, usize, usize),
+    mut define: impl FnMut(&str, usize, usize),
 ) -> (Counts, Counts, Counts) {
     let lines: Vec<_> = lines.into_iter().collect();
     let (mut tests, mut assertions, mut skips) = (Counts::new(), Counts::new(), Counts::new());
@@ -124,6 +133,7 @@ pub(super) fn scan<'a>(
             substitutions: 0,
             braces: 0,
             heredocs: Vec::new(),
+            embedded: 0,
             statement: Statement::default(),
             definitions: Vec::new(),
             calls: Vec::new(),
@@ -138,12 +148,12 @@ pub(super) fn scan<'a>(
         reader.finish();
         let (mut line, mut from) = (1, 0);
         for (name, start) in reader.definitions {
-            line += source[from..start].matches('\n').count();
+            let skipped = &source.as_bytes()[from..start];
+            line += skipped.iter().filter(|byte| **byte == b'\n').count();
             from = start;
             let occurrence = tests.entry(name.clone()).or_default();
             *occurrence += 1;
-            let column = start - source[..start].rfind('\n').map_or(0, |at| at + 1);
-            define(&name, *occurrence, line, column);
+            define(&name, *occurrence, line);
         }
         for name in reader.calls {
             *tests.entry(name).or_default() += 1;
@@ -189,12 +199,31 @@ impl<'a> Reader<'a> {
         let frame = self.leave();
         let text = &self.source[frame.start..self.at];
         if matches!(frame.open, Some(Open::Single | Open::Ansi | Open::Double)) {
+            let text = if frame.open == Some(Open::Double) {
+                joined(text)
+            } else {
+                text.to_owned()
+            };
+            self.frame().word.push_str(&text);
             if text.contains('\n') || self.statement.program.is_some() {
-                self.statement.embedded.push(text.to_owned());
+                self.embed(text);
             }
-            self.frame().word.push_str(text);
         }
         self.copy(length);
+    }
+
+    fn embed(&mut self, text: String) {
+        self.embedded += text.len();
+        if self.embedded > MAX_EMBEDDED * self.source.len() {
+            self.overflow();
+        } else {
+            self.statement.embedded.push(text);
+        }
+    }
+
+    fn overflow(&mut self) {
+        self.statement.asserts = true;
+        self.statement.skips = true;
     }
 
     /// Keep source bytes that are data, or syntax with a fixed spelling.
@@ -236,6 +265,10 @@ impl<'a> Reader<'a> {
 
     fn read(&mut self) {
         while self.at < self.source.len() {
+            if self.frames.len() > MAX_FRAMES {
+                self.overflow();
+                return self.copy(self.source.len() - self.at);
+            }
             match self.frame().open {
                 Some(Open::Single) => self.quoted("'", false),
                 Some(Open::Ansi) => self.quoted("'", true),
@@ -253,6 +286,8 @@ impl<'a> Reader<'a> {
     fn quoted(&mut self, close: &str, escapes: bool) {
         if self.rest().starts_with(close) {
             self.pop(close.len());
+        } else if close == "\"" && self.rest().starts_with("\\\n") {
+            self.at += 2;
         } else {
             let length = if escapes && self.rest().starts_with('\\') {
                 self.escape()
@@ -320,12 +355,14 @@ impl<'a> Reader<'a> {
         let list = self.frame().list;
         let text = matches!(open, Some(Condition | Arithmetic | Words));
         if rest.starts_with("\\\n") {
-            self.word();
-            self.space();
+            // The shell joins both lines before it splits words.
             self.at += 2;
         } else if rest.starts_with('\\') {
             let length = self.escape();
-            self.append(length);
+            let frame = self.frame();
+            frame.word.push_str(&rest[1..length]);
+            frame.plain.push_str(&rest[..length]);
+            self.copy(length);
         } else if rest.starts_with("$'") {
             self.push(Open::Ansi, 2);
         } else if rest.starts_with('\'') {
@@ -383,14 +420,23 @@ impl<'a> Reader<'a> {
                 return;
             }
             self.word();
-            let length = rest.bytes().take_while(|b| b";&|".contains(b)).count();
-            let operator = &rest[..length];
+            let mut length = 0;
+            while let Some(byte) = rest.as_bytes().get(length) {
+                length += match byte {
+                    b';' | b'&' | b'|' => 1,
+                    b'\\' if rest[length..].starts_with("\\\n") => 2,
+                    _ => break,
+                };
+            }
+            let operator = rest[..length].replace("\\\n", "");
+            let operator = operator.as_str();
             if matches!(operator, "&&" | "||") && list {
                 self.assertion();
             }
             let pattern = operator.starts_with(";;") || operator == ";&";
             let continued = list && matches!(operator, "&&" | "||" | "|" | "|&");
-            self.copy(length);
+            self.statement.text.push_str(operator);
+            self.at += length;
             self.statement.continued = continued;
             let frame = self.frame();
             if pattern && frame.open == Some(Open::Case) {
@@ -457,7 +503,7 @@ impl<'a> Reader<'a> {
             let body = &self.source[start..start + length];
             self.statement.text.push('\n');
             self.statement.text.push_str(body);
-            self.statement.embedded.push(body.to_owned());
+            self.embed(body.to_owned());
             self.at = next;
             if !closed {
                 self.heredocs.push((end, tabs));
@@ -507,7 +553,7 @@ impl<'a> Reader<'a> {
         let language = statement.program.unwrap_or(Language::Other);
         for body in statement.embedded {
             let (_, assertions, skips) = if language == Language::Shell && !self.nested {
-                scan(body.lines(), self.test_path, true, |_, _, _, _| {})
+                scan(body.lines(), self.test_path, true, |_, _, _| {})
             } else if language == Language::Shell {
                 signals(body.lines(), Language::Other, false)
             } else {
@@ -547,7 +593,10 @@ impl<'a> Reader<'a> {
         let parentheses = after
             .strip_prefix('(')
             .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with(')'));
-        let named = self.frame().head == "function" && !command;
+        if command {
+            self.frame().head.clear();
+        }
+        let named = self.frame().head == "function";
         if plain == word && !word.contains('=') && ((command && parentheses) || named) {
             self.define(&word);
             if parentheses {
@@ -562,14 +611,29 @@ impl<'a> Reader<'a> {
                 .all(|c| c.is_alphanumeric() || "_-:".contains(c))
         });
         if let Some(name) = name {
-            let declares = matches!(
-                self.frame().head.as_str(),
-                "local" | "declare" | "typeset" | "export" | "readonly" | "read" | "unset"
+            let head = self.frame().head.as_str();
+            // These use the name as text. `for test_name in` is a variable.
+            let text = matches!(
+                head,
+                "local"
+                    | "declare"
+                    | "typeset"
+                    | "export"
+                    | "readonly"
+                    | "read"
+                    | "unset"
+                    | "echo"
+                    | "printf"
+                    | "type"
+                    | "for"
             );
-            // `for test_name in` names a variable.
-            let variable = self.frame().head == "for";
-            if self.test_path && !declares && !variable {
-                self.calls.push(name.clone());
+            let call = if command {
+                format!("{name}\0\0")
+            } else {
+                format!("{name}\0{head}")
+            };
+            if self.test_path && !text {
+                self.calls.push(call);
             }
         } else if plain.contains("assert") {
             self.statement.asserts = true;
@@ -587,8 +651,7 @@ impl<'a> Reader<'a> {
     fn define(&mut self, word: &str) {
         if word.starts_with("test_") {
             if self.test_path {
-                self.definitions
-                    .push((word.to_owned(), self.at - word.len()));
+                self.definitions.push((word.to_owned(), self.at));
             }
         } else if word.contains("assert") || (self.test_path && fails(word)) {
             // A weaker helper weakens every test that uses it.
@@ -664,6 +727,18 @@ impl<'a> Reader<'a> {
             _ => {}
         }
     }
+}
+
+/// Double-quoted text without its line continuations.
+fn joined(text: &str) -> String {
+    let (mut joined, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find('\\') {
+        let length = 1 + rest[at + 1..].chars().next().map_or(0, char::len_utf8);
+        let (before, after) = rest.split_at(at + length);
+        joined.push_str(before.strip_suffix("\\\n").unwrap_or(before));
+        rest = after;
+    }
+    joined + rest
 }
 
 fn fails(name: &str) -> bool {

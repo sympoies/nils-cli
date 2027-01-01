@@ -8,7 +8,8 @@
   and a test that is no longer called are reported.
 - Optional test-addition and fixture-change rows describe real changes without
   covering a required finding.
-- A new Python helper can support a new case under the same test root.
+- A new Python helper can support a new case that pytest collects under the
+  same test root.
 - A Python test keeps its removal row when its destination is not collected
   by pytest or has different skips.
 - An added line no longer asks for an assertion-change row because the hunk
@@ -16,6 +17,8 @@
 
 ### Why / context
 
+- A shell test name also appears as text and as an argument, so each kind of
+  call is counted by itself.
 - A line-based shell scan lost expected values that span lines and read a glob
   as an open comment, which hid every later change in the file.
 - Shell moves are not matched, because an equal body does not prove that
