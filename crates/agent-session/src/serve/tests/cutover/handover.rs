@@ -85,7 +85,12 @@ async fn handover_participant_requires_a_configured_relay_before_binding() {
     for file in [
         "handover.json",
         "handover.lock",
-        "handover-audit.json",
+        "handover-index.json",
+        "handover-pairs",
+        "handover-audits",
+        "handover-denials.json",
+        "handover-routine.json",
+        "handover-nonces.json",
         "handover-audit.lock",
     ] {
         assert!(!root.join(file).exists());

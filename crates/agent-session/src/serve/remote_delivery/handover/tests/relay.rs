@@ -209,6 +209,17 @@ async fn handover_real_http_origin_at_each_owner_or_on_a_third_host() {
         }
         let fresh = internal(&req, &id(), "observe", location);
         assert_eq!(origin.call(&caller, &fresh).await.0, 401);
+        // Neither a bare commit nor a stale journal is delivery proof.
+        let unsupported = internal(&req, &effect, "commit", "p");
+        assert_eq!(
+            peers[0].call(&caller, &unsupported).await.1["error"]["code"],
+            "handover-reconcile-required"
+        );
+        let readback = internal(&req, &effect, "inspect", "p");
+        assert_eq!(
+            peers[0].call(&caller, &readback).await.1["data"]["state"],
+            "prepared"
+        );
         // Only the authenticated relay finishes the original effect.
         for peer in &peers {
             let body = internal(&req, &effect, "abort", &peer.receiver.machine);
@@ -219,7 +230,15 @@ async fn handover_real_http_origin_at_each_owner_or_on_a_third_host() {
                 );
             }
             let path = &peer.receiver.context.state_dir;
-            for file in ["handover.json", "handover-audit.json"] {
+            let audit = format!("handover-audits/{}", req["handover_id"].as_str().unwrap());
+            let pair = format!("handover-pairs/{}", req["handover_id"].as_str().unwrap());
+            for file in [
+                "handover-index.json",
+                "handover-routine.json",
+                &audit,
+                &pair,
+                "handover-nonces.json",
+            ] {
                 let data = fs::read_to_string(path.join(file)).unwrap();
                 for private in [
                     &secret,
@@ -275,7 +294,7 @@ async fn handover_registry_timeout_is_not_a_failed_credential() {
     assert_eq!(status, 503);
     assert_eq!(reply["error"]["code"], "coordination-lock-timeout");
     assert_eq!(reply["error"]["details"], json!({}));
-    assert!(!ctx.state_dir.join("handover.json").exists());
+    assert!(!ctx.state_dir.join("handover-index.json").exists());
 }
 
 #[tokio::test]
@@ -319,7 +338,7 @@ async fn handover_source_rejects_an_oversized_batch_without_truncating() {
             assert_eq!(response["error"]["details"]["cause"], "limit-exceeded");
             assert!(response.get("data").is_none());
         }
-        assert!(!ctx.state_dir.join("handover.json").exists());
+        assert!(!ctx.state_dir.join("handover-index.json").exists());
     }
 }
 
@@ -344,24 +363,29 @@ async fn handover_inspect_recovers_a_decision_before_audit_completion() {
     )
     .unwrap();
     let r = wire::internal(&bytes, &b).unwrap();
-    audit::begin(&http.receiver, &b, &r).unwrap();
+    audit::consume(&http.receiver.context, &b).unwrap();
     http.receiver.handle_bound(&b, &r, Instant::now()).unwrap();
     // Lose the reply and the process before audit::finish.
     drop(http);
     let log = || {
         serde_json::from_slice::<Value>(
-            &fs::read(ctx.state_dir.join("handover-audit.json")).unwrap(),
+            &fs::read(
+                ctx.state_dir
+                    .join("handover-audits")
+                    .join(request["handover_id"].as_str().unwrap()),
+            )
+            .unwrap(),
         )
         .unwrap()
     };
-    assert!(log()[2]["result"].is_null());
+    assert!(log()[1]["result"].is_null());
     let restarted = Http::open(ctx.clone(), tmux, "p").await;
     let inspect = internal(&request, &effect, "inspect", "p");
     assert_eq!(
         restarted.call(&caller, &inspect).await.1["data"]["state"],
         "committed"
     );
-    assert_eq!(log()[2]["result"], "committed");
+    assert_eq!(log()[1]["result"], "committed");
     assert_eq!(
         restarted.call(&caller, &commit).await.1["data"]["state"],
         "committed"
@@ -371,5 +395,107 @@ async fn handover_inspect_recovers_a_decision_before_audit_completion() {
     assert_eq!(
         restarted.call(&caller, &inspect).await.1["data"]["state"],
         "committed"
+    );
+}
+
+#[tokio::test]
+async fn handover_unverified_ingress_cannot_consume_settlement_space() {
+    let (_source, ctx, tmux, p) = loopback_endpoint("p", true);
+    let http = Http::open(ctx.clone(), tmux, "p").await;
+    let caller = identity("origin", "caller");
+    let request = client_request(&p, &identity("s", "successor"));
+    let effect = id();
+    for step in ["observe", "prepare"] {
+        let body = internal(&request, &effect, step, "p");
+        assert_eq!(http.call(&caller, &body).await.0, 200);
+    }
+    for _ in 0..70 {
+        let (status, reply) = send(http.post("transfer", "invalid", vec![])).await;
+        assert_eq!(status, 403);
+        assert_eq!(reply["error"]["details"], json!({}));
+    }
+    let abort = internal(&request, &effect, "abort", "p");
+    assert_eq!(
+        http.call(&caller, &abort).await.1["data"]["state"],
+        "aborted"
+    );
+    let root = &ctx.state_dir;
+    let refusals = root.join("handover-denials.json");
+    assert!(refusals.is_file());
+    let log: Value = serde_json::from_slice(&fs::read(refusals).unwrap()).unwrap();
+    assert!(
+        log["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["operation"].is_null())
+    );
+    assert!(
+        log["dropped"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|v| v["count"].as_u64().unwrap() > 0)
+    );
+    assert!(
+        root.join("handover-audits")
+            .join(request["handover_id"].as_str().unwrap())
+            .is_file()
+    );
+}
+
+#[tokio::test]
+async fn handover_nonce_survives_routine_rotation_and_recovery() {
+    let (_source, ctx, tmux, p) = loopback_endpoint("p", true);
+    let http = Http::open(ctx.clone(), tmux.clone(), "p").await;
+    let caller = identity("origin", "caller");
+    let request = client_request(&p, &identity("s", "successor"));
+    let effect = id();
+    for step in ["observe", "prepare"] {
+        let body = internal(&request, &effect, step, "p");
+        assert_eq!(http.call(&caller, &body).await.0, 200);
+    }
+    let inspect = internal(&request, &effect, "inspect", "p");
+    let bytes = inspect.to_string().into_bytes();
+    let b = http.binding(&caller, &bytes);
+    assert_eq!(
+        send(http.post("transfer", &encoded(&b), bytes.clone()))
+            .await
+            .0,
+        200
+    );
+    for _ in 0..65 {
+        assert_eq!(
+            http.call(&caller, &inspect).await.1["data"]["state"],
+            "prepared"
+        );
+    }
+    let log: Value =
+        serde_json::from_slice(&fs::read(ctx.state_dir.join("handover-routine.json")).unwrap())
+            .unwrap();
+    assert_eq!(log["entries"].as_array().unwrap().len(), 64);
+    assert!(
+        log["dropped"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|v| v["count"].as_u64().unwrap() > 0
+                && v["first"].as_i64().unwrap() <= v["last"].as_i64().unwrap())
+    );
+    drop(http);
+    let restart = Http::open(ctx, tmux, "p").await;
+    assert!(coordination::now_epoch() < b["expires_at"].as_i64().unwrap());
+    assert_eq!(
+        send(restart.post("transfer", &encoded(&b), bytes)).await.0,
+        403
+    );
+    let abort = internal(&request, &effect, "abort", "p");
+    assert_eq!(
+        restart.call(&caller, &abort).await.1["data"]["state"],
+        "aborted"
+    );
+    assert_eq!(
+        restart.call(&caller, &inspect).await.1["data"]["state"],
+        "aborted"
     );
 }

@@ -20,6 +20,12 @@ const DIRECTION: usize = 1024 + 256 + 1;
 const MAX_EFFECT: usize = 2 * (64 + 6) * 1024 + 4096;
 const PAIR_BYTES: u64 = 2 * DIRECTION as u64 * (MAX_EFFECT as u64 + 1) + 1024;
 const INDEX_BYTES: u64 = 8 * 1024 * 1024;
+// One prepare intent and one decision per slot, plus completion scans.
+// Keep both directions available even after routine log rotation.
+pub(crate) const AUDIT_ENTRY: u64 = 80 * 1024;
+pub(crate) const AUDIT_SLOTS: usize = DIRECTION;
+pub(crate) const AUDIT_BYTES: u64 = 2 * 3 * DIRECTION as u64 * AUDIT_ENTRY + 1024;
+const RESERVATION: u64 = PAIR_BYTES + AUDIT_BYTES;
 
 fn limit() -> CliError {
     CliError::unavailable(
@@ -37,7 +43,7 @@ pub(crate) fn available_for_test(bytes: Option<u64>) {
 }
 #[cfg(test)]
 pub(crate) fn admission_space() -> u64 {
-    2 * PAIR_BYTES + 2 * INDEX_BYTES
+    2 * RESERVATION + 2 * INDEX_BYTES
 }
 
 fn available(root: &Path) -> Result<u64, CliError> {
@@ -312,11 +318,11 @@ impl Index {
         }
         // Reserve the unwritten balance of each live pair, plus scratch
         // space for one serialized replacement and the atomic index swap.
-        let required = active.map(|e| PAIR_BYTES - e.bytes).sum::<u64>()
-            + PAIR_BYTES
+        let required = active.map(|e| RESERVATION - e.bytes).sum::<u64>()
+            + RESERVATION
             + 2 * INDEX_BYTES
             + if entry.active() {
-                PAIR_BYTES - old.map_or(0, |e| e.bytes)
+                RESERVATION - old.map_or(0, |e| e.bytes)
             } else {
                 entry.bytes
             };
@@ -437,7 +443,16 @@ impl Store {
         Ok(store)
     }
 
+    #[cfg(test)]
     pub(super) fn save(&self, root: &Path) -> Result<(), CliError> {
+        self.publish(root, || Ok(()))
+    }
+
+    pub(super) fn publish(
+        &self,
+        root: &Path,
+        current: impl Fn() -> Result<(), CliError>,
+    ) -> Result<(), CliError> {
         let h = &self
             .effects
             .first()
@@ -492,6 +507,9 @@ impl Store {
             INTERRUPT.set(None);
             return Err(unavailable());
         }
+        // The replacement may be large. Never publish using authorization
+        // sampled before serialization or the first directory sync.
+        current()?;
         write_atomic(&root.join(INDEX), &summary, SECRET_FILE_MODE).map_err(|_| unavailable())?;
         Self::sync(root)?;
         index.finish(root)

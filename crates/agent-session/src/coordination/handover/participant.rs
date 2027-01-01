@@ -23,6 +23,7 @@ use checks::sample;
 
 mod storage;
 use storage::Index;
+pub(crate) use storage::{AUDIT_BYTES, AUDIT_ENTRY, AUDIT_SLOTS};
 #[cfg(test)]
 pub(crate) use storage::{admission_space, available_for_test};
 
@@ -400,7 +401,7 @@ impl<'a> Participant<'a> {
                 decided_at: None,
             });
             self.require_current()?;
-            store.save(&self.context.state_dir)?;
+            store.publish(&self.context.state_dir, || self.require_current())?;
             Ok(State::Prepared)
         })
     }
@@ -549,6 +550,19 @@ impl<'a> Participant<'a> {
             if effect.state != State::Prepared {
                 return Err(conflict());
             }
+            // C must commit the native write and receipt first. Never
+            // acknowledge a row or child as settled from evidence alone.
+            if self.current.is_some()
+                && decision == State::Committed
+                && (effect.operation.row.is_some()
+                    || effect
+                        .operation
+                        .child
+                        .as_ref()
+                        .is_some_and(|child| child.identity.machine == self.machine))
+            {
+                return Err(reconcile());
+            }
             effect.state = decision;
             effect.decided_at = Some(now);
         } else if decision == State::Aborted {
@@ -565,7 +579,7 @@ impl<'a> Participant<'a> {
             return Err(reconcile());
         }
         self.require_current()?;
-        store.save(&self.context.state_dir)?;
+        store.publish(&self.context.state_dir, || self.require_current())?;
         Ok(decision)
     }
 }

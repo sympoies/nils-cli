@@ -178,3 +178,20 @@ fn retained_and_unreleased_pair_caps_are_independent() {
     assert_eq!(Store::read(root, &id(255)).unwrap().effects.len(), 1);
     available_for_test(None);
 }
+
+#[test]
+fn expired_request_cannot_publish_a_staged_document() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut doc = Store::empty();
+    doc.effects.push(effect(0));
+    let result = doc.publish(root, || {
+        assert!(root.join(STAGE).is_file());
+        Err(reconcile())
+    });
+    assert_eq!(result.unwrap_err().code(), "handover-reconcile-required");
+    assert!(!root.join(INDEX).exists());
+    assert!(Store::read(root, &id(0)).unwrap().effects.is_empty());
+    doc.save(root).unwrap();
+    assert_eq!(Store::read(root, &id(0)).unwrap().effects.len(), 1);
+}

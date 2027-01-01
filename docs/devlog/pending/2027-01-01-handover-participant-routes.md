@@ -4,6 +4,7 @@
 ### Result
 
 - Added private participant routes for relay evidence and decisions. The released daemon still registers no managed handover route.
+- Separated consumed nonces and rotating refusal logs from retained participant decisions and settlement evidence.
 
 ### Why / context
 

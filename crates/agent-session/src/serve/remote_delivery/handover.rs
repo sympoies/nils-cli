@@ -59,6 +59,7 @@ struct Failure {
     code: &'static str,
     message: &'static str,
     cause: Option<&'static str>,
+    revision: Option<u64>,
     audited: bool,
 }
 
@@ -69,6 +70,7 @@ impl Failure {
             code,
             message: "Handover request refused",
             cause: None,
+            revision: None,
             audited: false,
         }
     }
@@ -92,7 +94,10 @@ impl Failure {
     }
     fn value(&self, machine: &str) -> Value {
         let details = self.cause.map_or_else(
-            || json!({}),
+            || {
+                self.revision
+                    .map_or_else(|| json!({}), |n| json!({"current_revision":n}))
+            },
             |cause| json!({"machine":machine,"cause":cause}),
         );
         json!({"ok":false,"error":{"code":self.code,"message":self.message,"details":details}})
@@ -114,7 +119,19 @@ impl Failure {
             "handover-binding-conflict" => (409, "handover-binding-conflict"),
             "handover-order-invalid" => (409, "handover-order-invalid"),
             "handover-reconcile-required" => (409, "handover-reconcile-required"),
-            "lineage-revision-conflict" => (409, "lineage-revision-conflict"),
+            "lineage-revision-conflict" => {
+                return Self {
+                    revision: error.details().and_then(|v| v["current_revision"].as_u64()),
+                    ..Self::new(409, "lineage-revision-conflict")
+                };
+            }
+            "handover-evidence-unavailable"
+                if error
+                    .details()
+                    .is_some_and(|v| v["cause"] == "limit-exceeded") =>
+            {
+                return Self::evidence("limit-exceeded");
+            }
             "lifecycle-changed" => (409, "lifecycle-changed"),
             "handover-evidence-unavailable"
                 if error
@@ -277,7 +294,7 @@ fn mail_limit(n: usize) -> Result<(), Failure> {
 impl Receiver {
     fn dispatch(&self, b: Binding, bytes: &[u8], start: Instant) -> Result<Vec<u8>, Failure> {
         let request = wire::internal(bytes, &b)?;
-        audit::begin(self, &b, &request)?;
+        audit::consume(&self.context, &b)?;
         let result = self.handle_bound(&b, &request, start);
         audit::finish(self, &b, &request, &result)?;
         if !b.fresh() || start.elapsed() >= Duration::from_secs(15) {
@@ -313,6 +330,9 @@ impl Receiver {
         let local = |e| Failure::local(e, op, &self.machine);
         let mut data = json!({"effect_id":op.effect_id,"nonce":b.nonce});
         if !checking {
+            if !matches!(r.step, Step::Inspect) {
+                audit::intent(self, b, r)?;
+            }
             let decision = match r.step {
                 Step::Inspect => participant.inspect(op),
                 Step::Abort => participant.decide(op, Decision::Aborted),
@@ -321,6 +341,12 @@ impl Receiver {
             }
             .map_err(local)?;
             data["state"] = json!(decision);
+            if matches!(decision, Decision::Committed | Decision::Aborted) {
+                self.observed
+                    .lock()
+                    .map_err(|_| Failure::unavailable())?
+                    .remove(&op.effect_id);
+            }
             return encode(data, false);
         }
         let preparing = matches!(r.step, Step::Prepare);
@@ -422,6 +448,7 @@ impl Receiver {
             }
             snapshot.observation.clone()
         };
+        audit::intent(self, b, r)?;
         let decision = participant
             .prepare(op, &prior, token.as_deref())
             .map_err(local)?;

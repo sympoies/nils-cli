@@ -171,7 +171,7 @@ async fn handover_rejects_stale_and_unbound_traffic_without_disclosure() {
             400
         );
     }
-    assert!(!dir.path().join("handover.json").exists());
+    assert!(!dir.path().join("handover-index.json").exists());
     let (status, result) = send(http.post("transfer", &encoded(&b), bytes.clone())).await;
     assert_eq!(status, 200);
     assert_eq!(result["data"]["state"], "aborted");
@@ -273,10 +273,14 @@ async fn handover_parent_and_scan_require_a_complete_current_child() {
     let source = identity("p", "source");
     let dest = identity("s", "target");
     let child = identity("child-owner", "child");
+    use crate::coordination::broker::test_support;
+    let mut proof =
+        test_support::process_group_identity(test_support::verified_absent_process_group());
+    proof["launch_id"] = json!(child.session_incarnation);
     let mut record:crate::SessionRecord=serde_json::from_value(json!({
         "schema_version":crate::SESSION_DOCUMENT_VERSION,"id":child.session_id,"agent":"codex","mode":"interactive","cwd":ctx.state_dir,
         "tmux_session":"fixture","created_at":CREATED,"updated_at":CREATED,"runtime":{"kind":"tmux","tmux_session":"fixture","generation":1,
-        "started_at":CREATED,"launch_id":child.session_incarnation}
+        "started_at":CREATED,"launch_id":child.session_incarnation},"delete_tmux_identity":proof
     })).unwrap();
     record.lineage = Some(
         crate::lineage::LineageSeed::under(
@@ -319,14 +323,20 @@ async fn handover_parent_and_scan_require_a_complete_current_child() {
         if step == "observe" {
             assert_eq!(status, 200, "{reply}");
             assert_eq!(reply["data"]["lifecycle_enforced"], false);
+            assert_eq!(reply["data"]["runtimes"][0]["stopped"], true);
+            assert_eq!(reply["data"]["runtimes"][0]["ready"], false);
             record.lineage.as_mut().unwrap().parent_revision += 1;
             crate::write_session_record(&ctx, &record).unwrap();
         } else {
             assert_eq!(status, 409);
             assert_eq!(reply["error"]["code"], "lineage-revision-conflict");
+            assert_eq!(
+                reply["error"]["details"],
+                json!({"current_revision":revision+1})
+            );
         }
     }
-    assert!(!ctx.state_dir.join("handover.json").exists());
+    assert!(!ctx.state_dir.join("handover-index.json").exists());
     fs::create_dir(ctx.state_dir.join("sessions/unreadable")).unwrap();
     let (status, response) = http.call(&caller, &scan).await;
     assert_eq!(status, 503);
@@ -354,7 +364,7 @@ async fn handover_expiry_after_ingress_cannot_publish_a_late_decision() {
     assert_eq!(err.code, "handover-owner-mismatch");
     body["step"] = json!("inspect");
     assert_eq!(http.call(&caller, &body).await.1["data"]["state"], "absent");
-    assert!(!dir.path().join("handover.json").exists());
+    assert!(!dir.path().join("handover-index.json").exists());
 }
 
 mod relay;
@@ -367,13 +377,13 @@ async fn handover_audit_denials_have_no_unverified_identity_or_raw_diagnostic() 
     let (status, reply) = send(http.post("transfer", "not-a-binding", bytes)).await;
     assert_eq!(status, 403);
     assert_eq!(reply["error"]["details"], json!({}));
-    let file = dir.path().join("handover-audit.json");
+    let file = dir.path().join("handover-denials.json");
     let text = fs::read_to_string(file).unwrap();
     assert!(!text.contains("private diagnostic"));
     assert!(!text.contains("not-a-binding"));
     let audit: Value = serde_json::from_str(&text).unwrap();
-    assert!(audit[0]["operation"].is_null());
-    assert_eq!(audit[0]["result"], "handover-owner-mismatch");
+    assert!(audit["entries"][0]["operation"].is_null());
+    assert_eq!(audit["entries"][0]["result"], "handover-owner-mismatch");
 }
 
 #[test]
@@ -400,4 +410,30 @@ fn handover_wire_identities_are_objects_and_integer_fields_are_exact() {
         data["if_revision"] = wrong;
         assert_eq!(parse(&data, "parent").unwrap_err().status, 400);
     }
+}
+
+#[tokio::test]
+async fn handover_full_nonce_store_never_evicts_a_live_binding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let context = context(&tmp, "p");
+    let http = Http::open(context.clone(), "unused".into(), "p").await;
+    let caller = identity("origin", "caller");
+    let request = client_request(&identity("p", "source"), &identity("s", "successor"));
+    let path = context.state_dir.join("handover-nonces.json");
+    let until = coordination::now_epoch() + 15;
+    let nonces: BTreeMap<_, _> = (0..8191).map(|_| (id(), until)).collect();
+    nils_common::fs::write_atomic(&path, &serde_json::to_vec(&nonces).unwrap(), 0o600).unwrap();
+    let body = json!({"request":request,"effect_id":id(),"step":"inspect"});
+    assert_eq!(http.call(&caller, &body).await.0, 200);
+    let full = fs::read(&path).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<BTreeMap<String, i64>>(&full)
+            .unwrap()
+            .len(),
+        8192
+    );
+    let (status, reply) = http.call(&caller, &body).await;
+    assert_eq!(status, 503);
+    assert_eq!(reply["error"]["details"]["cause"], "limit-exceeded");
+    assert_eq!(fs::read(&path).unwrap(), full);
 }

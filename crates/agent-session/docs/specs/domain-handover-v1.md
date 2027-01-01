@@ -1171,6 +1171,21 @@ and outcomes privately. Persist audit intent before
 mutation and finish it from the committed result on recovery. Never log
 message bodies, credentials, capability paths or raw peer diagnostics.
 
+Keep one private audit per H. Reserve settlement space before binding,
+independently for each direction. Retain mutation intents, decisions,
+settlements, replay evidence, completion scans, incarnation transitions
+and failed launches until archival. For each direction allow 1,281
+preparation records, 1,281 decision records and 1,281 scan records at
+80 KiB each. Include these allowances, outstanding active reservations
+and atomic replacement space in the admission check.
+
+Only finished attempts and denials that changed nothing may rotate.
+Record the number dropped and the first and last times by operation and
+reason. Isolate unverified ingress in a bounded log with null identities.
+Neither that log nor rotation may consume settlement capacity or prevent
+readback and recovery. Keep consumed nonces separately through expiry
+across restarts. Refuse a full nonce store without evicting a live nonce.
+
 ## Deployment and implementation acceptance
 
 Managed handover is off by default. Absence of the designation disables
