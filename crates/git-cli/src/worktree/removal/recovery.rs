@@ -241,6 +241,10 @@ fn restore_missing(target: &Path, plan: &Plan) -> anyhow::Result<(usize, usize)>
         None,
         &["ls-tree", "-r", "-z", "--full-tree", &plan.source],
     )?;
+    anyhow::ensure!(
+        tree.is_empty() || tree.ends_with(&[0]),
+        "incomplete recovery tree listing"
+    );
     let omitted: HashSet<&[u8]> = plan
         .omissions
         .iter()
@@ -250,7 +254,7 @@ fn restore_missing(target: &Path, plan: &Plan) -> anyhow::Result<(usize, usize)>
     for entry in tree.split(|byte| *byte == 0).filter(|e| !e.is_empty()) {
         // "<mode> SP <type> SP <oid> TAB <path>"; gitlinks are never snapshot content.
         let Some(tab) = entry.iter().position(|byte| *byte == b'\t') else {
-            continue;
+            anyhow::bail!("malformed recovery tree entry");
         };
         let path = &entry[tab + 1..];
         if !entry.starts_with(b"160000 ") && !omitted.contains(path) && absent(target, path) {
@@ -307,14 +311,13 @@ fn bounded(
     command
         .arg(format!("--git-dir={}", plan.git_dir.display()))
         .arg(format!("--work-tree={}", target.display()))
-        .args(args)
         .current_dir(&plan.git_dir);
     lease::sanitize_git_environment(&mut command);
     command.env("GIT_LITERAL_PATHSPECS", "1");
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
-    let output = lease::recovery_probe(&mut command)?;
+    let output = lease::recovery_probe(&mut command, args)?;
     anyhow::ensure!(
         output.status.success(),
         "recovery Git operation failed: {}",

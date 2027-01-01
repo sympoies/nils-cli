@@ -186,12 +186,20 @@ pub(in crate::worktree) fn removal_probe(command: &mut Command) -> Result<std::p
 /// maximum budget a legitimate probe may request. The budget is a deadline,
 /// not a wait, so a fast restoration is unaffected, and exceeding it still
 /// fails closed.
-pub(in crate::worktree) fn recovery_probe(command: &mut Command) -> Result<std::process::Output> {
+pub(in crate::worktree) fn recovery_probe(
+    command: &mut Command,
+    args: &[&str],
+) -> Result<std::process::Output> {
+    // Only the recursive listing scales with the number of tracked paths.
+    let limit = match args {
+        ["ls-tree", "-r", "-z", "--full-tree", _] => 32 * 1024 * 1024,
+        _ => 8 * 1024 * 1024,
+    };
     output_with_aggregate_limit_until(
-        command,
+        command.args(args),
         Instant::now() + MAX_REMOVAL_PROBE_BUDGET,
-        8 * 1024 * 1024,
+        limit,
         1024 * 1024,
-        8 * 1024 * 1024,
+        limit,
     )
 }
