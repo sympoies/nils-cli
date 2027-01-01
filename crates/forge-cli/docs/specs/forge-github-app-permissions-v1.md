@@ -1,30 +1,29 @@
 # GitHub App permissions for read commands
 
-A field the credential cannot read ("Resource not accessible by integration")
-is never turned into a verdict. `pr view`, `pr checks`, `pr wait-checks` and
-the `pr merge` gate fail with `error.kind = "github_permission_denied"`
-(`DATA 65`, not transient). The message names the field and the missing
-permission.
+When GitHub reports "Resource not accessible by integration", `pr view`,
+`pr checks`, `pr wait-checks` and the `pr merge` gate identify the failed read.
+The error code is `github_permission_denied` (exit 65).
 
-## Required repository permissions
+## Repository permissions by REST endpoint
 
-A read-only GitHub App installation needs:
+| Read | GitHub App permission |
+| --- | --- |
+| [Check runs for a reference](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) | `checks: read` |
+| [Combined commit status](https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference) | `commit statuses: read` |
+| [Rules for a branch](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch) | `metadata: read` |
+| [Workflow runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository) | `actions: read` |
 
-- Pull requests: read
-- Checks: read
-- Commit statuses: read
-- Metadata: read
-- Contents: read, on private repositories
-
-`contents: read` covers the merge commit, the status-check rollup and the
-branch protection and ruleset required-check set. Public repositories expose
-these fields without it.
+For GraphQL fields such as `mergeCommit`, `headRefOid`, `statusCheckRollup`
+and `branchProtectionRule`, the message says the permission is unknown.
+GitHub's [App permission guide](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app#choosing-permissions-for-graphql-api-access)
+does not specify a grant for each of these fields.
 
 ## Behavior
 
-- `pr view` fails with the typed error when the merge commit is unreadable.
-- `pr checks` fails with the typed error when the rollup and required set are
-  unreadable and no rows are visible; it never reports a synthesized pending
-  required check.
-- `pr wait-checks` fails immediately with the typed error instead of waiting
-  to its deadline.
+- If the rollup is inaccessible, `pr checks` reads the head, check runs and
+  commit statuses. It can report visible rows when those reads succeed.
+  A refused read or an empty fallback fails without inventing a pending check.
+- A denied workflow lookup stops the check even when the rollup is empty.
+  Other workflow lookup failures retain their best-effort handling.
+- `pr wait-checks` stops on a permission error. `pr merge` sends no merge
+  request when the gate encounters one. Rate limits keep their own error code.

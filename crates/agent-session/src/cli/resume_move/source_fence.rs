@@ -1,9 +1,9 @@
 //! Durable source evidence and its exact rollback transition.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Seek};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -278,11 +278,7 @@ fn check_binding(binding: &Binding, plan: &source::Plan) -> Result<(), CliError>
 fn read_snapshot(binding: &Binding, selected: &source::Source) -> Result<History, CliError> {
     let missing = || start_resume::refusal("resume-history-missing");
     let stale = || cli_refusal(Refusal::HistoryStale);
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(&selected.history_path)
-        .map_err(|_| missing())?;
+    let mut file = source::open_history(&selected.history_path).map_err(|_| missing())?;
     let before = file.metadata().map_err(|_| missing())?;
     if !before.is_file() || before.nlink() != 1 {
         return Err(cli_refusal(Refusal::HistoryUnsupported));
@@ -300,7 +296,10 @@ fn read_snapshot(binding: &Binding, selected: &source::Source) -> Result<History
         )?;
         file.rewind().map_err(|_| missing())?;
     } else {
-        validate_history_meta(binding, &selected.plan, &mut file)?;
+        let rollout = super::codex::validate(&mut file, &binding.provider_session_id)?;
+        if rollout.checkout != selected.plan.source_checkout_sha256 {
+            return Err(cli_refusal(Refusal::PathMismatch));
+        }
     }
     let mut hasher = Sha256::new();
     let mut snapshot = (&mut file).take(before.len().saturating_add(1));
@@ -335,42 +334,6 @@ fn read_snapshot(binding: &Binding, selected: &source::Source) -> Result<History
     };
     history.validate(binding).map_err(cli_refusal)?;
     Ok(history)
-}
-
-fn validate_history_meta(
-    binding: &Binding,
-    plan: &source::Plan,
-    file: &mut File,
-) -> Result<(), CliError> {
-    let unsupported = || cli_refusal(Refusal::HistoryUnsupported);
-    let mut line = Vec::new();
-    {
-        let mut first = BufReader::new((&mut *file).take(64 * 1024 + 1));
-        first
-            .read_until(b'\n', &mut line)
-            .map_err(|_| unsupported())?;
-    }
-    if line.len() > 64 * 1024 {
-        return Err(unsupported());
-    }
-    let line: serde_json::Value = serde_json::from_slice(&line).map_err(|_| unsupported())?;
-    if line["type"] != "session_meta"
-        || line["payload"]
-            .get("history_mode")
-            .is_some_and(|value| value != "legacy")
-    {
-        return Err(unsupported());
-    }
-    if line["payload"]["id"] != binding.provider_session_id {
-        return Err(cli_refusal(Refusal::SessionMismatch));
-    }
-    if line["payload"]["cwd"]
-        .as_str()
-        .is_none_or(|cwd| sha256(cwd.as_bytes()) != plan.source_checkout_sha256)
-    {
-        return Err(cli_refusal(Refusal::PathMismatch));
-    }
-    file.rewind().map_err(|_| unsupported())
 }
 
 fn ledger_path(context: &CliContext) -> PathBuf {

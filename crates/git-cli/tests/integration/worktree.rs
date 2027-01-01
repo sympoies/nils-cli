@@ -1093,6 +1093,7 @@ fn worktree_add_existing_slug_fails_with_json_error() {
     );
     assert_eq!(first.code, 0, "stderr: {}", first.stderr_text());
 
+    let before = existing::snapshot(repo.path());
     let second = run_with_agent_home(
         &harness,
         repo.path(),
@@ -1108,12 +1109,19 @@ fn worktree_add_existing_slug_fails_with_json_error() {
         ],
     );
 
-    assert_ne!(second.code, 0);
+    assert_eq!(existing::snapshot(repo.path()), before);
+    assert_eq!(second.code, 65);
     assert_eq!(second.stderr_text(), "");
     let json = parse_json(&second);
     assert_eq!(json["schema_version"], "cli.git-cli.worktree.add.v1");
     assert_eq!(json["ok"], false);
     assert_eq!(json["error"]["code"], "branch-exists");
+    assert!(
+        json["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("--existing")
+    );
     assert!(
         json["error"]["message"]
             .as_str()
@@ -2675,3 +2683,6 @@ mod removal_atomicity;
 
 #[path = "worktree/removal_eligibility.rs"]
 mod removal_eligibility;
+
+#[path = "worktree/existing.rs"]
+mod existing;

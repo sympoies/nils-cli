@@ -361,7 +361,8 @@ fn rest_rows<R: BackendRunner>(
             "repos/{}/commits/{}/check-runs?per_page=100",
             head.repo, head.sha
         ),
-    )?;
+    )
+    .map_err(|error| crate::github_permission::typed(error, "check runs"))?;
     let statuses = api(
         runner,
         ctx,
@@ -369,7 +370,8 @@ fn rest_rows<R: BackendRunner>(
             "repos/{}/commits/{}/status?per_page=100",
             head.repo, head.sha
         ),
-    )?;
+    )
+    .map_err(|error| crate::github_permission::typed(error, "commit statuses"))?;
     let runs_rows = runs
         .get("check_runs")
         .and_then(|v| v.as_array())
@@ -458,9 +460,12 @@ fn collect_rows<R: BackendRunner>(
     // The single-query poll already includes workflow identity. A complete
     // read joins the Actions runs used for queued jobs to the REST suites.
     if !polling || (runs_rows.is_empty() && status_rows.is_empty()) {
-        match workflow_runs(runner, ctx, &head, &mut runs_rows) {
-            Ok(rows) => queued = rows,
-            Err(_) => warnings.push("github_workflow_runs_unavailable".to_string()),
+        match optional_read(
+            workflow_runs(runner, ctx, &head, &mut runs_rows),
+            "workflow runs",
+        )? {
+            Some(rows) => queued = rows,
+            None => warnings.push("github_workflow_runs_unavailable".to_string()),
         }
     }
     let mut rows = latest::runs(&runs_rows)?;
@@ -499,17 +504,29 @@ fn collect_rows<R: BackendRunner>(
     Ok(payload)
 }
 
-/// One-shot reads have no exact-head rows to compare against, so they look for
-/// queued runs only when the rollup came back empty. Best effort: when the
-/// lookup fails the empty snapshot stays `no-checks`, which is still not green.
+// These lookups are best effort except for explicit integration refusals.
+// Do not expose provider text previously suppressed by the warning.
+fn optional_read<T>(result: Result<T, ForgeError>, field: &str) -> Result<Option<T>, ForgeError> {
+    match result.map_err(|error| crate::github_permission::typed(error, field)) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == crate::github_permission::KIND => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Look for queued runs when the one-shot rollup came back empty.
 pub(super) fn queued_runs_for_empty_snapshot<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     id: &str,
-) -> Option<Vec<CheckItem>> {
-    let head = read_head(runner, ctx, id).ok()?;
-    let rows = workflow_runs(runner, ctx, &head, &mut []).ok()?;
-    (!rows.is_empty()).then_some(rows)
+) -> Result<Option<Vec<CheckItem>>, ForgeError> {
+    let Some(head) = optional_read(read_head(runner, ctx, id), "PR head metadata")? else {
+        return Ok(None);
+    };
+    Ok(
+        optional_read(workflow_runs(runner, ctx, &head, &mut []), "workflow runs")?
+            .filter(|rows| !rows.is_empty()),
+    )
 }
 
 /// Attach Actions metadata to REST check suites and return pending rows for

@@ -58,7 +58,7 @@ impl Action {
         }
     }
 
-    /// `error.code` discriminator for a provider 401/403 on the mutation.
+    /// `error.code` discriminator for a provider permission refusal on the mutation.
     fn forbidden_code(self) -> &'static str {
         match self {
             Action::Archive => "repo_archive_forbidden",
@@ -290,7 +290,7 @@ fn run(
 
     runner
         .run(&mutation_call)
-        .map_err(|error| map_mutation_error(error, action))?;
+        .map_err(|error| map_mutation_error(error, action, ctx.provider))?;
 
     // Read back and report the observed state.
     match action {
@@ -717,12 +717,21 @@ fn parse_state(output: &BackendSuccess) -> Result<RepoState, ForgeError> {
 }
 
 /// Map a backend failure on a mutation call onto the op's stable error codes.
-fn map_mutation_error(error: ForgeError, action: Action) -> ForgeError {
+fn map_mutation_error(error: ForgeError, action: Action, provider: Provider) -> ForgeError {
     if error.kind() != "backend_error" {
         return error;
     }
     let detail = error.detail().unwrap_or_default();
     if is_not_found_detail(detail) {
+        // Only reached after read_state succeeded. Delete verification has
+        // its own 404 handling after an accepted mutation.
+        if provider == Provider::GitHub {
+            return invalid(
+                action,
+                action.forbidden_code(),
+                "the repository was readable but GitHub refused the write; check repository admin rights",
+            );
+        }
         return invalid(
             action,
             "repo_not_found",

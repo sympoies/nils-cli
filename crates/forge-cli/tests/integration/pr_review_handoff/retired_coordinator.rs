@@ -8,6 +8,8 @@ use pretty_assertions::assert_eq;
 
 #[path = "retired_coordinator/advanced_base.rs"]
 mod advanced_base;
+#[path = "retired_coordinator/supervisor_entries.rs"]
+mod supervisor_entries;
 
 fn coordinator_board(stub: StubEnv, state: &str, reason: &str) -> StubEnv {
     let now = jiff::Timestamp::now().to_string();

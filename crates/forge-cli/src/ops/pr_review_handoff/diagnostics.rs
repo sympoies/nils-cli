@@ -232,6 +232,14 @@ pub(super) fn provider_base_behind_cache(
     )
 }
 
+pub(super) fn invalid_supervisors() -> ForgeError {
+    super::fail(
+        "review_writer_conflict",
+        "the repository-configured handoff supervisor selectors are invalid at the provider base. \
+         Correct [review_handoff].supervisors on the base branch and run forge-cli config check",
+    )
+}
+
 pub(super) fn policy_config_invalid() -> ForgeError {
     unproven(
         "policy_config_invalid",

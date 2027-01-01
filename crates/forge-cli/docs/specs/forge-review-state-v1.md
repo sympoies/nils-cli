@@ -277,7 +277,22 @@ GitHub's trusted provider ledger; other providers fail closed when assigned.
   `status: surrendered` even when the base has drifted. Explicit head, reviewer, and author mismatches still fail closed.
   An unassigned result is bootstrap discovery, not admission; append and verify
   the assignment before sending private evidence.
-  `check <id> --expected-head <sha>` requires a reviewer-owned closed observation
+- `inspect <id> --ownership-only --format json` reads the complete ledger afresh
+  with the same publisher checks. Unreadable, incomplete or untrusted handoffs
+  remain errors. To check whether a session owns any open PR, compare its digest
+  with both `handoff.coordinator_digest` and `handoff.reviewer_digest`. This mode
+  ignores `AGENT_REVIEWER_SESSION` so a mismatch still returns both digests.
+  Explicit `--expected-head` and `--review-author` checks still apply.
+
+  The result includes `number`, current `head_sha` and the persisted `handoff`
+  (including `assigned_head` and `surrendered`). An active assignment at the
+  current base reports `assigned` even after the head advances or a review passes.
+  The other statuses remain `surrendered`, `returned-to-coordinator`,
+  `review-scope-changed` and `unassigned` (with a null handoff).
+  Only this mode emits `approval_evaluated: false`. It skips approval reads
+  and omits `approval` and `sync_carry_over`. The result cannot establish
+  approval for `check`, delivery or merge.
+- `check <id> --expected-head <sha>` requires a reviewer-owned closed observation
   after handover and a canonical native report bound to the same PR, base,
   head, and appointed author. GitHub login comparison is case-insensitive.
   Reviews are considered newest-first. A report is skipped when its single
@@ -612,7 +627,7 @@ gate, and commands outside this budget keep their existing behaviour.
   Approval carried from an older head across a verified base sync remains
   source closure and cannot satisfy `final-approval`.
 
-  Active unchanged-base `inspect` uses the same publication admission and
+  By default, active unchanged-base `inspect` uses the same publication admission and
   persisted policy as `check`, exposing `status: reviewed` and `approval` even
   when the owned observation has no findings. Missing or inadmissible reports
   and unmet policy retain `awaiting-designated-review` without `approval`;

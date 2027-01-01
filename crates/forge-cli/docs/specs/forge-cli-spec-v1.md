@@ -1392,6 +1392,13 @@ without exception:
 or another listed code. `repo settings diff --help` lists it under
 `EXIT CODES`.
 
+For GitHub repository writes, an initial 404 means `repo_not_found` (65).
+After a successful read, a write 404 points to missing admin rights.
+`repo settings apply` reports `repo_settings_forbidden` (1) on the first
+write. Archive, unarchive and delete report `repo_archive_forbidden`,
+`repo_unarchive_forbidden` and `repo_delete_forbidden` (65). A 404 on the
+verification read after an accepted delete confirms the repository is gone.
+
 GitHub identity verification reports `github_rate_limited` with exit `69` when
 an exhausted primary or secondary rate limit is identified. The message names
 the selected login and the reset time from the response, or states that the
@@ -1460,6 +1467,19 @@ mode = "observed"                    # absence never waits or fails
 supervisors = ["sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
 stale_after = "2h"                   # default minimum coordinator inactivity
 ```
+
+### `forge-cli config check`
+
+Run this read-only command offline from the checkout. It checks the nearest
+`.forge-cli.toml` from the current directory up to the Git root, without
+loading global settings or contacting a provider. Outside Git it checks the
+current directory only. It prints every parser warning. An unknown key alone
+succeeds. A missing file also succeeds and reports that no file was found.
+Any `invalid-config-value:` warning, including read and TOML parse errors,
+returns exit 65 (`invalid_config_value`).
+
+With `--format json`, the `cli.forge-cli.config.check.v1` envelope reports
+`data.found` on success and includes top-level `warnings` whenever present.
 
 ### Global config layer
 
@@ -1801,6 +1821,19 @@ needs its own trusted operator `--attest-role` launch or
 [attested Console root](../../../agent-session/docs/specs/console-attested-create-v1.md).
 Managed children cannot inherit or self-assign this provenance. Digest-only
 policies need no migration and require no role binding.
+
+Each selector must match exactly. A digest has 64 lowercase hexadecimal
+digits after `sha256:`. A role uses the broker's bounded identifier rules.
+The parser keeps distinct valid entries, without trimming or changing case.
+Malformed entries grant no authority. Each warning begins with
+`invalid-config-value:review_handoff.supervisors.<index>` (zero-based).
+It reports only the prefix (`role:`, `sha256:` or `unknown`) and total byte
+length for strings, or `not_a_string` for other entries.
+
+An absent or empty list authorizes nobody. A non-array value or a list with
+no valid entries also authorizes nobody and recovery reports invalid selectors.
+When a mixed list fails to match, recovery names the ignored indexes.
+No other configuration layer can supply a supervisor.
 
 `stale_after` defaults to `2h` (range `60s` to
 `30d`). Takeover requires `--reason coordinator-retired` and a fresh board

@@ -374,6 +374,11 @@ fn owner_capability_recovery_rebinds_split_replacement_and_stopped_claim() {
     fixture.assert_owner_works("replacement", &claim_id);
     let after = load_coordination_registry(&fixture.state);
     assert_eq!(after["claims"][0]["session_incarnation"], "replacement");
+    // The broker moved without a resume, and the same save says so.
+    let link = &after["brokers"]["owner"]["resume_evidence"];
+    assert_eq!(link["writer"], "owner-recovery");
+    assert_eq!(link["from"]["session_incarnation"], "original");
+    assert_eq!(link["from"]["runtime_generation"], 1);
     assert_eq!(
         after["claims"][0]["revision"],
         before["claims"][0]["revision"].as_u64().unwrap() + 1

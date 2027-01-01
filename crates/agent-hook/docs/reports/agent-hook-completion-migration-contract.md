@@ -26,15 +26,10 @@
 | `recovery authorize` | challenge/output paths and reviewed digest |
 | `recovery consume` | capability path and exact binding values |
 | `recovery status`, `recovery revoke` | public capability selector and output enum |
-| `workspace-recovery inspect`, `verify-handoff` | JSON-default output enum; strict request data is supplied on stdin |
-| `finish-line open`, `begin`, `run`, `register`, `admit`, `observe`, `verdict`, `stop`, `status` | JSON-default output enum; request data is strict service JSON on stdin; `run` describes foreground probe/supervision; the acceptance commands describe immutable registration, pre-body admission, authenticated terminal observation, and detached verdicts; internal `quiesce` and `release` lifecycle RPCs are excluded |
 | `completion` | `bash` and `zsh` shell enum |
 
-Every completion source is clap metadata in `src/cli.rs`. The hidden paths are
-`finish-line quiesce` for cancellation/failure cleanup and `finish-line
-release` for authenticated disposed-session retirement. They are callable by
-the DSH integration but intentionally absent from public help and completion.
-No deprecated command path exists.
+Every completion source is clap metadata in `src/cli.rs`. No deprecated
+command path exists.
 
 ## Value providers and aliases
 
@@ -50,8 +45,6 @@ runtime candidates and no aliases for `agent-hook`.
 | No runtime completion-mode toggle | `src/cli.rs`, `src/completion.rs` | grep audit |
 | No alternate dispatcher | `src/completion.rs` | grep audit |
 | Generated-load failure is closed | committed shell assets | completion tests |
-| Finish-line JSON default is represented accurately | dedicated clap output enum | help proves `[default: json]`; generated completion has no text-default annotation |
-| Internal lifecycle stays non-public | hidden `finish-line quiesce` and `release` clap metadata | CLI contract proves public help and both completion scopes omit both commands |
 
 ## Validation
 

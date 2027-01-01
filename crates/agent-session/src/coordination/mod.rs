@@ -42,6 +42,7 @@ mod receipt_retention;
 mod registry_read;
 mod registry_tmp_cleanup;
 pub(crate) mod remote_exclusion;
+pub(crate) mod resume_link;
 pub use readiness::checkpoint_path_for_state;
 pub(crate) mod remote;
 mod remote_peer_exclusions;
@@ -182,6 +183,9 @@ pub(crate) struct BrokerRecord {
     /// existed, which is compatibility state rather than drift.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary_version: Option<String>,
+    /// How this broker replaced its predecessor. A missing link signals a gap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_evidence: Option<resume_link::BrokerLink>,
 }
 
 /// Release published into broker records created by this binary.
@@ -236,7 +240,10 @@ impl LockedRegistry {
         // Stamp publication as the commit begins, under the lock and after
         // every admission step (sympoies/nils-cli#4863).
         self.stamp_admitted();
-        let bytes = serde_json::to_vec(&self.registry).map_err(|_| store_corrupt())?;
+        let mut bytes = serde_json::to_vec(&self.registry).map_err(|_| store_corrupt())?;
+        if bytes.len() as u64 > MAX_REGISTRY_BYTES && resume_link::drop_links(&mut self.registry) {
+            bytes = serde_json::to_vec(&self.registry).map_err(|_| store_corrupt())?;
+        }
         if bytes.len() as u64 > MAX_REGISTRY_BYTES {
             return Err(quota_exceeded(
                 "coordination registry byte limit exceeded",
@@ -587,7 +594,9 @@ fn render_value_text(value: &Value) -> String {
 }
 
 pub fn provision(context: &CliContext, record: &SessionRecord) -> Result<PathBuf, CliError> {
-    broker::provision(context, record)
+    let capability = broker::provision(context, record)?;
+    crate::resume_session::evidence::created(context, record);
+    Ok(capability)
 }
 
 pub(crate) use broker::{PreviousRuntimeEvidence, capture_stopped_runtime};
@@ -597,7 +606,11 @@ pub(crate) fn provision_with_previous(
     record: &SessionRecord,
     previous: &PreviousRuntimeEvidence,
 ) -> Result<PathBuf, CliError> {
-    broker::provision_with_previous(context, record, Some(previous))
+    let capability = broker::provision_with_previous(context, record, Some(previous))?;
+    crate::resume_session::evidence::reached(
+        crate::resume_session::evidence::Boundary::BrokerCommitted,
+    );
+    Ok(capability)
 }
 
 pub(crate) fn prepare(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
@@ -757,67 +770,16 @@ pub(crate) fn ensure_no_clear_or_notification_submission_in_progress_for_session
     ensure_notification_submission_not_in_progress(&locked.registry, session_id, incarnation)
 }
 
-pub(crate) fn mark_notification_submitted(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-) -> Result<bool, CliError> {
-    notification::mark_submitted(context, candidate)
-}
-
-pub(crate) fn mark_notification_known_failure(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-    reason: &str,
-    detail: Option<&str>,
-    retry_after_seconds: i64,
-) -> Result<bool, CliError> {
-    notification::mark_known_failure(context, candidate, reason, detail, retry_after_seconds)
-}
-
-pub(crate) fn mark_notification_unknown(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-    reason: &str,
-) -> Result<bool, CliError> {
-    notification::mark_unknown(context, candidate, reason)
-}
-
-pub(crate) use notification::mark_unknown_with_detail as mark_notification_unknown_with_detail;
-
-pub(crate) fn mark_notification_undeliverable(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-    reason: &str,
-) -> Result<bool, CliError> {
-    notification::mark_undeliverable(context, candidate, reason)
-}
-
-pub(crate) fn defer_notification(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-    reason: &str,
-    retry_after_seconds: i64,
-) -> Result<bool, CliError> {
-    notification::defer(context, candidate, reason, retry_after_seconds)
-}
-
-pub(crate) fn defer_notification_with_detail(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-    reason: &str,
-    detail: Option<&str>,
-    retry_after_seconds: i64,
-) -> Result<bool, CliError> {
-    notification::defer_with_detail(context, candidate, reason, detail, retry_after_seconds)
-}
-
-pub(crate) fn defer_notification_unbound_unobservable_composer(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-    retry_after_seconds: i64,
-) -> Result<bool, CliError> {
-    notification::defer_unbound_unobservable_composer(context, candidate, retry_after_seconds)
-}
+pub(crate) use notification::{
+    defer as defer_notification,
+    defer_unbound_unobservable_composer as defer_notification_unbound_unobservable_composer,
+    defer_with_detail as defer_notification_with_detail,
+    mark_known_failure as mark_notification_known_failure,
+    mark_submitted as mark_notification_submitted,
+    mark_undeliverable as mark_notification_undeliverable,
+    mark_unknown as mark_notification_unknown,
+    mark_unknown_with_detail as mark_notification_unknown_with_detail,
+};
 
 pub(crate) const NOTIFICATION_REASON_HOOK_DELIVERED: &str = notification::REASON_HOOK_DELIVERED;
 
@@ -2044,6 +2006,7 @@ mod tests {
             runtime_identity_digest: String::new(),
             lost_since_epoch: None,
             binary_version: None,
+            resume_evidence: None,
         }
     }
 

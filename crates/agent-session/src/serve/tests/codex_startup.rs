@@ -2,6 +2,9 @@
 use super::super::*;
 use pretty_assertions::assert_eq;
 
+#[path = "codex_custom_provider.rs"]
+mod codex_custom_provider;
+
 #[tokio::test]
 async fn serve_created_codex_without_prompt_settles_from_primary_idle_response() {
     for status in [Some("active"), None, Some("idle")] {

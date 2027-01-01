@@ -437,7 +437,19 @@ fn apply(
     let baseline = baseline::parse(&args.baseline)?;
     let (ctx, repo) = resolve(global, args.target.as_deref(), Op::Apply)?;
     let runner = default_runner();
-    let current = build_current(&runner, &ctx, &repo, &baseline.endpoint_defs())?;
+    let current =
+        build_current(&runner, &ctx, &repo, &baseline.endpoint_defs()).map_err(|error| {
+            if is_not_found(&error) {
+                ForgeError::validation(
+                    version(Op::Apply),
+                    "repo_not_found",
+                    "the repository does not exist or is not accessible",
+                    None,
+                )
+            } else {
+                error
+            }
+        })?;
     let (drift, unknown) = compare(&current, &baseline, current.is_public());
     if drift.is_empty() {
         let payload = ApplyPayload {
@@ -1051,6 +1063,13 @@ fn default_setup_patch_call(
     BackendCall::new(BackendProgram::Gh, argv).with_host(ctx.provider, &ctx.host)
 }
 
+fn is_not_found(error: &ForgeError) -> bool {
+    error.kind() == "backend_error"
+        && error
+            .detail()
+            .is_some_and(|detail| detail.contains("HTTP 404") || detail.contains("404 Not Found"))
+}
+
 /// Map a backend failure on a mutation onto the op's stable error codes,
 /// mirroring `repo_lifecycle::map_mutation_error`.
 fn map_mutation_error(error: ForgeError, repo: &str) -> ForgeError {
@@ -1058,11 +1077,12 @@ fn map_mutation_error(error: ForgeError, repo: &str) -> ForgeError {
         return error;
     }
     let detail = error.detail().unwrap_or_default();
-    if detail.contains("HTTP 404") || detail.contains("404 Not Found") {
-        return ForgeError::validation(
+    // apply has already read this repository with the same credential.
+    if is_not_found(&error) {
+        return ForgeError::runtime_failure(
             version(Op::Apply),
-            "repo_not_found",
-            "the repository does not exist or is not accessible",
+            "repo_settings_forbidden",
+            "the repository was readable but GitHub refused the settings write; check repository admin rights",
             None,
         );
     }

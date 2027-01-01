@@ -94,6 +94,13 @@ fn inspect_reports_the_surrender_record_comment_time() {
     // Seeded comments carry 12:00:00Z; the appended surrender comment carries
     // 12:00:03Z, so only the surrender record's time can satisfy this.
     assert_eq!(data["handoff_created_at"], json!("2026-07-20T12:00:03Z"));
+
+    let out = ownership(&stub);
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    let data = &parse_envelope(&out.stdout)["data"];
+    assert_eq!(data["status"], "surrendered");
+    assert_eq!(data["handoff"]["surrendered"], true);
+    assert_eq!(data["approval_evaluated"], false);
 }
 
 #[test]
@@ -128,4 +135,91 @@ fn approved_exact_head_empty_findings_agree_between_inspect_and_check() {
     );
     let calls = fs::read_to_string(stub.tempdir.path().join("calls.log")).unwrap();
     assert!(!calls.contains("--method POST"));
+}
+
+pub(super) fn ownership(stub: &StubEnv) -> super::super::support::CmdOutput {
+    run_forge_cli(
+        stub,
+        &[
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "--format",
+            "json",
+            "pr",
+            "review-handoff",
+            "inspect",
+            "7",
+            "--ownership-only",
+        ],
+    )
+}
+
+#[test]
+fn ownership_only_skips_approval_reads_on_an_approved_pr() {
+    let owner = handoff(None);
+    let seeded = records(owner.clone(), Some(HEAD));
+    let mut report = review(HEAD, "pass");
+    report["state"] = json!("APPROVED");
+    let stub = fixture(HEAD, &seeded, vec![report]);
+    let log = stub.tempdir.path().join("calls.log");
+
+    let full = inspect_handoff(&stub);
+    assert_eq!(full.code, 0, "{} {}", full.stdout, full.stderr);
+    let full = parse_envelope(&full.stdout);
+    assert_eq!(full["data"]["status"], "reviewed");
+    assert_eq!(full["data"]["approval"]["state"], "finally-approved");
+    assert!(full["data"].get("approval_evaluated").is_none());
+    let calls = fs::read_to_string(&log).unwrap();
+    assert_eq!(calls.lines().count(), 8);
+    assert_eq!(calls.matches("reviews(first:").count(), 1);
+    assert_eq!(calls.matches("pulls/7/reviews/1").count(), 1);
+
+    fs::write(&log, "").unwrap();
+    let out = ownership(&stub);
+    std::assert_eq!(
+        out.code,
+        0,
+        "ownership inspection must succeed: {} {}",
+        out.stdout,
+        out.stderr
+    );
+    let data = &parse_envelope(&out.stdout)["data"];
+    assert_eq!(data["number"], 7);
+    assert_eq!(data["head_sha"], HEAD);
+    assert_eq!(data["handoff"], json!(owner));
+    assert_eq!(data["status"], "assigned");
+    assert_eq!(data["approval_evaluated"], false);
+    assert!(data.get("approval").is_none());
+    let calls = fs::read_to_string(log).unwrap();
+    assert_eq!(calls.lines().count(), 3);
+    assert_eq!(calls.matches("comments(first:").count(), 1);
+    assert_eq!(calls.matches("reviews(first:").count(), 0);
+    assert_eq!(calls.matches("pulls/7/reviews").count(), 0);
+    assert_eq!(calls.matches("author:").count(), 0);
+    assert!(!calls.contains("--method POST"));
+}
+
+#[test]
+fn ownership_only_reports_the_persisted_owner_across_head_and_reviewer_changes() {
+    let owner = handoff(None);
+    let seeded = records(owner.clone(), None);
+    let pending = fixture(HEAD, &seeded, vec![]);
+    let out = ownership(&pending);
+    assert_eq!(out.code, 0, "{}", out.stdout);
+    assert_eq!(parse_envelope(&out.stdout)["data"]["status"], "assigned");
+    assert_refusal(&check(&pending, HEAD), 65, "awaiting_designated_review");
+
+    let other = pending.env("AGENT_REVIEWER_SESSION", "another-reviewer");
+    assert_refusal(&inspect_handoff(&other), 65, "review_assignment_conflict");
+    for (stub, head) in [(other, HEAD), (fixture(OLD, &seeded, vec![]), OLD)] {
+        let out = ownership(&stub);
+        assert_eq!(out.code, 0, "{}", out.stdout);
+        let data = &parse_envelope(&out.stdout)["data"];
+        assert_eq!(data["head_sha"], head);
+        assert_eq!(data["handoff"], json!(owner));
+        assert_eq!(data["status"], "assigned");
+        assert_eq!(data["approval_evaluated"], false);
+    }
 }

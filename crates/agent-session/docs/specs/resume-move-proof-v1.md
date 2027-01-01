@@ -60,6 +60,33 @@ locks, provider databases and WAL files stay local. A history must be
 self-contained. Paginated/DB-backed histories, archived histories, and
 transcripts with required external files cannot use this single-file contract.
 
+### Codex history
+
+For Codex 0.180.0 at `cc8ab2ea5654c15673ca3095fee461c88429a0c3`,
+[local resume][resume] reads the latest model context from the [rollout
+lineage][context]. A compaction can limit model context without deleting
+earlier turns. [Reopening the writer][persist] projects durable JSONL into
+local SQLite. [Projection][projection] starts at byte zero without a checkpoint
+and [turn pages][pages] read those rows. A standalone default rollout therefore
+contains the conversation data for both reads. The destination builds its own
+indexes. A [history base][base] can require another rollout, and [external
+images][images] can require separately stored bytes.
+
+This is source evidence. Paginated transfer remains disabled pending a
+clean-home check of earlier pages and continuation. For a new thread the
+experimental [app-server request][mode] can select `historyMode` of `legacy`.
+The [CLI][tui] requests paginated persistence by default.
+
+[resume]: https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server/src/request_processors/thread_processor.rs#L5341-L5381
+[context]: https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/thread-store/src/local/model_context.rs#L31-L96
+[persist]: https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server/src/request_processors/thread_processor.rs#L4755-L4779
+[projection]: https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/thread-store/src/local/thread_history_materialization.rs#L98-L155
+[pages]: https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/thread-store/src/local/thread_history/read.rs#L126-L155
+[base]: https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/thread-store/src/local/rollout_lineage.rs#L330-L364
+[images]: https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/rollout/src/images.rs#L1-L24
+[mode]: https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L129-L132
+[tui]: https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/tui/src/app_server_session.rs#L3409
+
 Host A binds its canonical cwd to the provider history. Host B pins a local
 checkout mapping and checks it again at admission. The source cwd digest
 describes the cwd recorded in the imported history. B opens files only under
@@ -130,7 +157,7 @@ cannot satisfy a move's stop verdict or replace its proof.
 | `resume-move-path-mismatch` | Checkout binding differs |
 | `resume-move-transcript-cwd-outside-checkout` | A Claude transcript records a cwd outside the planned checkout root |
 | `resume-move-history-stale` | Staged history differs from the snapshot |
-| `resume-move-history-unsupported` | File role or placement falls outside the provider manifest |
+| `resume-move-history-unsupported` | Missing or unsupported Codex history, unclassified Codex plan, or unsupported file role or placement |
 | `resume-move-destination-writer-present` | Destination reports an existing writer |
 | `resume-move-ssh-keygen-unavailable` | Configured executable is missing or lacks SSHSIG |
 | `resume-move-trust-unavailable` | Configured trust file cannot be used |
@@ -158,6 +185,18 @@ provider home. The destination-relative path follows the provider placement
 table above. When the cwd belongs to a Git checkout with a configured remote,
 the plan includes a digest of the canonical repository identity, the HEAD
 commit, and the cwd relative to the checkout root.
+
+Codex plans include `data.history_mode`. A missing mode in the first
+`session_meta` record normalizes to `legacy`. Only that mode is eligible.
+Malformed metadata, a first line over 64 KiB, a non-null `history_base`,
+missing content or an unsupported mode refuse before exit. Stop repeats
+the check under its input guards. Export and recovery read the stopped
+file independently. Stage and admission check the staged bytes again.
+
+Upgrade both endpoints before a Codex move. Both forms of `prepare` require
+the explicit mode. A destination without this field rejects the plan during
+strict decoding. The classification is exchanged only during preflight.
+Stored reservations, signed records and Claude plans keep their existing shape.
 
 The source fence uses the existing conversation guard and checks that all
 source writers have stopped. Recovery requires the exact signed abort receipt
@@ -209,7 +248,8 @@ missing proof cannot authorize source recovery.
 ## Direct move sequence
 
 1. On A, create a read-only source plan with `resume-move plan`.
-2. On B, run `resume-move prepare --plan-file FILE --move-id UUID --cwd CHECKOUT`.
+2. On B, run `resume-move prepare --check --plan-file FILE --move-id UUID --cwd CHECKOUT`.
+   This takes no writer and creates no reservation. After success repeat without `--check`.
    The output includes a signed destination ticket and B's staging directory.
 3. Stop the source on A. Run `resume-move export --session ID --incarnation UUID
    --destination HOST --ticket-file FILE` and retain the signed stop proof.

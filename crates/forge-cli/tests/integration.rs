@@ -9,6 +9,7 @@ mod integration {
     mod comment_edit;
     mod completion_sync;
     mod completions;
+    mod config_check;
     mod conformance;
     mod declared_test_scopes;
     mod exit_codes;

@@ -216,6 +216,12 @@ fn recover(
                 &current,
                 now,
             );
+            crate::coordination::resume_link::record_move(
+                &mut locked.registry,
+                &record,
+                Some(&previous),
+                crate::coordination::resume_link::Writer::OwnerRecovery,
+            );
         }
         if locked.save().is_err() {
             return Err(refused("owner-recovery-store-unavailable"));

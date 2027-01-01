@@ -15,6 +15,7 @@ use std::path::{Component, Path, PathBuf};
 mod build_dir;
 mod cargo_layout;
 pub mod dirty_checkout_adoption;
+mod existing;
 mod removal;
 mod running_executable;
 
@@ -58,6 +59,7 @@ struct WorktreeLayout {
 struct AddArgs {
     slug: String,
     from: Option<String>,
+    existing: Option<String>,
     kind: PrKind,
     format: OutputFormat,
 }
@@ -597,18 +599,26 @@ fn add_worktree(args: &AddArgs) -> Result<AddOutput, CliError> {
         .worktree_root
         .join(&layout.repo_key)
         .join(&branch_slug);
-    let base_ref = args.from.clone().unwrap_or_else(|| {
-        ensure_remote_head_cached("origin");
-        resolve_default_base_ref()
-    });
-
-    let branch_ref = format!("refs/heads/{branch}");
-    if git_status_success(&["show-ref", "--verify", "--quiet", &branch_ref]) {
-        return Err(
-            CliError::data("branch-exists", format!("branch {branch} already exists"))
-                .with_hint("use a different slug or remove the existing branch first"),
-        );
-    }
+    let (base_ref, expected) = if let Some(value) = &args.existing {
+        let expected = existing::check(&branch, value)?;
+        (value.clone(), Some(expected))
+    } else {
+        let base_ref = args.from.clone().unwrap_or_else(|| {
+            ensure_remote_head_cached("origin");
+            resolve_default_base_ref()
+        });
+        let branch_ref = format!("refs/heads/{branch}");
+        if git_status_success(&["show-ref", "--verify", "--quiet", &branch_ref]) {
+            return Err(
+                CliError::data("branch-exists", format!("branch {branch} already exists"))
+                    .with_hint(format!(
+                        "to open it, use git-cli worktree add {branch_slug} --kind {} --existing <commit-or-remote-branch>",
+                        args.kind.as_str()
+                    )),
+            );
+        }
+        (base_ref, None)
+    };
 
     if path.exists() && !is_empty_dir(&path).unwrap_or(false) {
         return Err(CliError::data(
@@ -635,26 +645,26 @@ fn add_worktree(args: &AddArgs) -> Result<AddOutput, CliError> {
     })?;
 
     let path_arg = display_path(&path);
-    // `--no-track` because the default base ref is a remote-tracking branch, and
-    // Git's `branch.autoSetupMerge` default would then record the default branch
-    // as this branch's upstream. A managed worktree branch is unpublished: it has
-    // no upstream until it is pushed, and claiming one makes every `@{upstream}`
-    // reader resolve the default branch instead of this branch's head.
-    git_output(&[
-        "worktree",
-        "add",
-        "--no-track",
-        "-b",
-        branch.as_str(),
-        path_arg.as_str(),
-        base_ref.as_str(),
-    ])
-    .map_err(|err| {
-        CliError::runtime(
-            "git-worktree-add-failed",
-            summarize_git_error(&err.to_string()),
-        )
-    })?;
+    if let Some(expected) = expected {
+        existing::checkout(&path_arg, &branch, &expected)?;
+    } else {
+        // A new branch must not inherit the default remote branch as upstream.
+        git_output(&[
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            &branch,
+            &path_arg,
+            &base_ref,
+        ])
+        .map_err(|err| {
+            CliError::runtime(
+                "git-worktree-add-failed",
+                summarize_git_error(&err.to_string()),
+            )
+        })?;
+    }
 
     let build = build_dir::path(&layout, &branch_slug);
     Ok(AddOutput {
@@ -945,10 +955,31 @@ fn parse_add_args(args: &[String]) -> Result<AddArgs, CliError> {
 
     let mut slug: Option<String> = None;
     let mut from: Option<String> = None;
+    let mut existing = None;
     let mut kind_raw: Option<String> = None;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            flag if flag == "--existing" || flag.starts_with("--existing=") => {
+                let value = if let Some(value) = flag.strip_prefix("--existing=") {
+                    value
+                } else {
+                    i += 1;
+                    args.get(i).ok_or_else(|| {
+                        CliError::usage(
+                            "missing-existing",
+                            "--existing requires a full commit ID or remote branch",
+                        )
+                    })?
+                };
+                if existing.replace(value.to_owned()).is_some() {
+                    return Err(CliError::usage(
+                        "duplicate-argument",
+                        "--existing can be given only once",
+                    ));
+                }
+                i += 1;
+            }
             "--from" => {
                 let Some(value) = args.get(i + 1) else {
                     return Err(CliError::usage("missing-from", "--from requires a value"));
@@ -991,6 +1022,20 @@ fn parse_add_args(args: &[String]) -> Result<AddArgs, CliError> {
     }
 
     let slug = slug.ok_or_else(|| CliError::usage("missing-slug", "missing worktree slug"))?;
+    if existing.is_some() {
+        if from.is_some() {
+            return Err(CliError::usage(
+                "conflicting-arguments",
+                "--existing cannot be combined with --from",
+            ));
+        }
+        if slug.contains('/') {
+            return Err(CliError::usage(
+                "invalid-slug",
+                "pass the slug without a branch prefix and select a built-in prefix with --kind",
+            ));
+        }
+    }
     // Default to `feature` (branch prefix `feat/`) so the prior behavior is
     // unchanged; any other kind selects forge-cli's matching branch prefix.
     let kind = match kind_raw {
@@ -1007,6 +1052,7 @@ fn parse_add_args(args: &[String]) -> Result<AddArgs, CliError> {
     Ok(AddArgs {
         slug,
         from,
+        existing,
         kind,
         format,
     })
@@ -1219,7 +1265,10 @@ fn reject_extra_args(command: &str, args: &[String]) -> Result<(), CliError> {
 
 fn print_add_help() {
     println!(
-        "Usage: git-cli worktree add <slug> [--from <ref>] [--kind <feature|bug|chore|docs|ci|refactor|test>] [--format text|json]"
+        "Usage: git-cli worktree add <slug> [--from <ref> | --existing <commit-or-remote-branch>] [--kind <feature|bug|chore|docs|ci|refactor|test>] [--format text|json]"
+    );
+    println!(
+        "  --existing opens the local branch selected by --kind and slug only if it matches a full commit ID or cached remote branch (e.g. origin/feat/topic). No fetch or upstream change."
     );
     println!(
         "  --kind selects the branch prefix (feature->feat/, bug->fix/, chore->chore/, docs->docs/, ci->ci/, refactor->refactor/, test->test/); default: feature"
