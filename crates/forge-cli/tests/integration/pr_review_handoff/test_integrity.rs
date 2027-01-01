@@ -1,5 +1,5 @@
 use super::*;
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 
 #[path = "provenance_import.rs"]
 mod provenance_import;
@@ -630,4 +630,158 @@ fn ordinary_preview_rows_require_replacement_reasons() {
         65,
         "test_changes_undeclared",
     );
+}
+
+fn preview_command(
+    stub: &StubEnv,
+    format: &str,
+    options: &[&str],
+) -> super::super::support::CmdOutput {
+    let mut args = vec![
+        "--provider",
+        "github",
+        "--repo",
+        "acme/widgets",
+        "--format",
+        format,
+        "pr",
+        "review-handoff",
+        "test-changes",
+        "7",
+        "--expected-head",
+        HEAD,
+    ];
+    args.extend_from_slice(options);
+    run_forge_cli(stub, &args)
+}
+
+#[test]
+fn preview_lists_new_functions_with_nearest_survivors_without_requiring_rows() {
+    for (before, after, nearest) in [
+        (
+            "def test_a(): pass\ndef test_b(): pass",
+            "def test_a(): pass\ndef test_new(): pass\ndef test_b(): pass\ndef test_extra(): pass",
+            Some(("test_a", "test_b")),
+        ),
+        ("", "def test_new(): pass\ndef test_extra(): pass", None),
+    ] {
+        let stub = integrity_fixture("", "", "contributor");
+        let root = stub.tempdir.path();
+        call_budget::write_image(root, "base-content", before);
+        let sha = call_budget::write_image(root, "head-content", after);
+        let path = "tests/test_api.py";
+        let patch = if before.is_empty() {
+            "@@ -0,0 +1,2 @@\n+def test_new(): pass\n+def test_extra(): pass"
+        } else {
+            "@@ -1,2 +1,4 @@\n def test_a(): pass\n+def test_new(): pass\n def test_b(): pass\n+def test_extra(): pass"
+        };
+        write_files(
+            &stub,
+            &[
+                json!({"filename":path, "status":if before.is_empty() {"added"} else {"modified"}, "sha":sha, "additions":2, "deletions":0, "patch":patch}),
+            ],
+        );
+        let out = preview_command(&stub, "json", &[]);
+        assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+        let data = &parse_envelope(&out.stdout)["data"];
+        assert_eq!(data["findings"], json!([]));
+        let text = preview_command(&stub, "text", &[]);
+        assert_eq!(text.code, 0, "{}", text.stderr);
+        let location = |name: &str, line| json!({"path":path,"name":name,"line":line});
+        let expected = json!([
+            {"path":path,"name":"test_new","line":if nearest.is_some() {2} else {1},"nearest":nearest.map(|(name, _)|location(name, 1))},
+            {"path":path,"name":"test_extra","line":if nearest.is_some() {4} else {2},"nearest":nearest.map(|(_, name)|location(name, 3))}
+        ]);
+        assert_eq!(data["new_tests"], expected);
+        for item in expected.as_array().unwrap() {
+            assert!(text.stdout.contains(item["name"].as_str().unwrap()));
+            if let Some(name) = item["nearest"]["name"].as_str() {
+                assert!(text.stdout.contains(name));
+            }
+        }
+        assert_eq!(
+            preview_command(&stub, "text", &["--emit-declaration"])
+                .stdout
+                .trim(),
+            "## Test changes\n\nNone."
+        );
+    }
+    for (before, after) in [
+        ("def test_old(): check(1)", "def test_renamed(): check(1)"),
+        (
+            "def test_table():\n    for x in [1]: check(x)",
+            "def test_table():\n    for x in [1, 2]: check(x)",
+        ),
+    ] {
+        let stub = integrity_fixture("", "", "contributor");
+        let root = stub.tempdir.path();
+        call_budget::write_image(root, "base-content", before);
+        let sha = call_budget::write_image(root, "head-content", after);
+        let n = before.lines().count();
+        let patch = format!(
+            "@@ -1,{n} +1,{n} @@\n-{}\n+{}",
+            before.replace('\n', "\n-"),
+            after.replace('\n', "\n+")
+        );
+        write_files(
+            &stub,
+            &[
+                json!({"filename":"tests/test_api.py", "status":"modified", "sha":sha, "additions":n, "deletions":n, "patch":patch}),
+            ],
+        );
+        let out = preview_command(&stub, "json", &[]);
+        assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+        assert_eq!(parse_envelope(&out.stdout)["data"]["new_tests"], json!([]));
+    }
+}
+
+#[test]
+fn write_body_replaces_only_the_live_section_and_rejects_stray_declarations() {
+    let summary = "## Summary\nExercise the comparison.\n\n";
+    let plan = "## Test plan\nRun the integration suite.\n";
+    for section in [
+        "## Test changes\nProse.\n",
+        "## Test changes\nNone.\nTrailing text.\n",
+        "Test changes: stray\n",
+    ] {
+        let body = format!("{summary}{section}\n{plan}");
+        let stub = integrity_fixture(&body, "", "contributor");
+        let output = stub.tempdir.path().join("replacement.md");
+        let reason = stub.tempdir.path().join("reason.txt");
+        fs::write(&reason, "The table retains the previous coverage.\n").unwrap();
+        let stub = stub.env("TEST_WRITTEN_BODY", output.to_string_lossy());
+        let reason = reason.to_str().unwrap();
+        let result = preview_command(&stub, "text", &["--write-body", "--reason-file", reason]);
+        if section.starts_with("Test changes:") {
+            assert_ne!(result.code, 0);
+            assert!(result.stderr.contains("Test changes: stray"));
+            assert!(!output.exists());
+            continue;
+        }
+        assert_eq!(result.code, 0, "{} {}", result.stderr, result.stdout);
+        let declaration = preview_command(
+            &stub,
+            "text",
+            &["--emit-declaration", "--reason-file", reason],
+        );
+        assert_eq!(declaration.code, 0, "{}", declaration.stderr);
+        let written = fs::read_to_string(output).unwrap();
+        assert_eq!(
+            written,
+            format!("{summary}{}\n\n{plan}", declaration.stdout.trim_end())
+        );
+        let probe = preview_command(&integrity_fixture(&written, "", "contributor"), "json", &[]);
+        let confirmation = parse_envelope(&probe.stdout)["data"]["confirmation"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            check(
+                &integrity_fixture(&written, &confirmation, "contributor"),
+                HEAD
+            )
+            .code,
+            0
+        );
+    }
 }

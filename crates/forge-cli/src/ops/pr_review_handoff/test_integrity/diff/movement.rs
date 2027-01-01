@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 struct Candidate<'a> {
     path: &'a str,
     key: &'a str,
+    line: usize,
     lines: std::ops::Range<usize>,
     collected: bool,
 }
@@ -50,6 +51,7 @@ fn unmatched<'a>(
                     .push(Candidate {
                         path,
                         key: &case.key,
+                        line: case.line,
                         lines: body.start..body.end,
                         collected: body.collected && collected(path, image.language),
                     });
@@ -98,6 +100,11 @@ pub(super) fn reconcile(inspection: &mut Inspection) {
         {
             continue;
         }
+        inspection
+            .moved
+            .entry(target.path.into())
+            .or_default()
+            .insert(target.line);
         outgoing
             .entry(source.path)
             .or_default()

@@ -13,6 +13,7 @@ mod declaration_file;
 mod detector_version;
 pub(crate) mod diff;
 mod provenance;
+pub(super) mod writer;
 pub(crate) use provenance::inventory;
 #[cfg(test)]
 mod tests;
@@ -168,14 +169,8 @@ pub(super) fn preview<R: BackendRunner>(
 ) -> Result<i32, ForgeError> {
     let (subject, patch, inspection) = comparison(runner, ctx, number, head)?;
     let findings = &inspection.findings;
-    let declaration = expected_declaration(findings);
     if emit_declaration {
-        return Ok(crate::envelope::emit_success(
-            super::schema(),
-            serde_json::json!({"declaration": declaration}),
-            format,
-            |p| println!("{}", p["declaration"].as_str().unwrap()),
-        ));
+        return Ok(emit(expected_declaration(findings), format));
     }
     validate_subject(&subject, findings)?;
     let digest = digest(&subject, &patch);
@@ -188,7 +183,8 @@ pub(super) fn preview<R: BackendRunner>(
     let rows = declared_rows(&combined);
     let warnings = row_warnings(&inspection, &rows);
     let coverage = consolidation::coverage(&rows, findings);
-    let payload = serde_json::json!({"consolidations": coverage, "warnings": warnings, "number": number, "head_sha": head, "base_sha": subject.base, "findings": findings, "digest": digest, "confirmation": confirmation, "provenance_import": provenance::summary(&patch)});
+    let additions = diff::nearest::new_tests(&inspection);
+    let payload = serde_json::json!({"new_tests": additions, "consolidations": coverage, "warnings": warnings, "number": number, "head_sha": head, "base_sha": subject.base, "findings": findings, "digest": digest, "confirmation": confirmation, "provenance_import": provenance::summary(&patch)});
     Ok(crate::envelope::emit_success(
         super::schema(),
         payload,
@@ -209,6 +205,18 @@ pub(super) fn preview<R: BackendRunner>(
                         finding["kind"].as_str().unwrap()
                     )
                 );
+            }
+            for item in additions {
+                let test = item.test;
+                print!(
+                    "New test {}:{} {} — nearest existing test: ",
+                    test.path, test.line, test.name
+                );
+                if let Some(other) = item.nearest {
+                    println!("{}:{} {}", other.path, other.line, other.name);
+                } else {
+                    println!("none");
+                }
             }
             for row in coverage {
                 println!("{row}");
@@ -391,14 +399,27 @@ pub(super) fn ensure<R: BackendRunner>(
     Ok(Comparison(subject, patch, inspection))
 }
 
+fn emit(declaration: String, format: nils_common::cli_contract::OutputFormat) -> i32 {
+    crate::envelope::emit_success(
+        super::schema(),
+        serde_json::json!({"declaration": declaration}),
+        format,
+        |p| println!("{}", p["declaration"].as_str().unwrap()),
+    )
+}
+
 fn expected_row(path: &str, kind: &str) -> String {
     format!("- {path} | {kind} | <reason>")
 }
 
 fn expected_declaration(findings: &[diff::Finding]) -> String {
+    declaration_with_reason(findings, "<reason>")
+}
+
+fn declaration_with_reason(findings: &[diff::Finding], reason: &str) -> String {
     let rows = findings
         .iter()
-        .map(|f| expected_row(&f.path, &f.kind))
+        .map(|f| format!("- {} | {} | {reason}", f.path, f.kind))
         .collect::<Vec<_>>()
         .join("\n");
     if rows.is_empty() {
@@ -422,6 +443,7 @@ fn combined_declarations(subject: &Subject) -> String {
 }
 
 fn validate_subject(subject: &Subject, findings: &[diff::Finding]) -> Result<(), ForgeError> {
+    writer::bounds(&subject.body)?;
     validate_with_findings(
         &format!("## Test changes\n{}", combined_declarations(subject)),
         findings,
@@ -433,6 +455,7 @@ fn validate_with_findings(body: &str, findings: &[diff::Finding]) -> Result<(), 
 }
 
 pub(crate) fn validate_declarations(body: &str) -> Result<(), ForgeError> {
+    writer::bounds(body)?;
     validate_with(body, None)
 }
 
@@ -614,11 +637,13 @@ pub(crate) fn test_only_evidence(body: &str) -> Option<String> {
     .then_some(section)
 }
 
-fn body_section(body: &str, heading: &str) -> String {
-    let mut active = false;
+fn visible_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut offset = 0;
     let mut fence = None;
-    let mut lines = Vec::new();
-    for line in body.lines() {
+    body.split_inclusive('\n').filter_map(move |chunk| {
+        let at = offset;
+        offset += chunk.len();
+        let line = chunk.trim_end_matches(['\r', '\n']);
         let trimmed = line.trim();
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             let marker = &trimmed[..3];
@@ -627,11 +652,16 @@ fn body_section(body: &str, heading: &str) -> String {
             } else if fence.is_none() {
                 fence = Some(marker);
             }
-            continue;
+            return None;
         }
-        if fence.is_some() {
-            continue;
-        }
+        fence.is_none().then_some((at, line))
+    })
+}
+
+fn body_section(body: &str, heading: &str) -> String {
+    let mut active = false;
+    let mut lines = Vec::new();
+    for (_, line) in visible_lines(body) {
         if line.starts_with("## ") {
             active = line.trim() == heading;
         } else if active {

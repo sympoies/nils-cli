@@ -55,8 +55,14 @@ pub struct PrReviewHandoffTestChangesArgs {
     #[arg(long)]
     pub expected_head: String,
     /// Print a declaration populated from the detected changes.
-    #[arg(long)]
+    #[arg(long, group = "declaration_output")]
     pub emit_declaration: bool,
+    /// Replace the PR body’s Test changes section at the expected head.
+    #[arg(long, group = "declaration_output")]
+    pub write_body: bool,
+    /// Read one reason for all emitted rows. Required to write findings.
+    #[arg(long, requires = "declaration_output")]
+    pub reason_file: Option<PathBuf>,
 }
 
 #[derive(Args, Debug, Clone)]

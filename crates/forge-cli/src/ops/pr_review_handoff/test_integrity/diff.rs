@@ -10,6 +10,7 @@ mod context;
 mod coverage;
 mod evidence;
 mod movement;
+pub(super) mod nearest;
 pub(crate) use evidence::{Images, Inspection};
 mod scopes;
 mod shell;

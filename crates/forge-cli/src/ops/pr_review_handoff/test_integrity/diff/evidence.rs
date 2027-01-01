@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub(crate) struct Inspection {
     pub findings: Vec<Finding>,
     pub optional: Vec<Finding>,
+    pub moved: BTreeMap<String, std::collections::BTreeSet<usize>>,
     pub renames: BTreeMap<String, String>,
     pub before: BTreeMap<String, Image>,
     pub after: BTreeMap<String, Image>,

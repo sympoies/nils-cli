@@ -134,6 +134,31 @@ also expose it as `merge_base`. This is inspection evidence,
 not review admission. It uses the same complete comparison, metadata re-read
 and digest calculation as admission.
 
+The normal preview also lists each new test function and a nearby surviving
+test. In JSON, each `data.new_tests` entry has `path`, scoped `name`, one-based
+head `line` and `nearest`. The latter is a location with the same three fields
+or `null` if there is no candidate. The search uses only inspected images.
+It prefers the same scope in the same file, then the nearest line in the file,
+then the shortest directory distance in the same language. Ties use path,
+line and scoped key. Matched moves and new rows in an existing table do not
+count as new functions. Suggestions do not affect declarations or confirmation.
+
+To fill every row with one concrete reason, supply a single line of at least
+12 characters in a UTF-8 file. Preview that section and write it at the same
+head with these commands.
+
+```sh
+forge-cli pr review-handoff test-changes 123 --expected-head "$head" --emit-declaration --reason-file reason.txt
+forge-cli pr review-handoff test-changes 123 --expected-head "$head" --write-body --reason-file reason.txt
+```
+
+`--write-body` replaces the live section or appends one when absent. Other
+level-two sections and fenced examples outside the section remain intact.
+A stray `Test changes:` line or duplicate heading is refused with the offending
+line. Writing findings requires a reason. With no findings, writing `None.`
+needs no reason file. The write uses the publication checks and response of
+`pr edit`, including dry-run support. Recheck the digest after writing.
+
 For every flagged file/kind, add a row under the level-two `Test changes`
 heading in the PR body. Use one `deleted-test:<name>` row per removal or group
 specific keys under a verified table. A file-level `deleted-test` row never

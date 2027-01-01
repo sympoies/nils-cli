@@ -1273,6 +1273,8 @@ operations:
       - { name: id, type: u64, required: true }
       - { name: --expected-head, type: string, required: conditional }
       - { name: --expected-state, type: string, required: conditional }
+      - { name: --write-body, type: boolean, required: false, notes: "test-changes only, replaces the live section via pr edit, conflicts with --emit-declaration" }
+      - { name: --reason-file, type: path, required: false, notes: "test-changes with --emit-declaration or --write-body, required to write findings" }
       - { name: --emit-declaration, type: boolean, required: false, notes: "test-changes only; emit a copyable section instead of the digest preview" }
       - { name: --reviewer-session, type: string, required: conditional }
       - { name: --review-author, type: string, required: conditional }
@@ -1326,8 +1328,10 @@ operations:
         approval_policy: enum<source-pass|final-approval>
         approval: object<{state,review_id,review_url,review_author,native_state,reviewed_head}> # admitted check/inspect only; state is source-passed or finally-approved
         # test-changes with --emit-declaration returns declaration instead.
+        # --write-body uses the pr.edit response and publication checks.
+        # new_tests entries contain path, name, line and nullable nearest {path, name, line}.
         # Ordinary test-changes instead returns number, head_sha, base_sha, findings,
-        # warnings, consolidations, digest, confirmation, and provenance_import (null without a declaration;
+        # warnings, consolidations, new_tests, digest, confirmation, and provenance_import (null without a declaration;
         # otherwise repository/commit/mappings/adaptations, file_count,
         # verified_files, manifest_digest, comparison_digest, declaration_digest).
 
