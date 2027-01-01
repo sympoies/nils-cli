@@ -11,6 +11,8 @@
 - A new Python helper can support a new case under the same test root.
 - A Python test keeps its removal row when its destination is not collected
   by pytest or has different skips.
+- An added line no longer asks for an assertion-change row because the hunk
+  before it ends inside an assertion helper.
 
 ### Why / context
 

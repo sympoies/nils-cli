@@ -519,6 +519,14 @@ fn scan<'a>(
             lexical = syntax::LexicalState::default();
             rust = context::Rust::default();
             test_attribute = false;
+            // An assertion left open by a hunk does not contain the next one.
+            // Languages with scopes are also compared as complete images.
+            if language.has_scopes() && !assertion.is_empty() {
+                *assertions
+                    .entry(std::mem::take(&mut assertion))
+                    .or_default() += 1;
+                depth = 0;
+            }
             continue;
         }
         let in_literal = lexical.in_literal();

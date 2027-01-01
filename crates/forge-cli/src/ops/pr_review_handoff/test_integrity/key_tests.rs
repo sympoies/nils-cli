@@ -166,6 +166,9 @@ fn module_nesting_does_not_continue_across_hunks() {
     // The first hunk ends inside `mod first {`; the second removes a top-level test.
     let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n mod first {\n-    const A: u8 = 1;\n+    const A: u8 = 2;\n@@ -50,2 +50,0 @@\n-#[test]\n-fn same() {}\n";
     assert_eq!(kinds(patch), vec!["deleted-test:same"]);
+    // The first hunk ends inside an assertion helper; the second only adds a line.
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,2 @@\n+const A: u8 = 1;\n fn assert_ready(value: &Value) {\n@@ -50,1 +51,2 @@\n let b = 1;\n+let c = 2;\n";
+    assert_eq!(kinds(patch), Vec::<String>::new());
 }
 
 #[test]
