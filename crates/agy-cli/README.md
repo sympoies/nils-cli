@@ -26,6 +26,8 @@ selects the executable; it defaults to `agy` on `PATH`.
 - `agy-cli auth remote pull --ssh HOST --name NAME --access-only --into DIR --format json`
   installs an isolated login under `DIR/NAME`. The authority exports the exact
   saved nickname. Both live logins remain unchanged.
+- Both forms of `auth remote pull` pass `-o ControlPath=none` to SSH. Each export
+  opens its own connection and still uses the configured host alias, keys and port.
 - `agy-cli diag rate-limits --name NAME --format json` checks exhaustion using
   an access-only copy of a saved profile. Refuse dispatch if the check fails.
 - `agy-cli prompt-segment [status|check]` prints one cached prompt line for

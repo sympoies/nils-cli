@@ -250,8 +250,9 @@ transferring unified profiles.
   renew; a larger `--margin` makes export fail for a token that is still valid
   but not yet renewable. `auth remote pull` uses the default.
 - `auth remote pull --ssh <host> --access-only --write-active [--format json]`
-  runs `ssh <host> agy-cli auth remote export --access-only` through the shared
-  provider transport, re-applies the allowlist, requires an access token with a
+  runs `ssh -o ControlPath=none <host> agy-cli auth remote export --access-only`.
+  The shared transport opens a separate connection for each live or named export.
+  Pull re-applies the allowlist, requires an access token with a
   valid expiry and installs the result as the live login (mode 600
   in a mode 700 directory) using the same selection commit as `auth use`.
   Pull checks both layout and bytes under the writer lock after the fetch.
