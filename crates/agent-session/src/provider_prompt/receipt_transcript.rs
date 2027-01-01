@@ -11,11 +11,20 @@ const MAX_APPEND_BYTES: u64 = 1024 * 1024;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Baseline {
     conversation: String,
-    stamp: native_notice::Stamp,
+    stamp: Option<native_notice::Stamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<CommandOrigin>,
     image_caption: Option<ImageCaption>,
 }
 
+#[derive(Deserialize, Serialize)]
+enum CommandOrigin {
+    Pinned,
+    NoTranscript,
+}
+
 pub(crate) struct Turn {
+    file: FileIdentity,
     pub(crate) conversation: String,
     pub(crate) id: String,
     pub(crate) text: String,
@@ -99,6 +108,15 @@ fn queue_text(queued: &str) -> Option<&str> {
     (!text.contains("<pasted_content") && !text.contains("</pasted_content")).then_some(text)
 }
 
+/// Claude Code 2.1.354 can drop the whole whitespace prefix after `!`
+/// when draining a queued command. Keep the exact request identity separate.
+pub(crate) fn trimmed_shell_digest(text: &str) -> Option<String> {
+    let command = text.strip_prefix('!')?;
+    let trimmed = command.trim_start();
+    (!trimmed.is_empty() && trimmed != command)
+        .then(|| crate::send_guard::key::input_digest(&format!("!{trimmed}")))
+}
+
 impl Baseline {
     pub(crate) fn capture(record: &SessionRecord, text: &str) -> Option<Self> {
         let source = ProviderPromptTail::resolve_source(record)?;
@@ -106,16 +124,37 @@ impl Baseline {
         let stamp = native_notice::Baseline::pin(source.validated_path()?.to_owned())?.stamp;
         Some(Self {
             conversation: source.session_id,
-            stamp,
+            stamp: Some(stamp),
+            command: None,
             image_caption: ImageCaption::capture(text, &record.cwd),
         })
     }
 
-    pub(crate) fn already_contains(&self, original: &Self, turn: &Turn) -> bool {
+    pub(crate) fn capture_command(record: &SessionRecord) -> Option<Self> {
+        use native_notice::CaptureError;
+        let (command, stamp) = match native_notice::Baseline::capture(record) {
+            Ok(file) => (CommandOrigin::Pinned, Some(file.stamp)),
+            Err(CaptureError::NoTranscript) => (CommandOrigin::NoTranscript, None),
+            Err(CaptureError::Unavailable) => return None,
+        };
+        Some(Self {
+            conversation: record.provider_resume.as_ref()?.session_id.clone(),
+            stamp,
+            command: Some(command),
+            image_caption: None,
+        })
+    }
+
+    pub(crate) fn is_command(&self) -> bool {
+        self.command.is_some()
+    }
+
+    pub(crate) fn already_contains(&self, turn: &Turn) -> bool {
         self.conversation == turn.conversation
-            && self.stamp.device == original.stamp.device
-            && self.stamp.inode == original.stamp.inode
-            && self.stamp.eof >= turn.end
+            && self.stamp.as_ref().is_some_and(|stamp| {
+                (stamp.device, stamp.inode) == (turn.file.device, turn.file.inode)
+                    && stamp.eof >= turn.end
+            })
     }
 
     // An incomplete scan cannot prove delivery. A queue match seen before
@@ -134,35 +173,46 @@ impl Baseline {
         let path = source.validated_path()?;
         let (mut file, metadata) = open_regular_file(path).ok()?;
         let identity = file_identity(&metadata);
+        let start = match &self.stamp {
+            Some(stamp) => {
+                ((identity.device, identity.inode) == (stamp.device, stamp.inode)).then_some(())?;
+                stamp.eof
+            }
+            None => {
+                // Only a complete pre-paste search can establish absence.
+                // An older file moved into view is not a fresh transcript.
+                matches!(self.command, Some(CommandOrigin::NoTranscript)).then_some(())?;
+                let created = jiff::Timestamp::try_from(metadata.created().ok()?).ok()?;
+                (created > dispatched_at).then_some(())?;
+                0
+            }
+        };
         // For a previous queue confirmation we only need to know whether
         // its turn had appeared by the next dispatch. Never count the turn
         // currently being reconciled as that earlier delivery.
         let end = match until {
             Some(limit) => {
+                let stamp = limit.stamp.as_ref()?;
                 (limit.conversation == self.conversation
-                    && limit.stamp.device == self.stamp.device
-                    && limit.stamp.inode == self.stamp.inode
-                    && limit.stamp.eof <= metadata.len()
+                    && (stamp.device, stamp.inode) == (identity.device, identity.inode)
+                    && stamp.eof <= metadata.len()
                     && limit.continuous(&mut file))
                 .then_some(())?;
-                limit.stamp.eof
+                stamp.eof
             }
             None => metadata.len(),
         };
-        let length = end.checked_sub(self.stamp.eof)?;
-        if (identity.device, identity.inode) != (self.stamp.device, self.stamp.inode)
-            || (until.is_none() && length > MAX_APPEND_BYTES)
-            || !self.continuous(&mut file)
-        {
+        let length = end.checked_sub(start)?;
+        if (until.is_none() && length > MAX_APPEND_BYTES) || !self.continuous(&mut file) {
             return None;
         }
-        file.seek(SeekFrom::Start(self.stamp.eof)).ok()?;
+        file.seek(SeekFrom::Start(start)).ok()?;
         // A historical window may span a long assistant response. Stream
         // bounded rows up to the next dispatch and stop at the first drain.
         let mut reader = BufReader::new((&mut file).take(length));
         let mut row = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut offset = self.stamp.eof;
+        let mut offset = start;
         while offset < end {
             row.clear();
             reader
@@ -181,7 +231,9 @@ impl Baseline {
             if row_classes::claude_boundary(&value) {
                 return None;
             }
-            if let Some(text) = claude_enqueued_text(&value, &self.conversation) {
+            if !self.is_command()
+                && let Some(text) = claude_enqueued_text(&value, &self.conversation)
+            {
                 if !matches_queue(&text, self.image_caption.as_ref(), |candidate| {
                     !candidate.starts_with('!') && matches(candidate)
                 }) {
@@ -218,7 +270,7 @@ impl Baseline {
             // Even an output row rules out a negative observation.
             observed.saw_user_row |=
                 value["type"] == "user" && value["isMeta"] != true && value["isSidechain"] != true;
-            let Some(text) = whole_user_text(&value) else {
+            let Some(text) = whole_user_text(&value, self.is_command()) else {
                 continue;
             };
             let turn_id = user_turn_id(&value);
@@ -228,10 +280,19 @@ impl Baseline {
                 return None;
             }
             if matches(&text) {
+                // A new file may contain imported history. An explicit older
+                // timestamp contradicts freshness even in a new transcript.
+                if self.stamp.is_none()
+                    && let Some(time) = value.get("timestamp")
+                {
+                    let time = time.as_str()?.parse::<jiff::Timestamp>().ok()?;
+                    (time >= dispatched_at).then_some(())?;
+                }
                 if observed.turn.is_some() {
                     return None;
                 }
                 observed.turn = Some(Turn {
+                    file: identity,
                     conversation: self.conversation.clone(),
                     id: turn_id?.to_owned(),
                     text,
@@ -252,15 +313,21 @@ impl Baseline {
     }
 
     fn continuous(&self, file: &mut File) -> bool {
-        read_continuity(file, self.stamp.eof)
-            .is_ok_and(|bytes| sha256(&bytes) == self.stamp.continuity_sha256)
+        self.stamp.as_ref().is_none_or(|stamp| {
+            read_continuity(file, stamp.eof)
+                .is_ok_and(|bytes| sha256(&bytes) == stamp.continuity_sha256)
+        })
     }
 }
 
-fn whole_user_text(value: &Value) -> Option<String> {
+fn whole_user_text(value: &Value, command: bool) -> Option<String> {
     let content = value.pointer("/message/content")?;
     text_only(content).then_some(())?;
     let text = claude_user_message_text(value)?;
+    if command {
+        (!claude_prompt_is_human_submitted(value)).then_some(())?;
+        return claude_slash_command_text(&text);
+    }
     if let Some(command) = row_classes::shell_command::input_command(&text) {
         // A tagged human prompt can contain the literal markup.
         return (!claude_prompt_is_human_submitted(value)).then(|| format!("!{command}"));

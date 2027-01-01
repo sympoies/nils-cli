@@ -519,6 +519,7 @@ fn operation(
     request: Operation,
 ) -> Result<ResultView, CliError> {
     let expected = load_session_record(context, &args.id)?;
+    crate::claude_structured::refuse(&expected)?;
     let agent = match request {
         Operation::Clear(_) => clear_provider(&expected)?,
         Operation::Rebind => provider(&expected)?,

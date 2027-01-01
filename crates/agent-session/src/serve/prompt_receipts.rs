@@ -103,7 +103,7 @@ impl DeliveryProof {
     pub(super) fn of_send(sent: &crate::send::SendResult) -> Option<Self> {
         match sent.native.as_ref().map(|native| native.transport) {
             Some("codex_app_server") => Some(Self::NativeAck),
-            Some("agy_acp") => Some(Self::BridgeAck),
+            Some("agy_acp" | "claude_stream_json") => Some(Self::BridgeAck),
             _ if sent
                 .submission
                 .is_some_and(|s| s.outcome == crate::send_submit::SubmitOutcome::Queued) =>
@@ -345,15 +345,23 @@ async fn submit_keyed(
     id: String,
     incarnation: String,
     request_id: String,
-    payload: store::Payload,
+    mut payload: store::Payload,
     operation: Operation,
 ) -> Response {
     let context = state.context.clone();
     let delivery_kind = payload.delivery_kind();
+    let command = match &operation {
+        Operation::Prompt(body) => owner_commands::parse(&body.text),
+        Operation::Shell(_) => None,
+    };
     let claimed = tokio::task::spawn_blocking(move || {
         // Resolve aliases before deriving the key. Do not fence against the current
         // runtime here: replay/lookup must work after runtime replacement.
         let record = load_session_record(&context, &id)?;
+        if record.agent == "claude" {
+            payload.claude_command =
+                command.map(|command| crate::send_guard::key::input_digest(command.text()));
+        }
         let receipt = Receipt::unknown(record.id, incarnation, request_id);
         store::claim(&context, receipt, &payload)
     })
@@ -446,7 +454,21 @@ async fn publish(
     mut attempt: waiting::AttemptGuard,
 ) -> Response {
     let persisted = result.clone();
-    let published = tokio::task::spawn_blocking(move || store::finish(claim, &persisted)).await;
+    let context = state.context.clone();
+    let published = tokio::task::spawn_blocking(move || {
+        // Check once after terminal observation, without a new acknowledgement
+        // wait or blocking on another sender. Terminal UI outcomes take priority.
+        if claim.claude_command
+            && persisted.receipt.outcome == Outcome::Unknown
+            && let Some(evidence) = evidence::Claude::load(&context, &persisted.receipt)
+        {
+            let result =
+                reconcile::confirm_by_transcript(&context, persisted, evidence, Duration::ZERO);
+            return store::finish(claim, &result);
+        }
+        store::finish(claim, &persisted)
+    })
+    .await;
     match published {
         Ok(Ok(published)) => {
             attempt.published();
@@ -660,7 +682,9 @@ async fn dispatch_observing(
         }),
         require_idle: true,
         require_empty_composer: true,
-        claude_structured_prompt: record.agent == "claude" && owner_command.is_none(),
+        claude_structured_prompt: record.agent == "claude"
+            && !crate::claude_structured::is_ours(&record)
+            && owner_command.is_none(),
         receipt_request_id: receipt_key.map(str::to_owned),
         client_message_id,
         expected_idle_ready_boundary,

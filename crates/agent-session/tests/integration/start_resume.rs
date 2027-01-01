@@ -574,12 +574,12 @@ fn held_conversation_lock_is_a_terminal_precreate_refusal() {
 }
 
 #[path = "start_resume_console.rs"]
-mod console;
+pub(crate) mod console;
 #[path = "start_resume/deleted_source.rs"]
-mod deleted_source;
+pub(crate) mod deleted_source;
 
 #[path = "start_resume/codex.rs"]
-mod codex;
+pub(crate) mod codex;
 
 #[path = "start_resume/stale_stop.rs"]
 mod stale_stop;

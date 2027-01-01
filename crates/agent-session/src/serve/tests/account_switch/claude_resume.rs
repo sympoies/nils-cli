@@ -315,7 +315,14 @@ fn queued_drain_observes_cancellation_while_recovery_owns_the_operation() {
     }
 }
 
-fn switch_creation_id(with_transcript: bool) {
+#[derive(Clone, Copy)]
+enum Relaunch {
+    Switch,
+    Restart,
+    Resume,
+}
+
+fn relaunch_creation_id(action: Relaunch, shared: bool, with_transcript: bool) {
     let lock = GlobalStateLock::new();
     let (tmp, _runtime) = short_runtime_tempdir(&lock);
     let root = tmp.path();
@@ -332,7 +339,21 @@ fn switch_creation_id(with_transcript: bool) {
             .unwrap()
             .provider_resume;
     let conversation = &record.provider_resume.as_ref().unwrap().session_id;
-    let project = broker.config_dir("alpha").join("projects/project");
+    let projects = broker.config_dir("alpha").join("projects");
+    if shared {
+        let target = root.join("shared");
+        assert!(
+            std::process::Command::new("mkdir")
+                .args(["-m", "0770"])
+                .arg(&target)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::os::unix::fs::symlink(&target, &projects).unwrap();
+        std::os::unix::fs::symlink(&target, broker.config_dir("beta").join("projects")).unwrap();
+    }
+    let project = projects.join("project");
     fs::create_dir_all(&project).unwrap();
     if with_transcript {
         fs::write(
@@ -342,22 +363,46 @@ fn switch_creation_id(with_transcript: bool) {
         .unwrap();
     }
     crate::claude_account::bind_initial(&mut record, "alpha", "explicit").unwrap();
-    crate::claude_account::queue_next(&mut record, "beta").unwrap();
+    let selected = if matches!(action, Relaunch::Switch) {
+        crate::claude_account::queue_next(&mut record, "beta").unwrap();
+        "beta"
+    } else {
+        "alpha"
+    };
     crate::write_session_record(&context, &record).unwrap();
     crate::activity::activate_runtime(&context, &record).unwrap();
     let tmux = startup_fixtures::live_resume_tmux(root, &root.join("tmux.log"));
-    let _guard = crate::acquire_session_record_lock(&context, id).unwrap();
-    crate::session_account::resume_after_switch_stop(&context, id, &tmux).unwrap();
+    match action {
+        Relaunch::Switch => {
+            let _guard = crate::acquire_session_record_lock(&context, id).unwrap();
+            crate::session_account::resume_after_switch_stop(&context, id, &tmux).unwrap();
+        }
+        Relaunch::Restart => {
+            // Restart's relaunch boundary after the old runtime has stopped.
+            let guard = crate::acquire_session_record_lock(&context, id).unwrap();
+            let outcome = crate::resume_session::resume_session_with_kind(
+                &context,
+                record.clone(),
+                &tmux,
+                crate::provider_continuity::Kind::Restart,
+            )
+            .unwrap();
+            crate::restart::release_bootstrap(outcome.bootstrap, guard);
+        }
+        Relaunch::Resume => {
+            crate::resume_session_by_id(&context, id, &tmux).unwrap();
+        }
+    }
     let after = load_session_record(&context, id).unwrap();
     assert_live(&after, &tmux);
     assert_eq!(json!(after.provider_resume), json!(record.provider_resume));
     let account = json!(crate::claude_account::view_for_record(&after));
-    assert_eq!(account["selected_account"], "beta");
+    assert_eq!(account["selected_account"], selected);
     assert!(account.get("next").is_none());
     let log = fs::read_to_string(root.join("tmux.log")).unwrap();
     assert!(log.contains(&format!(
         "CLAUDE_CONFIG_DIR={}",
-        broker.config_dir("beta").display()
+        broker.config_dir(selected).display()
     )));
     let conversation = &record.provider_resume.as_ref().unwrap().session_id;
     assert_eq!(
@@ -372,12 +417,32 @@ fn switch_creation_id(with_transcript: bool) {
 
 #[test]
 fn switch_before_first_turn_reuses_the_creation_id_on_the_new_account() {
-    switch_creation_id(false);
+    relaunch_creation_id(Relaunch::Switch, false, false);
 }
 
 #[test]
 fn switch_resumes_a_transcript_in_the_previous_account_directory() {
-    switch_creation_id(true);
+    relaunch_creation_id(Relaunch::Switch, false, true);
+}
+
+#[test]
+fn shared_projects_switch_reuses_unused_id() {
+    relaunch_creation_id(Relaunch::Switch, true, false);
+}
+
+#[test]
+fn shared_projects_restart_reuses_unused_id() {
+    relaunch_creation_id(Relaunch::Restart, true, false);
+}
+
+#[test]
+fn shared_projects_resume_after_stop_reuses_unused_id() {
+    relaunch_creation_id(Relaunch::Resume, true, false);
+}
+
+#[test]
+fn shared_projects_switch_resumes_existing_transcript() {
+    relaunch_creation_id(Relaunch::Switch, true, true);
 }
 
 #[test]

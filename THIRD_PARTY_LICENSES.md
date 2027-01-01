@@ -3,7 +3,7 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `7ef651185fc4d2df1bbbbd8ba2682fa366d3ad69f483dec1d2e5dcc63f5eb8ab`
+- Cargo.lock SHA256: `34cff5a6bfffdb39111bde4bdf74777fef2d6eb75c7763bb08f14e8f9a02ed45`
 - Third-party crates (`source != null`): 460
 - Workspace crates (`source == null`, excluded below): 44
 
@@ -498,9 +498,9 @@ This file documents third-party Rust crate licenses used by this workspace.
 | yansi | 1.0.1 | MIT OR Apache-2.0 | crates.io |
 | yoke | 0.8.3 | Unicode-3.0 | crates.io |
 | yoke-derive | 0.8.2 | Unicode-3.0 | crates.io |
-| zbus | 6.10.0 | MIT | crates.io |
-| zbus_macros | 6.10.0 | MIT | crates.io |
-| zbus_utils | 6.2.1 | MIT | crates.io |
+| zbus | 6.12.0 | MIT | crates.io |
+| zbus_macros | 6.12.0 | MIT | crates.io |
+| zbus_utils | 6.3.0 | MIT | crates.io |
 | zcheapstr | 1.4.0 | MIT | crates.io |
 | zerocopy | 0.8.52 | BSD-2-Clause OR Apache-2.0 OR MIT | crates.io |
 | zerocopy-derive | 0.8.52 | BSD-2-Clause OR Apache-2.0 OR MIT | crates.io |
@@ -512,8 +512,8 @@ This file documents third-party Rust crate licenses used by this workspace.
 | zerovec | 0.11.6 | Unicode-3.0 | crates.io |
 | zerovec-derive | 0.11.3 | Unicode-3.0 | crates.io |
 | zmij | 1.0.21 | MIT | crates.io |
-| zocket | 0.2.2 | MIT | crates.io |
-| zruntime | 0.3.0 | MIT | crates.io |
+| zocket | 0.3.0 | MIT | crates.io |
+| zruntime | 0.3.1 | MIT | crates.io |
 | zune-core | 0.5.1 | MIT OR Apache-2.0 OR Zlib | crates.io |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | crates.io |
 

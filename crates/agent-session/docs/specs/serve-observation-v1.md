@@ -159,6 +159,14 @@ recorded in `sympoies/nils-cli#1409`.
   therefore reflects an inventory at most 250 ms old, and input admission never depends on it: guarded
   routes decide from an exact live pane identity probe.
 
+  A create, resume or restart writes the session record before its tmux session exists. Until the
+  launch records its pane, the session reports `unknown`, not `stopped`, and `startup.state` is
+  `starting` (a one-shot `run` session has no `startup`). No exit is written to the lifecycle journal in
+  this interval. The launch owns the session record lock, which the kernel releases when its process
+  dies. A `starting` record without that owner and without a tmux session reports `stopped`, and its
+  startup becomes `failed`, also after a daemon restart. `agent-session list`, `glance` and
+  `GET /sessions` apply the same rule.
+
   `GET /sessions/{id}/glance` shares one pane capture among requests for the same session that arrive
   within a 15 ms intake window; a request arriving after the capture starts uses a new capture. A
   capture is bounded to one second and 4 MiB, and the daemon runs at most four captures at once across

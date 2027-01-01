@@ -360,8 +360,13 @@ the contract below describes implemented behavior.
   same-key replay and settlement all check for one new
   [shell input row](history-row-classes-v1.md#claude-shell-escape-rows)
   after the dispatch baseline in the same conversation and incarnation.
-  The complete command must match the reply after removing exactly one
-  leading `!`. For example, `! echo hello` requires the space before `echo`.
+  Remove exactly one leading `!` from the reply. The input must match the
+  remaining command exactly, except that Claude can omit all whitespace
+  immediately after `!` when draining a queued command. For example,
+  `! echo hello` matches either `<bash-input> echo hello</bash-input>` or
+  `<bash-input>echo hello</bash-input>`. If the row retains any leading
+  whitespace, it must retain all of it. Internal and trailing whitespace
+  must always match.
 
   A row marked as a human prompt, a hook, a queue entry or shell output
   alone cannot confirm it. A busy session may enqueue the bare command.
@@ -393,9 +398,12 @@ the contract below describes implemented behavior.
   matching enqueue or the earlier send already has a queue confirmation.
   Missing or unreadable history alone does not block a later direct delivery.
   An interrupted scan cannot prove that a known queue entry drained.
-  Each earlier identical shell attempt needs a distinct input before the
-  next dispatch.
+  Each earlier identical shell or slash command needs a distinct input
+  before the next dispatch.
   A single input after two identical attempts leaves both ambiguous.
+  A row containing `cmd` can belong to either `!cmd` or `! cmd`. If both
+  attempts could own it, both stay `unknown`. The same comparison applies
+  to unkeyed attempts and the current raw terminal input record.
 
   While an earlier ordinary prompt could still account for the turn, the later
   request needs independent evidence. A fresh queue sighting can confirm
@@ -512,6 +520,22 @@ the contract below describes implemented behavior.
   Other input, generic send, raw input, notifications and peer/model callers
   retain their quarantine checks. No public owner-origin flag exists.
 
+  When terminal observation leaves a keyed Claude owner command unresolved,
+  the POST checks once for a matching transcript row without extending its
+  wait. Lookup, same-key replay and settlement use the same proof. One new
+  Claude user row with command markup must match the complete slash name
+  and arguments as typed into the terminal. The row must have a unique ID
+  and belong to the same conversation and runtime incarnation. Literal
+  prompt text, queued input and command output alone cannot confirm delivery.
+
+  The daemon checks appends from the position captured before paste. If a
+  complete search found no transcript, the file must have been created
+  after dispatch. An inconclusive search, uncertain freshness or competing
+  attempts leave the receipt `unknown`. Each row can confirm only one request.
+  The receipt reports `submitted` with `delivery_proof: "transcript_match"`.
+  This confirms delivery only. For example, a `/model` receipt says nothing
+  about which model is active.
+
   A positively observed owner command-UI transition returns HTTP 200 with
   `data.command_dispatched: true`, `data.submitted: false`, and the bound
   receipt below. It is terminal for request replay/lookup, requires no transcript
@@ -542,9 +566,9 @@ the contract below describes implemented behavior.
   Haiku, and the `Select model` picker wrapped at 56 columns); omitted body rows
   are not reconstructed. Other models and providers (Codex `/model` is unobserved) are not recognized. Other command
   dialogs, autocomplete menus, a dismissed picker, unreadable panes and ordinary
-  prompt dialogs remain `unknown`; a terminal write alone never proves command
-  execution. Consumers must accept `command_dispatched` in the existing receipt
-  object to render this success.
+  prompt dialogs alone leave the outcome `unknown`. A terminal write alone
+  never proves command execution. Consumers must accept `command_dispatched`
+  in the existing receipt object to render this success.
 
   Guarded terminal submission retries one swallowed Enter only while its exact paste and all
   guards still hold. A stuck or unverified submission attempts the same bounded,
@@ -794,9 +818,9 @@ lock before acting on the claim. A stale incarnation returns HTTP 409
 `session-incarnation-conflict`. Receipt GET still reads historical attempts.
 
 Settlement first reconciles the durable claim. It returns existing submitted,
-command-dispatched, refused or pending outcomes. A Claude shell reply never
-gets a recovery Enter. For an ordinary unknown Claude attempt,
-an exact observation of the original owned composer and an unchanged turn
+command-dispatched, refused or pending outcomes. Claude shell replies and
+owner slash commands never get a recovery Enter. For an ordinary unknown
+Claude attempt, an exact observation of the original owned composer and an unchanged turn
 baseline permit one recovery Enter. The daemon consumes that opportunity before
 writing the key and waits for provider acknowledgement. Repeated calls and
 daemon restarts use the same claim. A foreign draft returns HTTP 409

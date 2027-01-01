@@ -191,12 +191,19 @@ fn send_observing(
     if let Some(runtime) = structured {
         preflight(
             &args.guards,
+            crate::claude_structured::check_admission(context, &record),
+        )?;
+        preflight(
+            &args.guards,
             runtime.validate_send(
                 &record,
                 text.as_deref(),
                 &args.keys,
                 &args.guards,
-                owner_command.is_some() || notification.is_some_and(|wake| !wake.is_agy_wake()),
+                owner_command.is_some()
+                    || notification.is_some_and(|wake| {
+                        !wake.is_agy_wake() || crate::claude_structured::is_ours(&record)
+                    }),
             ),
         )?;
     }
@@ -911,7 +918,8 @@ fn guarded(
                     },
                     args.origin.as_ref(),
                 )?;
-                if args.guards.claude_structured_prompt
+                if (args.guards.claude_structured_prompt
+                    || (attempt.terminal_command && record.agent == "claude"))
                     && let (Some(claimed_text), Some(stranded)) = (args.text.as_deref(), &stranded)
                 {
                     crate::serve::prompt_receipts::evidence::capture_claude(

@@ -47,6 +47,7 @@ fn read(
     after_projection: impl FnOnce(),
 ) -> Result<UsageView, CliError> {
     let record = load_session_record(context, id)?;
+    crate::claude_structured::refuse(&record)?;
     if record.provider_resume.is_none() {
         return Ok(UsageView {
             id: record.id,

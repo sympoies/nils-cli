@@ -910,7 +910,7 @@ pub(crate) fn check_claude_conversation(
     record: &SessionRecord,
     stage: &str,
 ) -> Result<(), CliError> {
-    if record.agent != "claude" {
+    if record.agent != "claude" || crate::structured_runtime::for_record(record).is_some() {
         return Ok(());
     }
     let (code, message) = match crate::conversation::observed_binding_matches(context, record) {

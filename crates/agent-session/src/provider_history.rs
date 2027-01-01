@@ -11,8 +11,7 @@ mod archive_read;
 mod exact_lookup;
 pub(crate) use archive_read::{read_archive, read_archive_for_resume};
 pub(crate) mod history_images;
-use exact_lookup::inspect_history_file;
-use exact_lookup::{HistoryReadCache, PromptBindingsCache};
+use exact_lookup::{HistoryReadCache, PromptBindingsCache, inspect_history_file};
 pub(crate) use history_images::HistoryMessage;
 #[cfg(test)]
 use history_images::read_messages_incremental_from_reader;
@@ -283,10 +282,11 @@ impl Drop for PendingArchive {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct CatalogSnapshot {
     sessions: Vec<HistorySession>,
     incremental_segments: BTreeMap<String, Vec<HistorySession>>,
+    pending_agy: Arc<HashMap<String, Vec<String>>>,
     truncated: bool,
 }
 
@@ -2481,8 +2481,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
         let recent = history_session("h-recent", "2026-08-31T00:00:00Z");
         let snapshot = CatalogSnapshot {
             sessions: vec![recent, older_star, newer_star],
-            incremental_segments: BTreeMap::new(),
-            truncated: false,
+            ..Default::default()
         };
 
         let page = paginate_snapshot(snapshot, "test", None, None, None, 25).unwrap();
@@ -2505,8 +2504,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
         let older = history_session("h-older", "2026-07-01T00:00:00Z");
         let snapshot = CatalogSnapshot {
             sessions: vec![recent, starred, older],
-            incremental_segments: BTreeMap::new(),
-            truncated: false,
+            ..Default::default()
         };
 
         let first = paginate_snapshot(snapshot.clone(), "test", None, None, None, 1).unwrap();
@@ -4292,8 +4290,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
                 history_session("b", "2026-08-31T02:00:00Z"),
                 history_session("c", "2026-08-31T01:00:00Z"),
             ],
-            incremental_segments: BTreeMap::new(),
-            truncated: false,
+            ..Default::default()
         };
         let first = paginate_snapshot(original, "test", None, None, None, 2).unwrap();
         assert_eq!(
@@ -4312,8 +4309,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
                 history_session("b", "2026-08-31T02:00:00Z"),
                 history_session("c", "2026-08-31T01:00:00Z"),
             ],
-            incremental_segments: BTreeMap::new(),
-            truncated: false,
+            ..Default::default()
         };
         let second = paginate_snapshot(
             refreshed,
@@ -4362,8 +4358,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
                 catalog_stamp: Default::default(),
                 agy_session_id: None,
             }],
-            incremental_segments: BTreeMap::new(),
-            truncated: false,
+            ..Default::default()
         };
         apply_title_overrides(
             &mut snapshot.sessions,
