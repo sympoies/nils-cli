@@ -37,7 +37,7 @@ fn apply(stub: &StubEnv, digest: &str) -> CmdOutput {
     )
 }
 #[test]
-fn pattern_missing_fields_legacy_checks_and_unknowns_never_write() {
+fn pattern_missing_fields_context_only_checks_and_unknowns_never_write() {
     let stub = fixture(POLICY, "writer-a");
     let (input, digest) = change(&stub);
     for (field, value) in [
@@ -76,7 +76,7 @@ fn stale_or_unreadable_node_never_writes() {
     for path in [
         "/repository/nameWithOwner",
         "/__typename",
-        "/requiredStatusChecks/0/app",
+        "/requiredStatusChecks/0/app/id",
         "/bypassPullRequestAllowances/nodes",
     ] {
         let mut bad = node();
@@ -224,4 +224,130 @@ fn duplicate_pattern_or_app_fields_never_reach_github() {
         assert!(out.stdout.contains("protection_invalid"), "{out:?}");
         assert!(!calls(&stub).contains("--input"));
     }
+}
+
+#[test]
+fn nullable_state_survives_noop_and_verified_change() {
+    for field in [
+        "requiredStatusChecks",
+        "app",
+        "requiredApprovingReviewCount",
+        "requiredDeploymentEnvironments",
+    ] {
+        let stub = fixture(POLICY, "writer-a");
+        let mut current = node();
+        match field {
+            "app" => current["requiredStatusChecks"][0]["app"] = Value::Null,
+            "requiredStatusChecks" => {
+                current["requiresStatusChecks"] = json!(false);
+                current["requiresStrictStatusChecks"] = json!(false);
+                current[field] = Value::Null;
+            }
+            "requiredApprovingReviewCount" => {
+                current["requiresApprovingReviews"] = json!(false);
+                current[field] = Value::Null;
+            }
+            _ => current[field] = Value::Null,
+        }
+        write(&stub, "node", json!({"data":{"node":current}}));
+        let get = invoke(&stub, &["branch-protection", "get", "RULE"]);
+        assert!(get.code == 0);
+        let data = &parse_envelope(&get.stdout)["data"];
+        let digest = data["digest"].as_str().unwrap();
+        let mut plan = data["rule"].clone();
+        if field == "app" {
+            assert_eq!(plan["requiredStatusChecks"][0]["appId"], "any");
+        } else {
+            assert_eq!(plan.get(field), Some(&Value::Null));
+        }
+        write(&stub, "plan", plan.clone());
+        let noop = apply(&stub, digest);
+        assert_eq!(noop.code, 0, "{noop:?}");
+        assert_eq!(parse_envelope(&noop.stdout)["data"]["changed"], false);
+        assert!(!calls(&stub).contains("--input"));
+        plan["allowsDeletions"] = json!(true);
+        current["allowsDeletions"] = json!(true);
+        write(&stub, "plan", plan.clone());
+        write(&stub, "after", json!({"data":{"node":current}}));
+        let out = apply(&stub, digest);
+        assert_eq!(out.code, 0, "{out:?}");
+        let sent: Value =
+            serde_json::from_str(&fs::read_to_string(stub.tempdir.path().join("sent")).unwrap())
+                .unwrap();
+        plan["branchProtectionRuleId"] = json!("RULE");
+        assert_eq!(sent["variables"]["input"], plan);
+        assert_eq!(calls(&stub).matches("--input").count(), 1);
+    }
+}
+#[test]
+fn hidden_actors_and_null_enabled_settings_cannot_be_written() {
+    let stub = fixture(POLICY, "writer-a");
+    let (input, digest) = change(&stub);
+    for permission in [json!(false), Value::Null] {
+        let mut hidden = node();
+        hidden["repository"]["viewerCanAdminister"] = permission;
+        write(&stub, "node", json!({"data":{"node":hidden}}));
+        let out = apply(&stub, &digest);
+        assert!(out.stdout.contains("protection_unknown"));
+        assert_ne!(out.code, 0);
+        assert!(!calls(&stub).contains("--input"));
+    }
+    write(&stub, "node", json!({"data":{"node":node()}}));
+    for (flag, key) in [
+        ("requiresApprovingReviews", "requiredApprovingReviewCount"),
+        ("requiresDeployments", "requiredDeploymentEnvironments"),
+        ("requiresStatusChecks", "requiredStatusChecks"),
+    ] {
+        let mut bad = input.clone();
+        bad[flag] = json!(true);
+        bad[key] = Value::Null;
+        write(&stub, "plan", bad.clone());
+        assert!(apply(&stub, &digest).stdout.contains("protection_invalid"));
+        bad[flag] = json!(false);
+        bad.as_object_mut().unwrap().remove(key);
+        bad["unknown"] = Value::Null;
+        write(&stub, "plan", bad);
+        assert!(apply(&stub, &digest).stdout.contains("protection_invalid"));
+    }
+    assert!(!calls(&stub).contains("--input"));
+}
+
+#[test]
+fn explicit_null_check_list_needs_disabled_status_checks() {
+    let stub = fixture(POLICY, "writer-a");
+    let (mut input, digest) = setup(&stub);
+    input["requiredStatusChecks"] = Value::Null;
+    input["requiresStatusChecks"] = json!(false);
+    input["requiresStrictStatusChecks"] = json!(false);
+    write(&stub, "plan", input);
+    let preview = invoke(
+        &stub,
+        &[
+            "branch-protection",
+            "replace",
+            "RULE",
+            "--file",
+            "plan",
+            "--dry-run",
+        ],
+    );
+    assert!(preview.code == 0);
+    assert_eq!(
+        parse_envelope(&preview.stdout)["data"]["after"].get("requiredStatusChecks"),
+        Some(&Value::Null)
+    );
+    for enabled in [true, false] {
+        let mut bad = node();
+        bad["requiresStatusChecks"] = json!(enabled);
+        if enabled {
+            bad["requiredStatusChecks"] = Value::Null;
+        } else {
+            bad.as_object_mut().unwrap().remove("requiredStatusChecks");
+        }
+        write(&stub, "node", json!({"data":{"node":bad}}));
+        let out = apply(&stub, &digest);
+        assert!(out.stdout.contains("protection_unknown"), "{out:?}");
+        assert_ne!(out.code, 0);
+    }
+    assert!(!calls(&stub).contains("--input"));
 }

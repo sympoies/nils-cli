@@ -71,9 +71,9 @@ fn partial_or_unowned_nodes_are_unknown() {
         ("/__typename", json!("Repository")),
         ("/id", json!("WRONG")),
         ("/repository/nameWithOwner", json!("other/project")),
-        ("/requiredStatusChecks/0/app", Value::Null),
+        ("/requiredStatusChecks/0/app/id", Value::Null),
         ("/pushAllowances/nodes", Value::Null),
-        ("/requiredDeploymentEnvironments", Value::Null),
+        ("/requiredDeploymentEnvironments", json!([null])),
     ] {
         let mut n = node();
         *n.pointer_mut(path).unwrap() = value;
@@ -106,7 +106,7 @@ fn get_collects_all_four_actor_connections_and_app_ids() {
     write(
         &stub,
         "actors",
-        json!({"data":{"node":{"__typename":"BranchProtectionRule","id":"RULE","pattern":"release/*","repository":{"nameWithOwner":"example/widget"},"actors":connection(json!([{"actor":{"id":"USER"}}]),false)}}}),
+        json!({"data":{"node":{"__typename":"BranchProtectionRule","id":"RULE","pattern":"release/*","repository":{"nameWithOwner":"example/widget","viewerCanAdminister":true},"actors":connection(json!([{"actor":{"id":"USER"}}]),false)}}}),
     );
     let out = invoke(&stub, &["branch-protection", "get", "RULE"]);
     assert_eq!(out.code, 0, "{out:?}");
@@ -130,4 +130,83 @@ fn get_collects_all_four_actor_connections_and_app_ids() {
     let log = calls(&stub);
     assert_eq!(log.matches("cursor=NEXT").count(), 4);
     assert!(log.contains("id=RULE") && !log.contains("requiredStatusCheckContexts"));
+}
+
+#[test]
+fn get_requires_confirmed_admin_visibility_on_each_page() {
+    let stub = fixture(POLICY, "writer-a");
+    for visibility in [json!(false), Value::Null] {
+        for continuation in [false, true] {
+            let mut first = node();
+            if continuation {
+                first["pushAllowances"] = connection(json!([]), true);
+                let more = json!({"__typename":"BranchProtectionRule","id":"RULE","pattern":"release/*","repository":{"nameWithOwner":"example/widget","viewerCanAdminister":visibility},"actors":connection(json!([]),false)});
+                write(&stub, "actors", json!({"data":{"node":more}}));
+            } else {
+                first["repository"]["viewerCanAdminister"] = visibility.clone();
+            }
+            write(&stub, "node", json!({"data":{"node":first}}));
+            let out = invoke(&stub, &["branch-protection", "get", "RULE"]);
+            assert!(out.stdout.contains("protection_unknown"));
+            assert_ne!(out.code, 0);
+            assert!(!out.stdout.contains("digest"));
+        }
+    }
+}
+#[test]
+fn explicit_null_app_means_any_but_missing_app_is_unknown() {
+    let stub = fixture(POLICY, "writer-a");
+    let mut n = node();
+    n["requiredStatusChecks"][0]["app"] = Value::Null;
+    write(&stub, "node", json!({"data":{"node":n}}));
+    let out = invoke(&stub, &["branch-protection", "get", "RULE"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(
+        parse_envelope(&out.stdout)["data"]["rule"]["requiredStatusChecks"][0]["appId"],
+        "any"
+    );
+    n["requiredStatusChecks"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("app");
+    write(&stub, "node", json!({"data":{"node":n}}));
+    assert!(
+        invoke(&stub, &["branch-protection", "get", "RULE"])
+            .stdout
+            .contains("protection_unknown")
+    );
+}
+#[test]
+fn nullable_settings_require_explicitly_disabled_features() {
+    let stub = fixture(POLICY, "writer-a");
+    for (flag, key) in [
+        ("requiresApprovingReviews", "requiredApprovingReviewCount"),
+        ("requiresDeployments", "requiredDeploymentEnvironments"),
+    ] {
+        let mut n = node();
+        n[flag] = json!(false);
+        n[key] = Value::Null;
+        write(&stub, "node", json!({"data":{"node":n}}));
+        let out = invoke(&stub, &["branch-protection", "get", "RULE"]);
+        assert_eq!(out.code, 0, "{out:?}");
+        assert_eq!(
+            parse_envelope(&out.stdout)["data"]["rule"].get(key),
+            Some(&Value::Null)
+        );
+        n[flag] = json!(true);
+        write(&stub, "node", json!({"data":{"node":n}}));
+        assert!(
+            invoke(&stub, &["branch-protection", "get", "RULE"])
+                .stdout
+                .contains("protection_unknown")
+        );
+        n[flag] = json!(false);
+        n.as_object_mut().unwrap().remove(key);
+        write(&stub, "node", json!({"data":{"node":n}}));
+        assert!(
+            invoke(&stub, &["branch-protection", "get", "RULE"])
+                .stdout
+                .contains("protection_unknown")
+        );
+    }
 }

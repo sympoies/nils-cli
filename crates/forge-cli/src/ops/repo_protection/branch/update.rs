@@ -30,7 +30,7 @@ impl<'de> serde::Deserialize<'de> for Input {
                         return Err(serde::de::Error::custom("duplicate key"));
                     }
                     let value = if key == "requiredStatusChecks" {
-                        json!(map.next_value::<Vec<Input>>()?)
+                        json!(map.next_value::<Option<Vec<Input>>>()?)
                     } else {
                         map.next_value::<Value>()?
                     };

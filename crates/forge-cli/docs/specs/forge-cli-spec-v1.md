@@ -306,12 +306,25 @@ returns `protection_unknown`. The CLI never infers absence from HTTP 403
 or 404, a missing node, a GraphQL error or partial data.
 
 `repo branch-protection get RULE_ID --format json` verifies the node type
-and repository. It returns `id`, `rule` and the SHA-256 `digest` of the ID
-and complete writable rule using the same ordering as rulesets. It reads
-every page of push, dismissal and both bypass allowances into actor ID lists.
-Each required check retains its context and the app node ID as `appId`.
-Null app bindings, actor references and other ambiguous null values make
-the rule unreadable.
+and repository and requires `viewerCanAdminister=true` on every node page.
+It returns `id`, `rule` and the SHA-256 `digest` of the ID and complete writable
+rule using the same ordering as rulesets. It reads every page of push,
+dismissal and both bypass allowances into actor ID lists. Incomplete actor
+references return `protection_unknown`.
+
+Each required check retains its context and app node ID as `appId`.
+The CLI maps an explicit null `app` to `appId: "any"` for an unrestricted
+source. An omitted app or an app object without an ID is unreadable.
+Omitting `appId` on update would allow GitHub to infer a recent app.
+The legacy `requiredStatusCheckContexts` is excluded because it loses
+the app binding. The rule ID supplies `branchProtectionRuleId` separately
+and the optional correlation field `clientMutationId` is unused.
+
+An explicit null `requiredApprovingReviewCount` is preserved only when
+`requiresApprovingReviews` is false. A null `requiredDeploymentEnvironments`
+likewise requires `requiresDeployments` to be false. A null `requiredStatusChecks`
+list requires `requiresStatusChecks` to be false. Omission of any of these
+fields is unreadable. Confirm the null representations in isolated acceptance.
 
 These [GitHub GraphQL operations](https://docs.github.com/en/graphql/reference/branches)
 require a selected principal with `api_read` and access to the repository,
@@ -342,8 +355,12 @@ mutation restrictions remain in effect.
 
 The CLI rechecks the node type, ID and owning repository. The file must
 keep the exact pattern, including wildcards (`protection_pattern_changed`
-on drift). Missing, unknown, duplicate and null fields fail with
+on drift). Missing, unknown, duplicate and unexpected null fields fail with
 `protection_invalid`. Explicit empty lists clear the corresponding values.
+The three nullable settings described under inspection retain their nulls
+when disabled. Every check includes `appId`, including `"any"` for checks
+that accept any source.
+
 The [GraphQL update](https://docs.github.com/en/graphql/reference/branches#updatebranchprotectionrule)
 sends every setting, including all four actor ID lists and each required
 check's `context` and `appId`. The selector supplies `branchProtectionRuleId`.

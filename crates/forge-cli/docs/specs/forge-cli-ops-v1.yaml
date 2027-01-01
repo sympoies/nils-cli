@@ -2436,7 +2436,7 @@ operations:
         id: string
         rule: object
         digest: string
-    notes: "Only nodes owned by the selected repository are valid. Incomplete data is protection_unknown."
+    notes: "Require repository ownership and viewerCanAdminister on each page. Explicit null app means any. Preserve null review count, deployment environments and status check list only for disabled features."
 
   - id: repo.branch-protection.replace
     schema_version: cli.forge-cli.repo.branch-protection.replace.v1
