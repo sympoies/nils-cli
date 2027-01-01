@@ -757,67 +757,16 @@ pub(crate) fn ensure_no_clear_or_notification_submission_in_progress_for_session
     ensure_notification_submission_not_in_progress(&locked.registry, session_id, incarnation)
 }
 
-pub(crate) fn mark_notification_submitted(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-) -> Result<bool, CliError> {
-    notification::mark_submitted(context, candidate)
-}
-
-pub(crate) fn mark_notification_known_failure(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-    reason: &str,
-    detail: Option<&str>,
-    retry_after_seconds: i64,
-) -> Result<bool, CliError> {
-    notification::mark_known_failure(context, candidate, reason, detail, retry_after_seconds)
-}
-
-pub(crate) fn mark_notification_unknown(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-    reason: &str,
-) -> Result<bool, CliError> {
-    notification::mark_unknown(context, candidate, reason)
-}
-
-pub(crate) use notification::mark_unknown_with_detail as mark_notification_unknown_with_detail;
-
-pub(crate) fn mark_notification_undeliverable(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-    reason: &str,
-) -> Result<bool, CliError> {
-    notification::mark_undeliverable(context, candidate, reason)
-}
-
-pub(crate) fn defer_notification(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-    reason: &str,
-    retry_after_seconds: i64,
-) -> Result<bool, CliError> {
-    notification::defer(context, candidate, reason, retry_after_seconds)
-}
-
-pub(crate) fn defer_notification_with_detail(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-    reason: &str,
-    detail: Option<&str>,
-    retry_after_seconds: i64,
-) -> Result<bool, CliError> {
-    notification::defer_with_detail(context, candidate, reason, detail, retry_after_seconds)
-}
-
-pub(crate) fn defer_notification_unbound_unobservable_composer(
-    context: &CliContext,
-    candidate: &NotificationCandidate,
-    retry_after_seconds: i64,
-) -> Result<bool, CliError> {
-    notification::defer_unbound_unobservable_composer(context, candidate, retry_after_seconds)
-}
+pub(crate) use notification::{
+    defer as defer_notification,
+    defer_unbound_unobservable_composer as defer_notification_unbound_unobservable_composer,
+    defer_with_detail as defer_notification_with_detail,
+    mark_known_failure as mark_notification_known_failure,
+    mark_submitted as mark_notification_submitted,
+    mark_undeliverable as mark_notification_undeliverable,
+    mark_unknown as mark_notification_unknown,
+    mark_unknown_with_detail as mark_notification_unknown_with_detail,
+};
 
 pub(crate) const NOTIFICATION_REASON_HOOK_DELIVERED: &str = notification::REASON_HOOK_DELIVERED;
 
