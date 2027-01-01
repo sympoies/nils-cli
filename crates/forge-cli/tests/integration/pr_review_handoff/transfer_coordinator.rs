@@ -569,3 +569,5 @@ fn unverified_transfer_publisher_cannot_silently_restore_old_authority() {
     }
     assert_eq!(bodies(&stub).len(), 3);
 }
+
+mod marker_trust;
