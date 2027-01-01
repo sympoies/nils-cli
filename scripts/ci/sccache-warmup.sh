@@ -49,9 +49,10 @@ server+=(sccache --start-server)
 
 # A service starts under the user manager, outside the caller's tmux tree
 # and gate scope. Type=forking waits for the startup client to report success.
-if [[ "$OSTYPE" == linux* && -S "${XDG_RUNTIME_DIR:-/run/user/$UID}/systemd/private" ]]; then
+runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$UID}"
+if [[ "$OSTYPE" == linux* && -S "$runtime_dir/systemd/private" ]]; then
   # Escape literal dollars in ExecStart arguments before systemd expands them.
-  /usr/bin/systemd-run --user --quiet --collect --property=Type=forking -- "${server[@]//\$/\$\$}"
+  XDG_RUNTIME_DIR="$runtime_dir" /usr/bin/systemd-run --user --quiet --collect --property=Type=forking -- "${server[@]//\$/\$\$}"
 else
   "${server[@]}" >/dev/null
 fi

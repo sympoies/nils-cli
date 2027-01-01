@@ -5,6 +5,8 @@ pub(crate) mod bundle;
 mod claude_environment;
 pub(crate) mod provider_facts;
 pub(crate) use claude_environment::output;
+#[cfg(target_os = "linux")]
+mod sccache;
 pub(crate) mod session_tmp;
 
 pub(crate) fn store_launch(record: &mut SessionRecord) {
@@ -74,6 +76,8 @@ pub(super) fn add_runtime_tmux_environment(
     if record.agent == "claude" && record.mode == "interactive" {
         command.arg("-e").arg("CLAUDE_CODE_DISABLE_AGENT_VIEW=1");
     }
+    #[cfg(target_os = "linux")]
+    sccache::prepare(command);
     // Per-session TMPDIR (write-location contract, class `tmp`). Only the new
     // tmux session sees it; TMUX_TMPDIR and this process's environment stay put.
     if let Some(dir) = session_tmp::prepare_launch(state_dir, record)? {

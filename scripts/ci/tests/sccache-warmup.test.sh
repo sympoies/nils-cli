@@ -53,7 +53,8 @@ PY
 
 long_tmp="$work/abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
 mkdir -p "$long_tmp"
-AGENT_SESSION_ID=fixture AGENT_SESSION_RUNTIME_ID=fixture CLAUDE_CODE_TEST=fixture \
+env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS \
+  AGENT_SESSION_ID=fixture AGENT_SESSION_RUNTIME_ID=fixture CLAUDE_CODE_TEST=fixture \
   UNRELATED_TEST_MARKER=fixture TMPDIR="$long_tmp" bash "$repo_root/scripts/ci/sccache-warmup.sh"
 sleep 2
 wait_for_socket_state reachable "warmup server did not remain reachable"
