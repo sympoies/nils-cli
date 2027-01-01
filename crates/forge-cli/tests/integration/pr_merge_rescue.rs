@@ -11,7 +11,7 @@ fn credential_marker() -> String {
 
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const REASON: &str = "Emergency repair of stalled queue";
-const APPROVAL: &str = r#"{"id":"R1","databaseId":1,"url":"https://github.com/acme/widgets/pull/7#pullrequestreview-1","author":{"id":"U1","login":"reviewer","__typename":"User"},"state":"APPROVED","commit":{"oid":"head123"},"submittedAt":"2026-10-01T01:00:00Z"}"#;
+const APPROVAL: &str = r#"{"id":"R1","databaseId":1,"authorCanPushToRepository":true,"url":"https://github.com/acme/widgets/pull/7#pullrequestreview-1","author":{"id":"U1","login":"reviewer","__typename":"User"},"state":"APPROVED","commit":{"oid":"head123"},"submittedAt":"2026-10-01T01:00:00Z"}"#;
 const POLICY: &str = r#"{"data":{"repository":{"mergeQueue":{"configuration":{"mergeMethod":"REBASE"}},"issues":{"nodes":[]},"pullRequest":{"id":"PR7","isInMergeQueue":false,"state":"OPEN"}}}}"#;
 const READS: &str = r#"
 case "$*" in
@@ -126,6 +126,42 @@ fn approval_must_be_effective_on_this_head() {
 }
 
 #[test]
+fn stale_trusted_approval_cannot_back_an_untrusted_head_approval() {
+    let current = APPROVAL.replace("head123", HEAD);
+    let stale = current.replace(HEAD, &"b".repeat(40));
+    let outside = current
+        .replace("reviewer", "contributor")
+        .replace("U1", "U2")
+        .replace("R1", "R2")
+        .replace("review-1", "review-2")
+        .replace("databaseId\":1", "databaseId\":2")
+        .replace("01:00:00", "02:00:00");
+    for untrusted in [
+        outside.replace(":true", ":false"),
+        outside.replace("\"authorCanPushToRepository\":true,", ""),
+    ] {
+        let (out, log) = run(
+            |s| s.replace(&current, &format!("{stale},{untrusted}")),
+            &["--dry-run"],
+        );
+        read_only(&log);
+        let result = parse_envelope(&out.stdout);
+        std::assert_eq!(
+            result["error"]["code"].as_str(),
+            Some("rescue_approval_required"),
+            "{}",
+            out.stdout
+        );
+        assert_ne!(out.code, 0);
+    }
+}
+
+#[test]
+fn live_rescue_is_disabled_even_after_successful_admission() {
+    refused(|s| s, "rescue_preview_only");
+}
+
+#[test]
 fn checks_require_success_on_the_bound_head() {
     for (old, new) in [
         ("\"success\"", "\"failure\""),
@@ -214,6 +250,7 @@ fn preview_reports_gates_without_mutation() {
     ] {
         assert_eq!(data["checks"][gate], "passed");
     }
+    assert!(log.contains("authorCanPushToRepository"));
     assert_eq!(log.matches("rulesets/12").count(), 2);
 }
 

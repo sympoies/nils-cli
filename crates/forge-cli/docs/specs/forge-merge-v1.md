@@ -56,15 +56,17 @@ Invalid heads and reasons fail before the provider request.
 
 `pr merge <id> --bypass-queue --expected-head <sha> --expected-base <branch>
 --reason-file <path> --dry-run` checks a single GitHub PR. The expected
-/usr/bin/head is a full 40-digit commit SHA. The default branch must match exactly.
+head is a full 40-digit commit SHA. The default branch must match exactly.
 The file holds up to 2000 bytes of UTF-8 justification plus an optional final
 newline. The CLI trims whitespace before computing the SHA-256 digest.
 
 Rescue preserves ordinary worktree, freeze, hold, review policy, review thread,
 task and branch dependency checks. It rejects gate overrides, explicit methods
 and queue timeouts. The open, non-draft PR must be mergeable. GitHub must
-report approval and an effective native approval on this exact head, with no
-outstanding change request. The required set must be complete and nonempty.
+report approval and an effective native approval on this exact head from a
+reviewer with verified push access (`authorCanPushToRepository`). Any
+outstanding change request blocks rescue. The required set must be complete
+and nonempty.
 Skipped, neutral, pending and optional checks cannot prove success.
 
 The queue method must be allowed by the repository.

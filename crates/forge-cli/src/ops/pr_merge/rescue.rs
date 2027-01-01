@@ -18,7 +18,7 @@ pub(super) fn changed() -> ForgeError {
 fn approval_required() -> ForgeError {
     refuse(
         "rescue_approval_required",
-        "rescue requires effective approval on the exact head and no outstanding changes requested",
+        "rescue requires approval on the exact head from a reviewer with push access and no outstanding changes requested",
     )
 }
 
@@ -146,7 +146,14 @@ pub(super) fn verify(
         if review.state == "CHANGES_REQUESTED" {
             return Err(approval_required());
         }
-        approved |= review.approves(head);
+        if review.approves(head) {
+            approved |= reviews
+                .review_push_access
+                .get(&review.id)
+                .copied()
+                .flatten()
+                .ok_or_else(approval_required)?;
+        }
     }
     if !approved {
         return Err(approval_required());
