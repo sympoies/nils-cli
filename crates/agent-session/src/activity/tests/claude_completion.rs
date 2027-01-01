@@ -164,22 +164,25 @@ fn claude_stop_failure_kind_survives_list_and_board_until_replaced() {
 }
 
 #[test]
-fn claude_proxy_forbidden_is_unknown_without_auth_recovery_or_runtime_carryover() {
+fn claude_forbidden_follows_the_typed_error_across_runtime_replacement() {
     let tmp = tempfile::TempDir::new().unwrap();
     let (context, created) = test_session_for_agent(&tmp, AgentKind::Claude);
     let mut record = created.record.clone();
     activate_runtime(&context, &record).unwrap();
-    let runtime = &record.runtime.as_ref().unwrap().launch_id;
-    let raw = json!({
-        "hook_event_name": "StopFailure", "error": "authentication_failed",
-        "session_id": "session-1", "prompt_id": "failed",
-        "last_assistant_message": "API Error: 403 Forbidden"
-    });
-    let failure = normalize_provider_hook(AgentKind::Claude, None, runtime, &raw)
-        .unwrap()
-        .unwrap();
-    let result = ingest_event(&context, &record.id, failure).unwrap();
-    let last = result.turn_state.last_turn.unwrap();
+    let fail = |record: &SessionRecord, error: &str| {
+        let runtime = &record.runtime.as_ref().unwrap().launch_id;
+        let raw = json!({
+            "hook_event_name": "StopFailure", "error": error,
+            "session_id": "session-1", "prompt_id": "failed",
+            "last_assistant_message": "API Error: 403 Forbidden"
+        });
+        let failure = normalize_provider_hook(AgentKind::Claude, None, runtime, &raw)
+            .unwrap()
+            .unwrap();
+        let result = ingest_event(&context, &record.id, failure).unwrap();
+        result.turn_state.last_turn.unwrap()
+    };
+    let last = fail(&record, "unknown");
     assert_eq!(last.outcome, "failed");
     assert_eq!(last.provider_failure_kind(), Some("unknown"));
     assert!(crate::auth_incident::view(&context, &record).is_none());
@@ -204,6 +207,10 @@ fn claude_proxy_forbidden_is_unknown_without_auth_recovery_or_runtime_carryover(
             .last_turn
             .is_none()
     );
+    // Claude Code 2.1.354 reports this typed error for a proxy 403.
+    let last = fail(&record, "authentication_failed");
+    assert_eq!(last.provider_failure_kind(), Some("authentication"));
+    assert!(crate::auth_incident::view(&context, &record).is_some());
 }
 
 #[test]
