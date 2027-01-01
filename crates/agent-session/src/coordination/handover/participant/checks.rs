@@ -241,6 +241,40 @@ pub(super) fn sample(
                 ));
             }
         }
+        let (stopped, ready) = if endpoint || identity == &op.caller {
+            (
+                source,
+                identity == &op.destination || identity == &op.caller,
+            )
+        } else {
+            let unknown = || {
+                CliError::unavailable(
+                    "session-status-unknown",
+                    "The child runtime cannot be verified",
+                    None,
+                )
+            };
+            let evidence =
+                crate::coordination_runtime_evidence(p.context, record).map_err(|_| unknown())?;
+            match evidence.status {
+                crate::CoordinationRuntimeStatus::Unknown => return Err(unknown()),
+                crate::CoordinationRuntimeStatus::Stopped => (true, false),
+                crate::CoordinationRuntimeStatus::Running => {
+                    let ready = registry.registry.brokers.get(&record.id).is_some_and(|b| {
+                        b.generation == runtime.generation
+                            && b.runtime_identity.as_ref() == Some(&evidence.identity)
+                            && b.runtime_identity_digest == evidence.identity_digest
+                    }) && coordination::mailbox_transfer::require_live(
+                        p.context,
+                        &registry.registry,
+                        record,
+                        &runtime.launch_id,
+                    )
+                    .is_ok();
+                    (false, ready)
+                }
+            }
+        };
         result.push(Runtime {
             identity: identity.clone(),
             runtime_generation: runtime.generation,
@@ -250,8 +284,8 @@ pub(super) fn sample(
                 .get("lifecycle_managed")
                 .and_then(serde_json::Value::as_bool),
             display_revision: crate::display_metadata::revision(record),
-            stopped: source,
-            ready: identity == &op.destination || identity == &op.caller,
+            stopped,
+            ready,
             carry_sequence: sequence,
         });
     }

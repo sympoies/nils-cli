@@ -3,7 +3,7 @@ use super::*;
 
 pub(crate) mod evidence;
 #[cfg(test)]
-mod evidence_tests;
+pub(crate) mod evidence_tests;
 
 use evidence::Boundary;
 

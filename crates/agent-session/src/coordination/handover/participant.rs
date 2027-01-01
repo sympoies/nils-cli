@@ -4,7 +4,7 @@ use super::{Identity, lock_registry_observational, origin};
 use crate::{CliContext, CliError, LockedSessionAuthority, SessionRecord, coordination};
 use nils_common::fs::{SECRET_FILE_MODE, write_atomic};
 use serde::{Deserialize, Serialize};
-use std::{fs::File, io, path::Path};
+use std::{cell::Cell, fs::File, io, path::Path};
 
 use crate::resume_session::evidence::history::{self, Step};
 
@@ -18,11 +18,27 @@ pub(crate) fn interrupt_publication(published: bool) {
     INTERRUPT.set(Some(published));
 }
 
+// Seed the route fixture in one publication instead of rewriting the
+// growing pair and its index for every abort up to the real limit.
+#[cfg(test)]
+pub(crate) fn seed_aborts(root: &Path, h: &str, ids: &[String]) {
+    let mut store = Store::read(root, h).unwrap();
+    let template = serde_json::to_value(store.effects.last().unwrap()).unwrap();
+    assert_eq!(template["state"], "aborted");
+    for id in ids {
+        let mut effect: Effect = serde_json::from_value(template.clone()).unwrap();
+        effect.operation.effect_id.clone_from(id);
+        store.effects.push(effect);
+    }
+    store.save(root).unwrap();
+}
+
 mod checks;
 use checks::sample;
 
 mod storage;
 use storage::Index;
+pub(crate) use storage::{AUDIT_BYTES, AUDIT_ENTRY, AUDIT_SLOTS};
 #[cfg(test)]
 pub(crate) use storage::{admission_space, available_for_test};
 
@@ -59,6 +75,10 @@ pub(crate) struct Operation {
 }
 
 impl Operation {
+    pub(crate) fn owns(&self, machine: &str) -> bool {
+        self.local(machine).next().is_some()
+    }
+
     fn endpoints(&self) -> [&Identity; 2] {
         [&self.source, &self.destination]
     }
@@ -258,7 +278,7 @@ pub(crate) fn manual_resume(context: &CliContext, record: &SessionRecord) -> Res
     Ok(())
 }
 
-/// No released constructor until activation. The relay transport owns
+/// Only the disabled relay ingress constructs this participant. It owns
 /// authentication, continuity and the identity of the receiving machine.
 pub(crate) struct Participant<'a> {
     context: &'a CliContext,
@@ -266,9 +286,82 @@ pub(crate) struct Participant<'a> {
     machine: String,
     boot_excluded: Vec<String>,
     boot_disabled: bool,
+    current: Option<&'a dyn Fn() -> bool>,
+    // A refusal code alone cannot distinguish an admission failure from
+    // a failure to sync an already replaced index.
+    published: Cell<bool>,
 }
 
 impl<'a> Participant<'a> {
+    pub(crate) fn relay(
+        context: &'a CliContext,
+        tmux: &'a Path,
+        machine: String,
+        current: &'a dyn Fn() -> bool,
+    ) -> Self {
+        let boot_disabled = std::env::var("AGENT_SESSION_BOOT_RECOVERY").is_ok_and(|v| v == "0");
+        let boot_excluded = std::env::var("AGENT_SESSION_BOOT_RECOVERY_EXCLUDE")
+            .unwrap_or_default()
+            .split(',')
+            .map(|v| v.trim().to_owned())
+            .collect();
+        Self {
+            context,
+            tmux,
+            machine,
+            boot_excluded,
+            boot_disabled,
+            current: Some(current),
+            published: Cell::new(false),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_boot_disabled(mut self) -> Self {
+        self.boot_disabled = true;
+        self
+    }
+
+    pub(crate) fn published(&self) -> bool {
+        self.published.get()
+    }
+
+    fn require_current(&self) -> Result<(), CliError> {
+        if self.current.is_some_and(|check| !check()) {
+            return Err(CliError::data(
+                "handover-owner-mismatch",
+                "The request binding expired",
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_bases(
+        &self,
+        op: &Operation,
+        p: Option<&Identity>,
+        s: Option<&Identity>,
+    ) -> Result<(), CliError> {
+        let store = Store::read(&self.context.state_dir, &op.handover_id)?;
+        let base = store
+            .effects
+            .iter()
+            .find(|e| e.state == State::Committed && e.operation.handover_id == op.handover_id)
+            .map_or(op, |e| &e.operation);
+        if p != (op.source.machine == self.machine).then_some(&base.source)
+            || s != (op.destination.machine == self.machine).then_some(&base.destination)
+        {
+            return Err(conflict());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn mail(&self, op: &Operation) -> Result<serde_json::Value, CliError> {
+        let registry = lock_registry_observational(self.context)?;
+        coordination::mailbox_transfer::evidence(self.context, &registry.registry, op)
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture(context: &'a CliContext, tmux: &'a Path, machine: String) -> Self {
         Self {
@@ -277,6 +370,8 @@ impl<'a> Participant<'a> {
             machine,
             boot_excluded: vec![],
             boot_disabled: true,
+            current: None,
+            published: Cell::new(false),
         }
     }
 
@@ -294,6 +389,7 @@ impl<'a> Participant<'a> {
         prior: &Observation,
         token: Option<&str>,
     ) -> Result<State, CliError> {
+        self.published.set(false);
         self.checked(op, token, |mut current, mut store| {
             // A transfer observation is for the batch. The relay selects
             // one row for prepare and the locked registry rechecks it.
@@ -329,7 +425,10 @@ impl<'a> Participant<'a> {
                 prepared_at: Some(coordination::now_epoch()),
                 decided_at: None,
             });
-            store.save(&self.context.state_dir)?;
+            self.require_current()?;
+            store.publish(&self.context.state_dir, &self.published, || {
+                self.require_current()
+            })?;
             Ok(State::Prepared)
         })
     }
@@ -400,6 +499,7 @@ impl<'a> Participant<'a> {
             return Err(unavailable());
         }
         let _store = coordination::lock_private_store(self.context, "handover.lock")?;
+        self.require_current()?;
         let store = Store::for_request(&self.context.state_dir, op)?;
         store.lookup(op, &self.machine)?;
         store.check_pair(op, &self.machine)?;
@@ -462,6 +562,7 @@ impl<'a> Participant<'a> {
     /// One atomic publication is both the decision and the change of
     /// fence lifetime. An absent prepare can race a relay abort.
     pub(crate) fn decide(&self, op: &Operation, decision: State) -> Result<State, CliError> {
+        self.published.set(false);
         if !matches!(decision, State::Committed | State::Aborted) {
             return Err(conflict());
         }
@@ -476,6 +577,19 @@ impl<'a> Participant<'a> {
             }
             if effect.state != State::Prepared {
                 return Err(conflict());
+            }
+            // C must commit the native write and receipt first. Never
+            // acknowledge a row or child as settled from evidence alone.
+            if self.current.is_some()
+                && decision == State::Committed
+                && (effect.operation.row.is_some()
+                    || effect
+                        .operation
+                        .child
+                        .as_ref()
+                        .is_some_and(|child| child.identity.machine == self.machine))
+            {
+                return Err(reconcile());
             }
             effect.state = decision;
             effect.decided_at = Some(now);
@@ -492,7 +606,10 @@ impl<'a> Participant<'a> {
         } else {
             return Err(reconcile());
         }
-        store.save(&self.context.state_dir)?;
+        self.require_current()?;
+        store.publish(&self.context.state_dir, &self.published, || {
+            self.require_current()
+        })?;
         Ok(decision)
     }
 }

@@ -1171,6 +1171,41 @@ and outcomes privately. Persist audit intent before
 mutation and finish it from the committed result on recovery. Never log
 message bodies, credentials, capability paths or raw peer diagnostics.
 
+Keep one private audit per H, up to 256 documents. A preview creates
+no document. A refusal before binding leaves no document for a new H.
+Discard only the refusing call's intent when publication is ruled out.
+Keep an uncertain intent until authenticated `inspect` confirms the
+result or rules out publication. Serialize this readback with mutations
+so it cannot discard a live writer's intent.
+
+Reserve settlement space before binding independently for each direction.
+Retain mutation intents, decisions,
+settlements, replay evidence, completion scans, incarnation transitions
+and failed launches until archival. For each direction allow 1,281
+preparation records, 1,281 decision records and 1,281 scan records at
+80 KiB each. Reserve one decision record per admitted effect, including
+a prepared effect in a full direction. A refused commit followed by an
+abort uses only the abort's decision record. Include these allowances,
+outstanding active reservations and atomic replacement space in the
+admission check.
+
+Retain only successful applied scans in the private audit. Keep the first
+result and up to 16 repeats of the same scan effect in its 80 KiB record.
+Append the time, nonce, evidence digest and child count in order. The
+last result supplies the current count for that scan. After consuming
+the nonce and before reading children, refuse a further repeat with
+`handover-evidence-unavailable`, cause `limit-exceeded`, and the message
+“Scan repeat limit reached. Use a new effect ID.” Leave earlier results
+intact. A new scan effect, decisions and inspection remain available
+within their respective limits.
+
+Only finished attempts and denials that changed nothing may rotate.
+Record the number dropped and the first and last times by operation and
+reason. Isolate unverified ingress in a bounded log with null identities.
+Neither that log nor rotation may consume settlement capacity or prevent
+readback and recovery. Keep consumed nonces separately through expiry
+across restarts. Refuse a full nonce store without evicting a live nonce.
+
 ## Deployment and implementation acceptance
 
 Managed handover is off by default. Absence of the designation disables

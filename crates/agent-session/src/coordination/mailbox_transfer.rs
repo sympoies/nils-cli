@@ -660,3 +660,42 @@ fn persist_copy(
     locked.admit_message(copy);
     Ok(record)
 }
+
+/// Apply the same eligibility rules as native preview under the pinned
+/// registry. The wire projection cannot serialize a StoredMessage.
+pub(super) fn evidence(
+    context: &CliContext,
+    registry: &Registry,
+    op: &super::handover::participant::Operation,
+) -> Result<Value, CliError> {
+    let address = |id: &super::handover::Identity| Address {
+        machine: id.machine.clone(),
+        session_id: id.session_id.clone(),
+        session_incarnation: id.session_incarnation.clone(),
+    };
+    let from = address(&op.source);
+    let to = address(&op.destination);
+    let now = now_epoch();
+    let ledger = Ledger::open(context)?;
+    let rows = preview(registry, &ledger, &from, &to, now);
+    let mut messages = Vec::new();
+    for (row, message) in rows.into_iter().zip(select(registry, &from, &to, now)) {
+        let mut projected = json!(row);
+        projected["source_revision"] = json!(message.revision);
+        messages.push(projected);
+    }
+    let (mut remaining, mut other) = (0usize, 0usize);
+    for m in &registry.messages {
+        if m.recipient_session_id == from.session_id
+            && m.state == "unread"
+            && m.expires_at_epoch > now
+        {
+            if m.recipient_incarnation == from.session_incarnation {
+                remaining += 1;
+            } else {
+                other += 1;
+            }
+        }
+    }
+    Ok(json!({"messages":messages,"remaining_unread":remaining,"other_incarnation_unread":other}))
+}
