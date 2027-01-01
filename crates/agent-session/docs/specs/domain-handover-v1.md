@@ -669,9 +669,11 @@ Only the exclusive native spawn path may consume this marker, durably
 before invoking tmux. Bind the launch to recoverable native evidence
 independent of the session record. Refuse handover admission on a host
 that cannot provide this guarantee. Refuse launch if it cannot persist
-the evidence. A session that no H binds may launch without saving the
-attempt only if no stale proof can survive. Only a missing file counts as
-absent. Refuse an already consumed or settled attempt. If saved evidence
+the evidence.
+
+A session that no H binds may launch without saving the attempt only if
+no stale proof can survive. Only a missing file counts as absent. Refuse
+an already consumed or settled attempt. If saved evidence
 cannot be read or validated before spawn, or saving the consumed marker
 fails, remove the file and confirm its absence before invoking tmux.
 Do the same before leaving an attempt unrecorded

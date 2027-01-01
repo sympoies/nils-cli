@@ -122,3 +122,30 @@ fn a_kept_record_resumes_from_the_broker_an_earlier_failure_left_behind() {
     assert_eq!(fixture.broker_position(), fixture.record_position());
     assert_eq!(fixture.registry()["brokers"][ID]["state"], "ready");
 }
+
+#[test]
+fn structured_claude_consumes_the_marker_on_an_ambiguous_launch() {
+    let fixture = Fixture::new();
+    // Structured resume is unsupported. Exercise the launcher directly with
+    // a saved attempt from a resume interrupted before spawn.
+    evidence::crash_at(Boundary::RecordWritten);
+    fixture.crash(Boundary::RecordWritten);
+    let mut record = fixture.record();
+    record
+        .extra
+        .insert("session_mode".into(), json!("structured"));
+    fixture.mark(GARBLED_LAUNCH, "");
+
+    let error = startup::start_interactive_tmux(
+        &fixture.tmux,
+        &fixture.root.join("claude"),
+        AgentKind::Claude,
+        &fixture.context.state_dir,
+        &record,
+        &[],
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), "tmux-runtime-identity-invalid");
+    assert_eq!(fixture.attempt()["launch"], "consumed");
+}
