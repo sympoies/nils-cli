@@ -182,8 +182,7 @@ pub(crate) struct BrokerRecord {
     /// existed, which is compatibility state rather than drift.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary_version: Option<String>,
-    /// How this broker replaced the one before it. A release that does not
-    /// know the field drops it, which later reads as a gap.
+    /// How this broker replaced its predecessor. A missing link signals a gap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_evidence: Option<resume_link::BrokerLink>,
 }
