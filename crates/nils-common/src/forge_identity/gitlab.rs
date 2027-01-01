@@ -1,8 +1,8 @@
 //! A stored GitLab session supplies the credential. Only the pinned HTTPS
 //! request sees the bearer header, on stdin.
 use super::{
-    Authorization, Error, Result, actor_probe_with_retry, clean_gh, parse_included_http_response,
-    probe,
+    Authorization, Error, Operation, Result, Target, actor_probe_with_retry, clean_gh,
+    parse_included_http_response, probe,
 };
 use serde_json::{Value, json};
 use std::process::Command;
@@ -68,41 +68,69 @@ fn unavailable(classification: &'static str, retryable: bool) -> Error {
     }))
 }
 
+impl Target {
+    /// The same validated project URL is used for planning and execution.
+    pub fn gitlab_project_url(&self) -> Result<String> {
+        let target = Target::new_gitlab(&self.host, &self.repo)?;
+        let path = target.repo.replace('/', "%2F");
+        Ok(format!("https://{}/api/v4/projects/{path}", target.host))
+    }
+}
+
 impl Authorization {
     pub(super) fn gitlab_actor(&self) -> Result<Value> {
-        actor_probe_with_retry(|| {
-            let mut command = probe::https_curl();
-            clean_gh(&mut command);
-            command.args([
-                "--header",
-                "@-",
-                "--url",
-                &format!("https://{}/api/v4/user", self.selection.target.host),
-            ]);
-            let header = format!("Authorization: Bearer {}\n", self.token);
-            let output =
-                probe::run_with_stdin(&mut command, header.as_bytes()).map_err(|error| {
-                    if error.code == "identity_probe_unavailable" {
-                        unavailable("curl_unavailable", false)
-                    } else {
-                        error
-                    }
-                })?;
-            let (status, _, _, body) = parse_included_http_response(&output.stdout);
-            match status {
-                Some(401) => Err(missing()),
-                Some(200) if output.status.success() => {
-                    serde_json::from_slice(body).map_err(|_| unavailable("invalid_response", false))
-                }
-                Some(code) => Err(unavailable(
-                    "http_error",
-                    code == 429 || (500..600).contains(&code),
-                )),
-                None => Err(unavailable(
-                    "transport",
-                    matches!(output.status.code(), Some(6 | 7 | 18 | 52 | 55 | 56)),
-                )),
+        let url = format!("https://{}/api/v4/user", self.selection.target.host);
+        actor_probe_with_retry(|| self.gitlab_get(&url))
+    }
+
+    /// Fetch only the authorized project's metadata, with no redirect or retry.
+    pub fn gitlab_project(&self) -> Result<Value> {
+        if !self.gitlab || self.selection.operation != Operation::ApiRead {
+            return Err(Error::new("identity_provider_unsupported"));
+        }
+        let endpoint = self.selection.target.gitlab_project_url()?;
+        let unavailable = || Error::new("identity_gitlab_project_unavailable");
+        let value = self
+            .gitlab_get(&endpoint)
+            .map_err(|error| match error.code {
+                "identity_actor_unavailable" => unavailable(),
+                _ => error,
+            })?;
+        if value.to_string().contains(&self.token) {
+            return Err(unavailable());
+        }
+        Ok(value)
+    }
+
+    fn gitlab_get(&self, endpoint: &str) -> Result<Value> {
+        let mut command = probe::https_curl();
+        clean_gh(&mut command);
+        command.args(["--header", "@-", "--url", endpoint]);
+        let header = format!("Authorization: Bearer {}\n", self.token);
+        let output = probe::run_with_stdin(&mut command, header.as_bytes()).map_err(|error| {
+            if error.code == "identity_probe_unavailable" {
+                unavailable("curl_unavailable", false)
+            } else {
+                error
             }
-        })
+        })?;
+        let (status, _, _, body) = parse_included_http_response(&output.stdout);
+        if matches!(status, Some(401 | 403)) {
+            self.invalidate_verification();
+        }
+        match status {
+            Some(401) => Err(missing()),
+            Some(200) if output.status.success() => {
+                serde_json::from_slice(body).map_err(|_| unavailable("invalid_response", false))
+            }
+            Some(code) => Err(unavailable(
+                "http_error",
+                code == 429 || (500..600).contains(&code),
+            )),
+            None => Err(unavailable(
+                "transport",
+                matches!(output.status.code(), Some(6 | 7 | 18 | 52 | 55 | 56)),
+            )),
+        }
     }
 }

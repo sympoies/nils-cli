@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 mod app_operation;
 pub(crate) mod fallback;
+pub(crate) mod gitlab;
 mod graphql_operation;
 mod queue_cmd;
 mod usage;
@@ -54,7 +55,11 @@ fn error(e: identity::Error) -> ForgeError {
         return ForgeError::validation_with_details(
             schema_version_for(BINARY, "identity", 1),
             e.code,
-            "GitHub actor lookup failed",
+            if details["cause"]["operation"] == "gitlab_actor_lookup" {
+                "GitLab actor lookup failed"
+            } else {
+                "GitHub actor lookup failed"
+            },
             details,
         );
     }
@@ -299,6 +304,18 @@ pub fn scope(cli: &Cli, global: &GlobalFlags) -> Result<Scope, ForgeError> {
             repo_lifecycle_positional(&cli.command).or(global.repo.as_deref()),
             git_remote_url,
         )?;
+        if ctx.provider == Provider::GitLab
+            && matches!(
+                &cli.command,
+                Some(Command::Repo(RepoArgs {
+                    command: Some(RepoCommand::View | RepoCommand::PushDefault(_)),
+                }))
+            )
+        {
+            // push-default writes through Git. Its only API call reads project metadata.
+            let target = gitlab::target(&ctx, &policy)?;
+            return Ok(enter_scope(Some((target, Operation::ApiRead))));
+        }
         if ctx.provider != Provider::GitHub {
             if matches!(
                 &cli.command,
@@ -482,6 +499,10 @@ pub(crate) fn quota_scope(call: &BackendCall) -> Option<identity::QuotaScope> {
 struct Explanation {
     enforced: bool,
     selection: Option<identity::Selection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actor_probe: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_scope: Option<&'static str>,
     credential_verified: bool,
     signing_key_verified: bool,
 }
@@ -515,6 +536,8 @@ fn run_inner(
     let mut payload = Explanation {
         enforced: policy.is_some(),
         selection: None,
+        actor_probe: None,
+        api_scope: None,
         credential_verified: false,
         signing_key_verified: false,
     };
@@ -558,7 +581,13 @@ fn run_inner(
             .map_err(error)?;
             (target, ctx.provider)
         };
-        if doctor && provider != Provider::GitHub {
+        if provider == Provider::GitLab {
+            if doctor || operation == Operation::ApiWrite {
+                return Err(error(identity::Error::new("identity_provider_unsupported")));
+            }
+            payload.actor_probe = Some("GET /api/v4/user (curl)");
+            payload.api_scope = Some("project metadata only");
+        } else if doctor && provider != Provider::GitHub {
             return Err(error(identity::Error::new("identity_provider_unsupported")));
         }
         let path = identity::managed_path_optional(None).map_err(error)?;
@@ -608,6 +637,9 @@ fn run_inner(
                 );
             } else {
                 println!("identity policy absent; existing behavior applies");
+            }
+            if let (Some(probe), Some(scope)) = (p.actor_probe, p.api_scope) {
+                println!("actor_probe={probe} api_scope={scope}");
             }
             if doctor && p.enforced {
                 println!("credential and signing key verified");

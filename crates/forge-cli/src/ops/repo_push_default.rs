@@ -889,6 +889,9 @@ fn load_repo_metadata<R: BackendRunner>(
     backend: &R,
     context: &crate::provider::ProviderContext,
 ) -> Result<repo_view::RepoViewPayload, ForgeError> {
+    if let Some(project) = crate::identity::gitlab::project(context)? {
+        return Ok(project);
+    }
     let call = repo_view::build_call_for_default_branch(context);
     let output = backend.run_with_timeout(&call, Some(DEFAULT_PROVIDER_TIMEOUT))?;
     repo_view::parse_backend_output(context, &output)

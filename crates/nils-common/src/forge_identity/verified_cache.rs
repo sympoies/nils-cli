@@ -183,6 +183,10 @@ impl Authorization {
         if output.status.success() || !(rejected(&output.stderr) || rejected(&output.stdout)) {
             return;
         }
+        self.invalidate_verification();
+    }
+
+    pub(super) fn invalidate_verification(&self) {
         let key = key(self);
         CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         if let Some(store) = Store::open(false) {
