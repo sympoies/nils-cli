@@ -5,12 +5,7 @@ const PROMPT: &str = "› \x1b[2mAsk Codex to do anything\x1b[22m\n\n  100% left
 const RESUMING: &str = "\x1b[2m  Resuming session…\x1b[0m\n────────────────────\n\
     › \x1b[2mAsk Codex to do anything\x1b[0m\n────────────────────\n  ? for shortcuts\n";
 
-fn restart_idle_codex(
-    screen: Option<&'static str>,
-    next: Option<&'static str>,
-) -> Result<Receipt, CliError> {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+fn idle_codex(root: &Path) -> (CliContext, fixture::FakeTmux, String) {
     let context = context(root);
     let mut record = seed_exited_session(&context, root);
     record.agent = "codex".into();
@@ -34,6 +29,16 @@ fn restart_idle_codex(
         .unwrap();
     }
 
+    (context, tmux, launch)
+}
+
+fn restart_idle_codex(
+    screen: Option<&'static str>,
+    next: Option<&'static str>,
+) -> Result<Receipt, CliError> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (context, tmux, launch) = idle_codex(root);
     // No hook or turn on the replacement. Only its terminal changes.
     let root = root.to_path_buf();
     let watcher = on_relaunch(&context, &launch, move |_, _| match screen {
@@ -58,6 +63,47 @@ fn restart_idle_codex(
         );
     }
     result
+}
+
+#[test]
+fn restart_diagnostic_preserves_app_server_failure_before_client_launch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let (context, tmux, launch) = idle_codex(&root);
+    let watcher = on_relaunch(&context, &launch, move |context, _| {
+        let agent = executable(&root.join("server"), "#!/bin/sh\nexit 127\n");
+        let status = ProcessCommand::new("sh")
+            .current_dir(&root)
+            .args([
+                "-c",
+                &crate::codex_app_server::launch_script(&[]),
+                "fixture",
+            ])
+            .args(["socket", "proxy", "handoff", "attached", "unused"])
+            .arg(&context.state_dir)
+            .arg(ID)
+            .arg(agent)
+            .arg(&root)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(1));
+        fs::remove_file(root.join("running")).unwrap();
+    });
+    let error = restart(&context, &restart_args(&tmux, false, 2)).unwrap_err();
+    watcher.join().unwrap();
+    assert_eq!(details(&error)["receipt"]["outcome"], "relaunch-exited");
+    let rows = crate::lifecycle::read(&context, ID, 10).unwrap();
+    let row = rows["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["operation"] == "startup-cause");
+    assert_eq!(
+        row.map(|row| &row["result"]["cause"]),
+        Some(&json!({
+            "operation":"restart", "stage":"app_server", "code":"app-server-start-failed"
+        }))
+    );
 }
 
 #[test]

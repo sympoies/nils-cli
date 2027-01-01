@@ -318,6 +318,46 @@ pub(crate) fn record_startup_cause_receipt(
         }
         _ => "unknown",
     };
+    append_startup_cause(
+        context,
+        record,
+        receipt.code,
+        json!({
+            "operation": receipt.operation,
+            "stage": receipt.stage,
+            "code": receipt.code,
+            "retryable": receipt.retryable && matches!(receipt.code, "session-record-lock-timeout" | "session-record-lock-busy"),
+            "binding_state": binding_state,
+            "binding_revision": receipt.binding_revision,
+        }),
+    )
+}
+
+/// Resume replaces the startup files. Snapshot only their allowlisted values
+/// and check ownership after reading so a later launch cannot supply the cause.
+pub(crate) fn record_restart_exit(context: &CliContext, record: &SessionRecord) {
+    let stage = crate::startup_stage_marker(context, record).unwrap_or_else(|| "runtime".into());
+    let code = crate::startup_failure_marker(context, record)
+        .map(|(code, _)| code)
+        .unwrap_or_else(|| crate::stopped_startup_failure_code(&stage).into());
+    let Ok(current) = crate::load_session_record(context, &record.id) else {
+        return;
+    };
+    if crate::ensure_same_session_identity(record, &current).is_err() {
+        return;
+    }
+    let cause = json!({"operation": "restart", "stage": stage, "code": code});
+    if append_startup_cause(context, record, &code, cause).is_err() {
+        eprintln!("warning: lifecycle-journal-unavailable");
+    }
+}
+
+fn append_startup_cause(
+    context: &CliContext,
+    record: &SessionRecord,
+    code: &str,
+    cause: Value,
+) -> Result<(), CliError> {
     let runtime = record.runtime.as_ref();
     append(
         context,
@@ -337,17 +377,10 @@ pub(crate) fn record_startup_cause_receipt(
             "session_generation": runtime.map(|runtime| runtime.generation),
             "result": {
                 "ok": false,
-                "code": receipt.code,
+                "code": code,
                 "message": "lifecycle operation failed; inspect the returned error code",
-                "proof_step": proof_step_for_code(receipt.code),
-                "cause": {
-                    "operation": receipt.operation,
-                    "stage": receipt.stage,
-                    "code": receipt.code,
-                    "retryable": receipt.retryable && matches!(receipt.code, "session-record-lock-timeout" | "session-record-lock-busy"),
-                    "binding_state": binding_state,
-                    "binding_revision": receipt.binding_revision,
-                }
+                "proof_step": proof_step_for_code(code),
+                "cause": cause,
             },
             "exit": null,
         }),

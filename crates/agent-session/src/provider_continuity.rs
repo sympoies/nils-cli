@@ -85,6 +85,15 @@ fn retained(record: &SessionRecord) -> Option<ProviderContinuity> {
         .then_some(proof)
 }
 
+pub(crate) fn restarted(record: &SessionRecord) -> bool {
+    retained(record).is_some_and(|proof| {
+        proof
+            .links
+            .last()
+            .is_some_and(|link| matches!(link.kind, Kind::Restart))
+    })
+}
+
 pub(crate) fn projection(record: &SessionRecord, status: &str) -> Option<ProviderContinuity> {
     (status == "running").then(|| retained(record)).flatten()
 }

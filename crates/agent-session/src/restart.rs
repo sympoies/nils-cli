@@ -685,6 +685,9 @@ fn restart_expecting(
         }
         Err(cause) => {
             let exited = cause == "provider-exited";
+            if exited {
+                crate::lifecycle::record_restart_exit(context, &relaunched);
+            }
             Err(failure(
                 "restart-not-ready",
                 "the session was relaunched but its provider did not reach a ready prompt in time",

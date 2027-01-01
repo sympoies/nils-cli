@@ -12,6 +12,17 @@ use std::process::Output;
 
 pub(super) const STDERR_FILE: &str = ".startup-stderr.log";
 
+pub(super) fn interactive_script(restart: bool) -> String {
+    let exec = if restart {
+        include_str!("startup/restart-exec.sh")
+    } else {
+        r#"exec "$@""#
+    };
+    format!(
+        "unset NO_COLOR AGENT_SESSION_TOKEN AGENT_SESSION_RELAY_URL AGENT_SESSION_RELAY_TOKEN AGENT_SESSION_RELAY_INGRESS_TOKEN AGENT_CONSOLE_COORDINATION_RELAYS AGENT_SESSION_CONSOLE_ATTESTED_CREATE_TOKEN; {exec}"
+    )
+}
+
 // tmux treats hash runs followed by `[` as literal style syntax in these
 // options, while other hashes introduce formats and need escaping.
 pub(super) fn literal_tmux_option(value: &str) -> String {
@@ -74,7 +85,11 @@ pub(super) fn start_interactive_tmux(
     add_runtime_tmux_environment(&mut command, state_dir, record)?;
     begin_held_runtime(&mut command, state_dir, record)?;
 
-    add_interactive_agent_environment(&mut command);
+    // A failed Codex capability probe can select plain tmux here on restart.
+    add_interactive_agent_environment(
+        &mut command,
+        !codex_app_server::runtime_is_supported(record) && provider_continuity::restarted(record),
+    );
 
     if agent == AgentKind::Codex && codex_app_server::runtime_is_supported(record) {
         let socket = codex_app_server::socket_path(record).ok_or_else(|| {
@@ -195,7 +210,7 @@ pub(super) fn start_resume_tmux(
         .arg(literal_tmux_option(&record.cwd));
     add_runtime_tmux_environment(&mut command, state_dir, record)?;
     begin_held_runtime(&mut command, state_dir, record)?;
-    add_interactive_agent_environment(&mut command);
+    add_interactive_agent_environment(&mut command, provider_continuity::restarted(record));
     command.arg(agent_bin);
     if record.agent == "codex" {
         isolate_codex_tui(&mut command, agent_bin, &record.agent_args);
