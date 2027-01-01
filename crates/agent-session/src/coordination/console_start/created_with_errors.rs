@@ -10,15 +10,45 @@ use serde_json::{Value, json};
 pub(crate) const EXIT: i32 = 20;
 pub(super) const OUTCOME: &str = "created_with_errors";
 
-/// The created session id an upstream error reports, when it has a safe shape.
-pub(super) fn id(details: &Value) -> Option<&str> {
-    details["created_session_id"].as_str().filter(|id| {
+fn valid_id(value: &Value) -> Option<&str> {
+    value.as_str().filter(|id| {
         !id.is_empty()
             && id.len() <= 128
             && id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     })
+}
+
+/// The created session id an upstream error reports, when it has a safe shape.
+pub(super) fn id(details: &Value) -> Option<&str> {
+    valid_id(&details["created_session_id"])
+}
+
+/// The created session id an upstream Console error reports.
+///
+/// For `create-outcome-unknown` only, `error.session_id` is also accepted with
+/// the same shape check as `error.details.created_session_id`. When both fields
+/// are present and disagree, neither is reported.
+pub(super) fn upstream_id(error: &Value) -> Option<&str> {
+    let details_raw = error
+        .pointer("/details/created_session_id")
+        .filter(|value| !value.is_null());
+    let details_id = details_raw.and_then(valid_id);
+    if error["code"] != "create-outcome-unknown" {
+        return details_id;
+    }
+    let session_raw = error.get("session_id").filter(|value| !value.is_null());
+    let session_id = session_raw.and_then(valid_id);
+    match (details_raw.is_some(), session_raw.is_some()) {
+        (true, true) => match (details_id, session_id) {
+            (Some(a), Some(b)) if a == b => Some(a),
+            _ => None,
+        },
+        (true, false) => details_id,
+        (false, true) => session_id,
+        (false, false) => None,
+    }
 }
 
 /// The daemon's answer: only the id, never upstream details.
@@ -77,5 +107,66 @@ mod tests {
         // A failure that never named a session keeps the plain not-recorded error.
         let error = super::super::persist_failed(&Err(CliError::runtime("refused", "no", None)));
         assert_eq!(id(error.details().expect("typed details")), None);
+    }
+
+    #[test]
+    fn upstream_id_accepts_session_id_only_for_create_outcome_unknown() {
+        assert_eq!(
+            upstream_id(&json!({
+                "code": "create-outcome-unknown",
+                "session_id": "edge-child-1"
+            })),
+            Some("edge-child-1")
+        );
+        assert_eq!(
+            upstream_id(&json!({
+                "code": "create-outcome-unknown",
+                "session_id": "edge-child-1",
+                "details": {"created_session_id": "edge-child-1"}
+            })),
+            Some("edge-child-1")
+        );
+        assert_eq!(
+            upstream_id(&json!({
+                "code": "create-outcome-unknown",
+                "details": {"created_session_id": "details-child-1"}
+            })),
+            Some("details-child-1")
+        );
+        for rejected in [
+            json!({"code": "create-outcome-unknown"}),
+            json!({"code": "create-outcome-unknown", "session_id": ""}),
+            json!({"code": "create-outcome-unknown", "session_id": "bad/id"}),
+            json!({"code": "create-outcome-unknown", "session_id": 42}),
+            json!({"code": "create-outcome-unknown", "session_id": "a".repeat(129)}),
+            json!({
+                "code": "create-outcome-unknown",
+                "session_id": "edge-child-1",
+                "details": {"created_session_id": "details-child-2"}
+            }),
+            json!({
+                "code": "create-outcome-unknown",
+                "session_id": "edge-child-1",
+                "details": {"created_session_id": "bad id"}
+            }),
+            json!({
+                "code": "create-outcome-unknown",
+                "session_id": "bad id",
+                "details": {"created_session_id": "details-child-2"}
+            }),
+            json!({"message": "bad gateway", "session_id": "ignored-child"}),
+            json!({"code": "console-start-unavailable", "session_id": "ignored-child"}),
+            json!({"code": "agent-profile-unavailable", "session_id": "ignored-child"}),
+        ] {
+            assert_eq!(upstream_id(&rejected), None, "{rejected}");
+        }
+        assert_eq!(
+            upstream_id(&json!({
+                "code": "console-start-unavailable",
+                "session_id": "ignored-child",
+                "details": {"created_session_id": "details-child-1"}
+            })),
+            Some("details-child-1")
+        );
     }
 }
