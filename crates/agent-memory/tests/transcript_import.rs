@@ -652,7 +652,7 @@ fn an_unattributed_later_answer_discards_the_earlier_candidate() {
 fn import_appends_a_late_frame_and_replays_the_closed_month_once() {
     let dir = TempDir::new().unwrap();
     let role = archive_dir(&dir).join("builder");
-    fs::create_dir(&role).unwrap();
+    fs::create_dir_all(&role).unwrap();
     let closed = role.join("2026-12.host-a.jsonl.zst");
     let source = claude_source(&["claude-main.jsonl"], Some(owner()));
     let empty = std::process::Command::new("zstd")
