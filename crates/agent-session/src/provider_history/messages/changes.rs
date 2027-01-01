@@ -68,7 +68,6 @@ impl HistoryCatalog {
         // Publish it atomically for the subsequent ordinary messages GET.
         let snapshot = Arc::new(scan_catalog(
             &self.sources,
-            &self.dsh_sources,
             &self.archives_root,
             &self.stars_root,
             self.session_state_dir.as_deref(),

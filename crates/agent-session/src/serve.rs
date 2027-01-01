@@ -73,7 +73,7 @@ use crate::codex_app_server::{self, ControlHandle};
 use crate::coordination::server as coordination_server;
 use crate::maintenance::{self, MaintenanceActionRequest, MaintenanceOperation};
 use crate::provider_history::{
-    self, DshHistorySource, HistoryCatalog, HistoryError, HistoryMessageDirection, HistorySource,
+    self, HistoryCatalog, HistoryError, HistoryMessageDirection, HistorySource,
 };
 use crate::provider_prompt::{
     LastPrompt, MAX_PROVIDER_PROMPT_BYTES, PROVIDER_PROMPT_CAPABILITY, ProviderKind,
@@ -371,28 +371,6 @@ struct AgentLaunchProfile {
     auto_resume_supported: bool,
     graceful_shutdown: Option<AgentLaunchProfileGracefulShutdown>,
     codex_usage_account: Option<String>,
-    dsh_history: Option<DshHistoryAdapterConfig>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DshHistoryAdapterConfig {
-    command: PathBuf,
-    root: PathBuf,
-    #[serde(default = "default_dsh_history_compression")]
-    compression: String,
-    #[serde(default)]
-    resume: Option<DshHistoryResumeCapability>,
-}
-
-fn default_dsh_history_compression() -> String {
-    "zstd".to_string()
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-enum DshHistoryResumeCapability {
-    ExactId,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -428,8 +406,6 @@ struct AgentLaunchProfileConfig {
     /// unchanged (auto-resume keys off native Claude usage).
     #[serde(default)]
     codex_usage_account: Option<String>,
-    #[serde(default)]
-    dsh_history: Option<DshHistoryAdapterConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -518,16 +494,6 @@ impl AgentLaunchProfiles {
                     "launch profile codex_usage_account must be a non-empty nickname",
                 ));
             }
-            if let Some(history) = config.dsh_history.as_ref()
-                && (!matches!(agent, AgentKind::Dsh)
-                    || !history.command.is_absolute()
-                    || !history.root.is_absolute()
-                    || !matches!(history.compression.as_str(), "zstd" | "none"))
-            {
-                return Err(invalid_agent_launch_profiles(
-                    "dsh_history requires a dsh profile, absolute command/root paths, and zstd or none compression",
-                ));
-            }
             entries.push(AgentLaunchProfile {
                 id: config.id,
                 label: label.to_string(),
@@ -540,7 +506,6 @@ impl AgentLaunchProfiles {
                 codex_usage_account: config
                     .codex_usage_account
                     .map(|nick| nick.trim().to_string()),
-                dsh_history: config.dsh_history,
             });
         }
         Ok(Self {
@@ -596,23 +561,6 @@ impl AgentLaunchProfiles {
             });
         }
         sources
-    }
-
-    fn dsh_history_sources(&self) -> Vec<DshHistorySource> {
-        self.entries
-            .iter()
-            .filter_map(|profile| {
-                profile
-                    .dsh_history
-                    .as_ref()
-                    .map(|history| DshHistorySource {
-                        agent_profile: profile.id.clone(),
-                        command: history.command.clone(),
-                        root: history.root.clone(),
-                        compression: history.compression.clone(),
-                    })
-            })
-            .collect()
     }
 
     fn ready_summaries(&self) -> Vec<AgentLaunchProfileSummary> {
@@ -698,12 +646,8 @@ impl AgentLaunchProfile {
             id: self.id.clone(),
             label: self.label.clone(),
             agent: self.agent.as_str().to_string(),
-            provider_resume_import_supported: self.provider_config_dir.is_some()
-                && matches!(self.agent, AgentKind::Codex | AgentKind::Claude),
-            history_resume_supported: self.provider_resume_import_supported()
-                || self.dsh_history.as_ref().is_some_and(|history| {
-                    history.resume == Some(DshHistoryResumeCapability::ExactId)
-                }),
+            provider_resume_import_supported: self.provider_resume_import_supported(),
+            history_resume_supported: self.provider_resume_import_supported(),
         }
     }
 
@@ -4731,31 +4675,18 @@ async fn history_list_handler(
     let catalog = state.history_catalog.clone();
     let title_cache = state.managed_history_titles.clone();
     let context = state.context.clone();
-    let launch_profiles = state.launch_profiles.clone();
     let machine = state.machine.clone();
     let response_machine = machine.clone();
     match tokio::task::spawn_blocking(move || {
         let titles = managed_history_titles(&context, &title_cache);
-        let mut page = catalog.list_with_titles(
+        catalog.list_with_titles(
             &machine,
             query.q.as_deref(),
             query.provider.as_deref(),
             query.cursor.as_deref(),
             query.limit.unwrap_or(50),
             &titles,
-        )?;
-        let ready_profiles = launch_profiles.ready_summaries();
-        for session in &mut page.sessions {
-            if session.provider == AgentKind::Dsh.as_str()
-                && let Some(profile_id) = session.agent_profile.as_deref()
-            {
-                let supported = ready_profiles
-                    .iter()
-                    .any(|profile| profile.id == profile_id && profile.history_resume_supported);
-                session.resumable = supported;
-            }
-        }
-        Ok::<_, HistoryError>(page)
+        )
     })
     .await
     {
@@ -4818,9 +4749,6 @@ async fn history_resume_handler_inner(
         let restored = history_resume_identity(&context, &machine, &history)?;
         match history.provider.as_str() {
             "agy" => history_resume::start_agy(&context, tmux_bin, history, restored, creation),
-            "dsh" => Err(history_resume_not_supported(
-                "DSH history resume is no longer supported",
-            )),
             "codex" | "claude" => {
                 let agent = AgentKind::from_name(&history.provider).expect("matched provider");
                 // Profile readiness can run the provider. Require a name first, then

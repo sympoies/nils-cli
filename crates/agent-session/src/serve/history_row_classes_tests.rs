@@ -1672,6 +1672,7 @@ async fn history_user_author_keeps_unclassified_codex_unknown() {
         .as_object_mut()
         .unwrap()
         .remove("internal_chat_message_metadata_passthrough");
+    row["payload"]["author"] = json!("person");
     let rows = Fixture::new("codex", &[row]).all(false, true).await;
     assert_eq!(rows[0]["author"], "unknown");
     assert_eq!(rows[0]["parts"][0]["author"], "unknown");
@@ -1730,43 +1731,6 @@ async fn history_user_author_preserves_queued_and_version_gated_prompts() {
     assert_eq!(rows[0]["parts"], json!([]));
     assert_eq!(rows[1]["author"], "person");
     assert_eq!(rows[1]["parts"][0]["author"], "person");
-}
-
-#[tokio::test]
-async fn history_user_author_ignores_adapter_claims() {
-    use std::os::unix::fs::PermissionsExt;
-    let mut f = Fixture::new("codex", &[]);
-    let root = f._temp.path();
-    let command = root.join("adapter");
-    fs::write(&command, r#"#!/bin/sh
-case "$1" in
-list) echo '{"schema_version":"dsh-runtime-kit.history.v1","data":[{"provider_session_id":"dsh-one","cwd":"/work","created_at":"2026-09-12T01:00:00Z","updated_at":"2026-09-12T02:00:00Z","revision":"rev-1"}]}' ;;
-summaries) echo '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}' ;;
-messages) echo '{"schema_version":"dsh-runtime-kit.history.v1","data":{"messages":[{"id":"dsh:3","role":"user","text":"hello","author":"person"}]}}' ;;
-esac
-"#).unwrap();
-    fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
-    let catalog = HistoryCatalog::new(
-        vec![],
-        provider_history::archive_root(root),
-        provider_history::star_root(root),
-    )
-    .with_dsh_sources(vec![provider_history::DshHistorySource {
-        agent_profile: "adapter".into(),
-        command,
-        root: root.into(),
-        compression: "none".into(),
-    }]);
-    f.history = catalog
-        .list("test", None, Some("dsh"), None, 10)
-        .unwrap()
-        .sessions[0]
-        .id
-        .clone();
-    let mut state = super::super::tests::state(root, Some(TOKEN), PathBuf::from("/unused-tmux"));
-    Arc::get_mut(&mut state).unwrap().history_catalog = Arc::new(catalog);
-    f.app = super::super::router(state);
-    assert_eq!(f.page("parts=v1").await["messages"][0]["author"], "unknown");
 }
 
 async fn claude_author_row(blocks: &[&str]) -> Value {

@@ -4,14 +4,13 @@ crates/agent-out/src/lib.rs	impl	2211
 crates/agent-session/src/activity.rs	impl	4927
 crates/agent-session/src/codex_app_server.rs	impl	4512
 crates/agent-session/src/codex_app_server/tests/mod.rs	test	7911
-crates/agent-session/src/lib.rs	impl	10939
+crates/agent-session/src/lib.rs	impl	10912
 crates/agent-session/src/lib.rs	test	6114
-crates/agent-session/src/provider_history.rs	impl	2086
 crates/agent-session/src/retitle.rs	impl	3271
 crates/agent-session/src/retitle_v3.rs	impl	3500
 crates/agent-session/src/retitle_v3.rs	test	3595
-crates/agent-session/src/serve.rs	impl	9209
-crates/agent-session/src/serve/tests.rs	test	21308
+crates/agent-session/src/serve.rs	impl	9137
+crates/agent-session/src/serve/tests.rs	test	21085
 crates/agent-session/tests/integration/cli.rs	test	11330
 crates/agent-session/tests/integration/coordination.rs	test	4916
 crates/agent-workflow-primitives/src/heuristic_inbox.rs	impl	4085

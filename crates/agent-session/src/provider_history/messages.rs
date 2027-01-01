@@ -76,21 +76,6 @@ impl HistoryCatalog {
                 include_parts,
             );
         }
-        if session.provider == "dsh" {
-            let source = self
-                .dsh_sources
-                .iter()
-                .find(|source| session.agent_profile.as_deref() == Some(&source.agent_profile))
-                .ok_or(HistoryError::NotFound)?;
-            return read_dsh_messages(
-                source,
-                &session.provider_session_id,
-                cursor,
-                limit,
-                direction,
-                include_parts,
-            );
-        }
         let deadline = Instant::now() + MESSAGE_SCAN_MAX_DURATION;
         let notices = history_images::native_notices::Bindings::load(
             self.session_state_dir.as_deref(),

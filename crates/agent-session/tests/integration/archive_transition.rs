@@ -310,6 +310,11 @@ fn a_deleted_session_leaves_a_private_note_until_its_turns_are_stored() {
         &[("ask", "OLD QUESTION"), ("say", "OLD ANSWER")],
     );
 
+    fs::write(
+        host.session_dir("one").join(".retired-provider-failure"),
+        b"failed",
+    )
+    .unwrap();
     let lock = hold_run(&host);
     assert_outcome(&transition(&host, &["delete", "one"]), "");
     assert!(!host.session_dir("one").exists());

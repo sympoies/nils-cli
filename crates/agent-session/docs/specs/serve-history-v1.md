@@ -13,8 +13,7 @@ history projection until its implementation slices merge.
 ### Provider session history
 
 `GET /history/sessions` returns a bounded, cursor-paged catalog of Codex, Claude and bound agy provider
-sessions. DSH launch profiles are retired, so serve does not configure a DSH history source. Optional `q`
-searches session metadata including exact archived/managed title, bounded
+sessions. Optional `q` searches session metadata including exact archived/managed title, bounded
 first-user-prompt preview when the provider scan supplies one, provider session id, provider,
 launch-profile id, cwd/repository label, machine, and timestamps.
 For a full Claude or Codex session UUID, the directly resolved session appears first,
@@ -81,9 +80,6 @@ Latest-prompt enrichment is limited to the returned catalog page, uses at most
 1 MiB per transcript and 16 MiB across one page, and is cached in process by
 transcript path, size, and modification time. It never adds a full-catalog
 transcript-body scan.
-
-Retained DSH provider history is not listed or resumed by the serve API. Remove
-retired DSH launch profiles from the daemon configuration.
 
 Rows optionally carry `row_class: "runtime_command"`, `"shell_command"` or
 `"compaction"` under [History row classes v1](history-row-classes-v1.md).
@@ -374,8 +370,7 @@ the first attempt to identify a retry after a lost reply. The daemon scans
 the owning provider source again, recomputes the opaque history identity, and
 derives provider id, cwd, profile, executable, and canonical resume arguments
 only from trusted server-side metadata. Codex and Claude use their existing
-provider-import behavior. DSH history resume returns
-`history-resume-not-supported` and does not create a session.
+provider-import behavior.
 
 A conversation keeps one managed identity across archive and resume. Archive
 records the managed session id and structured title state beside the title.
@@ -406,8 +401,7 @@ Claude resume rejects both an unknown account and a recorded host login
 before checking the launch profile.
 
 The history-resume boundary uses this bounded status mapping: 404
-`history-session-not-found`; 409 `provider-session-already-running` or
-`history-session-live`; 422
+`history-session-not-found`; 409 `history-session-live`; 422
 `history-resume-not-supported`, `history-resume-identity-mismatch` or
 `claude-account-required`; 503
 `history-resume-profile-unavailable` or `history-resume-account-unavailable`; and 500

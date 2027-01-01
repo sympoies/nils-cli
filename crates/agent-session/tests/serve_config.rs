@@ -286,6 +286,10 @@ fn unknown_keys_are_rejected_by_their_full_key_path() {
             "launch_profiles[0].env",
         ),
         (
+            "[[launch_profiles]]\nid = \"a\"\nlabel = \"A\"\nagent = \"codex\"\nagent_bin = \"/opt/a\"\n[launch_profiles.retired_history]\ncommand = \"/opt/history\"\nroot = \"/var/history\"\n",
+            "launch_profiles[0].retired_history",
+        ),
+        (
             "[retitle]\nprovider = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\ntimeout = 5\n",
             "retitle.timeout",
         ),
