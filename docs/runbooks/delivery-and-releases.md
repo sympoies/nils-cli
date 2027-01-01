@@ -374,7 +374,33 @@ ordinary PR. Use merged PR bodies and devlog fragments to cover these sections:
 `## Limitations`. Write `None.` under Upgrade notes when no action is required.
 Preparation and publication reject a missing file or an empty or missing Upgrade
 notes section. The release publishes the curated file followed by the generated
-changelog.
+changelog. A release that bumps a lineage, protocol or wire-schema version
+completes the [Schema/protocol bump gate](#schemaprotocol-bump-gate) first;
+the gate's plans are written in that release's `## Upgrade notes`.
+
+### Schema/protocol bump gate
+
+Recognize a bump by a new or changed `schema_version` value in stored session
+records, create bodies or remote service messages. The `agent-session` readers
+reject unknown fields, so even an added field is a cross-version break and
+needs this gate. The lineage v2 rollout in v1.47.11 is the reference incident
+(#4999, #4996). Before the release is cut, record all three items:
+
+1. **Migration plan.** What converts, the conversion command, the order across
+   daemons, live managed sessions and their per-session sidecars, the rollback
+   path, and how the operator tells it is done on every host. Worked example:
+   the lineage v2
+   [Rollout order](../../crates/agent-session/docs/specs/session-lineage-work-v2.md#rollout-order).
+2. **Cross-version plan.** Choose one: adjacent-version wire compatibility for
+   a stated window, following the bounded rollback window rule in
+   [DEVELOPMENT.md](../../DEVELOPMENT.md); or an explicit fleet cut-over where
+   every managed host upgrades in one window and no cross-host dispatch runs
+   until all hosts are done.
+3. **Live-session guard.** Conversion must not silently stop or strand live
+   managed sessions: it refuses while one would be affected, or it documents
+   the supported continuity path. Example: the `lineage-migrate-live-sessions`
+   refusal in the [v1.47.12 Upgrade
+   notes](../releases/v1.47.12.md#upgrade-notes).
 
 Before opening a version-bump PR, the release owner must:
 
@@ -384,6 +410,9 @@ Before opening a version-bump PR, the release owner must:
    both macOS partitions and the full-validation gate succeeded for that commit.
 3. Recheck `main` before opening the PR. If it advanced, repeat the validation
    for the new base. Investigate a failed run before preparing the release.
+4. Check whether the release bumps a lineage, protocol or wire-schema version.
+   If it does, complete the [schema/protocol bump
+   gate](#schemaprotocol-bump-gate) before opening the PR.
 
 The additional full run costs about 55 hosted macOS runner minutes per release
 based on scheduled run 41835167531, with a 120-minute maximum from the two job
