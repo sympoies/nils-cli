@@ -1,4 +1,3 @@
-use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -155,23 +154,6 @@ struct ActivityEvent {
     tool_call: Option<crate::tool_call::ToolCallEvidence>,
     confidence: &'static str,
     source_kind: &'static str,
-}
-
-pub fn read_stdin() -> Result<Vec<u8>, HookError> {
-    let mut input = Vec::new();
-    std::io::stdin()
-        .take((MAX_PROVIDER_BYTES + 1) as u64)
-        .read_to_end(&mut input)
-        .map_err(|_| {
-            HookError::runtime("provider-input-read-failed", "failed to read hook input")
-        })?;
-    if input.len() > MAX_PROVIDER_BYTES {
-        return Err(HookError::data(
-            "provider-input-too-large",
-            "provider hook input exceeds 1 MiB",
-        ));
-    }
-    Ok(input)
 }
 
 pub fn normalize(

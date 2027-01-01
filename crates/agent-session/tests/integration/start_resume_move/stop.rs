@@ -500,6 +500,28 @@ fn managed_stop_retains_the_source_for_signed_export(
         }
     }
     assert!(!root.join("input").exists());
+    if agent == "codex" && completion.is_none() && !replace_before_export {
+        let plan = run(&[
+            "plan",
+            "--session",
+            "source",
+            "--incarnation",
+            INCARNATION,
+            "--destination",
+            "host-b",
+        ]);
+        assert_eq!(plan.code, 0, "{}", plan.stdout_text());
+        let mut changed = history_line.clone();
+        changed["payload"]["history_base"] = json!({"thread_id":THREAD,"end_ordinal_exclusive":5});
+        write_private(&history, changed.to_string().as_bytes());
+        assert_eq!(code(&stop_args), "resume-move-history-unsupported");
+        assert!(!root.join("buffer").exists());
+        assert!(!root.join("input").exists());
+        assert!(!root.join("exit-request").exists());
+        assert!(!coordination.join("resume-move-source.v1.json").exists());
+        write_private(&history, history_bytes.as_bytes());
+    }
+
     let record_bytes = if let Some(completion) = completion {
         let assert_busy = |cause: &str| {
             let refusal = run(&stop_args).stdout_json();

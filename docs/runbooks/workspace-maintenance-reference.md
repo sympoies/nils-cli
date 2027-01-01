@@ -361,20 +361,20 @@ Help, plan-only inspection, and the explicit docs-only lane do not take a slot.
 | Knob | Default | Purpose |
 | --- | --- | --- |
 | `NILS_CLI_GATE_SLOTS` | `1` | Maximum concurrent code gates for the user on this host. |
-| `NILS_CLI_GATE_TIMEOUT_SECONDS` | `3600` | Best-effort gate and contained-runner queue timeout in seconds. |
+| `NILS_CLI_GATE_TIMEOUT_SECONDS` | `3600` | Best-effort gate queue timeout in seconds. |
 | `NILS_CLI_GATE_UPGRADE_LOCK` | unset | Optional path to a shared lock that protects running gates during host tool upgrades on Linux and macOS. |
 | `NILS_CLI_GATE_PRIORITY` | `normal` | `urgent` tickets precede normal tickets; FIFO within each priority. Other values fail before queueing. |
-| `NILS_CLI_RUNNER_MAX` | `max(1, min(2, CPU count / 4, MemAvailable / 4 GiB))` | Host contained-runner slots and upper bound on nextest/libtest concurrency; integer division. |
+| `NILS_CLI_RUNNER_MAX` | `max(1, min(2, CPU count / 4, MemAvailable / 4 GiB))` | Upper bound on nextest/libtest concurrency; integer division. |
 | `CARGO_BUILD_JOBS` | `1` | Cargo compilation concurrency, including coverage compilation; clamped to the runner maximum. |
 | `NILS_CLI_GATE_MEMORY_MAX_GIB` | `16` | Linux aggregate hard memory cap per gate. |
 | `NILS_CLI_GATE_MEMORY_HIGH_GIB` | `75%` of the hard cap, rounded down, minimum `1` | Linux memory throttle threshold (`12` GiB with defaults). |
 | `NILS_CLI_GATE_MEMORY_THROTTLE_SECONDS` | `300` | Linux sustained over-throttle budget; a workload throttled in every sample and stalling on memory for this long is stopped with exit `124` instead of holding the gate. |
 | `NILS_CLI_GATE_MIN_AVAILABLE_GIB` | `20` | Linux admission requires at least this much `MemAvailable`; keeps its ticket while waiting. A floor above `MemTotal` fails immediately. |
 
-These defaults intentionally serialize ordinary `agent-hook` finish-line
-workloads across checkouts, including small commands. The 16 GiB no-swap cap
-and one-hour gate queue reminder interval are the default resource policy. Configure
-the shared runner and gate limits together to permit additional concurrency.
+These defaults intentionally serialize code gates across checkouts. The 16 GiB
+no-swap cap and one-hour gate queue reminder interval are the default resource
+policy. Configure the runner and gate limits together to permit additional
+concurrency.
 If the admission floor exceeds the host's total memory, the wrapper rejects it
 before joining the queue; lower the floor and memory caps together on a smaller
 dedicated host.
@@ -420,8 +420,7 @@ Missing containment fails closed. The outer wrapper stops the slice when the
 gate exits, including after a memory failure. On macOS the memory scope and
 `MemAvailable` admission floor are documented no-ops; semaphore and Cargo/test
 limits still apply. Interrupting the macOS supervisor terminates its workload
-process group before releasing admission. This fallback does not change
-`agent-hook`'s Linux-only contained-execution support.
+process group before releasing admission.
 
 The kernel throttles a cgroup over its `memory.high` instead of failing it, so
 a build that cannot fit can run for hours while holding its gate. While a
@@ -481,7 +480,7 @@ but a controller remains in v1, missing v2 files are reported as unavailable.
 The receipt does not add an outer cap or alter admission, cleanup,
 runner counts, or the gate-owned scope/slice budget.
 
-Use consistent semaphore and runner settings across callers on the same host.
+Use consistent semaphore settings across callers on the same host.
 For example, on a host with capacity reserved for two gates:
 
 ```bash
@@ -491,29 +490,13 @@ NILS_CLI_GATE_SLOTS=2 NILS_CLI_RUNNER_MAX=2 \
 ```
 
 Budget at least `gate slots × memory cap`, plus capacity for interactive work.
-The runner cap is shared across gates; raising gate slots does not multiply it.
-With a cap of at least two, one slot is reserved for admitted-gate children;
-ordinary contained commands use the remaining slots. This prevents queued outer
-gates from consuming all capacity needed by an admitted gate. Gate children
-prefer the reserved slot and may also use any free ordinary slot, preserving
-the total cap. A complete gate already inside a contained runner requires
-`NILS_CLI_RUNNER_MAX` of at least two and fails immediately otherwise. Use
-`NEXTEST_TEST_THREADS=1` with a runner cap of two for a nested gate with one
-test workload at a time.
-On a host with fewer than eight CPUs, the derived runner maximum is one;
-set `NILS_CLI_RUNNER_MAX=2` explicitly when a finish-line contained command
-must run a complete gate, while retaining a lower test-thread setting.
-For two gates that themselves run as contained commands, a runner cap of four
-allows both outer units and their child workloads; keep
-`NEXTEST_TEST_THREADS=2`, `RUST_TEST_THREADS=2`, and `CARGO_BUILD_JOBS=1`
-to preserve each gate's conservative workload concurrency.
-Caller `NEXTEST_TEST_THREADS` and `RUST_TEST_THREADS` values can lower test
-concurrency; the wrapper clamps higher values to the runner maximum.
+`NILS_CLI_RUNNER_MAX` bounds the test concurrency of each gate. Caller
+`NEXTEST_TEST_THREADS` and `RUST_TEST_THREADS` values can lower it; the wrapper
+clamps higher values to the runner maximum.
 `NILS_CLI_RESOURCE_STATE_DIR` is the resolved host lock directory propagated to
-contained runners, so test fixtures changing `HOME` or `XDG_STATE_HOME` cannot
+the gate's children, so test fixtures changing `HOME` or `XDG_STATE_HOME` cannot
 create independent pools. Keep that directory consistent across callers.
-`NILS_CLI_GATE_ACTIVE`, `NILS_CLI_GATE_SLICE`, and
-`NILS_CLI_CONTAINED_RUNNER_ACTIVE` are internal wrapper state;
+`NILS_CLI_GATE_ACTIVE` and `NILS_CLI_GATE_SLICE` are internal wrapper state;
 ordinary callers should leave them unset.
 `NILS_CLI_LOCAL_FAST_PLAN` is an internal one-use planning handoff, removed
 before checks run; local-fast resolves docs-only, no-change and usage-error

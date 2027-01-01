@@ -1103,8 +1103,20 @@ exec python3 "${0%/*}/fake-composer.py" claude normal /dev/null
         &[],
     );
     assert_eq!(marked.code, 0, "{}", marked.stderr_text());
-    let marked_record: Value = serde_json::from_slice(&fs::read(&close_path).unwrap()).unwrap();
+    let mut marked_record: Value = serde_json::from_slice(&fs::read(&close_path).unwrap()).unwrap();
     assert!(marked_record["boot_recovery"]["shutdown_boot_id"].is_string());
+    // Stop only the private target and model a reboot, as for private-boot above.
+    // Delete can then prove the marked runtime stopped without live host teardown.
+    assert!(
+        Command::new(&tmux)
+            .args(["kill-session", "-t", "=hs-private-close"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    marked_record["delete_tmux_identity"]["pid_namespace"]["boot_id"] =
+        json!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    fs::write(&close_path, serde_json::to_vec(&marked_record).unwrap()).unwrap();
     let closed = run(
         tmp.path(),
         &[

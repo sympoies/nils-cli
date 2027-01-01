@@ -1,4 +1,5 @@
 use super::{LinuxProcessIdentity, SessionTerminationFailure};
+use std::path::PathBuf;
 use std::{fs, io};
 
 pub(super) fn read_linux_process_identity(
@@ -47,6 +48,51 @@ fn identity_from_stat(
     }))
 }
 
+pub(super) fn linux_process_control_group_path(
+    pid: libc::pid_t,
+) -> Result<Option<PathBuf>, SessionTerminationFailure> {
+    cgroup_path_from_text(fs::read_to_string(format!("/proc/{pid}/cgroup")))
+}
+
+fn cgroup_path_from_text(
+    text: io::Result<String>,
+) -> Result<Option<PathBuf>, SessionTerminationFailure> {
+    let text = match text {
+        Ok(text) => text,
+        // procfs can open the cgroup inode before exit, then return ESRCH when
+        // reading it after the task is reaped. Both errors prove absence.
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            return Ok(None);
+        }
+        Err(_) => return Err(SessionTerminationFailure::VerificationFailed),
+    };
+    let mut unified = text.lines().filter_map(|line| {
+        let (hierarchy, rest) = line.split_once(':')?;
+        let (controllers, path) = rest.split_once(':')?;
+        (hierarchy == "0" && controllers.is_empty()).then_some(path)
+    });
+    let Some(path) = unified.next() else {
+        return Ok(None);
+    };
+    if unified.next().is_some() {
+        return Err(SessionTerminationFailure::VerificationFailed);
+    }
+    let path = PathBuf::from(path);
+    if !path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err(SessionTerminationFailure::VerificationFailed);
+    }
+    Ok(Some(path))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,5 +120,29 @@ mod tests {
         assert!(identity_from_stat(pid, read).unwrap().is_none());
         assert!(read_linux_process_identity(pid).unwrap().is_none());
         assert!(identity_from_stat(pid, Err(io::ErrorKind::PermissionDenied.into())).is_err());
+    }
+
+    #[test]
+    fn reaped_process_cgroup_descriptor_is_absent_not_unverified() {
+        let mut child = Command::new("sh")
+            .args(["-c", "read line"])
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id() as libc::pid_t;
+        let mut cgroup = fs::File::open(format!("/proc/{pid}/cgroup")).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let mut text = String::new();
+        let read = cgroup.read_to_string(&mut text).map(|_| text);
+        assert_eq!(read.as_ref().unwrap_err().raw_os_error(), Some(libc::ESRCH));
+        assert_eq!(cgroup_path_from_text(read), Ok(None));
+        assert_eq!(linux_process_control_group_path(pid), Ok(None));
+        assert_eq!(
+            cgroup_path_from_text(Err(io::ErrorKind::PermissionDenied.into())),
+            Err(SessionTerminationFailure::VerificationFailed)
+        );
     }
 }
