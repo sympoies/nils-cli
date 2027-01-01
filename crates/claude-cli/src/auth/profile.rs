@@ -1,5 +1,7 @@
 //! Authority-side profile commands: save, use, current, refresh, auto-refresh.
 
+mod login_failure;
+
 use nils_common::cli_contract::exit;
 use nils_common::diag_output;
 use nils_common::env as shared_env;
@@ -504,6 +506,11 @@ pub fn refresh(
                 .collect::<Vec<_>>()
                 .join(",")
         );
+        for failure in &result.failed {
+            if matches!(failure.code, "refresh-rejected" | "refresh-failed") {
+                eprintln!("claude-cli: {}: {}", failure.profile, failure.message);
+            }
+        }
         if let Some(projected) = &result.projected {
             println!(
                 "claude-cli: projected={} projection_failed={}",
@@ -562,13 +569,7 @@ fn exchange_refresh_token(name: &str, profile: &Profile, timeout: Duration) -> A
     let failure =
         match output_with_limits_retry_io(&mut command, timeout, MAX_REFRESH_OUTPUT_BYTES, 1) {
             Ok(output) if output.status.success() => None,
-            Ok(output) => Some(AuthError::runtime(
-                "refresh-rejected",
-                format!(
-                    "claude auth login exited {}",
-                    output.status.code().unwrap_or(-1)
-                ),
-            )),
+            Ok(output) => Some(login_failure::classify(&output)),
             Err(ProcessOutputError::Io(err)) => Some(AuthError::runtime(
                 "refresh-launch-failed",
                 format!("claude: {err}"),

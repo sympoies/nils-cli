@@ -229,6 +229,21 @@ as `codex-cli auth remote`, and both use the shared
   - If `claude auth login` times out or exits non-zero after it already
     rotated the login, the refresh still fails, but the rotated login is saved
     to the profile when its recorded account matches, and quarantined otherwise.
+  - For a nonzero exit, check `result.failed[].code` and `message` in JSON.
+    Text mode shows the code in the summary and the exit status and reason on
+    stderr. Neither mode prints the child's output.
+    - `refresh-rejected` means the provider explicitly refused the token
+      (for example, [`invalid_grant`](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)).
+      Sign in again if no usable rotated login was saved.
+    - `refresh-failed` means a new login is not necessarily required. Check
+      the network or client configuration first. Unrecognized diagnostics,
+      a bare HTTP status and silent exits give the reason `unknown`.
+    - Launch failures (`refresh-launch-failed`), timeouts (`refresh-timeout`)
+      and excess output (`refresh-output-too-large`) also do not establish
+      that a new login is needed.
+  - The command never retries the exchange. Check for a saved or quarantined
+    login before retrying and limit retries because
+    [refresh tokens are single-use](https://code.claude.com/docs/en/env-vars).
 - `auth remote export`: Print a profile's access-only payload (`profile`, the
   access fields of `claudeAiOauth`, `oauthAccount`) for SSH transport. `--all`
   prints `{"current": <name|null>, "profiles": [<payload>...]}` in one call.
