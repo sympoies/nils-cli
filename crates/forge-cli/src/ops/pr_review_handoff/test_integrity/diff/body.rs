@@ -348,9 +348,7 @@ impl<'a> Source<'a> {
             let mut child = line;
             while let Some(class) = self.python_parent[child] {
                 let header = self.masked[class].trim_start();
-                let Some(name) = header.strip_prefix("class ") else {
-                    return None;
-                };
+                let name = header.strip_prefix("class ")?;
                 // Pytest collects `Test` classes without a constructor and
                 // unittest classes. It ignores a test method in any other.
                 collected &= !self.python_constructors.contains(&class)
