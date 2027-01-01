@@ -107,11 +107,43 @@ pub(super) fn tmux_kill_captured_runtime_with_timeout(
     }
 }
 
+/// Whether a `cgroup.kill` write error indicates the kernel has already marked
+/// the scope dead (`ENOENT` from `cgroup_kn_lock_live`) or deactivated its
+/// kernfs node (`ENODEV`) during an in-flight `rmdir`.
+#[cfg(target_os = "linux")]
+fn cgroup_kill_error_may_be_in_flight_removal(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(libc::ENODEV | libc::ENOENT))
+}
+
 /// Only a positively observed removal proves the scope's stop: a removal state
 /// that cannot be read must never count as removed.
 #[cfg(target_os = "linux")]
 fn scope_removal_proves_stop(removed: Result<bool, SessionTerminationFailure>) -> bool {
     matches!(removed, Ok(true))
+}
+
+/// During `rmdir` of an emptied scope, kernfs deactivates `cgroup.kill`
+/// (`ENODEV`) before the directory dentry's link count drops to zero. Poll the
+/// pinned directory fd within `timeout` until removal is positively observed;
+/// fail closed immediately if the removal state becomes unreadable.
+#[cfg(target_os = "linux")]
+fn scope_removal_proves_stop_within<F>(timeout: Duration, mut check: F) -> bool
+where
+    F: FnMut() -> Result<bool, SessionTerminationFailure>,
+{
+    let started_at = Instant::now();
+    loop {
+        match check() {
+            Ok(true) => return true,
+            Err(_) => return false,
+            Ok(false) => {}
+        }
+        let remaining = timeout.saturating_sub(started_at.elapsed());
+        if remaining.is_zero() {
+            return false;
+        }
+        thread::sleep(DELETE_TERMINATION_VERIFY_POLL_INTERVAL.min(remaining));
+    }
 }
 
 pub(super) fn terminate_captured_process_runtime(
@@ -138,16 +170,30 @@ pub(super) fn terminate_captured_process_runtime(
                 control_group.thaw_on_drop = false;
                 thaw_after_kill
             });
-        match kill_pinned_control_group(pinned_runtime) {
+        let control_group = pinned_runtime
+            .control_group
+            .as_ref()
+            .ok_or(SessionTerminationFailure::RuntimeIdentityUnavailable)?;
+        match write_control_group_file_io(&control_group.kill_fd, b"1") {
             Ok(()) => {}
             // The tmux kill can end every member first, and the manager then
-            // removes the empty scope: its files fail with ENODEV. The pinned
-            // directory proves that stop; the checks below still verify it.
-            Err(SessionTerminationFailure::VerificationFailed)
-                if pinned_runtime.control_group.as_ref().is_some_and(|group| {
-                    scope_removal_proves_stop(pinned_control_group_was_removed(&group.directory_fd))
-                }) => {}
-            Err(reason) => return Err(reason),
+            // removes the empty scope: its files fail with ENODEV while kernfs
+            // drains before unlinking the directory. The pinned directory
+            // proves that stop; the checks below still verify it.
+            Err(err) if cgroup_kill_error_may_be_in_flight_removal(&err) => {
+                if !scope_removal_proves_stop_within(verify_timeout, || {
+                    pinned_control_group_was_removed(&control_group.directory_fd)
+                }) {
+                    return Err(SessionTerminationFailure::VerificationFailed);
+                }
+            }
+            Err(_) => {
+                if !scope_removal_proves_stop(pinned_control_group_was_removed(
+                    &control_group.directory_fd,
+                )) {
+                    return Err(SessionTerminationFailure::VerificationFailed);
+                }
+            }
         }
         signal_pinned_process_runtime(pinned_runtime, process_session_id)?;
         if thaw_after_kill {
