@@ -206,7 +206,14 @@ fn forwarded(code: Option<&str>, message: &Value) -> CliError {
     let code = code
         .filter(|code| is_code(code))
         .unwrap_or(UNAVAILABLE_CODE);
-    let message = bounded_line(message).unwrap_or("the console start request failed");
+    // An oversize refusal stays actionable without the edge message: the
+    // generic text names the cause and invents no byte limit.
+    let fallback = if code == "request-too-large" {
+        "the console start request is too large"
+    } else {
+        "the console start request failed"
+    };
+    let message = bounded_line(message).unwrap_or(fallback);
     match code {
         INVALID_CODE
         | "console-start-service-invalid"
@@ -232,7 +239,8 @@ fn forwarded(code: Option<&str>, message: &Value) -> CliError {
         | "launch-env-value-invalid"
         | "launch-env-invalid"
         | "launch-env-key-duplicate"
-        | "launch-env-assignment-invalid" => CliError::usage(code, message, None),
+        | "launch-env-assignment-invalid"
+        | "request-too-large" => CliError::usage(code, message, None),
         "session-mode-config-invalid"
         | "session-mode-resume-unsupported"
         | "session-mode-unsupported"
@@ -1198,6 +1206,27 @@ mod tests {
                 (error.code.as_str(), error.message.as_str()),
                 (UNAVAILABLE_CODE, "the console start request failed"),
                 "{code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn forwarded_request_too_large_is_a_usage_error() {
+        for (message, expected) in [
+            (
+                json!("request body exceeds the 262144-byte limit"),
+                "request body exceeds the 262144-byte limit",
+            ),
+            (json!(null), "the console start request is too large"),
+            (
+                json!("body\u{1b}[2J"),
+                "the console start request is too large",
+            ),
+        ] {
+            let error = forwarded(Some("request-too-large"), &message).into_inner();
+            assert_eq!(
+                (error.code.as_str(), error.message.as_str(), error.exit_code),
+                ("request-too-large", expected, 64)
             );
         }
     }
