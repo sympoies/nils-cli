@@ -368,12 +368,17 @@ never races a late writer.
 
 ### Fail open
 
-A failed write never fails or blocks the turn or the hook. The row is written
-as one file `<id>.json` (mode `0600`) in a spool directory beside the archive,
-`<archive dir>.spool/`. The next writer call, or the reconciler, drains the
-spool by appending each row and deleting its spool file; the `id` makes a retry
-idempotent. The next writer call has little time and can leave rows of a large
-month in the spool. A reconcile run has no such limit.
+A failed write never fails or blocks the turn or the hook. The 250 ms
+`agent-hook` deadline includes starting the archive helper. Expiry is silent.
+If the helper stops before it spools a row, there is no receipt to replay.
+Reconciliation can recover a missed prompt or answer only from a retained
+transcript eligible for import.
+
+The writer spools each row as one file `<id>.json` (mode `0600`) in a directory
+beside the archive, `<archive dir>.spool/`. The next writer call or the
+reconciler drains the spool by appending each row and deleting its spool file.
+The `id` makes a retry idempotent. The next writer call has little time and
+can leave rows of a large month in the spool. A reconcile run has no such limit.
 
 ### Readers
 
