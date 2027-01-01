@@ -23,6 +23,7 @@ mod auth_incident;
 pub mod auto_resume;
 mod board;
 mod claude_account;
+mod claude_structured;
 #[doc(hidden)]
 pub mod cli;
 #[doc(hidden)]
@@ -3694,13 +3695,10 @@ pub(crate) fn claude_prompt_queue_count(
     send_submit::claude_queue_occurrences(&pane, text)
 }
 
-/// Claude Code exposes no control socket, so its structured prompt submission
-/// is delivered through the live pane rather than a provider RPC. Support is
-/// therefore exactly "this daemon can still address an ordinary tmux runtime for
-/// a Claude session". Delivery alone is never an acknowledgement; the caller
-/// observes the provider's own turn event afterwards.
+/// Terminal Claude submits through the pane and waits for provider evidence.
 pub(crate) fn claude_structured_prompt_supported(record: &SessionRecord) -> bool {
     record.agent == "claude"
+        && !claude_structured::is_ours(record)
         && record
             .runtime
             .as_ref()
@@ -3742,7 +3740,7 @@ fn send_input_serialized_with_title_guard(
     let mut manual_input = ManualInputSection::new(record_lock);
     let mut current = load_session_record(context, &expected.id)?;
     ensure_same_session_identity(expected, &current)?;
-    agy::ensure_terminal_writable(&current)?;
+    structured_runtime::ensure_terminal_writable(&current)?;
     // Title persistence completes before this best-effort Claude prompt-bar
     // projection. A newer title may win while this caller is waiting to regain
     // the session lock, so suppress the stale side effect instead of sending an

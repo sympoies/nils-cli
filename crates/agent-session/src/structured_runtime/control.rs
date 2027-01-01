@@ -473,12 +473,32 @@ pub(crate) fn inspect(
     context: &CliContext,
     record: &SessionRecord,
 ) -> Result<BridgeStatus, CliError> {
+    inspect_bound(context, record, false)
+}
+
+/// A new bridge can already have a conversation id before the host has
+/// published its process pair. Require the id and both live process proofs.
+pub(crate) fn inspect_launch(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<BridgeStatus, CliError> {
+    if conversation(record)?.is_none() || !matches!(recorded_processes(record), Ok(None)) {
+        return Err(invalid_binding());
+    }
+    inspect_bound(context, record, true)
+}
+
+fn inspect_bound(
+    context: &CliContext,
+    record: &SessionRecord,
+    launching: bool,
+) -> Result<BridgeStatus, CliError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| unavailable())?;
     runtime.block_on(async {
-        tokio::time::timeout(CONTROL_TIMEOUT, inspect_async(context, record))
+        tokio::time::timeout(CONTROL_TIMEOUT, inspect_async(context, record, launching))
             .await
             .map_err(|_| unavailable())?
     })
@@ -487,6 +507,7 @@ pub(crate) fn inspect(
 async fn inspect_async(
     context: &CliContext,
     record: &SessionRecord,
+    launching: bool,
 ) -> Result<BridgeStatus, CliError> {
     let path = (spec(record)?.socket)(context, record)?;
     let before = check_socket(&path)?;
@@ -518,6 +539,12 @@ async fn inspect_async(
     let Response::Ready { status } = response else {
         return Err(invalid_binding());
     };
+    if launching {
+        if expected_conversation != Some(status.conversation_id.as_str()) {
+            return Err(invalid_binding());
+        }
+        return verify_status(record, binding, None, peer_pid, status);
+    }
     verify_status(record, binding, expected_conversation, peer_pid, status)
 }
 

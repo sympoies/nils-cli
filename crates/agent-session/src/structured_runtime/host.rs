@@ -12,7 +12,7 @@ use crate::{CliContext, CliError, SessionRecord, SessionTerminationFailure};
 pub(crate) type Runtime = &'static dyn StructuredRuntime;
 
 pub(crate) fn for_record(record: &SessionRecord) -> Option<Runtime> {
-    crate::agy::runtime::for_record(record)
+    crate::agy::runtime::for_record(record).or_else(|| crate::claude_structured::for_record(record))
 }
 
 /// Bind a fresh launch once. A failed configuration leaves no session.

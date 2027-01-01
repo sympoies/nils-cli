@@ -94,6 +94,9 @@ fn run(context: &CliContext, command: Command, attested_create_token: Option<Str
         Command::Work(args) => lineage::run_work(context, args),
         Command::Workspace(args) => origin::run(context, args),
         Command::Serve(args) => serve::run_serve(context, args, attested_create_token),
+        Command::ClaudeStructuredBridge { id } => {
+            crate::claude_structured::run_bridge(context, &id)
+        }
         Command::AgyAcpBridge { id } => agy::run_bridge(context, &id),
         Command::CodexAppServerProxy(args) => codex_app_server::run_proxy(context, args),
         Command::Delete(args) => run_delete(context, args),

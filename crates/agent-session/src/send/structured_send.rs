@@ -46,7 +46,14 @@ pub(super) fn deliver(
         .map_err(|code| refused_before_claim(&record, &code))?;
     admission.deadline += preparation.elapsed;
     let mut delivery = admission.claim_key()?;
-    preflight(admission.check(None, "claimed"))?;
+    preflight(admission.check(None, "claimed")).map_err(|mut error| {
+        if crate::claude_structured::is_ours(&record)
+            && let Some(details) = error.details_mut()
+        {
+            details["dispatched"] = json!(false);
+        }
+        error
+    })?;
     let mut prepared = false;
     prepare_guarded_input(context, &mut record, true, &mut prepared)?;
     record.updated_at = ZonedDateTime::now().timestamp().to_string();

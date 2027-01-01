@@ -26,10 +26,10 @@ pub(crate) mod in_flight_tool;
 use claude_attention::{
     OpenToolCalls, claude_attention_supersedes_open_turn, late_claude_attention_for_closed_turn,
 };
-#[path = "activity/claude_completion.rs"]
 mod claude_completion;
 mod claude_session_start;
-#[path = "activity/codex_attention_source_guard.rs"]
+#[path = "claude_structured/activity.rs"]
+pub(crate) mod claude_stream;
 mod codex_attention_source_guard;
 pub(crate) use codex_attention_source_guard::codex_protocol_attention_source_guard_configured;
 #[cfg(test)]
@@ -41,16 +41,13 @@ mod codex_quiet;
 mod codex_resume_identity;
 pub(crate) use codex_resume_identity::ingest_provider_hook_fail_open;
 use codex_resume_identity::provider_resume_from_user_prompt_hook;
-#[path = "activity/registration.rs"]
 mod registration;
 use registration::{
     agent_hook_claude_readiness, agent_hook_codex_configured, codex_notification_config_path,
     owned_command, provider_config_path,
 };
-#[path = "activity/completion_admission.rs"]
 mod completion_admission;
 mod completion_diagnostic;
-#[path = "activity/completion_receipts.rs"]
 mod completion_receipts;
 mod stream_diagnostic;
 pub(crate) use codex_quiet::{
@@ -60,7 +57,6 @@ pub(crate) use codex_quiet::{
 use completion_receipts::append_journal;
 use completion_receipts::{JournalEntry, append_journal_entry};
 pub(crate) use stream_diagnostic::StreamActivityDiagnosticView;
-#[path = "activity/event_validation.rs"]
 mod event_validation;
 use event_validation::validate_event;
 pub(crate) mod agy_turn;
@@ -68,7 +64,6 @@ mod open_turn;
 pub(crate) mod pending;
 use open_turn::open_provider_turn;
 mod provider;
-#[path = "activity/state_view.rs"]
 pub(crate) mod state_view;
 pub use state_view::state_for_view;
 pub(crate) use state_view::{bound_claude_state, controller_state_for_record, settle_starting};
@@ -2534,6 +2529,7 @@ pub(crate) fn ingest_event_retry(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EventAdmission {
+    Structured(Option<crate::structured_runtime::turn::Outcome>),
     Generic,
     CodexProtocol,
 }
@@ -2566,7 +2562,9 @@ fn ingest_event_with_lock(
     let record_lock = pending::acquire_record(context, &observed.id, lock_mode)?;
     let record = load_session_record(context, &observed.id)?;
     crate::ensure_same_session_identity(&observed, &record)?;
-    if !session_accepts_activity_provider(&record, &event.provider) {
+    if !claude_stream::admitted(&record, admission)
+        || !session_accepts_activity_provider(&record, &event.provider)
+    {
         return Err(CliError::data(
             "activity-provider-mismatch",
             "activity event provider does not match the session provider",
@@ -2818,6 +2816,7 @@ fn ingest_event_with_lock(
     };
     completion_admission::record_ignored(&mut document, &event, applied);
     if applied {
+        claude_stream::record_outcome(admission, &mut document);
         document.last_event_at = Some(received_at.clone());
     }
     if applied && matches!(event.source_kind, SourceKind::ProviderHook) {
@@ -3057,14 +3056,14 @@ pub(crate) fn ingest_provider_hook_input(
     if let Some(name) = raw_event_name {
         crate::conversation::archive::observe(context, id, runtime_id, agent, name, &raw);
     }
+    if claude_stream::ignore_hook(context, id, agent) {
+        return Ok(false);
+    }
     if agent == AgentKind::Codex && raw_event_name == Some("PermissionRequest") {
         let record = load_session_record(context, id)?;
         match codex_hook_attention_disposition(&record, injected_authority) {
             CodexHookAttentionDisposition::Accept => {}
             CodexHookAttentionDisposition::Suppress => {
-                // The managed app-server adapter is the sole attention
-                // authority. Suppress the generic reporter before it can
-                // normalize or mutate durable activity state.
                 return Ok(false);
             }
             CodexHookAttentionDisposition::Breach => {

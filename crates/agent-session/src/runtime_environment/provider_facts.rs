@@ -180,8 +180,15 @@ pub(super) fn capture(record: &mut SessionRecord) {
     else {
         return;
     };
-    let mut value = serde_json::to_value(derive(&record.agent, &record.agent_args, true).facts)
-        .expect("primitive launch facts serialize");
+    let mut value = serde_json::to_value(
+        derive(
+            &record.agent,
+            &record.agent_args,
+            !crate::claude_structured::is_ours(record),
+        )
+        .facts,
+    )
+    .expect("primitive launch facts serialize");
     value["runtime_id"] = json!(runtime_id);
     value["agent"] = json!(record.agent);
     value["configuration_digest"] = json!(configuration_digest(record));
