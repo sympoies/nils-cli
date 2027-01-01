@@ -4,6 +4,9 @@ use serde_json::Value;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 use tempfile::TempDir;
 
+#[path = "accounts/named_pull.rs"]
+mod named_pull;
+
 const USAGE: &str = r#"{"windows":[{"label":"5h","window_minutes":300,"used_percent":10,"remaining_percent":90,"reset_at":"2026-12-03T05:00:00Z"},{"label":"Weekly","window_minutes":10080,"used_percent":20,"remaining_percent":80,"reset_at":"2026-12-03T00:00:00Z"}]}"#;
 
 struct Env {
