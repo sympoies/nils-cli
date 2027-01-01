@@ -131,6 +131,7 @@ fn deliver_claude(
         tmux,
         &mut manual,
         native::Attempt {
+            structured: None,
             started,
             acknowledged: &mut |_, _| {},
             terminal_command: false,

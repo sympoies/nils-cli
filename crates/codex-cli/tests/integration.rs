@@ -23,6 +23,8 @@ mod agent_resume;
 mod agent_runtime_boundaries;
 #[path = "integration/agent_templates.rs"]
 mod agent_templates;
+#[path = "integration/auth_active_guard.rs"]
+mod auth_active_guard;
 #[path = "integration/auth_auto_refresh.rs"]
 mod auth_auto_refresh;
 #[path = "integration/auth_current_sync.rs"]
@@ -43,6 +45,8 @@ mod auth_remove;
 mod auth_save;
 #[path = "integration/auth_use.rs"]
 mod auth_use;
+#[path = "integration/auth_writer_lock.rs"]
+mod auth_writer_lock;
 #[path = "integration/completion_contract.rs"]
 mod completion_contract;
 #[path = "integration/completion_flags_contract.rs"]

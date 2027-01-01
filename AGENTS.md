@@ -93,8 +93,9 @@ Open only the references relevant to the requested change:
 - For clap-based CLIs, set `#[command(version)]` on the root `Parser`.
 - `--help` output should show `-V, --version`.
 - Put new code in new modules, not in files listed in
-  `scripts/ci/file-size-baseline.tsv`; baselined files cannot grow, not even by
-  a `mod` line. Check with `bash scripts/ci/file-size-audit.sh --strict`. See
+  `scripts/ci/file-size-baseline.tsv`. An existing test row may grow only when
+  the same crate loses test lines overall against the merge base. Implementation
+  rows cannot grow, even by a `mod` line. Run `bash scripts/ci/file-size-audit.sh --strict`. See
   the file-size ratchet in `docs/runbooks/workspace-maintenance-reference.md`.
 
 ## Local Helpers

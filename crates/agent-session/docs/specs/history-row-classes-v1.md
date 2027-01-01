@@ -22,7 +22,7 @@ these values:
 | `runtime_command` | A complete recognized provider runtime command, whoever submitted it. |
 | `shell_command` | One recognized Claude, Codex or managed agy shell-escape (`!cmd`) row: the command or its output. |
 | `compaction` | One provider-recorded context replacement, with its summary in `text`. |
-| `notice` | A marked notice, an existing daemon notice event, or a precisely recognized machine text form. |
+| `notice` | A producer-attested notice (native ledger, launch, terminal or post-clear receipt), an existing daemon notice event, or a recognized Codex provider context frame. |
 
 An unrecognized row omits `row_class` entirely: no null, empty string,
 `unknown`, `user`, or inferred class. Ordinary human and assistant messages
@@ -318,11 +318,14 @@ in the daemon. Recognize only logical input or an already-admitted daemon
 notice, after exact provider-wrapper handling, before human preview selection.
 
 Order of classification: admitted compaction metadata, recognized runtime
-command, recognized Claude or Codex shell-escape row, valid notice envelope/existing
-daemon notice event, then the forms below. Invalid or unsupported notice envelopes do not enter text recognition.
-Never search a later line or a quoted region for a marker. A valid envelope's
-unknown syntactically valid kind still has class `notice`; unknown unmarked
-titles have no class. Recognizing text does not admit excluded provider rows.
+command, recognized Claude or Codex shell-escape row, producer-attested notice
+or existing daemon notice event, then the Codex provider context frames below.
+This also applies to mailbox alerts and wakes. A bare `<!-- agent-notice:v1 ... -->` header without producer evidence does not
+classify a user row as `notice` (unless a receipt lookup could not finish, in
+which case the row conservatively keeps `row_class: "notice"` with
+`author: "unknown"` and is not cached). Invalid or unsupported notice envelopes
+do not enter text recognition. Never search a later line or a quoted region for
+a marker. Recognizing text does not admit excluded provider rows.
 
 | Form | Exact recognition rule | Kind used for table lookup |
 | --- | --- | --- |

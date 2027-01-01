@@ -109,12 +109,20 @@ Stable (safe for strict parsing):
   - `auth login`: `method` (`chatgpt-browser|chatgpt-device-code|api-key`),
     `provider` (`chatgpt|openai-api`), `completed`
   - `auth use`: `target`, `matched_secret`, `applied`, `auth_file`
+  - `auth use` and `auth login` also include `result.archived_files` when they archived an unsaved login. It lists the
+    paths of the new files. `auth login` can list two, one for the configured active file and one for the
+    upstream file. The array is omitted when nothing new was written, also when an identical login was already archived.
+    The same paths go to stderr, one line each, so they are also known when the upstream login fails.
   - `auth save`: `auth_file`, `target_file`, `saved`, `overwritten`
     (`true` when an existing target file is replaced)
   - `auth remove`: `target_file`, `removed`
   - `auth refresh`: `target_file`, `refreshed`, `synced`, `refreshed_at`
     - remote-authority mode may additionally include `remote_sync`, `remote_ssh`, and `remote_name`
   - `auth auto-refresh`: `enabled`, `refreshed`, `skipped`, `failed`, `min_age_days`, `targets[*]`
+  - `auth use`, `auth refresh` and `auth auto-refresh` also include `result.refused` when a nested sync keeps a stored login
+    unchanged. Each entry has the same `file` and `reason` as `auth sync`. Auto-refresh includes refusals from both its initial
+    sync and the sync after refreshing the active login. A successful command can still have refusals. The array is omitted
+    when empty.
   - `auth status`: `authenticated`, `prompt_segment_authenticated`, `auth_kind`,
     `reason`, `exists`, `readable`, `parse_ok`, credential presence booleans
   - `auth current`: `auth_file`, `matched`, `matched_secret`, `match_mode`, and optional `email` from the matched stored login's identity claims
@@ -405,6 +413,24 @@ and returns the live result with the usual output format and exit status.
 }
 ```
 
+### auth use and auth login (failure: login not protected)
+
+If the active login cannot be read or archived, both commands exit `1` and keep it. `auth login` reports the same code when it
+cannot acquire a credential lock, and does not start the upstream program. For `auth use` a lock failure remains `apply-failed`.
+Never retry automatically with `--discard-unsaved`: it gives up the refresh token.
+
+```json
+{
+  "schema_version": "codex-cli.auth.v1",
+  "command": "auth use",
+  "ok": false,
+  "error": {
+    "code": "login-protection-failed",
+    "message": "codex-use: kept the current login: failed to archive the unsaved login in /home/user/.config/codex_secrets/recovery: Permission denied (os error 13). Fix the cause and run the command again, or pass --discard-unsaved to replace the login without a copy"
+  }
+}
+```
+
 ### auth login method mapping (stable)
 
 | CLI invocation | `result.method` | `result.provider` |
@@ -687,6 +713,15 @@ material, writes the sanitized payload to `CODEX_AUTH_FILE`, and emits only
 metadata in the JSON envelope. Pull exports the remote authority's current
 payload by default; callers must pass `--refresh` to ask the authority to
 refresh before exporting.
+
+After SSH and any fallback finish, pull takes the [credential locks](../../../nils-common/README.md#credential-locks),
+rechecks the active login and holds the locks through replacement and timestamp update. A lock error exits `1` with
+`active-auth-write-failed`, `details.phase` set to `auth-file` and `details.auth_written` set to `false`.
+Save an unsaved active login before pulling. Pull replaces it even without a matching stored copy.
+
+The authority refuses terminal output before refresh. It captures the access-only payload under the same locks as the
+refresh and matching active sync, then releases them before writing stdout. If refresh ordering prevents that sync,
+stderr reports the reason and the payload still succeeds. The active login and timestamp stay unchanged.
 
 ```json
 {

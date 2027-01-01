@@ -406,7 +406,7 @@ sys.exit(result.returncode)
         &format!("/history/sessions/{id}/messages?direction=forward"),
     );
     assert_eq!(page["data"]["messages"][0]["role"], "user");
-    fs::write(&receipt_path, original_receipt).unwrap();
+    fs::write(&receipt_path, &original_receipt).unwrap();
     let mut record: serde_json::Value =
         serde_json::from_slice(&fs::read(state.join("sessions/synthetic/session.json")).unwrap())
             .unwrap();
@@ -420,13 +420,22 @@ sys.exit(result.returncode)
         addr,
         &format!("/history/sessions/{id}/messages?direction=forward"),
     );
-    assert_eq!(page["data"]["messages"][0]["role"], "user");
+    assert_eq!(page["data"]["messages"][0]["role"], "notice");
     record["runtime"]["generation"] = serde_json::json!(1);
     fs::write(
         state.join("sessions/synthetic/session.json"),
         serde_json::to_vec(&record).unwrap(),
     )
     .unwrap();
+    let mut wrong_provider: serde_json::Value = serde_json::from_slice(&original_receipt).unwrap();
+    wrong_provider["provider_session_id"] = serde_json::json!("different-provider-session");
+    fs::write(&receipt_path, serde_json::to_vec(&wrong_provider).unwrap()).unwrap();
+    let page = get(
+        addr,
+        &format!("/history/sessions/{id}/messages?direction=forward"),
+    );
+    assert_eq!(page["data"]["messages"][0]["role"], "user");
+    fs::write(&receipt_path, &original_receipt).unwrap();
     let mut changed = row("11111111-1111-4111-8111-111111111111");
     changed["message"]["content"] = serde_json::json!(wrapped.replace("Second line", "Other line"));
     fs::write(
@@ -510,15 +519,34 @@ fn notice_start_stages_exact_encoded_stdin_for_both_providers() {
         assert_eq!(records[0]["kind"], "notice");
         assert_eq!(records[0]["hash"], super::coordination::digest(&expected));
         let receipt = state.join("sessions/synthetic/launch-notice.json");
-        assert_eq!(receipt.is_file(), provider == "claude");
-        assert_eq!(
-            output.stdout_json()["data"]["launch_notice"],
-            if provider == "claude" {
-                "written"
-            } else {
-                "unavailable"
-            }
+        assert!(
+            receipt.is_file(),
+            "{provider} must write launch-notice.json"
         );
+        assert_eq!(output.stdout_json()["data"]["launch_notice"], "written");
+        let receipt_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(receipt_json["launch"]["session_id"], "synthetic");
+        assert_eq!(receipt_json["kind"], "dispatch.bootstrap");
+        assert_eq!(receipt_json["source"], "scheduler");
+        assert_eq!(receipt_json["bytes"], expected.len());
+        assert_eq!(
+            receipt_json["sha256"],
+            super::coordination::digest(&expected)
+        );
+        if provider == "claude" {
+            assert!(
+                receipt_json["provider_session_id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty()),
+                "claude launch receipt must pin provider_session_id: {receipt_json}"
+            );
+        } else {
+            assert!(
+                receipt_json["provider_session_id"].is_null(),
+                "fresh codex launch receipt starts unbound until conversation id capture: {receipt_json}"
+            );
+        }
         assert!(
             super::cli::tmux_calls(&log)
                 .iter()
@@ -725,4 +753,64 @@ exec {inner} "$@"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn recovery_f1_resume_pins_late_first_capture_before_generation_change() {
+    use serde_json::{Value, json};
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let state = root.join("state");
+    let home = root.join("codex-home");
+    let (tmux, log) = super::cli::fake_tmux(root);
+    let agent = super::cli::fake_agent(root, "codex");
+    let session = super::cli::write_resumable_session_record_with_agent_bin(
+        &state,
+        "late",
+        "codex",
+        "hs-codex-late",
+        root,
+        &[],
+        Some(&agent),
+    );
+    let path = session.join("session.json");
+    let read = |path: &Path| serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap();
+    let mut record = read(&path);
+    record.as_object_mut().unwrap().remove("provider_resume");
+    fs::write(&path, record.to_string()).unwrap();
+    let text = "<!-- agent-notice:v1 kind=runtime.resume source=fixture -->\n\nLaunch\n";
+    let receipt = session.join("launch-notice.json");
+    fs::write(&receipt, json!({
+        "launch":{"session_id":"late","incarnation":record["runtime"]["launch_id"],"generation":1,"profile":null},
+        "kind":"runtime.resume","source":"fixture","bytes":text.len(),"sha256":super::coordination::digest(text)
+    }).to_string()).unwrap();
+    fs::set_permissions(&receipt, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::create_dir_all(home.join("sessions")).unwrap();
+    let meta = json!({"type":"session_meta","timestamp":"2000-01-01T00:00:30Z",
+        "payload":{"id":"late-thread","cwd":root,"source":"cli","timestamp":"2000-01-01T00:00:30Z"}});
+    fs::write(home.join("sessions/late.jsonl"), format!("{meta}\n")).unwrap();
+    let result = super::cli::run(
+        root,
+        &[
+            "--state-dir",
+            state.to_str().unwrap(),
+            "resume",
+            "late",
+            "--tmux-bin",
+            tmux.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        &[
+            ("CODEX_HOME", home.to_str().unwrap()),
+            ("AGENT_SESSION_FAKE_TMUX_LOG", log.to_str().unwrap()),
+            ("AGENT_SESSION_FAKE_TMUX_HAS_SESSION", "0"),
+        ],
+    );
+    assert_eq!(result.code, 0, "{}", result.stdout_text());
+    let resumed = read(&path);
+    assert_eq!(resumed["runtime"]["generation"], 2);
+    assert_eq!(resumed["provider_resume"]["session_id"], "late-thread");
+    assert_eq!(read(&receipt)["provider_session_id"], "late-thread");
 }

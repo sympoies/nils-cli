@@ -124,15 +124,23 @@ pub(crate) fn check_resume_source(
         return Err(unknown());
     }
     check_broker(broker)?;
+    ensure_settled(&registry, &record.id, &runtime.launch_id)
+}
+
+pub(super) fn ensure_settled(
+    registry: &Registry,
+    id: &str,
+    incarnation: &str,
+) -> Result<(), CliError> {
     if registry.operations.iter().any(|op| {
-        op.session_id == record.id
-            && op.session_incarnation == runtime.launch_id
+        op.session_id == id
+            && op.session_incarnation == incarnation
             && (matches!(
                 op.state.as_str(),
                 "active" | "completing" | "reconcile_pending"
             ) || op.state == "abandoned" && op.outcome.is_none())
     }) {
-        return Err(unknown());
+        return Err(crate::start_resume::refusal("resume-source-unknown"));
     }
     Ok(())
 }

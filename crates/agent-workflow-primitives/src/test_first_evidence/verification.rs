@@ -116,9 +116,10 @@ fn recovery(field: &str) -> &'static str {
         "delivery_subject" | "matching_delivery_subject" => {
             "test-first-evidence bind-delivery after checking the repository and baseline"
         }
-        "invalid_change_classification"
-        | "contract_delta_blank_entry"
-        | "changed_added_or_removed_behavior" => {
+        "changed_added_or_removed_behavior" => {
+            "test-first-evidence record-delta --changed-behavior, --added-behavior, or --removed-behavior"
+        }
+        "invalid_change_classification" | "contract_delta_blank_entry" => {
             "test-first-evidence init with an explicit contract delta before recording evidence"
         }
         "invalid_retro_binding" => {

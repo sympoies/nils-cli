@@ -425,3 +425,7 @@ async fn restart_repair_keeps_native_idle_and_intent_guards() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[path = "fresh_preflight_tests.rs"]
+mod preflight_tests;

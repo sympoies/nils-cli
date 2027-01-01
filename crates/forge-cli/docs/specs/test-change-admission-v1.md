@@ -29,9 +29,13 @@ Each finding names an exact repository-relative file and one of:
 | `import-adaptation` | A mapped added file differs from its declared upstream blob; review the full adaptation against upstream |
 
 The detector is a conservative diff heuristic, not a proof of logical
-implication or a language parser. Assertion strengthening and test renames can
-also be flagged. Identical assertions moved within a file and whitespace-only
-assertion edits are canceled; new assertions alone are permitted.
+implication or a language parser. Assertion strengthening can also be flagged.
+New assertions alone are permitted. Moving identical assertions within a file
+or changing code whitespace alone does not require a declaration.
+
+Multiline literals preserve raw lines, including whitespace and comment
+markers. When both file images are available, the detector also compares
+assertions whose opening lines fall outside the diff hunk.
 
 For changed Rust, JavaScript/TypeScript, Python and Java files, the detector
 compares test names and enclosing scopes in the complete pre-image at the
@@ -69,9 +73,29 @@ Source extensions include Rust, Python, JavaScript/TypeScript (`.js`, `.jsx`,
 `.ts`, `.tsx`, `.cjs`, `.mjs`, `.cts`, `.mts`), Go, Java/Kotlin, shell, Ruby,
 C#, and C/C++.
 
-A rename uses the old test source path for its file-level `deleted-test`
-declaration, including when the destination has a disabled extension. A
-content-changing rename compares each image using that image's source language.
+The detector pairs surviving scoped identities before considering moves. A
+unique old and new occurrence in the same language needs no removal row when
+only the declaration name or enclosing location changes. Comparison keeps
+literal values, assertions and execution attributes.
+
+Python comparison follows continued statements and includes parameter rows
+on the test and every enclosing class. An unknown decorator or an unresolved
+enclosing scope keeps the finding.
+
+Rust moves and table targets require a recognized test registration at
+crate or inline module level. A conditional compilation guard alone cannot
+register a test. Local functions, associated functions, unknown attributes
+and unresolved conditions on the crate, module or test cannot prove a move
+or a consolidation target. Macro arguments inside parentheses, brackets or
+braces cannot establish registration. A test name that survives only inside
+a macro still leaves a removal finding.
+
+Incomplete bodies, ambiguous matches and disabled destinations retain their
+findings. A whole test file loses its file-level finding only when all its
+tests move and no unaccounted assertion remains. Other renames use the old
+test source path for the file-level `deleted-test` declaration, including
+disabled destinations. A content-changing rename compares each image using
+that image's source language.
 Custom frameworks and dynamically generated tests can require manual review.
 Existing test-first, CI, review ledger, identity and merge gates continue to apply.
 
@@ -103,8 +127,8 @@ not review admission. It uses the same complete comparison, metadata re-read
 and digest calculation as admission.
 
 For every flagged file/kind, add a row under the level-two `Test changes`
-heading in the PR body. Use one `deleted-test:<name>` row per removed test;
-a row never covers a sibling test, and a file-level `deleted-test` row never
+heading in the PR body. Use one `deleted-test:<name>` row per removal or group
+specific keys under a verified table. A file-level `deleted-test` row never
 covers per-test removals in a file that still exists (retired form; the
 `test_changes_undeclared` diagnostic names it). Rows that match no finding are
 listed as stale in the same diagnostic. Retired and stale rows are also warnings
@@ -121,6 +145,32 @@ Malformed and mismatched declarations report the exact detected rows with placeh
 - tests/test_old.py | deleted-test | The consolidated API test retains the obsolete case's contract.
 - src/api.rs | deleted-test:rejects_old_token | The remaining token test retains the obsolete case's contract.
 ```
+
+### Consolidated tests
+
+A table in the same file uses its scoped key. For a table in another file,
+prefix its key with the repository-relative path and `#`.
+
+```markdown
+- tests/parser.rs | consolidated-tests:cases | covers `empty`, `missing`; The table checks both input errors.
+- tests/other.rs | consolidated-tests:tests/parser.rs#cases | covers `bad`; The existing malformed row checks the same error.
+```
+
+Only listed `deleted-test:<key>` findings at the row's source path are covered.
+Unmatched keys produce stale warnings. A key containing a backtick requires
+its own ordinary row. The reason after the list must have at least 12
+characters. File deletions, assertion changes and skips require their own rows.
+Preview and check show covered removals under each row. The preview also
+returns them as `consolidations` in JSON. Each finding remains visible and
+the comparison and declaration still require independent confirmation.
+
+The target must be exactly one enabled test at the reviewed head, including
+when there are no findings. The table may be unchanged. Recognized forms are
+JavaScript `.each`, Rust `#[case]` or `#[test_case]`, Python `parametrize`, and
+loops over literal lists or constant lists in the same file. A missing,
+unreadable, ambiguous, disabled or ordinary non-table target fails admission.
+
+### Committed declarations
 
 For declarations too large for the PR body, commit a UTF-8 file containing the
 same declaration rows and reference it in the section:
@@ -289,10 +339,16 @@ fresh subject read confirms the PR head, base and body are unchanged; a change
 is `test_changes_incomplete`. Provider calls are bounded per run by the
 [provider call budget](forge-review-state-v1.md#provider-call-budget).
 
-Scoped inspection of modified files reads verified UTF-8 blobs by immutable
-merge-base and head, even when the provider supplies a patch. Whole-file
-additions and removals can use their complete patches. The backend response
-ceiling also applies to these image reads.
+Inspection reads verified UTF-8 blobs at the merge base and head for scoped
+source files and Go test files (`*_test.go`), including renames without hunks.
+For a whole-file addition or removal, the reconstructed bytes must match the
+provider blob ID, including line endings. A mismatch refuses the comparison.
+When a patch is omitted, the comparison keeps the exact verified blob bytes.
+A rename to an unsupported extension retains the original test identities
+and the file-level deletion finding. The backend response ceiling applies
+to these image reads. The comparison retains
+each scoped key, occurrence, source location and original text internally.
+Image reads alone do not add digest inputs.
 
 The images of up to 25 files arrive in one GraphQL read of the two commits' tree
 entries. An image is used only when it is a regular-file blob, is neither

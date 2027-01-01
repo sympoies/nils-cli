@@ -127,6 +127,11 @@ generation is a schema error. Neither refusal permits an effect.
 
 ## Native writes
 
+The proposed [domain handover](domain-handover-v1.md#mutation-and-recovery)
+keeps the authenticated coordinator as actor for `Transfer`. The child
+writer verifies a remote successor through its owning daemon. Disabling
+enforcement leaves the handover and revision checks in force.
+
 The [operator policy](../runbooks/session-lifecycle.md#lifecycle-enforcement)
 controls enforcement for start, parent change, close and destructive
 recovery. With enforcement off, operations retain their native checks and

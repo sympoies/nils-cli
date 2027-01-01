@@ -142,9 +142,11 @@ Agent flag notes:
 
 ### auth
 
-- `login [--api-key|--device-code]`: Login via ChatGPT browser flow (`chatgpt-browser`, default), ChatGPT device-code flow
+- `login [--api-key|--device-code] [--discard-unsaved]`: Login via ChatGPT browser flow (`chatgpt-browser`, default), ChatGPT device-code flow
   (`chatgpt-device-code`), or API key flow (`api-key`). `--api-key` and `--device-code` are mutually exclusive (`64` on invalid usage).
-- `use <name|name.json|email>`: Switch to a secret by name/name.json or email.
+  An [unsaved login](#unsaved-logins) is archived before the upstream `codex login` starts.
+- `use [--discard-unsaved] <name|name.json|email>`: Switch to a secret by name/name.json or email. An
+  [unsaved login](#unsaved-logins) is archived before it is replaced.
 - `save [--yes] <secret|secret.json>`: Save active `CODEX_AUTH_FILE` into `CODEX_SECRET_DIR`. Secret files are normalized to `.json`; if
   target exists, interactive mode prompts for overwrite, while non-interactive and JSON mode require `--yes` to overwrite.
 - `remove [--yes] [--force] <secret|secret.json>`: Remove a stored login from `CODEX_SECRET_DIR`. The name defaults to a `.json` suffix.
@@ -164,18 +166,56 @@ Agent flag notes:
 - `sync` copies `CODEX_AUTH_FILE` to matching secrets. To replace a refresh token, the active login needs a real refresh token and
   a later `last_refresh`. Equal times allow an update only when the token is the same. Missing, blank or invalid times on either side
   and ties with different tokens report `refresh-order-unknown`. Check the active login before explicitly replacing a stored login
-  with `auth save --yes <name>`. Sync reads the active login once. If a matching secret changes between the initial read and
+  with `auth save --yes <name>`. Sync discovers matching files, locks them with the active login, and uses one fresh active
+  snapshot for the comparison and copy. If a matching secret changes between the initial read and
   the digest check, sync reports `secret-changed` and leaves the secret and timestamp untouched. Run sync again to compare
   the current files.
+- Local credential writers wait for the affected logins before updating them. A lock failure stops the write. After a failed
+  token exchange, check the login before retrying because the server may already have rotated the token.
 - `remote pull --ssh <host> --name <secret> --access-only --write-active [--refresh]`: Pull access-only auth from a remote token authority
   over SSH and write it to `CODEX_AUTH_FILE`. The local file never receives `refresh_token`; the remote authority remains the only
   refresh-token writer. `--refresh` explicitly asks the remote authority to refresh the named secret before export; without it, pull only
-  exports the authority's current access/id/account fields.
+  exports the authority's current access/id/account fields. SSH finishes before pull locks and rereads the local login.
+  **Save an unsaved active login first** with `codex-cli auth save <name>`. An explicit pull replaces the active login
+  even when no stored copy exists, which can remove the only local refresh token.
 - `remote export --name <secret> --access-only [--refresh]`: Print a stored secret's access-only payload for the SSH transport. This is the
   authority half of `remote pull` and is hidden from `--help`. The payload carries live access tokens, so a terminal stdout is refused: no
   payload is printed on either stream, the command exits `64`, and stderr names the refusal and `--allow-tty`. The refusal precedes
   `--refresh`, so a refused export renews and writes nothing. Redirect stdout to a file or pipe it, or pass `--allow-tty` when the
   operator really means the terminal. `remote pull` runs the export over SSH with a piped stdout, so it is unaffected.
+  Export locks the stored login through payload capture. With `--refresh`, the same lock set protects the exchange and
+  sync to matching active auth. If the refreshed secret cannot safely replace the active refresh token under the sync
+  rules above, stderr explains why. The active login and timestamp stay unchanged and export still returns the payload.
+
+#### Unsaved logins
+
+`auth use` and `auth login` replace the active login. If that would lose a refresh token, they first archive the login in
+`recovery/` inside the resolved secret directory (`CODEX_SECRET_DIR`, or `~/.config/codex_secrets` by default). The directory
+has mode `0700` and each file has mode `0600`. The commands compare the active login with the stored logins for the same
+identity and account. `auth use` does this after its usual sync, and `auth login` never syncs.
+
+| Stored login for the same identity and account | Result |
+| --- | --- |
+| Holds the same refresh token | No archive |
+| Holds a different token and has a later `last_refresh` | No archive |
+| Holds a different token, and is older or the order is unknown | Archive |
+| Has no refresh token, is a link to the active file, or does not exist | Archive |
+
+- A missing or access-only login needs no archive. A login that holds a refresh token but has no
+  readable identity is archived, and so is a damaged file.
+- `auth login` checks the configured active file and the upstream file, `$CODEX_HOME/auth.json` (`~/.codex/auth.json` by
+  default). It does not check a login that Codex keeps in a system keyring.
+- Each new archive prints one line on stderr and appears in `result.archived_files`. Neither contains credential content. An
+  identical login is archived only once.
+- If the login cannot be read, locked or archived, the command exits `1` and keeps it. `auth login` then does not start Codex.
+- `--discard-unsaved` skips the archive, and the refresh token is lost. No environment variable does this.
+- To restore a login, copy the archive into the secret directory under a new name, then switch to it:
+  `cp "$CODEX_SECRET_DIR/recovery/<file>.login" "$CODEX_SECRET_DIR/<name>.json"` and `codex-cli auth use <name>`.
+- Archives do not expire, and no profile command lists, syncs or removes them. They hold live credentials, so delete the
+  files you no longer need.
+- `auth login` releases the credential locks before Codex starts, because Codex waits for you while other writers wait only
+  ten seconds. A program that changes the login after that point is not covered by the archive. A program that ignores the
+  locks can also change the login during `auth use`; the command checks once more just before it writes.
 
 Auth examples:
 
@@ -294,8 +334,8 @@ Auth examples:
 - `CODEX_AUTH_LOCK_DIR` selects an existing private directory for [credential locks](../nils-common/README.md#credential-locks).
   By default, `alpha.json` uses the sibling `alpha.json.lock`. With the override, the filename is the lowercase SHA-256 hex digest
   of the absolute credential path bytes followed by `.lock`. Resolve the parent directory and keep the filename unchanged.
-  With the override, `auth remove` requires the exact filename spelling listed in the secret directory, even on
-  case-insensitive filesystems. Other writers do not yet participate.
+  With the override, use the exact filename spelling listed in the directory, even on case-insensitive filesystems.
+  External writers must follow the same protocol. The upstream login program does not automatically participate.
 - `CODEX_SECRET_DIR`: secret directory path (default: `~/.config/codex_secrets`).
 - `CODEX_AUTH_FILE`: active auth file path (default: `~/.agents/auth.json`).
 - `CODEX_SECRET_CACHE_DIR`: secret timestamp cache directory. If unset, resolver order is:

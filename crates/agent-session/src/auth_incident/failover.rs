@@ -595,7 +595,7 @@ fn switch_claude(
         &jiff::Timestamp::now().to_string(),
     )?;
     crate::write_session_record(context, record)?;
-    crate::stop_session_runtime_locked(context, record, tmux)?;
+    crate::runtime_teardown::restart::stop_locked(context, record, tmux)?;
     (
         receipt.unknown_operation_count,
         receipt.unknown_in_flight_effects,

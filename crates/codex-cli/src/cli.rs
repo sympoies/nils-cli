@@ -279,11 +279,17 @@ pub enum AuthCommand {
         /// Use ChatGPT device-code login flow
         #[arg(long = "device-code")]
         device_code: bool,
+        /// Replace an unsaved login without archiving it first (its refresh token is lost)
+        #[arg(long = "discard-unsaved")]
+        discard_unsaved: bool,
     },
     /// Switch to a secret by name/name.json or email
     Use {
         #[command(flatten)]
         output: OutputModeArgs,
+        /// Replace an unsaved login without archiving it first (its refresh token is lost)
+        #[arg(long = "discard-unsaved")]
+        discard_unsaved: bool,
         /// Secret name, name.json, email address, or email local part
         #[arg(value_name = "target", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         target: String,

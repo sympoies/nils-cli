@@ -481,15 +481,26 @@ the provider session id and a working directory) returns
 `notice-native-unavailable`, because waiting for a turn cannot be assumed to fix
 it.
 
-Paged History accepts a header without a producer receipt only before the
-earliest confirmed live-ledger receipt for the same provider session, or the
-matching launch receipt, whichever is earlier. At or after that row, a header
-alone is ordinary user content; an exact producer-bound row remains a notice.
-When no matching live or launch receipt is found within the bound, including
-when the only receipts have been archived, the header-only fallback remains for
-the whole session. Existing receipt-store read failures still fail the History
-request. History previews, incremental History and semantic memory retain their
-content-only header classification.
+Paged, incremental and live History, as well as history previews, require
+producer evidence to classify a row as a notice: a confirmed native ledger
+receipt (live or archived), a launch receipt (including Claude explicit-session
+and Codex `start --notice-kind`), a post-clear card receipt, a Codex terminal
+notice receipt, or a daemon-recorded mailbox read event. A
+`<!-- agent-notice:v1 ... -->` header alone is never evidence of a machine
+sender; an unbound user row with that header stays an ordinary `role: "user"`
+turn with no `row_class` and `author: "unknown"`, including in sessions with no
+prior receipts.
+
+Notices recorded before receipts existed and Claude starts without an explicit
+session id therefore project as ordinary user turns with `author: "unknown"`.
+When a ledger or receipt lookup cannot finish because of a read error,
+deadline, entry cap or byte limit, unresolved header rows
+keep `row_class: "notice"`, `author: "unknown"`, and `human_prompt: false`, stay
+out of previews, and are never cached so a later complete lookup corrects the
+row without changing its ID. Ordinary text remains visible even when the ledger
+cannot be read. This includes prose that mentions the notice marker.
+Semantic-memory and archive readers retain their content-only header
+classification.
 
 ### Native claim lifecycle
 
@@ -658,17 +669,21 @@ agent-session start --agent claude --prompt-file prompt.txt \
 The same flags work with `--prompt` and `--prompt-stdin`, including
 `--via-console`. Encoding occurs before launch; ordinary start prompts remain
 unchanged. These flags classify only the supplied prompt, not native commands.
-For a fresh Claude launch, the runtime stores a private launch receipt on the
-target host. Console starts carry optional `notice_kind`, `notice_source`, and
-`notice_id` fields beside the already encoded `prompt`; the target validates
-the metadata and stages that prompt without encoding it again. Omitted notice
-fields mean an ordinary start, including requests from the preceding release.
-History uses it to identify the first user row by its exact prompt digest,
-including when Claude wraps the prompt in a single paste envelope.
-Keep `/compact` and other control actions in their existing command paths.
+For a fresh Claude explicit-session launch or fresh Codex launch, the runtime
+stores a private launch receipt on the target host (for Codex, pinning it to
+the launch's first bound conversation id once captured).
+
+Console starts carry optional `notice_kind`, `notice_source`, and `notice_id`
+fields beside the already encoded `prompt`; the target validates the metadata
+and stages that prompt without encoding it again. Omitted notice fields mean
+an ordinary start, including requests from the preceding release. History uses
+the receipt to identify the first human user row of that launch's conversation
+by its exact prompt digest, including when Claude wraps the prompt in a single
+paste envelope. Keep `/compact` and other control actions in their existing
+command paths.
 
 Successful fresh start JSON includes `launch_notice`: `written` when the
-private Claude launch receipt was saved, `not-requested` when no notice kind
+private launch receipt was saved, `not-requested` when no notice kind
 was supplied, or `unavailable` when the provider launch cannot bind that receipt.
 It appears at `data.launch_notice` for direct starts and
 `data.session.launch_notice` for Console starts. Receipt write failures still
@@ -908,8 +923,10 @@ Both controller routes carry the claim's client id; the controller
 reacquires and revalidates the record lock through the actual native write,
 then releases it before provider ingress. A native attempt without exact proof
 stays unconfirmed and cannot be confirmed by a later text/timestamp match.
-Codex terminal-only operator notices remain available without attestation and
-retain the provider user role.
+Codex terminal sends use a separate receipt tied to the confirmed response
+offset and digest. If confirmation ends before the paired event arrives,
+readers recheck the response and only its immediately following complete line.
+An identical later submission remains a user turn.
 
 All new writers require the explicit environment gate
 `AGENT_SESSION_NOTICE_WRITERS=1` in the CLI caller environment. Unset or any

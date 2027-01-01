@@ -32,7 +32,7 @@ pub(crate) enum CaptureError {
 pub(crate) struct Baseline {
     pub(crate) stamp: Stamp,
     pub(super) path: PathBuf,
-    pub(super) file: File,
+    pub(crate) file: File,
 }
 
 #[derive(Clone, Debug)]
@@ -54,13 +54,18 @@ pub(crate) struct Proof {
 /// without the private producer claim and exact physical-row receipt binding.
 pub(crate) fn row(value: &Value, binding: &Binding) -> Option<Row> {
     if binding.provider != "claude"
-        || !binding
-            .provider_version
-            .as_deref()
-            .is_some_and(version::supported)
-        || value.get("type")?.as_str()? != "user"
-        || value.get("sessionId")?.as_str()? != binding.provider_session_id
         || Some(value.get("version")?.as_str()?) != binding.provider_version.as_deref()
+    {
+        return None;
+    }
+    candidate(value, &binding.provider_session_id)
+}
+
+/// Recognize a possible delivery even while its producer receipt is unreadable.
+pub(crate) fn candidate(value: &Value, provider_session_id: &str) -> Option<Row> {
+    if value.get("type")?.as_str()? != "user"
+        || value.get("sessionId")?.as_str()? != provider_session_id
+        || !version::supported(value.get("version")?.as_str()?)
         || value.get("promptSource")?.as_str()? != "system"
         || value.get("isSidechain")?.as_bool()?
     {
@@ -148,7 +153,7 @@ impl Baseline {
         Self::pin(source).ok_or(CaptureError::Unavailable)
     }
 
-    pub(super) fn pin(path: PathBuf) -> Option<Self> {
+    pub(crate) fn pin(path: PathBuf) -> Option<Self> {
         let (mut file, metadata) = super::open_regular_file(&path).ok()?;
         let eof = metadata.len();
         if eof > 0 {

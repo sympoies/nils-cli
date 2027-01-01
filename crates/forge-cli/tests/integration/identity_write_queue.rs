@@ -424,3 +424,59 @@ fn explicit_replay_reports_completed_jobs_and_rejects_unknown_ids() {
     assert!(!out.status.success());
     assert_eq!(f.calls(), ["primary", "primary"]);
 }
+
+#[test]
+fn dequeue_throttle_never_persists_a_job_or_switches_identity() {
+    for gate in ["on", "off"] {
+        let f = Fixture::new(true, "widget");
+        let gh = f.home.path().join("gh");
+        let script = fs::read_to_string(&gh).unwrap().replace(
+            "test -z \"$FIXTURE_SLOW\"",
+            r#"case "$*" in
+  *ForgeQueueObservation*)
+    echo '{"data":{"repository":{"pullRequest":{"number":7,"state":"OPEN","id":"PR","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","autoMergeRequest":null,"isInMergeQueue":true,"mergeQueueEntry":{"id":"ENTRY","position":1,"pullRequest":{"id":"PR","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}}}'
+    exit 0;;
+esac
+test -z "$FIXTURE_SLOW""#);
+        fs::write(gh, script).unwrap();
+        let out = f.run(
+            "primary",
+            &[
+                "pr",
+                "dequeue",
+                "7",
+                "--expected-head",
+                &"a".repeat(40),
+                "--reason",
+                "yield for release",
+            ],
+            &[("FORGE_CLI_RATE_LIMIT_GATE", gate)],
+        );
+        assert_eq!(
+            error_json(&out)["error"]["code"],
+            "dequeue_unknown",
+            "{}",
+            text(&out)
+        );
+        assert_eq!(f.calls(), ["primary", "primary", "primary"]);
+        assert_eq!(
+            f.argvs()
+                .iter()
+                .filter(|a| a.contains("dequeuePullRequest"))
+                .count(),
+            1
+        );
+        assert!(queue_files(&f, "pending").is_empty());
+        assert!(outcomes(&f, "write_queued").is_empty());
+        if gate == "off" {
+            let authorized = outcomes(&f, "authorized");
+            assert_eq!(
+                authorized
+                    .iter()
+                    .map(|v| v["operation"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ["api_read", "api_write", "api_read"]
+            );
+        }
+    }
+}

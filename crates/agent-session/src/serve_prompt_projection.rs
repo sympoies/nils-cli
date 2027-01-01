@@ -3,8 +3,10 @@ use super::*;
 
 pub(in crate::serve) type ProviderLastPromptTrackerOpener = dyn Fn(
         ProviderPromptSource,
-        Option<(u64, String, String)>,
+        crate::notice::launch::Lookup<crate::notice::launch::BoundRow>,
         Option<crate::conversation::clear_card::Receipt>,
+        Option<std::path::PathBuf>,
+        Option<String>,
     ) -> Option<ProviderLastPromptTracker>
     + Send
     + Sync;
@@ -19,8 +21,10 @@ impl ProviderPromptDiscoveryRegistry {
         F: Fn(&crate::SessionRecord) -> Option<ProviderPromptSource> + Send + Sync + 'static,
         G: Fn(
                 ProviderPromptSource,
-                Option<(u64, String, String)>,
+                crate::notice::launch::Lookup<crate::notice::launch::BoundRow>,
                 Option<crate::conversation::clear_card::Receipt>,
+                Option<std::path::PathBuf>,
+                Option<String>,
             ) -> Option<ProviderLastPromptTracker>
             + Send
             + Sync
@@ -221,17 +225,23 @@ impl ProviderPromptDiscoveryRegistry {
                         return ProviderLastPromptRefresh::Invalidated;
                     };
                     if tracker.is_none() {
-                        let binding = task_state.as_deref().and_then(|state| {
-                            let provider = task_record.provider_resume.as_ref()?;
-                            crate::notice::launch::binding_for_source(
-                                state,
-                                &provider.provider,
-                                &provider.session_id,
-                                crate::session_agent_profile(&task_record),
-                                task_source.path(),
-                                std::time::Instant::now() + Duration::from_secs(2),
-                            )
+                        let stamp = task_state.as_deref().map(|state| {
+                            crate::provider_prompt::NoticeEvidenceStamp::read(state, &task_record)
                         });
+                        let binding = task_state
+                            .as_deref()
+                            .and_then(|state| {
+                                let provider = task_record.provider_resume.as_ref()?;
+                                Some(crate::notice::launch::binding_for_source(
+                                    state,
+                                    &provider.provider,
+                                    &provider.session_id,
+                                    crate::session_agent_profile(&task_record),
+                                    task_source.path(),
+                                    std::time::Instant::now() + Duration::from_secs(2),
+                                ))
+                            })
+                            .unwrap_or(crate::notice::launch::Lookup::Missing);
                         let card = task_state.as_deref().and_then(|state| {
                             let provider = task_record.provider_resume.as_ref()?;
                             crate::conversation::clear_card::receipt_of_session(
@@ -241,15 +251,25 @@ impl ProviderPromptDiscoveryRegistry {
                                 &provider.session_id,
                             )
                         });
-                        *tracker = task_opener(task_source.clone(), binding, card);
+                        *tracker = task_opener(
+                            task_source.clone(),
+                            binding,
+                            card,
+                            task_state.clone(),
+                            crate::session_agent_profile(&task_record).map(str::to_owned),
+                        );
+                        if let Some(open) = tracker.as_mut() {
+                            open.set_evidence_stamp(stamp);
+                        }
+                    } else {
+                        rebind_late_launch(
+                            &mut tracker,
+                            task_state.as_deref(),
+                            &task_record,
+                            &task_source,
+                            &task_opener,
+                        );
                     }
-                    rebind_late_launch(
-                        &mut tracker,
-                        task_state.as_deref(),
-                        &task_record,
-                        &task_source,
-                        &task_opener,
-                    );
                     let Some(tracker) = tracker.as_mut() else {
                         return ProviderLastPromptRefresh::Invalidated;
                     };
@@ -307,6 +327,7 @@ fn rebind_late_launch(
     let Some(provider) = record.provider_resume.as_ref() else {
         return;
     };
+    let existing_card = open.card().cloned();
     let card = if awaiting_card {
         crate::conversation::clear_card::receipt_of_session(
             state,
@@ -315,15 +336,24 @@ fn rebind_late_launch(
             &provider.session_id,
         )
     } else {
-        None
+        existing_card
     };
-    let launch_ready = awaiting_launch
-        && state
-            .join("sessions")
-            .join(&record.id)
-            .join("launch-notice.json")
-            .is_file();
-    if !launch_ready && card.is_none() {
+    let card_appeared = awaiting_card && card.is_some();
+    let incomplete = open.is_incomplete_lookup();
+    let pending_pair = open.has_pending_pair();
+    let unbound_header = open.has_unbound_header_prompt();
+    let current_stamp = crate::provider_prompt::NoticeEvidenceStamp::read(state, record);
+    let evidence_changed = open.evidence_stamp() != Some(&current_stamp);
+    let launch_ready = incomplete
+        || pending_pair
+        || (unbound_header && evidence_changed)
+        || (open.awaiting_launch_growth()
+            && state
+                .join("sessions")
+                .join(&record.id)
+                .join("launch-notice.json")
+                .is_file());
+    if !launch_ready && !card_appeared {
         return;
     }
     let binding = crate::notice::launch::binding_for_source(
@@ -334,8 +364,25 @@ fn rebind_late_launch(
         source.path(),
         std::time::Instant::now() + Duration::from_secs(2),
     );
-    if binding.is_none() && card.is_none() {
+    if !incomplete
+        && !pending_pair
+        && !(unbound_header && evidence_changed)
+        && matches!(binding, crate::notice::launch::Lookup::Missing)
+        && !card_appeared
+    {
         return;
     }
-    *tracker = opener(source.clone(), binding, card);
+    if incomplete && !unbound_header && binding.is_incomplete() {
+        return;
+    }
+    *tracker = opener(
+        source.clone(),
+        binding,
+        card,
+        Some(state.to_path_buf()),
+        crate::session_agent_profile(record).map(str::to_owned),
+    );
+    if let Some(open) = tracker.as_mut() {
+        open.set_evidence_stamp(Some(current_stamp));
+    }
 }

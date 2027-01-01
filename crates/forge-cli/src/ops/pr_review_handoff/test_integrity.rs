@@ -8,6 +8,7 @@ use crate::ops::review_state::sha256_digest;
 use crate::provider::ProviderContext;
 use serde::Deserialize;
 
+mod consolidation;
 mod declaration_file;
 mod detector_version;
 pub(crate) mod diff;
@@ -73,7 +74,7 @@ fn api(ctx: &ProviderContext, endpoint: String, extra: &[&str]) -> BackendCall {
 /// A completed comparison. `check` validates it once and admits with it, and
 /// the merge gate's pre-merge recheck reuses the one its gate admitted.
 #[derive(Debug)]
-pub struct Comparison(Subject, String, Vec<diff::Finding>);
+pub struct Comparison(Subject, String, diff::Inspection);
 
 fn read_subject<R: BackendRunner>(
     runner: &R,
@@ -118,7 +119,7 @@ fn comparison<R: BackendRunner>(
     ctx: &ProviderContext,
     number: u64,
     head: &str,
-) -> Result<(Subject, String, Vec<diff::Finding>), ForgeError> {
+) -> Result<(Subject, String, diff::Inspection), ForgeError> {
     let mut subject = read_subject(runner, ctx, number)?;
     if subject.head != head
         || !super::valid_sha(head)
@@ -128,13 +129,14 @@ fn comparison<R: BackendRunner>(
         return Err(incomplete());
     }
     subject.file_declaration = declaration_file::load(runner, ctx, number, &subject)?;
-    let (patch, findings) = if let Some(declaration) = provenance::parse(&subject.body)? {
+    let (patch, inspection) = if let Some(declaration) = provenance::parse(&subject.body)? {
         provenance::comparison(runner, ctx, number, &subject, &declaration)?
     } else {
         provenance::ordinary_comparison(runner, ctx, number, &subject)?
     };
+    consolidation::verify(runner, ctx, &subject, &inspection)?;
     unchanged(runner, ctx, number, &subject)?;
-    Ok((subject, patch, findings))
+    Ok((subject, patch, inspection))
 }
 
 fn digest(subject: &Subject, patch: &str) -> String {
@@ -164,8 +166,9 @@ pub(super) fn preview<R: BackendRunner>(
     format: nils_common::cli_contract::OutputFormat,
     emit_declaration: bool,
 ) -> Result<i32, ForgeError> {
-    let (subject, patch, findings) = comparison(runner, ctx, number, head)?;
-    let declaration = expected_declaration(&findings);
+    let (subject, patch, inspection) = comparison(runner, ctx, number, head)?;
+    let findings = &inspection.findings;
+    let declaration = expected_declaration(findings);
     if emit_declaration {
         return Ok(crate::envelope::emit_success(
             super::schema(),
@@ -174,7 +177,7 @@ pub(super) fn preview<R: BackendRunner>(
             |p| println!("{}", p["declaration"].as_str().unwrap()),
         ));
     }
-    validate_subject(&subject, &findings)?;
+    validate_subject(&subject, findings)?;
     let digest = digest(&subject, &patch);
     let confirmation = format!(
         "Test changes confirmed: {digest} (forge-cli {})",
@@ -182,8 +185,10 @@ pub(super) fn preview<R: BackendRunner>(
     );
     let reproduce = test_only_evidence(&subject.body).is_some();
     let combined = combined_declarations(&subject);
-    let warnings = row_warnings(&findings, &declared_rows(&combined));
-    let payload = serde_json::json!({"warnings": warnings, "number": number, "head_sha": head, "base_sha": subject.base, "findings": findings, "digest": digest, "confirmation": confirmation, "provenance_import": provenance::summary(&patch)});
+    let rows = declared_rows(&combined);
+    let warnings = row_warnings(findings, &rows);
+    let coverage = consolidation::coverage(&rows, findings);
+    let payload = serde_json::json!({"consolidations": coverage, "warnings": warnings, "number": number, "head_sha": head, "base_sha": subject.base, "findings": findings, "digest": digest, "confirmation": confirmation, "provenance_import": provenance::summary(&patch)});
     Ok(crate::envelope::emit_success(
         super::schema(),
         payload,
@@ -204,6 +209,9 @@ pub(super) fn preview<R: BackendRunner>(
                         finding["kind"].as_str().unwrap()
                     )
                 );
+            }
+            for row in coverage {
+                println!("{row}");
             }
             println!("{}", p["confirmation"].as_str().unwrap());
             if reproduce {
@@ -226,15 +234,16 @@ pub(super) fn validate_for_check<R: BackendRunner>(
     body: &str,
 ) -> Result<Option<Comparison>, ForgeError> {
     if validate_declarations(body).is_ok()
-        && !declarations(body)
-            .lines()
-            .any(|line| line.trim().starts_with("Declaration file:"))
+        && !declarations(body).lines().any(|line| {
+            line.trim().starts_with("Declaration file:") || line.contains(" | consolidated-tests:")
+        })
     {
         return Ok(None);
     }
-    let (subject, patch, findings) = comparison(runner, ctx, number, head)?;
-    validate_subject(&subject, &findings)?;
-    Ok(Some(Comparison(subject, patch, findings)))
+    let (subject, patch, inspection) = comparison(runner, ctx, number, head)?;
+    let findings = &inspection.findings;
+    validate_subject(&subject, findings)?;
+    Ok(Some(Comparison(subject, patch, inspection)))
 }
 
 /// Strip one optional Markdown list marker so a confirmation published as a
@@ -257,32 +266,32 @@ pub(super) fn ensure<R: BackendRunner>(
     report: &str,
     validated: Option<Comparison>,
 ) -> Result<Comparison, ForgeError> {
-    let (subject, patch, findings) = match validated {
-        Some(Comparison(subject, patch, findings)) if subject.head == head => {
+    let (subject, patch, inspection) = match validated {
+        Some(Comparison(subject, patch, inspection)) if subject.head == head => {
             unchanged(runner, ctx, number, &subject)?;
-            (subject, patch, findings)
+            (subject, patch, inspection)
         }
         _ => comparison(runner, ctx, number, head)?,
     };
-    validate_subject(&subject, &findings)?;
+    let findings = &inspection.findings;
+    validate_subject(&subject, findings)?;
     let declarations = combined_declarations(&subject);
     let rows = declared_rows(&declarations);
+    for row in consolidation::coverage(&rows, findings) {
+        eprintln!("{row}");
+    }
     let reproduce = test_only_evidence(&subject.body).is_some();
     if findings.is_empty() && provenance::summary(&patch).is_none() && !reproduce {
-        warn(&row_warnings(&findings, &rows));
-        return Ok(Comparison(subject, patch, findings));
+        warn(&row_warnings(findings, &rows));
+        return Ok(Comparison(subject, patch, inspection));
     }
     let missing: Vec<_> = findings
         .iter()
-        .filter(|f| {
-            !rows
-                .iter()
-                .any(|(path, kind)| *path == f.path && *kind == f.kind)
-        })
+        .filter(|f| !rows.iter().any(|row| row.covers(f)))
         .collect();
     if !missing.is_empty() {
-        let files = expected_declaration(&findings);
-        let notes = row_warnings(&findings, &rows)
+        let files = expected_declaration(findings);
+        let notes = row_warnings(findings, &rows)
             .iter()
             .map(|w| format!("\n{w}"))
             .collect::<String>();
@@ -294,7 +303,7 @@ pub(super) fn ensure<R: BackendRunner>(
             )),
         ));
     }
-    warn(&row_warnings(&findings, &rows));
+    warn(&row_warnings(findings, &rows));
     let digest = digest(&subject, &patch);
     let confirmation = format!(
         "Test changes confirmed: {digest} (forge-cli {})",
@@ -379,7 +388,7 @@ pub(super) fn ensure<R: BackendRunner>(
             )),
         ));
     }
-    Ok(Comparison(subject, patch, findings))
+    Ok(Comparison(subject, patch, inspection))
 }
 
 fn expected_row(path: &str, kind: &str) -> String {
@@ -522,37 +531,34 @@ fn validate_with(body: &str, expected: Option<String>) -> Result<(), ForgeError>
     ))
 }
 
-fn declared_rows(declarations: &str) -> Vec<(&str, &str)> {
+fn declared_rows(declarations: &str) -> Vec<consolidation::Row<'_>> {
     declarations
         .lines()
-        .filter_map(|line| {
-            let row = line.trim().strip_prefix("- ")?;
-            let (path, rest) = row.split_once(" | ")?;
-            let (kind, reason) = rest.split_once(" | ")?;
-            (reason.trim().len() >= 12)
-                .then_some((path.strip_prefix("allow ").unwrap_or(path), kind))
-        })
+        .filter_map(consolidation::Row::parse)
         .collect()
 }
 
 /// Declared rows that cover no finding are stale. A file-level `deleted-test`
 /// row for a file whose removed tests are reported per test is the retired form.
-fn row_warnings(findings: &[diff::Finding], rows: &[(&str, &str)]) -> Vec<String> {
+fn row_warnings(findings: &[diff::Finding], rows: &[consolidation::Row<'_>]) -> Vec<String> {
     let per_test = |path: &str| {
         findings
             .iter()
             .any(|f| f.path == path && f.kind.starts_with("deleted-test:"))
     };
     let (mut retired, mut stale) = (Vec::new(), Vec::new());
-    for (path, kind) in rows {
-        if findings.iter().any(|f| f.path == *path && f.kind == *kind) {
-            continue;
-        }
-        let row = format!("- {path} | {kind}");
-        if *kind == "deleted-test" && per_test(path) {
-            retired.push(row);
-        } else {
-            stale.push(row);
+    for declaration in rows {
+        let path = declaration.path;
+        for kind in declaration.kinds() {
+            if findings.iter().any(|f| f.path == path && f.kind == kind) {
+                continue;
+            }
+            let row = format!("- {path} | {kind}");
+            if kind == "deleted-test" && per_test(path) {
+                retired.push(row);
+            } else {
+                stale.push(row);
+            }
         }
     }
     let mut notes = Vec::new();

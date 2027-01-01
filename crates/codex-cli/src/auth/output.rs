@@ -12,6 +12,9 @@ pub struct AuthLoginResult {
     pub method: String,
     pub provider: String,
     pub completed: bool,
+    /// Copies of unsaved logins, written before the upstream launch.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub archived_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -20,6 +23,11 @@ pub struct AuthUseResult {
     pub matched_secret: Option<String>,
     pub applied: bool,
     pub auth_file: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<AuthSyncRefusal>,
+    /// The copy of the unsaved login that this command replaced.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub archived_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,6 +63,8 @@ pub struct AuthRefreshResult {
     pub remote_refresh_fallback: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_refresh_error_code: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<AuthSyncRefusal>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +83,8 @@ pub struct AuthAutoRefreshResult {
     pub failed: i64,
     pub min_age_days: i64,
     pub targets: Vec<AuthAutoRefreshTargetResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<AuthSyncRefusal>,
 }
 
 #[derive(Debug, Clone, Serialize)]

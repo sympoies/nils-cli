@@ -175,6 +175,7 @@ Parity matrix (v1):
 | `pr review-dismiss <id> --review-id …`                                  | PR view + REST review read + designated-PASS admission + `gh api user` + `PUT …/reviews/{id}/dismissals`                                                                      | unsupported (no review dismissal)                                      | GitHub-only governed dismissal of one configured automated CHANGES_REQUESTED review                                                                                      |
 | `pr tasks <id>`                                                         | `gh pr view <id> --json number,url,body`                                                                                                                                      | `glab mr view <id> -F json` (`description`)                            | normalized task-list state                                                                                                                                               |
 | `pr merge <id>`                                                         | `gh pr merge <id> --squash --delete-branch`                                                                                                                                   | `glab api --method PUT .../merge` after gates                          | exact (method honoured per repo cfg)                                                                                                                                     |
+| `pr dequeue <id>`                                                       | GitHub GraphQL `dequeuePullRequest` with a queue read before and after                                                                                                        | unsupported                                                            | [Guarded queue removal](forge-merge-v1.md#pr-dequeue)                                                                                                                    |
 | `pr close <id>`                                                         | `gh pr close <id>`                                                                                                                                                            | `glab mr close <id>`                                                   | exact                                                                                                                                                                    |
 | `pr reopen <id> --expected-head <sha>`                                  | `gh pr reopen <id>`                                                                                                                                                           | `glab mr reopen <id>`                                                  | exact                                                                                                                                                                    |
 | `pr checks <id>`                                                        | `gh pr checks <id> --json …` plus `--required` for gating                                                                                                                     | `glab mr view -F json` + `glab api .../pipelines/<id>/jobs`            | emulated on GitLab                                                                                                                                                       |
@@ -702,6 +703,11 @@ See [review publication and thread writes](forge-review-publication-v1.md#pr-rev
 ### `pr merge`
 
 See [pull request merge](forge-merge-v1.md#pr-merge) for this contract.
+
+### `pr dequeue`
+
+See [guarded queue removal](forge-merge-v1.md#pr-dequeue) for the required
+head, reason, receipt, race window and non-success outcomes.
 
 ### `label audit` / `label ensure`
 
@@ -1854,7 +1860,7 @@ Two mechanisms harden this:
   (which consumes no quota) and wait, bounded by
   `FORGE_CLI_RATE_LIMIT_MAX_WAIT_SECS`, for `resources.graphql.remaining` to
   recover before issuing the call; a `backend_rate_limited` failure then
-  triggers one wait-and-retry. Centralizing runner construction keeps the
+  normally triggers one wait-and-retry. Centralizing runner construction keeps the
   budget classifier and the wiring from drifting: a newly-added op cannot ship
   ungated, and a guard test rejects an op that constructs a bare runner. REST
   calls (`gh api repos/…`), the probe itself, and non-GitHub backends are never
@@ -1870,7 +1876,11 @@ Two mechanisms harden this:
   error unchanged. Writes and `pr review-handoff inspect` never use the fallback.
   Inspection keeps the same viewer across the entire read. Without
   `read_fallback`, read behaviour is unchanged.
-- Under an enforced identity policy, a write that fails with `backend_rate_limited`
+- Calls marked for a single attempt retain quota admission, timeout and identity
+  checks. A throttle ends the call immediately, with no retry, fallback identity
+  or deferred job, even when the proactive gate is off. A later attempt would
+  act on a stale observation.
+- Under an enforced identity policy, an ordinary write that fails with `backend_rate_limited`
   is never retried in place. It becomes a durable job under
   `<state>/forge-cli/write-queue/` (directories `0700`, files `0600`; symlinks,
   foreign owners and wrong modes are refused) and the caller gets a

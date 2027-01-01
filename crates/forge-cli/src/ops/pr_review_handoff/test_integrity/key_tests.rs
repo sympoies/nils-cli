@@ -1,6 +1,6 @@
 //! Per-test row keys: module paths, retired/stale rows and JavaScript titles.
 use super::*;
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 
 fn deleted(path: &str, before: &str, after: &str) -> Vec<String> {
     kinds(&patch(path, before, after))
@@ -220,14 +220,30 @@ fn python_decorator_changes_preserve_test_identity() {
             Vec::<String>::new()
         );
     }
+    let renamed = "    def test_renamed(self):\n        assert True";
+    // An indented fragment alone cannot prove the enclosing scope. The
+    // same method in a visible class remains eligible for a rename.
     assert_eq!(
-        deleted(
-            "tests/test_api.py",
-            plain,
-            "    def test_renamed(self):\n        assert True"
-        ),
-        vec!["deleted-test:test_contract"]
+        deleted("tests/test_api.py", plain, renamed),
+        ["deleted-test:test_contract"]
     );
+    let plain = format!("class Suite:\n{plain}");
+    let renamed = format!("class Suite:\n{renamed}");
+    let metadata = subject(HEAD, BASE, "");
+    admit(
+        metadata.clone(),
+        metadata.clone(),
+        &patch("tests/test_api.py", &plain, &renamed),
+        "",
+    )
+    .unwrap();
+    let changed = patch(
+        "tests/test_api.py",
+        &plain,
+        &renamed.replace("assert True", "pass"),
+    );
+    let err = admit(metadata.clone(), metadata, &changed, "").unwrap_err();
+    assert!(detail(err).contains("deleted-test:Suite::test_contract"));
 }
 
 #[test]
@@ -352,6 +368,15 @@ fn multi_hunk_deletions_use_both_immutable_images() {
         let first = format!("{first}\n{gap}");
         let middle = format!("{gap}{close}\n{second}\n{gap}");
         let last = format!("{gap}{close}\n");
+        let (assertion, replacement) = match path {
+            "src/lib.rs" => ("assert!(ok);", ""),
+            "api.test.ts" => ("expect(ok).toBe(true);", ""),
+            "api.py" => ("assert ok", "pass"),
+            _ => ("assertTrue(ok);", ""),
+        };
+        let declaration = declaration
+            .replace("{}", &format!("{{ {assertion} }}"))
+            .replace("pass", assertion);
         let declaration = format!("    {}", declaration.replace('\n', "\n    "));
         let before = format!("{first}{declaration}\n{middle}{last}");
         let after = format!("{first}{middle}{declaration}\n{last}");
@@ -368,13 +393,47 @@ fn multi_hunk_deletions_use_both_immutable_images() {
         let mut runner =
             ComparisonRunner::new(&patch, [subject(HEAD, BASE, ""), subject(HEAD, BASE, "")]);
         runner.images.add(&mut runner.files[0], &before, &after);
-        let (_, _, findings) = comparison(&runner, &context(), 7, HEAD).unwrap();
+        let (_, _, inspected) = comparison(&runner, &context(), 7, HEAD).unwrap();
+        if first.starts_with("impl ") {
+            // The detector preserves the scoped key, but an associated
+            // function is not a module-level test registration.
+            assert_eq!(
+                inspected.findings,
+                [diff::Finding {
+                    path: path.into(),
+                    kind: format!("deleted-test:{expected}"),
+                }]
+            );
+        } else {
+            assert!(
+                inspected.findings.is_empty(),
+                "{path}: {:?}",
+                inspected.findings
+            );
+        }
+        assert_eq!(inspected.before[path].cases[0].key, expected);
+        assert_ne!(inspected.after[path].cases[0].key, expected);
+        let changed = after.replace(assertion, replacement);
+        let weaker = patch.replace(
+            &format!("+{added}"),
+            &format!("+{}", added.replace(assertion, replacement)),
+        );
+        let mut runner =
+            ComparisonRunner::new(&weaker, [subject(HEAD, BASE, ""), subject(HEAD, BASE, "")]);
+        runner.images.add(&mut runner.files[0], &before, &changed);
+        let (_, _, inspected) = comparison(&runner, &context(), 7, HEAD).unwrap();
         assert_eq!(
-            findings,
-            [diff::Finding {
-                path: path.into(),
-                kind: format!("deleted-test:{expected}"),
-            }],
+            inspected.findings,
+            [
+                diff::Finding {
+                    path: path.into(),
+                    kind: "assertion-change".into()
+                },
+                diff::Finding {
+                    path: path.into(),
+                    kind: format!("deleted-test:{expected}")
+                },
+            ],
             "{path}"
         );
     }

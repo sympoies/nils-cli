@@ -5,6 +5,8 @@ use pretty_assertions::{assert_eq, assert_ne};
 mod declaration_tests;
 #[path = "key_tests.rs"]
 mod key_tests;
+#[path = "movement_tests.rs"]
+mod movement_tests;
 #[path = "ordinary_tests.rs"]
 mod ordinary_tests;
 #[path = "provenance_tests.rs"]
@@ -562,17 +564,19 @@ fn confirmation_from_previous_detector_requires_reconfirmation() {
     let patch = assertion_patch();
     let metadata = subject(HEAD, BASE, BODY);
     let current = confirmation(&patch, BASE, HEAD, BODY);
-    let other = current.replace(
-        &format!("(forge-cli {})", env!("CARGO_PKG_VERSION")),
-        "(forge-cli 1.46.0)",
-    );
-    assert_ne!(current, other);
-    assert_eq!(
-        admit(metadata.clone(), metadata, &patch, &other)
-            .unwrap_err()
-            .kind(),
-        "test_changes_version_mismatch"
-    );
+    for version in ["1.46.0", "1.47.0"] {
+        let other = current.replace(
+            &format!("(forge-cli {})", env!("CARGO_PKG_VERSION")),
+            &format!("(forge-cli {version})"),
+        );
+        assert_ne!(current, other);
+        assert_eq!(
+            admit(metadata.clone(), metadata.clone(), &patch, &other)
+                .unwrap_err()
+                .kind(),
+            "test_changes_version_mismatch"
+        );
+    }
 }
 
 #[test]
@@ -832,14 +836,14 @@ fn file_declarations_fail_closed_and_confirmation_tracks_contents() {
     let original =
         "- tests/sample.rs | assertion-change | Replacement retains the supported contract.";
     let patch = assertion_patch();
-    let (subject, binding, findings) = comparison(
+    let (subject, binding, inspected) = comparison(
         &file_runner(&patch, body, Some(original)),
         &context(),
         7,
         HEAD,
     )
     .unwrap();
-    validate_subject(&subject, &findings).unwrap();
+    validate_subject(&subject, &inspected.findings).unwrap();
     let report = format!(
         "Test changes confirmed: {} (forge-cli {})",
         digest(&subject, &binding),
@@ -904,14 +908,14 @@ fn file_and_body_rows_combine_and_large_file_is_supported() {
     let body = format!(
         "## Test changes\nDeclaration file: declarations.txt\n- src/lib.rs | deleted-test:contract_0 | {reason}"
     );
-    let (subject, binding, findings) = comparison(
+    let (subject, binding, inspected) = comparison(
         &file_runner(&patch, &body, Some(&rows)),
         &context(),
         7,
         HEAD,
     )
     .unwrap();
-    assert_eq!(findings.len(), 500);
+    assert_eq!(inspected.findings.len(), 500);
     let report = format!(
         "Test changes confirmed: {} (forge-cli {})",
         digest(&subject, &binding),

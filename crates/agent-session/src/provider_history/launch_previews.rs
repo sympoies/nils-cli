@@ -14,24 +14,19 @@ pub(super) fn enrich_launch_previews(
         LATEST_PREVIEW_SESSION_MAX_BYTES.min(LATEST_PREVIEW_PAGE_MAX_BYTES / sessions.len().max(1));
     for session in sessions {
         let deadline = Instant::now() + SCAN_MAX_DURATION;
-        let notices = match history_images::native_notices::Bindings::load(
+        let notices = history_images::native_notices::Bindings::load(
             Some(state),
             session,
             deadline,
             &reads.live_notices,
-        ) {
-            Ok(notices) => notices,
-            Err(_) => continue,
-        };
-        if notices.has_cutoff() || notices.clear_card_binding().is_some() {
+        );
+        if notices.needs_preview_scan() {
             let previews = reads.cutoff_previews(session, &notices, budget, deadline, || {
                 read_cutoff_previews(session, &notices, budget, deadline)
             });
             session.first_user_prompt_preview = previews.first.clone();
             session.prompt_preview = previews.first;
-            if let Some(last) = previews.last_override {
-                session.last_user_prompt_preview = last;
-            }
+            session.last_user_prompt_preview = previews.last;
         }
     }
 }
@@ -44,24 +39,18 @@ fn read_cutoff_previews(
 ) -> (CutoffPreviews, bool) {
     let (first, _, head_complete) =
         cutoff_preview_scan(session, notices, 0, MAX_PREVIEW_LINES, deadline);
-    let mut previews = CutoffPreviews {
-        first,
-        last_override: None,
-    };
+    let mut previews = CutoffPreviews { first, last: None };
     let Ok(metadata) = fs::metadata(&session.transcript_path) else {
         return (previews, false);
     };
     let start = metadata.len().saturating_sub(budget as u64);
     let (_, last, tail_complete) =
         cutoff_preview_scan(session, notices, start, usize::MAX, deadline);
-    previews.last_override = match last {
-        Some((last, true)) => Some(Some(last)),
-        None if notices.launch_binding().is_some() || notices.clear_card_binding().is_some() => {
-            Some(None)
-        }
-        _ => None,
-    };
-    (previews, head_complete && tail_complete)
+    previews.last = last;
+    (
+        previews,
+        head_complete && tail_complete && !notices.incomplete(),
+    )
 }
 
 fn cutoff_preview_scan(
@@ -70,7 +59,7 @@ fn cutoff_preview_scan(
     start: u64,
     max_lines: usize,
     deadline: Instant,
-) -> (Option<String>, Option<(String, bool)>, bool) {
+) -> (Option<String>, Option<String>, bool) {
     let Ok(mut file) = fs::File::open(&session.transcript_path) else {
         return (None, None, false);
     };
@@ -86,9 +75,9 @@ fn cutoff_preview_scan(
     let mut first = None;
     let mut last = None;
     let mut complete = true;
-    let mut card_echo_open = true;
     for _ in 0..max_lines {
         if Instant::now() >= deadline {
+            complete = false;
             break;
         }
         let offset = start + available - reader.get_ref().limit() - reader.buffer().len() as u64;
@@ -105,56 +94,21 @@ fn cutoff_preview_scan(
             continue;
         };
         if !matches!(
-            notices.project(session, offset, &line, &value, false),
-            history_images::native_notices::Decision::NotBound
+            notices.classify(session, offset, &line, &value, false),
+            history_images::native_notices::Decision::Missing
         ) {
             continue;
         }
         let Ok(text) = std::str::from_utf8(&line) else {
             continue;
         };
-        let prompt = if notices.legacy_header(offset) {
-            history_preview_prompt(&session.provider, &session.provider_session_id, text)
-        } else {
-            let parsed = crate::provider_prompt::parse_history_user_prompt(
-                &session.provider,
-                &session.provider_session_id,
-                text,
-            );
-            parsed.filter(|prompt| {
-                !crate::provider_prompt::row_classes::notice::matches(
-                    &session.provider,
-                    &prompt.text,
-                    &value,
-                ) || (prompt.text.starts_with("<!-- agent-notice:")
-                    && crate::notice::parse_notice(&prompt.text).is_some())
-            })
-        };
-        // Codex also records the card as one user-message event right after its row; the
-        // first prompt after the card is that echo only when it is such an event.
-        let card_echo = card_echo_open
-            && notices.clear_card_binding().is_some_and(|(at, card, _)| {
-                offset > *at
-                    && prompt.as_ref().is_some_and(|prompt| {
-                        value["type"] == "event_msg" && prompt.text.trim() == card.trim()
-                    })
-            });
-        if prompt.is_some()
-            && notices
-                .clear_card_binding()
-                .is_some_and(|(at, _, _)| offset > *at)
-        {
-            card_echo_open = false;
-        }
-        if let Some(prompt) = prompt.filter(|_| !card_echo) {
+        let prompt = history_preview_prompt(&session.provider, &session.provider_session_id, text);
+        if let Some(prompt) = prompt {
             let text = truncate_chars(prompt.text.trim(), MAX_PREVIEW_CHARS);
             if first.is_none() {
                 first = Some(text.clone());
             }
-            let post_cutoff_header = !notices.legacy_header(offset)
-                && prompt.text.starts_with("<!-- agent-notice:")
-                && crate::notice::parse_notice(&prompt.text).is_some();
-            last = Some((text, post_cutoff_header));
+            last = Some(text);
         }
     }
     (first, last, complete)
@@ -251,16 +205,21 @@ mod tests {
         let line = serde_json::json!({"type":"user", "sessionId":"fixture", "message":{"role":"user", "content":wrapped}}).to_string();
         fs::write(&path, format!("{line}\n")).unwrap();
         let source = ProviderPromptSource::for_history("claude", "fixture", path).unwrap();
-        let binding = (
-            0,
-            notice.to_owned(),
-            crate::send::claude_notice::sha256(line.as_bytes()),
-        );
+        let binding = crate::notice::launch::BoundRow {
+            offset: 0,
+            text: notice.to_owned(),
+            row_sha256: crate::send::claude_notice::sha256(line.as_bytes()),
+            paired_event: None,
+            paired_pending: false,
+        };
         assert!(
             crate::provider_prompt::read_last_prompt_skipping_launch(&source, 65536, &binding)
                 .is_none()
         );
-        let unclaimed = (1, binding.1.clone(), binding.2.clone());
+        let unclaimed = crate::notice::launch::BoundRow {
+            offset: 1,
+            ..binding
+        };
         assert!(
             crate::provider_prompt::read_last_prompt_skipping_launch(&source, 65536, &unclaimed)
                 .is_some()

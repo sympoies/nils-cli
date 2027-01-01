@@ -45,6 +45,9 @@ Codex-specific contract source:
 - `auth save` refuses (exit `1`) to overwrite a stored login that has a refresh token with an
   active file that has none, even with `--yes`:
   - `refresh-token-downgrade-refused`
+- `auth use` and `auth login` archive an unsaved login before they replace it and list new files in `result.archived_files`.
+  If they cannot protect the login, they keep it and exit `1`:
+  - `login-protection-failed`. Never retry automatically with `--discard-unsaved`.
 - `auth remove` can refuse before confirmation (exit `1`, `sole-refresh-token-refused`, `error.details.removed=false`).
   Check for another current login for the same identity before deciding whether to pass `--force`.
   Never retry automatically with `--force`. JSON mode still requires `--yes` to confirm (exit `64`, `usage-error` if missing).

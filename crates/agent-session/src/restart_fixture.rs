@@ -151,6 +151,10 @@ case "$1" in
       # The pane reports its PID after setsid, then blocks without descendants.
       setsid sh -c '
         root=$1
+        if [ -f "$root/slow-exit" ]; then
+          slow_exit() {{ sleep 3; : > "$root/provider-exited"; exit 0; }}
+          trap slow_exit HUP
+        fi
         printf "%s\n" "$$" > "$root/pane"
         printf "%s\n" "$$" >> "$root/panes"
         : > "$root/running"
@@ -200,7 +204,11 @@ case "$1" in
         if [ -f "$root/escape-exits" ]; then stop_pane; fi
       fi ;;
   esac ;;
-  if-shell|kill-session) stop_pane ;;
+  if-shell|kill-session)
+    if [ -f "$root/slow-exit" ]; then
+      kill -HUP "$(cat "$root/pane")" || exit 1
+      rm -f "$root/running"
+    else stop_pane; fi ;;
 esac
 exit 0
 "#,

@@ -20,6 +20,9 @@ mod claude_source;
 mod query_sources;
 pub(crate) mod receipt_transcript;
 pub(crate) use query_sources::QuerySources;
+mod notice_evidence;
+pub(crate) use notice_evidence::NoticeEvidenceStamp;
+use notice_evidence::{PromptEvidence, PromptRow};
 mod notice_observation;
 pub(crate) use notice_observation::notice_observed_after;
 mod preview;
@@ -298,8 +301,13 @@ pub struct ProviderPromptTail {
     codex_notice_submissions: Vec<String>,
     claude_fallback_delay: Duration,
     disabled: bool,
-    /// Receipt-bound launch notice text; its `last-prompt` and queue echoes are not prompts.
-    launch_notice: Option<String>,
+    /// Exact launch row (and optional Codex paired event) excluded by offset and digest.
+    launch_binding: Option<crate::notice::launch::BoundRow>,
+    /// True when a launch/receipt lookup could not finish; header rows must stay out of prompts.
+    incomplete_lookup: bool,
+    /// Optional state directory + profile for live producer-evidence checks (ledger, terminal, launch, card).
+    state_dir: Option<PathBuf>,
+    agent_profile: Option<String>,
 }
 
 #[derive(Debug)]
@@ -315,7 +323,9 @@ pub(crate) struct ProviderLastPromptTracker {
     tail: ProviderPromptTail,
     last_prompt: Option<LastPrompt>,
     awaiting_launch_binding: bool,
-    has_card: bool,
+    incomplete_lookup: bool,
+    card: Option<crate::conversation::clear_card::Receipt>,
+    evidence_stamp: Option<NoticeEvidenceStamp>,
 }
 
 impl ProviderPromptTail {
@@ -374,7 +384,10 @@ impl ProviderPromptTail {
             codex_notice_submissions: Vec::new(),
             claude_fallback_delay,
             disabled: false,
-            launch_notice: None,
+            launch_binding: None,
+            incomplete_lookup: false,
+            state_dir: None,
+            agent_profile: None,
         })
     }
 
@@ -524,6 +537,7 @@ impl ProviderPromptTail {
     }
 
     fn consume(&mut self, bytes: &[u8], events: &mut Vec<ProviderPromptEvent>) {
+        let mut evidence = PromptEvidence::new(self.incomplete_lookup);
         for (index, &byte) in bytes.iter().enumerate() {
             self.record_bytes = self.record_bytes.saturating_add(1);
             if byte == b'\n' {
@@ -533,7 +547,7 @@ impl ProviderPromptTail {
                     }
                     if let Ok(line) = std::str::from_utf8(&self.partial) {
                         let end = self.offset.saturating_sub((bytes.len() - index - 1) as u64);
-                        self.consume_line(line.to_string(), end, events);
+                        self.consume_line(line.to_string(), end, events, &mut evidence);
                     }
                 }
                 if self.discarding_oversized_line {
@@ -561,11 +575,33 @@ impl ProviderPromptTail {
         }
     }
 
-    fn consume_line(&mut self, line: String, end: u64, events: &mut Vec<ProviderPromptEvent>) {
+    fn consume_line(
+        &mut self,
+        line: String,
+        end: u64,
+        events: &mut Vec<ProviderPromptEvent>,
+        evidence: &mut PromptEvidence,
+    ) {
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             self.messages.skipped_record(self.record_bytes);
             return;
         };
+        let line_start = end.saturating_sub(self.record_bytes as u64);
+        if evidence.skip(
+            &self.source,
+            self.state_dir.as_deref(),
+            self.agent_profile.as_deref(),
+            self.launch_binding.as_ref(),
+            &mut self.messages,
+            PromptRow {
+                offset: line_start,
+                line: line.as_bytes(),
+                value: &value,
+            },
+        ) {
+            self.incomplete_lookup |= evidence.incomplete;
+            return;
+        }
         let projected = self.messages.observe(
             &value,
             self.source.provider,
@@ -600,13 +636,6 @@ impl ProviderPromptTail {
                 }
             }
             ProviderKind::Claude => {
-                if self
-                    .launch_notice
-                    .as_deref()
-                    .is_some_and(|notice| crate::notice::launch::echoes_notice(&value, notice))
-                {
-                    return;
-                }
                 if let Some(prompt) = projected {
                     self.preview = Some(LastPrompt::from(prompt));
                 }
@@ -671,35 +700,74 @@ impl ProviderPromptTail {
 impl ProviderLastPromptTracker {
     #[cfg(test)]
     pub(crate) fn open_source(source: ProviderPromptSource) -> Option<Self> {
-        Self::open_source_with_binding(source, None, None)
+        Self::open_source_with_binding(
+            source,
+            crate::notice::launch::Lookup::Missing,
+            None,
+            None,
+            None,
+        )
     }
 
     /// For fixtures whose transcript is not a discovered provider source.
     #[cfg(test)]
     pub(crate) fn open_source_unvalidated(
         source: ProviderPromptSource,
-        binding: Option<(u64, String, String)>,
+        binding: crate::notice::launch::Lookup<crate::notice::launch::BoundRow>,
         card: Option<crate::conversation::clear_card::Receipt>,
+        state_dir: Option<PathBuf>,
+        agent_profile: Option<String>,
     ) -> Option<Self> {
-        Self::open_source_with_validation(source, false, binding.as_ref(), card)
+        let incomplete = binding.is_incomplete();
+        let bound = binding.found();
+        let mut tracker = Self::open_source_with_validation(
+            source,
+            false,
+            bound.as_ref(),
+            card,
+            incomplete,
+            state_dir,
+            agent_profile,
+        )?;
+        tracker.incomplete_lookup = tracker.incomplete_lookup || incomplete;
+        tracker.awaiting_launch_binding = tracker.incomplete_lookup || bound.is_none();
+        Some(tracker)
     }
 
     pub(crate) fn open_source_with_binding(
         source: ProviderPromptSource,
-        binding: Option<(u64, String, String)>,
+        binding: crate::notice::launch::Lookup<crate::notice::launch::BoundRow>,
         card: Option<crate::conversation::clear_card::Receipt>,
+        state_dir: Option<PathBuf>,
+        agent_profile: Option<String>,
     ) -> Option<Self> {
-        let awaiting = binding.is_none() && source.provider == ProviderKind::Claude;
-        let mut tracker = Self::open_source_with_validation(source, true, binding.as_ref(), card)?;
+        let incomplete = binding.is_incomplete();
+        let bound = binding.found();
+        let awaiting = incomplete
+            || (bound.is_none()
+                && matches!(source.provider, ProviderKind::Claude | ProviderKind::Codex));
+        let mut tracker = Self::open_source_with_validation(
+            source,
+            true,
+            bound.as_ref(),
+            card,
+            incomplete,
+            state_dir,
+            agent_profile,
+        )?;
         tracker.awaiting_launch_binding = awaiting;
+        tracker.incomplete_lookup = tracker.incomplete_lookup || incomplete;
         Some(tracker)
     }
 
     fn open_source_with_validation(
         source: ProviderPromptSource,
         validate_source_identity: bool,
-        binding: Option<&(u64, String, String)>,
+        binding: Option<&crate::notice::launch::BoundRow>,
         card: Option<crate::conversation::clear_card::Receipt>,
+        incomplete: bool,
+        state_dir: Option<PathBuf>,
+        agent_profile: Option<String>,
     ) -> Option<Self> {
         // Establish the append offset before the cold read. Any bytes written
         // during recovery remain after this offset and are consumed by refresh.
@@ -710,16 +778,22 @@ impl ProviderLastPromptTracker {
             validate_source_identity,
         )
         .ok()?;
-        let (last_prompt, goal, messages) = read_preview_with_binding(
+        let (last_prompt, goal, messages, notices_incomplete) = read_preview_with_binding(
             &source,
             MAX_LAST_PROMPT_RECOVERY_BYTES,
             binding,
             card.as_ref(),
+            incomplete,
+            state_dir.as_deref(),
+            agent_profile.as_deref(),
         );
-        let has_card = card.is_some();
+        let incomplete = incomplete || notices_incomplete;
         tail.goal = goal;
         tail.messages = messages;
-        tail.launch_notice = binding.map(|binding| binding.1.clone());
+        tail.launch_binding = binding.cloned();
+        tail.incomplete_lookup = incomplete;
+        tail.state_dir = state_dir;
+        tail.agent_profile = agent_profile;
         tail.restore_display_partial().ok()?;
         if validate_source_identity
             && (!source_still_matches(&source)
@@ -731,7 +805,9 @@ impl ProviderLastPromptTracker {
             tail,
             last_prompt,
             awaiting_launch_binding: false,
-            has_card,
+            incomplete_lookup: incomplete,
+            card,
+            evidence_stamp: None,
         })
     }
 
@@ -747,19 +823,56 @@ impl ProviderLastPromptTracker {
             session_id: session_id.to_string(),
             path,
         };
-        let mut tracker = Self::open_source_with_validation(source, false, None, None)?;
+        let mut tracker =
+            Self::open_source_with_validation(source, false, None, None, false, None, None)?;
         tracker.tail.claude_fallback_delay = claude_fallback_delay;
         Some(tracker)
     }
 
     pub(crate) fn has_card(&self) -> bool {
-        self.has_card
+        self.card.is_some()
     }
 
-    pub(crate) fn needs_launch_binding(&self) -> bool {
+    pub(crate) fn card(&self) -> Option<&crate::conversation::clear_card::Receipt> {
+        self.card.as_ref()
+    }
+
+    pub(crate) fn evidence_stamp(&self) -> Option<&NoticeEvidenceStamp> {
+        self.evidence_stamp.as_ref()
+    }
+
+    pub(crate) fn set_evidence_stamp(&mut self, stamp: Option<NoticeEvidenceStamp>) {
+        self.evidence_stamp = stamp;
+    }
+
+    pub(crate) fn awaiting_launch_growth(&self) -> bool {
         self.awaiting_launch_binding
             && fs::metadata(&self.tail.source.path)
                 .is_ok_and(|metadata| metadata.len() > self.tail.offset)
+    }
+
+    pub(crate) fn is_incomplete_lookup(&self) -> bool {
+        self.incomplete_lookup
+    }
+
+    pub(crate) fn has_pending_pair(&self) -> bool {
+        self.tail
+            .launch_binding
+            .as_ref()
+            .is_some_and(|b| b.paired_pending)
+    }
+
+    pub(crate) fn has_unbound_header_prompt(&self) -> bool {
+        self.last_prompt
+            .as_ref()
+            .is_some_and(|p| row_classes::notice::is_header(&p.text))
+    }
+
+    pub(crate) fn needs_launch_binding(&self) -> bool {
+        self.incomplete_lookup
+            || self.has_pending_pair()
+            || self.has_unbound_header_prompt()
+            || self.awaiting_launch_growth()
     }
 
     pub(crate) fn refresh(&mut self) -> ProviderLastPromptRefresh {
@@ -780,6 +893,9 @@ impl ProviderLastPromptTracker {
                 break;
             }
         }
+        if self.tail.incomplete_lookup {
+            self.incomplete_lookup = true;
+        }
         if caught_up {
             ProviderLastPromptRefresh::Current(self.last_prompt.clone())
         } else {
@@ -794,7 +910,7 @@ impl ProviderLastPromptTracker {
     /// Validate continuity and consume at most the existing incremental budget
     /// of warm appends. Cold recovery and remaining backlogs stay asynchronous.
     pub(crate) fn cached_refresh(&mut self) -> ProviderLastPromptRefresh {
-        if self.tail.disabled {
+        if self.tail.disabled || self.incomplete_lookup || self.has_pending_pair() {
             return ProviderLastPromptRefresh::Invalidated;
         }
         let Ok((mut file, metadata)) = open_regular_file(&self.tail.source.path) else {
@@ -987,8 +1103,7 @@ pub(crate) fn parse_history_user_prompt(
 }
 
 /// History shows what the user wrote: a prompt typed at the input box, or one
-/// queued while a turn was running. It hides the mailbox reminder this crate
-/// injects as typed input, and the slash-command, local-command, and interrupt
+/// queued while a turn was running. It hides slash-command, local-command, and interrupt
 /// markers Claude Code records as `user` rows.
 fn parse_claude_history_prompt(line: &str, session_id: &str) -> Option<ParsedPrompt> {
     let value = serde_json::from_str::<Value>(line).ok()?;
@@ -1009,10 +1124,8 @@ fn parse_claude_history_prompt(line: &str, session_id: &str) -> Option<ParsedPro
         });
     }
     let head = prompt.prompt.trim_start();
-    (!crate::coordination::is_mailbox_reminder_prompt(&prompt.prompt)
-        && !head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX)
-        && !is_machine_prompt(head))
-    .then_some(prompt)
+    (!head.starts_with(CLAUDE_INTERRUPT_MARKER_PREFIX) && !is_machine_prompt(head))
+        .then_some(prompt)
 }
 
 /// The slash command a Claude `user` row records as command markup
@@ -1221,16 +1334,19 @@ fn extract_last_prompt(
     provider: ProviderKind,
     session_id: &str,
 ) -> Option<ParsedPrompt> {
-    extract_preview(buffer, provider, session_id, true, None).0
+    extract_preview(buffer, provider, session_id, 0, None, |_, _, _, _| false).0
 }
 
 fn extract_preview(
     buffer: &[u8],
     provider: ProviderKind,
     session_id: &str,
-    starts_at_beginning: bool,
+    start: u64,
     card: Option<&crate::conversation::clear_card::Receipt>,
+    mut skip: impl FnMut(&mut PreviewMessages, u64, &[u8], &Value) -> bool,
 ) -> (Option<ParsedPrompt>, GoalPreviewState, PreviewMessages) {
+    let starts_at_beginning = start == 0;
+    let mut next = start;
     let mut goal = GoalPreviewState {
         unknown_baseline: !starts_at_beginning,
         ..Default::default()
@@ -1240,6 +1356,8 @@ fn extract_preview(
     let mut messages = PreviewMessages::with_card(card.filter(|_| starts_at_beginning));
     for raw_line in buffer.split_inclusive(|&byte| byte == b'\n') {
         let raw_bytes = raw_line.len();
+        let offset = next;
+        next += raw_bytes as u64;
         let complete = raw_line.last() == Some(&b'\n');
         let raw_line = raw_line.strip_suffix(b"\n").unwrap_or(raw_line);
         let raw_line = match raw_line.last() {
@@ -1263,6 +1381,9 @@ fn extract_preview(
             }
             continue;
         };
+        if skip(&mut messages, offset, raw_line, &value) {
+            continue;
+        }
         let prompt = messages.observe(
             &value,
             provider,
@@ -1504,69 +1625,30 @@ pub(crate) fn read_last_prompt(
 pub(crate) fn read_last_prompt_skipping_launch(
     source: &ProviderPromptSource,
     max_bytes: usize,
-    binding: &(u64, String, String),
+    binding: &crate::notice::launch::BoundRow,
 ) -> Option<LastPrompt> {
-    let (mut buffer, start) = read_tail_window_with_start(&source.path, max_bytes).ok()?;
-    mask_bound_launch(&mut buffer, start, binding);
-    extract_preview(
-        &buffer,
-        source.provider,
-        &source.session_id,
-        start == 0,
-        None,
-    )
-    .0
-    .map(LastPrompt::from)
-}
-
-fn mask_bound_launch(buffer: &mut [u8], start: u64, binding: &(u64, String, String)) {
-    if let Some(relative) = binding
-        .0
-        .checked_sub(start)
-        .and_then(|n| usize::try_from(n).ok())
-        && relative < buffer.len()
-        && let Some(end) = buffer[relative..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map(|n| relative + n + 1)
-        && let Ok(value) = serde_json::from_slice::<Value>(&buffer[relative..end])
-        && crate::notice::launch::bound_row(binding, binding.0, &buffer[relative..end], &value)
-    {
-        buffer[relative..end - 1].fill(b' ');
-    }
-    // Claude echoes the launch text in `last-prompt` and queue rows.
-    let marker = b"agent-notice:v1";
-    let mut line_start = 0;
-    while line_start < buffer.len() {
-        let line_end = buffer[line_start..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(buffer.len(), |n| line_start + n);
-        let line = &buffer[line_start..line_end];
-        if line.windows(marker.len()).any(|window| window == marker)
-            && serde_json::from_slice::<Value>(line)
-                .is_ok_and(|value| crate::notice::launch::echoes_notice(&value, &binding.1))
-        {
-            buffer[line_start..line_end].fill(b' ');
-        }
-        line_start = line_end + 1;
-    }
+    read_preview_with_binding(source, max_bytes, Some(binding), None, false, None, None).0
 }
 
 fn read_preview(
     source: &ProviderPromptSource,
     max_bytes: usize,
 ) -> (Option<LastPrompt>, GoalPreviewState, PreviewMessages) {
-    read_preview_with_binding(source, max_bytes, None, None)
+    let (prompt, goal, messages, _) =
+        read_preview_with_binding(source, max_bytes, None, None, false, None, None);
+    (prompt, goal, messages)
 }
 
 fn read_preview_with_binding(
     source: &ProviderPromptSource,
     max_bytes: usize,
-    binding: Option<&(u64, String, String)>,
+    binding: Option<&crate::notice::launch::BoundRow>,
     card: Option<&crate::conversation::clear_card::Receipt>,
-) -> (Option<LastPrompt>, GoalPreviewState, PreviewMessages) {
-    let Ok((mut buffer, start)) = read_tail_window_with_start(&source.path, max_bytes) else {
+    incomplete: bool,
+    state_dir: Option<&Path>,
+    agent_profile: Option<&str>,
+) -> (Option<LastPrompt>, GoalPreviewState, PreviewMessages, bool) {
+    let Ok((buffer, start)) = read_tail_window_with_start(&source.path, max_bytes) else {
         return (
             None,
             GoalPreviewState {
@@ -1574,19 +1656,37 @@ fn read_preview_with_binding(
                 ..Default::default()
             },
             PreviewMessages::default(),
+            incomplete,
         );
     };
-    if let Some(binding) = binding {
-        mask_bound_launch(&mut buffer, start, binding);
-    }
+    let mut evidence = PromptEvidence::new(incomplete);
     let (parsed, goal, messages) = extract_preview(
         &buffer,
         source.provider,
         &source.session_id,
-        start == 0,
+        start,
         card,
+        |messages, offset, line, value| {
+            evidence.skip(
+                source,
+                state_dir,
+                agent_profile,
+                binding,
+                messages,
+                PromptRow {
+                    offset,
+                    line,
+                    value,
+                },
+            )
+        },
     );
-    (parsed.map(LastPrompt::from), goal, messages)
+    (
+        parsed.map(LastPrompt::from),
+        goal,
+        messages,
+        evidence.incomplete,
+    )
 }
 
 /// Codex surrounds an actual image with separate header/closing text items.

@@ -12,7 +12,10 @@ mod approval;
 mod approval_tests;
 pub(crate) mod clear;
 mod config;
-mod control;
+#[cfg(test)]
+mod contract;
+pub(crate) mod runtime;
+use crate::structured_runtime::control;
 #[cfg(test)]
 mod conversation_deadline_tests;
 mod last_denial;
@@ -24,7 +27,7 @@ mod model_tests;
 mod old_worker;
 #[cfg(test)]
 mod policy_tests;
-mod protocol;
+pub(crate) mod protocol;
 #[cfg(test)]
 mod quota_tests;
 mod write_approval;
@@ -55,7 +58,8 @@ pub(crate) mod turn_tests;
 pub(crate) mod usage;
 #[cfg(test)]
 mod usage_tests;
-pub(crate) mod wake;
+#[cfg(test)]
+use crate::structured_runtime::wake;
 #[cfg(test)]
 mod wake_tests;
 
@@ -97,7 +101,7 @@ const VERSION_LIMIT: usize = 32;
 /// `useG1Credits: true` and every unreadable or unparsable settings file.
 const CREDITS_KEY: &str = "agy_acp_credits";
 const CREDITS_DISABLED: &str = "disabled";
-const PROCESS_KEY: &str = "agy_acp_processes";
+pub(crate) const PROCESS_KEY: &str = "agy_acp_processes";
 /// Slack for the bridge launch, the pane handoff and the control socket, all
 /// of which happen before the conversation exchange can begin.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -116,9 +120,9 @@ const RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 /// Output cap for the `agy models` listing probe.
 const MODELS_LIMIT: usize = 64 * 1024;
-const CONTROL_TIMEOUT: Duration = Duration::from_millis(500);
+pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_millis(500);
 /// Deadline for a dispatched cancellation to meet its terminal response.
-const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(6);
+pub(crate) const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(6);
 /// Deadline for the bridge's clear exchange: the access-only login refresh
 /// and the fresh conversation each get the reload budget, plus the control
 /// write interval.
@@ -458,7 +462,7 @@ pub(super) fn add_bridge_command(
     Ok(())
 }
 
-fn runtime_socket(record: &SessionRecord) -> Result<PathBuf, CliError> {
+pub(crate) fn runtime_socket(record: &SessionRecord) -> Result<PathBuf, CliError> {
     crate::runtime_extra_string(record, SOCKET_KEY)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())

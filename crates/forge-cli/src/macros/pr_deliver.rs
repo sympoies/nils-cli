@@ -455,10 +455,19 @@ fn execute_sequence<R: BackendRunner, C: Clock>(
             &expected_base,
         )
         .is_some();
+    let interval = std::time::Duration::from_secs(20);
+    #[cfg(debug_assertions)]
+    let interval = if std::env::args_os().next().as_deref()
+        == Some(std::ffi::OsStr::new("forge-cli-test-short-poll"))
+    {
+        std::time::Duration::from_millis(100)
+    } else {
+        interval
+    };
     let wait_args = PrWaitChecksArgs {
         id: pr_number.to_string(),
         timeout: args.timeout,
-        interval: std::time::Duration::from_secs(20),
+        interval,
         required_only: true,
         allow_no_checks,
     };

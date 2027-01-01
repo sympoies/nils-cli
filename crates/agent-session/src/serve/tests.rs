@@ -1195,7 +1195,7 @@ async fn provider_prompt_recovery_is_single_flight_and_concurrency_bounded() {
                 let max_active = max_active.clone();
                 let release = release.clone();
                 let progress = progress_tx.clone();
-                move |_, _, _| {
+                move |_, _, _, _, _| {
                     started.fetch_add(1, Ordering::SeqCst);
                     let current = active.fetch_add(1, Ordering::SeqCst) + 1;
                     max_active.fetch_max(current, Ordering::SeqCst);
@@ -7532,6 +7532,9 @@ async fn create_uses_and_persists_a_ready_server_launch_profile() {
 
 #[tokio::test]
 async fn create_stores_and_echoes_the_stated_lineage_and_work() {
+    let lock = GlobalStateLock::new();
+    let _budget = (!nils_test_support::full_test_boundaries())
+        .then(|| EnvGuard::set(&lock, "AGENT_SESSION_CODEX_CAPTURE_TIMEOUT_MS", "10"));
     let tmp = tempfile::TempDir::new().unwrap();
     let cwd = tmp.path().join("repo");
     let config_dir = tmp.path().join(".claude-lineage");
@@ -7540,11 +7543,8 @@ async fn create_stores_and_echoes_the_stated_lineage_and_work() {
     let launcher = fake_agent(tmp.path(), "claude-lineage");
     let profiles = AgentLaunchProfiles::from_json(
         &json!([{
-            "id":"claude-lineage",
-            "label":"Claude",
-            "agent":"claude",
-            "agent_bin":launcher,
-            "provider_config_dir":config_dir,
+            "id":"claude-lineage", "label":"Claude", "agent":"claude",
+            "agent_bin":launcher, "provider_config_dir":config_dir,
             "readiness_args":["--check"],
         }])
         .to_string(),

@@ -195,9 +195,10 @@ impl Admission<'_> {
     ) -> Result<(), CliError> {
         self.timeout(stage)?;
         self.identity(stage)?;
-        if crate::agy::is_ours(self.record) {
+        let runtime = crate::structured_runtime::for_record(self.record);
+        if runtime.is_some() {
             // The bridge owns the only writer and has no composer to observe.
-            self.idle(stage)?;
+            self.check_idle(stage, jiff::Timestamp::now(), runtime)?;
             return self.timeout(stage).map(|_| ());
         }
         if (self.args.require_idle
@@ -217,7 +218,7 @@ impl Admission<'_> {
                 stage,
             ));
         }
-        self.idle(stage)?;
+        self.check_idle(stage, jiff::Timestamp::now(), runtime)?;
         let observe =
             self.args.require_empty_composer || self.verify_composer || pasted_text.is_some();
         if !observe && self.record.agent == "claude" {
@@ -303,7 +304,7 @@ impl Admission<'_> {
         // Hooks can publish a switch during the pane read under the record lock.
         self.check_conversation(stage)?;
         // An ingest can queue during the pane read; probe again after it.
-        self.idle(stage)?;
+        self.check_idle(stage, jiff::Timestamp::now(), runtime)?;
         self.timeout(stage)?;
         Ok(())
     }
@@ -625,6 +626,18 @@ impl Admission<'_> {
     }
 
     pub(crate) fn idle_at(&self, stage: &str, at: jiff::Timestamp) -> Result<(), CliError> {
+        self.check_idle(
+            stage,
+            at,
+            crate::structured_runtime::for_record(self.record),
+        )
+    }
+    fn check_idle(
+        &self,
+        stage: &str,
+        at: jiff::Timestamp,
+        runtime: Option<crate::structured_runtime::Runtime>,
+    ) -> Result<(), CliError> {
         if !self.args.require_idle {
             return Ok(());
         }
@@ -643,15 +656,16 @@ impl Admission<'_> {
                 stage,
             ));
         }
-        if crate::agy::is_ours(self.record) {
-            return match crate::agy::readiness(self.context, self.record) {
-                crate::agy::Readiness::Idle => Ok(()),
+        if let Some(runtime) = runtime {
+            return match runtime.readiness(self.context, self.record) {
+                crate::structured_runtime::Readiness::Idle => Ok(()),
                 // The send replaces the worker between admission and its claim.
-                crate::agy::Readiness::NeedsWorker if stage == "admission" => Ok(()),
-                crate::agy::Readiness::Busy | crate::agy::Readiness::NeedsWorker => {
+                crate::structured_runtime::Readiness::NeedsWorker if stage == "admission" => Ok(()),
+                crate::structured_runtime::Readiness::Busy
+                | crate::structured_runtime::Readiness::NeedsWorker => {
                     Err(self.refusal("send-session-not-idle", "session is working", "idle", stage))
                 }
-                crate::agy::Readiness::Unobservable => Err(self.refusal(
+                crate::structured_runtime::Readiness::Unobservable => Err(self.refusal(
                     "send-idle-unobservable",
                     "bridge idle state cannot be observed",
                     "idle",

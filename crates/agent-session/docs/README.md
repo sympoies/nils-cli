@@ -53,6 +53,8 @@ or integrating a specific subsystem.
   and read-only reconciliation. Runtime support follows separately.
 - [Console resume-move v1 transport supplement](specs/console-resume-move-transport-v1.md):
   discovery, delegated relay binding, and authenticated destination status.
+- [Domain handover v1](specs/domain-handover-v1.md) specifies coordinator
+  authorization, stopped mail transfer, child reassignment and rollback.
 - [Console succession stop v1](specs/console-succession-stop-v1.md):
   delegated, fenced predecessor stop and receipt for regular start succession.
 - [Serve session modes v1](specs/serve-session-modes-v1.md): terminal and

@@ -11,17 +11,32 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+#[cfg(not(test))]
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+#[cfg(test)]
+use tests::sleep;
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(50);
 /// About ten seconds: long enough for a token refresh to finish, short
 /// enough that a stuck holder does not hang a caller.
-const MAX_ATTEMPTS: u32 = 200;
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+// Writer lock deadlines govern file I/O outside the deterministic render path.
+#[allow(clippy::disallowed_methods)]
+fn now() -> Instant {
+    #[cfg(test)]
+    if let Some(time) = tests::CLOCK.get() {
+        return time;
+    }
+    Instant::now()
+}
 
 /// Holds the writer lock until dropped; closing the descriptor releases it.
 #[derive(Debug)]
 pub struct SecretFileLock {
     _file: File,
+    pub(crate) path: PathBuf,
 }
 
 /// Resolve the credential's directory entry, even before its first write.
@@ -69,29 +84,28 @@ pub fn lock_path(secret_file: &Path) -> io::Result<PathBuf> {
 /// Acquire the writer lock for `secret_file`, waiting about ten seconds for
 /// another holder before failing with [`io::ErrorKind::TimedOut`].
 pub fn lock(secret_file: &Path) -> io::Result<SecretFileLock> {
-    acquire(&lock_path(secret_file)?, MAX_ATTEMPTS)
+    let deadline = now() + TIMEOUT;
+    acquire(&lock_path(secret_file)?, deadline)
 }
 
 /// Acquire distinct locks in byte order of their resolved paths. Keep the
-/// returned guards through the write. On failure all partial locks are dropped.
+/// returned guards through the write. All waits share one ten-second budget.
+/// On failure all partial locks are dropped.
 pub fn lock_many(secret_files: &[&Path]) -> io::Result<Vec<SecretFileLock>> {
-    lock_many_with_attempts(secret_files, MAX_ATTEMPTS)
+    lock_many_until(secret_files, now() + TIMEOUT)
 }
 
-fn lock_many_with_attempts(
-    secret_files: &[&Path],
-    attempts: u32,
-) -> io::Result<Vec<SecretFileLock>> {
+fn lock_many_until(secret_files: &[&Path], deadline: Instant) -> io::Result<Vec<SecretFileLock>> {
     let mut paths = secret_files
         .iter()
         .map(|path| lock_path(path))
         .collect::<io::Result<Vec<_>>>()?;
     paths.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
     paths.dedup();
-    paths.iter().map(|path| acquire(path, attempts)).collect()
+    paths.iter().map(|path| acquire(path, deadline)).collect()
 }
 
-fn acquire(path: &Path, attempts: u32) -> io::Result<SecretFileLock> {
+fn acquire(path: &Path, deadline: Instant) -> io::Result<SecretFileLock> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -100,10 +114,13 @@ fn acquire(path: &Path, attempts: u32) -> io::Result<SecretFileLock> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)?;
-    for _ in 0..attempts {
+    loop {
         // SAFETY: the descriptor stays owned by `file` for the duration of the call.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(SecretFileLock { _file: file });
+            return Ok(SecretFileLock {
+                _file: file,
+                path: path.to_owned(),
+            });
         }
         let error = io::Error::last_os_error();
         if !matches!(
@@ -112,7 +129,15 @@ fn acquire(path: &Path, attempts: u32) -> io::Result<SecretFileLock> {
         ) {
             return Err(error);
         }
-        std::thread::sleep(RETRY_INTERVAL);
+        let remaining = deadline.saturating_duration_since(now());
+        if remaining.is_zero() {
+            break;
+        }
+        sleep(RETRY_INTERVAL.min(remaining));
+        // A late wake must not grant another attempt after the deadline.
+        if now() >= deadline {
+            break;
+        }
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,

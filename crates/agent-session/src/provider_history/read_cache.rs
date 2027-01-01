@@ -19,19 +19,24 @@ struct ProjectionStamp {
     store: Option<StoreStamp>,
     launch: Option<(u64, String)>,
     clear_card: Option<(u64, String)>,
+    terminal_count: usize,
 }
 
 impl ProjectionStamp {
     fn read(session: &HistorySession, notices: &Bindings) -> Option<Self> {
+        if notices.incomplete() || notices.has_pending_pair() {
+            return None;
+        }
         Some(Self {
             transcript: FileStamp::from_metadata(&fs::metadata(&session.transcript_path).ok()?)?,
             store: notices.store_stamp().cloned(),
             launch: notices
                 .launch_binding()
-                .map(|(offset, _, hash)| (*offset, hash.clone())),
+                .map(|b| (b.offset, b.row_sha256.clone())),
             clear_card: notices
                 .clear_card_binding()
-                .map(|(offset, _, hash)| (*offset, hash.clone())),
+                .map(|b| (b.offset, b.row_sha256.clone())),
+            terminal_count: notices.terminal_bindings_count(),
         })
     }
 
@@ -46,7 +51,7 @@ impl ProjectionStamp {
 #[derive(Clone, Debug)]
 pub(super) struct CutoffPreviews {
     pub(super) first: Option<String>,
-    pub(super) last_override: Option<Option<String>>,
+    pub(super) last: Option<String>,
 }
 
 #[derive(Debug)]
@@ -94,7 +99,7 @@ impl HistoryReadCache {
         if let Some(stamp) = stamp
             && complete
             && Instant::now() < deadline
-            && notices.check().is_ok()
+            && !notices.incomplete()
             && stamp.transcript_still_matches(&session.transcript_path)
         {
             let mut cache = self
@@ -150,8 +155,8 @@ impl HistoryReadCache {
             notices,
             deadline,
         )?;
-        notices.check()?;
         if let Some(stamp) = stamp
+            && !notices.incomplete()
             && Instant::now() < deadline
             && stamp.transcript_still_matches(&session.transcript_path)
             && serde_json::to_writer(PageBudget(LATEST_PAGE_CACHE_BYTES), &page).is_ok()

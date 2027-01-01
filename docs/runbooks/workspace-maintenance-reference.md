@@ -362,6 +362,7 @@ Help, plan-only inspection, and the explicit docs-only lane do not take a slot.
 | --- | --- | --- |
 | `NILS_CLI_GATE_SLOTS` | `1` | Maximum concurrent code gates for the user on this host. |
 | `NILS_CLI_GATE_TIMEOUT_SECONDS` | `3600` | Best-effort gate and contained-runner queue timeout in seconds. |
+| `NILS_CLI_GATE_UPGRADE_LOCK` | unset | Optional path to a shared lock that protects running gates during host tool upgrades on Linux and macOS. |
 | `NILS_CLI_GATE_PRIORITY` | `normal` | `urgent` tickets precede normal tickets; FIFO within each priority. Other values fail before queueing. |
 | `NILS_CLI_RUNNER_MAX` | `max(1, min(2, CPU count / 4, MemAvailable / 4 GiB))` | Host contained-runner slots and upper bound on nextest/libtest concurrency; integer division. |
 | `CARGO_BUILD_JOBS` | `1` | Cargo compilation concurrency, including coverage compilation; clamped to the runner maximum. |
@@ -377,6 +378,18 @@ the shared runner and gate limits together to permit additional concurrency.
 If the admission floor exceeds the host's total memory, the wrapper rejects it
 before joining the queue; lower the floor and memory caps together on a smaller
 dedicated host.
+
+When configured, the gate takes its slot first, then takes shared `flock` locks
+on the configured path with `.entry` appended and on the configured path itself,
+in that order. It releases the entry lock immediately and holds the main lock
+through workload cleanup. An upgrader takes both locks exclusively in the same
+order, so new gates wait behind a pending upgrade. The holder passes its PID in
+`NILS_CLI_UPGRADE_LOCK_HOLDER` to its children. Nested gates skip both locks
+while that PID is live.
+
+Both lock waits share a 2400-second limit, separate from the slot queue timeout.
+The gate reports contention at least once a minute and exits before starting work
+with status 75 on timeout or 2 if a lock file is unusable.
 
 For an explicitly prioritized invocation, set `NILS_CLI_GATE_PRIORITY=urgent`
 on the gate command (for example, `NILS_CLI_GATE_PRIORITY=urgent bash
@@ -899,9 +912,9 @@ Files already over a limit are recorded in
 fails when:
 
 - a file without a baseline row is over a limit;
-- a baselined file grew;
+- a baselined file grew outside the test consolidation exception below;
 - a baseline row is stale: the file is gone, is now within its limit, or shrank.
-- the per-kind sum of baseline values rose against the merge base with
+- the per-kind sum of baseline values, excluding eligible test growth, rose against the merge base with
   `origin/main` (override with `--base <ref>`). A rename may move its row to the
   new path, but cannot raise the total. When the change set modifies
   `scripts/ci/lib/rust_file_size.py`, the combined implementation-plus-test sum
@@ -911,9 +924,17 @@ fails when:
 When a PR shrinks or removes an over-limit file, refresh the baseline in the same
 PR with `bash scripts/ci/file-size-audit.sh --update-baseline` and commit it.
 
-Put new code in new modules, not in baselined files. A baselined file cannot
-grow by even one line, so each of its rows must end the PR at or below its
-baseline:
+An existing `test` row may grow when the crate has strictly fewer test lines
+than at the merge base. The audit counts all tracked Rust sources in that crate
+on both sides, including below-limit files, inline tests, benches and nested
+test modules. For example, adding 10 lines to a listed test file requires
+removing at least 11 elsewhere in the crate. A reduction in a different crate
+does not count. Refreshing the baseline cannot grant the exception. Only the
+eligible row's increase is excluded from the test baseline total. A change to
+the measurement rules retains the combined-total check.
+
+Implementation rows and other test rows must stay at or below their limits.
+When adding code to those files, use one of the following approaches.
 
 - **New module file.** Put the new implementation and its unit tests in a new
   file. A new file has no baseline row and can grow up to the limits. The `mod`
@@ -921,7 +942,7 @@ baseline:
   offset them with removals there, or declare the module from a parent file
   without a baseline row.
 - **Equal move-out.** Move at least as many lines out of the same file as the
-  change adds, then refresh the baseline. Rows only go down.
+  change adds, then refresh the baseline.
 
 Run `bash scripts/ci/file-size-audit.sh --strict` before pushing; it needs no
 compile. CI audits the PR's merge result each time it runs, so a PR opened

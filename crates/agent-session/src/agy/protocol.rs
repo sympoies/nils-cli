@@ -1,11 +1,10 @@
 use std::collections::BTreeSet;
-use std::io;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite};
 
 use crate::{CliContext, CliError};
 
@@ -13,6 +12,7 @@ use super::CONTROL_TIMEOUT;
 use super::RELOAD_TIMEOUT;
 use super::approval::Policy;
 use super::clear::{ClearRefusal, Cleared, Conversation};
+pub(super) use super::control::{read_frame, write_frame};
 use super::turn::Turns;
 use super::usage::Capture;
 
@@ -83,7 +83,7 @@ pub(super) fn permission_unverified() -> CliError {
     )
 }
 
-pub(super) fn valid_conversation_id(id: &str) -> bool {
+pub(crate) fn valid_conversation_id(id: &str) -> bool {
     // agy 1.5.22 uses the same canonical UUID in ACP and the durable
     // conversation names observed in #4391.
     uuid::Uuid::parse_str(id).is_ok_and(|uuid| !uuid.is_nil() && uuid.to_string() == id)
@@ -103,30 +103,6 @@ pub(super) fn mode_unverified() -> CliError {
         "agy did not confirm or retain the autonomous session's default mode",
         None,
     )
-}
-
-pub(super) async fn read_frame<T: DeserializeOwned>(
-    reader: &mut (impl AsyncBufRead + Unpin),
-    limit: u64,
-) -> io::Result<T> {
-    let mut bytes = Vec::new();
-    let count = reader.take(limit + 1).read_until(b'\n', &mut bytes).await?;
-    if count == 0 {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    if count as u64 > limit || bytes.last() != Some(&b'\n') {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
-}
-
-pub(super) async fn write_frame(
-    writer: &mut (impl AsyncWrite + Unpin),
-    message: &impl Serialize,
-) -> io::Result<()> {
-    let mut bytes = serde_json::to_vec(message).map_err(|_| io::ErrorKind::InvalidData)?;
-    bytes.push(b'\n');
-    writer.write_all(&bytes).await
 }
 
 async fn initialize(

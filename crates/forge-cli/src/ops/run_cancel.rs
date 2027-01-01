@@ -95,7 +95,11 @@ pub fn run(
             READ_TIMEOUT,
             OP,
         )?;
-        let reason = validated_reason(&args)?;
+        let reason = args
+            .reason
+            .as_deref()
+            .map(|r| write::validated_reason(OP, r))
+            .transpose()?;
         fence(&before, &pr, &args, number)?;
         (
             Some(pr["head"]["sha"].as_str().unwrap_or_default().to_owned()),
@@ -251,30 +255,6 @@ fn refuse_uncancellable_status(status: &str, force_running: bool) -> Result<(), 
             "a current-head run can be cancelled only while queued or waiting",
         )),
     }
-}
-
-/// The reason for a current-head cancel, checked after the reads and before any write.
-fn validated_reason(args: &RunCancelArgs) -> Result<Option<String>, ForgeError> {
-    let Some(reason) = args.reason.as_deref() else {
-        return Ok(None);
-    };
-    let reason = reason.trim();
-    if reason.is_empty() || reason.len() > 2000 {
-        return Err(invalid(
-            OP,
-            "reason_invalid",
-            "reason must contain 1 to 2000 bytes",
-        ));
-    }
-    if crate::backend::redact_tokens(reason) != reason {
-        return Err(invalid(
-            OP,
-            "reason_invalid",
-            "reason must not contain credentials",
-        ));
-    }
-    write::guard_text(reason, "reason")?;
-    Ok(Some(reason.to_owned()))
 }
 
 fn post_comment(

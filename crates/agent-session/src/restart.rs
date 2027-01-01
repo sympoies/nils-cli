@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 pub(crate) mod auth_recovery;
 mod claude_exit;
 mod fresh_startup;
+#[cfg(target_os = "linux")]
+mod preflight;
 #[cfg(not(all(test, target_os = "linux")))]
 use crate::live_status_with_timeout;
 pub(crate) use fresh_startup::{
@@ -588,17 +590,29 @@ fn restart_expecting(
         record.id
     );
     if let Err(cause) =
-        crate::auto_resume::cancel_for_manual_input_locked(context, &record.id, &now())
-            .and_then(|()| crate::stop_session_runtime_locked(context, &mut record, &tmux))
+        crate::auto_resume::cancel_for_manual_input_locked(context, &record.id, &now()).and_then(
+            |()| crate::runtime_teardown::restart::stop_locked(context, &mut record, &tmux),
+        )
     {
-        return Err(runtime_failure(
+        let stopped = matches!(resume_tmux_status(&tmux, &record), ResumeStatus::Stopped);
+        let message = if stopped {
+            "the session is stopped but the old runtime boundary could not be verified clear"
+        } else {
+            "the session runtime could not be verified stopped"
+        };
+        let error = runtime_failure(
             "restart-stop-failed",
-            "the session runtime could not be verified stopped",
+            message,
             receipt,
             "stop-failed",
             cause,
-            if exited { recovery } else { glance },
-        ));
+            if stopped { recovery.clone() } else { glance },
+        );
+        return Err(if stopped {
+            error.with_hint(format!("once the old boundary clears, run `{recovery}`"))
+        } else {
+            error
+        });
     }
     receipt.stop_method = Some(if exit_requested && exited {
         "provider-exit"

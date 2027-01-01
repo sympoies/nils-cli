@@ -118,7 +118,7 @@ impl Scopes {
 }
 
 fn rust_scope(line: &str) -> Option<String> {
-    let (_, declaration) = rust_attributes(line);
+    let (_, _, declaration) = rust_attributes(line);
     let declaration = strip_rust_visibility(declaration);
     if let Some(rest) = declaration.strip_prefix("mod ") {
         if rest.split('{').next()?.contains(';') {
@@ -201,8 +201,11 @@ pub(super) fn strip_rust_visibility(text: &str) -> &str {
     }
 }
 
-pub(super) fn rust_attributes(mut text: &str) -> (bool, &str) {
-    let mut test = false;
+// Discovery includes cfg(test) modules. Only registration attributes make a
+// function a runnable test for movement and consolidation evidence.
+pub(super) fn rust_attributes(mut text: &str) -> (bool, bool, &str) {
+    let mut registered = false;
+    let mut test_only = false;
     while let Some(attribute) = text
         .strip_prefix("#[")
         .and_then(|rest| rest.split_once(']'))
@@ -211,13 +214,14 @@ pub(super) fn rust_attributes(mut text: &str) -> (bool, &str) {
             .0
             .split_once('(')
             .map_or(attribute.0, |(name, _)| name);
-        test |= matches!(
+        registered |= matches!(
             name.trim().rsplit("::").next(),
             Some("test" | "rstest" | "test_case")
-        ) || compact(attribute.0) == "cfg(test)";
+        );
+        test_only |= compact(attribute.0) == "cfg(test)";
         text = attribute.1.trim_start();
     }
-    (test, text)
+    (registered, test_only, text)
 }
 
 pub(super) fn java_annotations(mut text: &str) -> (bool, &str) {

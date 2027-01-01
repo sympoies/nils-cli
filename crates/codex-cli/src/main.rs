@@ -174,9 +174,17 @@ fn handle_auth(args: &cli::AuthArgs) -> i32 {
             output,
             api_key,
             device_code,
-        }) => auth::login::run_with_json(*api_key, *device_code, output.is_json()).unwrap_or(1),
-        Some(cli::AuthCommand::Use { output, target }) => {
-            auth::use_secret::run_with_json(target, output.is_json()).unwrap_or(1)
+            discard_unsaved,
+        }) => {
+            auth::login::run_with_json(*api_key, *device_code, *discard_unsaved, output.is_json())
+                .unwrap_or(1)
+        }
+        Some(cli::AuthCommand::Use {
+            output,
+            discard_unsaved,
+            target,
+        }) => {
+            auth::use_secret::run_with_json(target, *discard_unsaved, output.is_json()).unwrap_or(1)
         }
         Some(cli::AuthCommand::Save { output, yes, name }) => {
             auth::save::run_with_json(name, *yes, output.is_json()).unwrap_or(1)

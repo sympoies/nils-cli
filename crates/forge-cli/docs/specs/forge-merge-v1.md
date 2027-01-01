@@ -9,6 +9,49 @@ validation rules, and output schema versions.
 
 ## Operations
 
+### `pr dequeue`
+
+`forge-cli pr dequeue <id> --expected-head <sha> --reason <text>` targets
+one open GitHub PR. Supply a positive number, a full 40-digit hexadecimal PR
+head and a reason of 1–2000 bytes after trimming. The same text and credential
+checks apply as for `run cancel`. The operator keeps the
+`cli.forge-cli.pr.dequeue.v1` receipt as the reason record. No comment,
+label, review, draft, branch or auto-merge update is sent.
+
+- `--dry-run` verifies the open state, queue membership and both PR heads.
+  It returns `outcome=dry_run`, the entry and checks. It cannot prove
+  permission to write.
+- Immediately before writing, the command reads the PR ID, number, state,
+  head, auto-merge request and queue entry. Both the PR and the entry's
+  associated PR must match the requested head. The synthetic group commit
+  never authorizes removal.
+- GitHub's [input](https://docs.github.com/en/graphql/reference/pulls#dequeuepullrequestinput)
+  takes the PR node ID and an optional `clientMutationId`. There is no head
+  or entry condition. If the entry leaves and another head is queued in
+  the gap after the read, the single mutation may remove the replacement.
+  There is no automatic retry, deferred replay or requeue.
+- The [response](https://docs.github.com/en/graphql/reference/pulls#dequeuepullrequest)
+  can return a client ID and a nullable `mergeQueueEntry`. Success requires
+  the previous entry ID in that response and a fresh observation of the
+  same open PR and head with `isInMergeQueue=false`, `mergeQueueEntry=null`
+  and no active auto-merge request. The receipt reports `outcome=dequeued`,
+  `merge_queue.queued=false`, the previous entry and position, repository,
+  PR number, expected and observed heads, and reason.
+
+GitLab and local targets return `provider_unsupported` (64). Refusals (65)
+include `head_mismatch`, `pr_closed`, `pr_merged`, `not_queued` and
+`github_permission_denied`. GitHub may first deny permission on the mutation.
+Invalid heads and reasons fail before the provider request.
+
+| Unverified result (69) | What the operator knows |
+| --- | --- |
+| `dequeue_head_changed` | A replacement may have been removed. Check `error.details.observed_head` before acting. |
+| `merged_during_dequeue`, `closed_during_dequeue` | The PR is no longer open. |
+| `queue_entry_gone` | GitHub reported prior absence and the read confirmed it. |
+| `still_queued` | The acknowledged removal did not leave the PR out of the queue. |
+| `auto_merge_active` | Auto-merge could put it back. Inspect the PR before changing that setting. |
+| `dequeue_unknown` | A read was incomplete, the response was lost or ambiguous, or the entry ID did not match. Inspect the PR before any new attempt. |
+
 ### `pr merge`
 
 - Preconditions enforced before invoking the backend:

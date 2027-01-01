@@ -302,11 +302,16 @@ fn pre_review_test_changes_declares_a_read_only_operation_effect() {
 #[test]
 fn preview_accepts_large_cleanup_without_fetching_non_test_patches() {
     let stub = fixture(HEAD, &[], vec![]);
+    let sha = call_budget::write_image(
+        stub.tempdir.path(),
+        "head-content",
+        "def test_contract():\n    assert True",
+    );
     let files = (0..2500).map(|index| json!({
         "filename":format!("evidence/record{index}.json"), "status":"removed", "sha":OLD,
         "additions":0, "deletions":1, "patch":format!("@@ -1 +0,0 @@\n-{}", "x".repeat(1800))
     })).chain((0..4).map(|index| json!({
-        "filename":format!("tests/test_contract{index}.py"), "status":"added", "sha":HEAD,
+        "filename":format!("tests/test_contract{index}.py"), "status":"added", "sha":sha,
         "additions":2, "deletions":0, "patch":"@@ -0,0 +1,2 @@\n+def test_contract():\n+    assert True"
     }))).collect::<Vec<_>>();
     assert!(
@@ -470,10 +475,17 @@ fn stale_and_retired_declarations_reach_each_warning_surface() {
         - api_test.go | assertion-change | This row describes an unchanged assertion.\n";
     let fixture = |confirmation: &str| {
         let stub = integrity_fixture(body, confirmation, "contributor");
+        let root = stub.tempdir.path();
+        call_budget::write_image(
+            root,
+            "base-content",
+            "package sample\n\nfunc TestRemoved(t *testing.T) {}",
+        );
+        let head = call_budget::write_image(root, "head-content", "package sample\n");
         write_files(
             &stub,
             &[json!({
-                "filename": "api_test.go", "status": "modified", "sha": HEAD,
+                "filename": "api_test.go", "status": "modified", "sha": head,
                 "additions": 0, "deletions": 1,
                 "patch": "@@ -3 +2,0 @@\n-func TestRemoved(t *testing.T) {}"
             })],

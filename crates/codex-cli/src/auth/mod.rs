@@ -1,3 +1,4 @@
+mod active_guard;
 pub mod auto_refresh;
 pub mod current;
 pub mod login;
@@ -10,6 +11,7 @@ pub mod save;
 pub mod status;
 pub mod sync;
 pub mod use_secret;
+mod writer;
 
 use anyhow::Result;
 use nils_common::provider_runtime::accounts;

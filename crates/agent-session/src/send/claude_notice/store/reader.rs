@@ -35,21 +35,17 @@ impl Reader {
         &self.stamp
     }
 
-    pub(crate) fn earliest_live_offset(
-        &self,
-        provider_session_id: &str,
-        profile: Option<&str>,
-    ) -> Option<u64> {
-        self.live
-            .get(&self.history)?
-            .iter()
-            .filter_map(|(offset, proof)| {
-                let proof = proof.as_ref()?;
-                (proof.claim.binding.provider_session_id == provider_session_id
-                    && proof.claim.binding.launch.profile.as_deref() == profile)
-                    .then_some(*offset)
+    pub(crate) fn live_codex_event_bound(&self, event_offset: u64, payload_sha256: &str) -> bool {
+        self.live.get(&self.history).is_some_and(|rows| {
+            rows.values().any(|entry| {
+                entry.as_ref().is_some_and(|proof| {
+                    proof.codex.as_ref().is_some_and(|codex| {
+                        codex.event_offset == event_offset
+                            && codex.event_payload_sha256 == payload_sha256
+                    })
+                })
             })
-            .min()
+        })
     }
 
     /// Outer None means unbound; inner None is an ambiguous physical row.

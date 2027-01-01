@@ -4343,19 +4343,19 @@ fn delete_uses_launch_identity_after_runtime_stops_before_first_delete() {
             record["delete_tmux_identity"]["launch_id"],
             record["runtime"]["launch_id"]
         );
-        if cfg!(target_os = "linux") {
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
             assert!(
                 record["delete_tmux_identity"]["pane_start_time"]
                     .as_u64()
                     .is_some_and(|start_time| start_time > 0),
-                "a successful Linux tmux launch must persist its exact pane incarnation"
+                "Linux and macOS launches must persist a positive pane start time"
             );
         } else {
             assert!(
                 record["delete_tmux_identity"]
                     .get("pane_start_time")
                     .is_none(),
-                "platforms without Linux start-time evidence must omit the field"
+                "platforms without a pane start-time reader must omit the field"
             );
         }
         let process_group_id = record["delete_tmux_identity"]["process_group_id"]

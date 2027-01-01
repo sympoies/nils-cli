@@ -180,6 +180,26 @@ fn notice_terminal_delivers_the_envelope_through_guarded_input() {
 }
 
 #[test]
+fn mailbox_wake_refuses_before_typing_into_the_open_menu() {
+    // Issue #5624: wakes arrive as guarded sends. The existing composer
+    // observation must keep refusing them before any paste while the Codex
+    // `/new` worktree menu is open.
+    let fixture = Fixture::new("codex");
+    fs::write(
+        fixture.root().join("menu-pane"),
+        crate::worktree_menu::WORKTREE_MENU,
+    )
+    .unwrap();
+    let output = fixture.notice(&[]);
+    let value = fixture.refused(&output, "send-composer-unobservable");
+    assert_eq!(
+        value["error"]["details"]["observation"],
+        "composer-not-located"
+    );
+    fixture.no_delivery();
+}
+
+#[test]
 fn claude_terminal_notices_refuse_before_transport_or_claim() {
     // These are modeled envelopes, not proof of native collapsed-paste ownership.
     for body in [

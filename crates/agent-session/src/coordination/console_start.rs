@@ -188,6 +188,18 @@ fn read_body<T: serde::de::DeserializeOwned>(response: reqwest::blocking::Respon
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Project the same allowlisted fields at both Console forwarding boundaries.
+fn forwarded_error(error: &Value) -> CliError {
+    if let Some(failure) = start_failure::forward(error) {
+        return failure;
+    }
+    let mut failure = forwarded(error["code"].as_str(), &error["message"]);
+    if failure.code() == "session-mode-unsupported" {
+        *failure.details_mut() = crate::session_mode::refusal_details(&error["details"]);
+    }
+    failure
+}
+
 /// A failure with its own code and message when both have a safe shape,
 /// classified by the coordination v1 exit codes.
 fn forwarded(code: Option<&str>, message: &Value) -> CliError {
@@ -202,6 +214,8 @@ fn forwarded(code: Option<&str>, message: &Value) -> CliError {
         | "console-start-operation-not-found"
         | "console-start-operation-expired"
         | "invalid-request"
+        | "invalid-session-mode"
+        | "session-mode-not-selectable"
         | "role-invalid"
         | "role-requires-root"
         | "lineage-invalid"
@@ -219,7 +233,10 @@ fn forwarded(code: Option<&str>, message: &Value) -> CliError {
         | "launch-env-invalid"
         | "launch-env-key-duplicate"
         | "launch-env-assignment-invalid" => CliError::usage(code, message, None),
-        "coordination-unauthorized"
+        "session-mode-config-invalid"
+        | "session-mode-resume-unsupported"
+        | "session-mode-unsupported"
+        | "coordination-unauthorized"
         | "console-start-service-unauthorized"
         | "console-start-service-owner-denied"
         | "console-start-service-target-denied"
@@ -627,8 +644,7 @@ fn relay_create(
         }
         return Err(failure);
     }
-    let mut failure = start_failure::forward(error)
-        .unwrap_or_else(|| forwarded(error["code"].as_str(), &error["message"]));
+    let mut failure = forwarded_error(error);
     if let Some(id) = created_with_errors::id(&error["details"]) {
         *failure.details_mut() = Some(created_with_errors::daemon_details(id));
     }
@@ -893,8 +909,7 @@ fn cli_request(
     } else if error["code"] == UNAVAILABLE_CODE {
         unavailable_from_details(&error["message"], &error["details"])
     } else {
-        start_failure::forward(error)
-            .unwrap_or_else(|| forwarded(error["code"].as_str(), &error["message"]))
+        forwarded_error(error)
     };
     diagnostics::copy(
         &error["details"],

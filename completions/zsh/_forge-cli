@@ -1174,6 +1174,24 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ':id -- Numeric PR / MR id:_default' \
 && ret=0
 ;;
+(dequeue)
+_arguments "${_arguments_options[@]}" : \
+'--expected-head=[Full PR head SHA to check before and after removal]:SHA:_default' \
+'--reason=[Operator reason recorded in the receipt (1 to 2000 bytes)]:TEXT:_default' \
+'--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
+'--provider=[Override auto-detected provider]:PROVIDER:(github gitlab local)' \
+'--host=[Override the forge authority (\`hostname\` or \`hostname\:port\`). With \`--provider\`, a syntactically valid custom authority is accepted unless it is positively identified as the other provider. Without \`--provider\`, the authority must identify a supported provider]:HOST:_default' \
+'--repo=[Override the remote-derived repository path. Accepted shapes\: GitHub \`owner/name\`; GitLab \`group\[/subgroup...\]/project\`; Local \`local\:<slug>\` or \`<slug>\`]:REPOSITORY:_default' \
+'--store-root=[Root directory of the file-backed store used by \`--provider local\`. Overrides the \`FORGE_CLI_LOCAL_STORE\` env var]:path:_files' \
+'--caller-site=[Caller label recorded in identity audit records (\`\[a-z0-9._\:-\]\`, at most 64 bytes). Overrides \`FORGE_CALLER_SITE\`]:LABEL:_default' \
+'--dry-run[Validate and describe the planned operation without applying its mutation. Read-only preflight calls may still run]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':id -- Number of the queued GitHub pull request:_default' \
+&& ret=0
+;;
 (close)
 _arguments "${_arguments_options[@]}" : \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
@@ -1506,6 +1524,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (merge)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(dequeue)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -4884,6 +4906,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(dequeue)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (close)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -6145,6 +6171,7 @@ _forge-cli__subcmd__help__subcmd__pr_commands() {
 'review-dismiss:Dismiss one configured automated CHANGES_REQUESTED review after a designated PASS' \
 'tasks:List GFM task-list items in the PR / MR description with their state' \
 'merge:Merge a ready PR / MR' \
+'dequeue:Remove one open GitHub PR from its merge queue, preserving reviews and labels' \
 'close:Close a PR / MR without merging' \
 'reopen:Reopen a closed PR / MR' \
 'checks:One-shot snapshot of PR / MR check state' \
@@ -6187,6 +6214,11 @@ _forge-cli__subcmd__help__subcmd__pr__subcmd__create_commands() {
 _forge-cli__subcmd__help__subcmd__pr__subcmd__deliver_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli help pr deliver commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__help__subcmd__pr__subcmd__dequeue_commands] )) ||
+_forge-cli__subcmd__help__subcmd__pr__subcmd__dequeue_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli help pr dequeue commands' commands "$@"
 }
 (( $+functions[_forge-cli__subcmd__help__subcmd__pr__subcmd__edit_commands] )) ||
 _forge-cli__subcmd__help__subcmd__pr__subcmd__edit_commands() {
@@ -7380,6 +7412,7 @@ _forge-cli__subcmd__pr_commands() {
 'review-dismiss:Dismiss one configured automated CHANGES_REQUESTED review after a designated PASS' \
 'tasks:List GFM task-list items in the PR / MR description with their state' \
 'merge:Merge a ready PR / MR' \
+'dequeue:Remove one open GitHub PR from its merge queue, preserving reviews and labels' \
 'close:Close a PR / MR without merging' \
 'reopen:Reopen a closed PR / MR' \
 'checks:One-shot snapshot of PR / MR check state' \
@@ -7424,6 +7457,11 @@ _forge-cli__subcmd__pr__subcmd__deliver_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli pr deliver commands' commands "$@"
 }
+(( $+functions[_forge-cli__subcmd__pr__subcmd__dequeue_commands] )) ||
+_forge-cli__subcmd__pr__subcmd__dequeue_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli pr dequeue commands' commands "$@"
+}
 (( $+functions[_forge-cli__subcmd__pr__subcmd__edit_commands] )) ||
 _forge-cli__subcmd__pr__subcmd__edit_commands() {
     local commands; commands=()
@@ -7449,6 +7487,7 @@ _forge-cli__subcmd__pr__subcmd__help_commands() {
 'review-dismiss:Dismiss one configured automated CHANGES_REQUESTED review after a designated PASS' \
 'tasks:List GFM task-list items in the PR / MR description with their state' \
 'merge:Merge a ready PR / MR' \
+'dequeue:Remove one open GitHub PR from its merge queue, preserving reviews and labels' \
 'close:Close a PR / MR without merging' \
 'reopen:Reopen a closed PR / MR' \
 'checks:One-shot snapshot of PR / MR check state' \
@@ -7492,6 +7531,11 @@ _forge-cli__subcmd__pr__subcmd__help__subcmd__create_commands() {
 _forge-cli__subcmd__pr__subcmd__help__subcmd__deliver_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli pr help deliver commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__pr__subcmd__help__subcmd__dequeue_commands] )) ||
+_forge-cli__subcmd__pr__subcmd__help__subcmd__dequeue_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli pr help dequeue commands' commands "$@"
 }
 (( $+functions[_forge-cli__subcmd__pr__subcmd__help__subcmd__edit_commands] )) ||
 _forge-cli__subcmd__pr__subcmd__help__subcmd__edit_commands() {
