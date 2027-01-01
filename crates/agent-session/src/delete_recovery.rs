@@ -6,6 +6,7 @@ use boundary::{Boundary, SkippedProcess};
 #[cfg(target_os = "linux")]
 pub(crate) mod codex_daemons;
 pub(crate) mod idle;
+mod issuance;
 pub(crate) use idle::require_claude_native_idle;
 #[cfg(target_os = "macos")]
 pub(super) mod macos_codex_daemons;
@@ -576,12 +577,13 @@ fn delete_if_stopped(
     let machine = board::machine_identity(None, context);
     let children = lineage::guard_children(context, &machine, &args.id, args.orphan_children)?;
     let observed = load_session_record(context, &args.id)?;
+    let recovery = issuance::lock(context, &observed)?;
     let _record_lock = acquire_session_record_lock(context, &observed.id)?;
     let record = load_session_record(context, &observed.id)?;
     ensure_same_session_identity(&observed, &record)?;
     let resolved = resolve_session_record_path(context, &record.id)?;
 
-    stopped::verify_stopped_runtime(
+    let stopped = stopped::observe_stopped_runtime(
         context,
         &record,
         args.expected_incarnation.as_deref().unwrap_or_default(),
@@ -591,6 +593,7 @@ fn delete_if_stopped(
     if args.if_unread_empty {
         coordination::unread::check(context, &record.id, false, "retry_conditional_delete")?;
     }
+    let prepared = recovery.prepare(context, &record, stopped, false)?;
     let registry_fence = SessionRegistryFence::from_record(&record);
     let mut deleted = finish_session_delete(
         context,
@@ -599,6 +602,7 @@ fn delete_if_stopped(
         registry_fence,
         board::CloseReason::Deleted,
     )?;
+    recovery.finish(context, prepared, &mut deleted);
     deleted.killed = false;
     deleted.termination_scope = "none";
     deleted.children = Some(children);
@@ -820,9 +824,12 @@ fn commit_session_delete(
     // Every form of a delete ends here, and the clear receipts are still readable.
     cli::archive::deleted::note(context, &record);
     let cleanup_pending = commit_session_directory_delete(context, &record.id, &session_dir)?;
+    #[cfg(test)]
+    tests::issuance::after_rename(context);
     lifecycle::writer::close::removed(context, &record)?;
     board::record_close(context, closed);
     Ok(DeleteResult {
+        recovery: None,
         children: None,
         id: record.id,
         tmux_session: record.tmux_session,
@@ -1445,6 +1452,7 @@ mod tests {
     mod boundary;
     #[cfg(target_os = "linux")]
     mod codex_daemons;
+    pub(super) mod issuance;
     #[cfg(target_os = "macos")]
     mod macos_close;
     use super::*;
@@ -2579,6 +2587,7 @@ exit 1
     #[test]
     fn delete_text_describes_verified_stop_instead_of_a_kill_command() {
         let result = DeleteResult {
+            recovery: None,
             children: None,
             termination_scope: "recorded-boundaries",
             process_inventory: super::ProcessInventory {
@@ -2807,6 +2816,8 @@ exit 1
 
 #[derive(Debug, Serialize)]
 pub struct DeleteResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<issuance::Outcome>,
     /// The children check of a user delete or archive
     /// (`session-lineage-work-v2`); absent on internal cleanup.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2830,6 +2841,11 @@ pub(super) fn render_delete_text(result: &DeleteResult) -> String {
         result.id,
         if result.killed { "yes" } else { "no" }
     );
+    match result.recovery {
+        Some(issuance::Outcome::Published) => text.push_str("recovery evidence published\n"),
+        Some(issuance::Outcome::Unavailable { .. }) => text.push_str("recovery unavailable\n"),
+        None => {}
+    }
     for child in result
         .children
         .iter()

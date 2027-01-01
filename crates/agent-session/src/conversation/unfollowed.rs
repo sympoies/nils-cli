@@ -283,7 +283,7 @@ pub(super) fn live_owner(
     let others = crate::start_resume::other_records(context, agent, session_id, &record.id)?;
     Ok(others
         .into_iter()
-        .find(|other| crate::session_status(context, tmux, other) != "stopped")
+        .find(|other| crate::launching::status(context, tmux, other) != "stopped")
         .map(|other| other.id))
 }
 
