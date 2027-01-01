@@ -1,5 +1,6 @@
 //! GitHub GraphQL BranchProtectionRule reads, including every allowance page.
 use super::*;
+mod update;
 use crate::cli::BranchProtectionCommand;
 use crate::ops::merge_policy::graphql_call;
 use std::collections::HashSet;
@@ -223,6 +224,9 @@ pub fn run(
     let mut data = json!({"provider":"github","host":ctx.host,"repo":repo});
     match cmd {
         BranchProtectionCommand::List => data["rules"] = list(&ctx, repo, op)?,
+        BranchProtectionCommand::Replace { id, input } => {
+            update::run(&ctx, repo, &id, input, global.dry_run, &mut data)?;
+        }
         BranchProtectionCommand::Get { id } => {
             let rule = get(&ctx, repo, &id, op)?;
             data["id"] = json!(id);

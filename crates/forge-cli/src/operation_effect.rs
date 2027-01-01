@@ -45,6 +45,23 @@ pub fn run(argv: Vec<OsString>, format: OutputFormat) -> i32 {
     emit(format, descriptor)
 }
 
+fn protection_effect(
+    operation: &'static str,
+    apply: bool,
+) -> (&'static str, Effect, ProviderEffect, Vec<&'static str>) {
+    let (effect, provider) = if apply {
+        (Effect::Mutation, ProviderEffect::NetworkWrite)
+    } else {
+        (Effect::ReadOnly, ProviderEffect::NetworkRead)
+    };
+    (
+        operation,
+        effect,
+        provider,
+        vec!["provider", "identity_policy"],
+    )
+}
+
 pub(crate) fn classify(cli: &Cli) -> (&'static str, Effect, ProviderEffect, Vec<&'static str>) {
     let network = ProviderEffect::NetworkRead;
     let read = Effect::ReadOnly;
@@ -161,28 +178,16 @@ pub(crate) fn classify(cli: &Cli) -> (&'static str, Effect, ProviderEffect, Vec<
         ),
         Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::BranchProtection(cmd)),
-        })) => (
+        })) => protection_effect(
             cmd.operation(),
-            read,
-            network,
-            vec!["provider", "identity_policy"],
+            matches!(cmd, crate::cli::BranchProtectionCommand::Replace { .. }) && !cli.dry_run,
         ),
         Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Ruleset(cmd)),
-        })) => {
-            let (effect, provider) =
-                if matches!(cmd, crate::cli::RulesetCommand::Replace { .. }) && !cli.dry_run {
-                    (mutation, ProviderEffect::NetworkWrite)
-                } else {
-                    (read, network)
-                };
-            (
-                cmd.operation(),
-                effect,
-                provider,
-                vec!["provider", "identity_policy"],
-            )
-        }
+        })) => protection_effect(
+            cmd.operation(),
+            matches!(cmd, crate::cli::RulesetCommand::Replace { .. }) && !cli.dry_run,
+        ),
         Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Settings(RepoSettingsArgs { command })),
         })) => match command {

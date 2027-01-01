@@ -449,6 +449,8 @@ fn api_authority(call: &BackendCall) -> Result<Option<ApiAuthority>, ForgeError>
         .map_err(error)?;
     let operation = if app {
         app_operation::classify(call, &target)
+    } else if protection::is_quota_read(call) {
+        Operation::ApiRead
     } else {
         graphql_operation::operation_of(call)
             .or_else(|| scope.map(|(_, o)| o))

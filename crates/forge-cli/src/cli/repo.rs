@@ -237,12 +237,20 @@ pub enum BranchProtectionCommand {
         #[arg(value_name = "RULE_ID")]
         id: String,
     },
+    /// Replace a rule from complete get output (data.rule), keeping its pattern.
+    Replace {
+        #[arg(value_name = "RULE_ID")]
+        id: String,
+        #[command(flatten)]
+        input: ProtectionInput,
+    },
 }
 impl BranchProtectionCommand {
     pub(crate) fn operation(&self) -> &'static str {
         match self {
             Self::List => "repo.branch-protection.list",
             Self::Get { .. } => "repo.branch-protection.get",
+            Self::Replace { .. } => "repo.branch-protection.replace",
         }
     }
 }

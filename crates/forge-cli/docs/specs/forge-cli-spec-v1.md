@@ -205,6 +205,7 @@ Parity matrix (v1):
 | `repo ruleset` (list, get)                                              | GitHub repository rulesets REST API                                                                                                                                           | `provider_unsupported`                                                 | Selected identity required. Includes inherited policy.                                                                                                                   |
 | `repo ruleset` (replace)                                                | GitHub ruleset PUT                                                                                                                                                            | `provider_unsupported`                                                 | Complete JSON file, digest guard and verified readback.                                                                                                                  |
 | `repo branch-protection` (list, get)                                    | GitHub GraphQL BranchProtectionRule                                                                                                                                           | `provider_unsupported`                                                 | Paginated rule IDs and patterns, allowance IDs and check bindings.                                                                                                       |
+| `repo branch-protection` (replace)                                      | GitHub GraphQL updateBranchProtectionRule                                                                                                                                     | `provider_unsupported`                                                 | Complete JSON file, digest guard and verified readback.                                                                                                                  |
 | `repo settings` (view, diff, apply)                                     | read + `gh api repos/<slug>`; `apply` PATCHes only the differing keys and reads back; vulnerability alerts, security updates and CodeQL default setup use their own endpoints | `provider_unsupported`                                                 | GitHub-only; the baseline TOML drives drift detection (`diff` exits `10` on drift, `--org` scans non-archived non-fork repos); booleans transmit typed, never as strings |
 | `repo hook`, `org hook` (list, set-url, set-active, batch; org: create) | `gh api repos/<slug>/hooks…` and `gh api orgs/<org>/hooks…` (reads; `PATCH` of only `url` or only `active`; `POST` for create)                                                | `provider_unsupported`                                                 | GitHub-only; the secret is never output, and only `create` sends one (from an environment variable)                                                                      |
 | `inbox list`                                                            | `gh search prs/issues --json …`                                                                                                                                               | `glab api --hostname <host> …`                                         | normalized aggregation                                                                                                                                                   |
@@ -317,6 +318,44 @@ require a selected principal with `api_read` and access to the repository,
 rules and referenced actors. Use a credential with repository Administration
 read access. The GraphQL reference does not establish the minimum token
 permissions for every nested field. Confirm them during isolated acceptance.
+
+### GitHub branch protection replacement
+
+Use the complete `data.rule` object from get as the file, retaining all
+26 settings. For example, edit only the review count in a local copy,
+then preview the replacement.
+
+```bash
+forge-cli repo branch-protection get "$rule_id" --format json |
+  jq '.data.rule | .requiredApprovingReviewCount = 2' > rule.json
+forge-cli repo branch-protection replace "$rule_id" --file rule.json --dry-run --format json
+```
+
+To apply, replace `--dry-run` with `--expected-digest` and the current
+digest. The ruleset preview, digest guard, race, single-attempt and
+verification outcomes above also apply here. The selected principal needs
+`api_read` and, to write, `api_write`. GitHub requires
+[repository administration or edit repository rules permission](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule).
+Use Administration write for a fine-grained credential and verify the
+effective GraphQL grants in isolated acceptance. Existing GitHub App
+mutation restrictions remain in effect.
+
+The CLI rechecks the node type, ID and owning repository. The file must
+keep the exact pattern, including wildcards (`protection_pattern_changed`
+on drift). Missing, unknown, duplicate and null fields fail with
+`protection_invalid`. Explicit empty lists clear the corresponding values.
+The [GraphQL update](https://docs.github.com/en/graphql/reference/branches#updatebranchprotectionrule)
+sends every setting, including all four actor ID lists and each required
+check's `context` and `appId`. The selector supplies `branchProtectionRuleId`.
+The optional client correlation field `clientMutationId` is unused.
+The legacy `requiredStatusCheckContexts` representation is excluded because
+`requiredStatusChecks` already carries the contexts and app bindings.
+
+Only the writable projection and node ID enter the digest. Repository and
+type metadata establish ownership. Creator, database ID, matching refs,
+conflicts and pagination metadata are provider output. A mutation error,
+partial acknowledgement or lost response remains uncertain even when the
+fresh read shows the requested state.
 
 "emulated" means the backend's native command differs in shape, but
 `forge-cli` normalises both into the same `cli.forge-cli.pr.checks.v1`

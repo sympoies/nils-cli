@@ -50,12 +50,21 @@ case "$GH_TOKEN" in
  *) actor=ambient;;
 esac
 if test "$1:$2" = api:user; then printf '{"login":"%s"}' "$actor"; exit 0; fi
-echo "$actor $*" >> calls
+printf '%s' "$actor $*" | tr '\n' ' ' >> calls
+printf '\n' >> calls
 case "$2" in
+ rate_limit) echo '{"resources":{"graphql":{"remaining":4900}}}';;
  graphql)
  case "$*" in
     *"query ForgeProtectionList"*) case "$*" in *"cursor=NEXT"*) cat list2;; *) cat list;; esac;;
-    *"query ForgeProtectionGet"*) cat node;;
+    *"query ForgeProtectionGet"*) if test -e sent; then cat after; else cat node; fi;;
+    *" --input "*)
+     cat "$4" > sent
+     case "$ACK" in
+      lost) exit 1;;
+      partial) echo '{"data":{"updateBranchProtectionRule":{"branchProtectionRule":{"id":"RULE"}}},"errors":[{"message":"do not expose"}]}';;
+      *) echo '{"data":{"updateBranchProtectionRule":{"branchProtectionRule":{"id":"RULE"}}}}';;
+     esac;;
     *"query ForgeProtectionActors"*) cat actors;;
     *) exit 97;;
  esac;;
@@ -214,3 +223,6 @@ mod replace;
 
 #[path = "repo_protection/branch.rs"]
 mod branch;
+
+#[path = "repo_protection/branch_replace.rs"]
+mod branch_replace;

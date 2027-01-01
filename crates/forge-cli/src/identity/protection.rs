@@ -6,6 +6,10 @@ struct Binding {
     actor: Option<(String, String, String)>,
 }
 thread_local! {static BINDING: RefCell<Option<Binding>> = const {RefCell::new(None)};}
+pub(super) fn is_quota_read(call: &super::BackendCall) -> bool {
+    BINDING.with_borrow(Option::is_some)
+        && matches!(call.argv.as_slice(),[api,path] if api=="api" && path=="rate_limit")
+}
 pub(crate) struct Guard;
 impl Drop for Guard {
     fn drop(&mut self) {

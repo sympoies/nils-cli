@@ -2438,6 +2438,31 @@ operations:
         digest: string
     notes: "Only nodes owned by the selected repository are valid. Incomplete data is protection_unknown."
 
+  - id: repo.branch-protection.replace
+    schema_version: cli.forge-cli.repo.branch-protection.replace.v1
+    summary: Replace one GitHub branch protection rule by GraphQL node ID.
+    inputs:
+      - { name: "<id>", type: string, required: true }
+      - { name: "--file", type: string, required: true }
+      - { name: "--expected-digest", type: string, required: false }
+    backends:
+      github: { program: gh, argv: [[api, graphql, -f, "query={rule}", -f, "id={id}"], [api, graphql, --input, "{payload}"], [api, graphql, -f, "query={rule}", -f, "id={id}"]] , env: { GH_HOST: "{resolved_authority}" } }
+      gitlab: provider_unsupported
+    output:
+      data:
+        provider: enum<github>
+        host: string
+        repo: string
+        id: string
+        digest: string
+        desired_digest: string
+        observed_digest: optional<string>
+        before: object
+        after: object
+        changed: bool
+        dry_run: bool
+    notes: "Expected digest required for application. Read-only preview and identical plans send no mutation."
+
   - id: repo.settings.view
     schema_version: cli.forge-cli.repo.settings.view.v1
     summary: Print the current value of every known baseline key for one repository, so an operator can author a baseline from real state. GitHub only.
