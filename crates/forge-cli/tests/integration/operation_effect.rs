@@ -165,3 +165,29 @@ fn nested_pr_query_variants_are_read_only_but_posting_remains_mutation() {
         );
     }
 }
+
+#[test]
+fn ruleset_inspection_is_an_identity_bound_read() {
+    let stub = StubEnv::new();
+    for verb in ["list", "get"] {
+        let mut args = vec![
+            "operation-effect",
+            "--format",
+            "json",
+            "--",
+            "repo",
+            "ruleset",
+            verb,
+        ];
+        if verb == "get" {
+            args.push("7");
+        }
+        args.extend(["--repo", "example/widget"]);
+        let out = run_forge_cli(&stub, &args);
+        assert_eq!(out.code, 0, "{out:?}");
+        let data = &parse_envelope(&out.stdout)["data"];
+        assert_eq!(data["operation"], format!("repo.ruleset.{verb}"));
+        assert_eq!(data["effect"], "read_only");
+        assert_eq!(data["provider_effect"], "network_read");
+    }
+}

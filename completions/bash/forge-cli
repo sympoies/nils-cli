@@ -526,6 +526,9 @@ _forge__cli() {
             forge__cli__help__repo,push-default)
                 cmd="forge__cli__help__repo__push__default"
                 ;;
+            forge__cli__help__repo,ruleset)
+                cmd="forge__cli__help__repo__ruleset"
+                ;;
             forge__cli__help__repo,settings)
                 cmd="forge__cli__help__repo__settings"
                 ;;
@@ -558,6 +561,12 @@ _forge__cli() {
                 ;;
             forge__cli__help__repo__hook,set-url)
                 cmd="forge__cli__help__repo__hook__set__url"
+                ;;
+            forge__cli__help__repo__ruleset,get)
+                cmd="forge__cli__help__repo__ruleset__get"
+                ;;
+            forge__cli__help__repo__ruleset,list)
+                cmd="forge__cli__help__repo__ruleset__list"
                 ;;
             forge__cli__help__repo__settings,apply)
                 cmd="forge__cli__help__repo__settings__apply"
@@ -1366,6 +1375,9 @@ _forge__cli() {
             forge__cli__repo,push-default)
                 cmd="forge__cli__repo__push__default"
                 ;;
+            forge__cli__repo,ruleset)
+                cmd="forge__cli__repo__ruleset"
+                ;;
             forge__cli__repo,settings)
                 cmd="forge__cli__repo__settings"
                 ;;
@@ -1423,6 +1435,9 @@ _forge__cli() {
             forge__cli__repo__help,push-default)
                 cmd="forge__cli__repo__help__push__default"
                 ;;
+            forge__cli__repo__help,ruleset)
+                cmd="forge__cli__repo__help__ruleset"
+                ;;
             forge__cli__repo__help,settings)
                 cmd="forge__cli__repo__help__settings"
                 ;;
@@ -1455,6 +1470,12 @@ _forge__cli() {
                 ;;
             forge__cli__repo__help__hook,set-url)
                 cmd="forge__cli__repo__help__hook__set__url"
+                ;;
+            forge__cli__repo__help__ruleset,get)
+                cmd="forge__cli__repo__help__ruleset__get"
+                ;;
+            forge__cli__repo__help__ruleset,list)
+                cmd="forge__cli__repo__help__ruleset__list"
                 ;;
             forge__cli__repo__help__settings,apply)
                 cmd="forge__cli__repo__help__settings__apply"
@@ -1500,6 +1521,24 @@ _forge__cli() {
                 ;;
             forge__cli__repo__hook__help,set-url)
                 cmd="forge__cli__repo__hook__help__set__url"
+                ;;
+            forge__cli__repo__ruleset,get)
+                cmd="forge__cli__repo__ruleset__get"
+                ;;
+            forge__cli__repo__ruleset,help)
+                cmd="forge__cli__repo__ruleset__help"
+                ;;
+            forge__cli__repo__ruleset,list)
+                cmd="forge__cli__repo__ruleset__list"
+                ;;
+            forge__cli__repo__ruleset__help,get)
+                cmd="forge__cli__repo__ruleset__help__get"
+                ;;
+            forge__cli__repo__ruleset__help,help)
+                cmd="forge__cli__repo__ruleset__help__help"
+                ;;
+            forge__cli__repo__ruleset__help,list)
+                cmd="forge__cli__repo__ruleset__help__list"
                 ;;
             forge__cli__repo__settings,apply)
                 cmd="forge__cli__repo__settings__apply"
@@ -4205,7 +4244,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__repo)
-            opts="view list bootstrap push-default freeze hook archive unarchive delete settings"
+            opts="view list bootstrap push-default freeze hook archive unarchive delete ruleset settings"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4417,6 +4456,48 @@ _forge__cli() {
         forge__cli__help__repo__push__default)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__help__repo__ruleset)
+            opts="list get"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__help__repo__ruleset__get)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__help__repo__ruleset__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -12059,7 +12140,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help view list bootstrap push-default freeze hook archive unarchive delete settings help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help view list bootstrap push-default freeze hook archive unarchive delete ruleset settings help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12505,7 +12586,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__help)
-            opts="view list bootstrap push-default freeze hook archive unarchive delete settings help"
+            opts="view list bootstrap push-default freeze hook archive unarchive delete ruleset settings help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12731,6 +12812,48 @@ _forge__cli() {
         forge__cli__repo__help__push__default)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__repo__help__ruleset)
+            opts="list get"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__repo__help__ruleset__get)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__repo__help__ruleset__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -13289,6 +13412,188 @@ _forge__cli() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --remote)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --provider)
+                    COMPREPLY=($(compgen -W "github gitlab local" -- "${cur}"))
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --repo)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__repo__ruleset)
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help list get help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --remote)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --provider)
+                    COMPREPLY=($(compgen -W "github gitlab local" -- "${cur}"))
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --repo)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__repo__ruleset__get)
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --remote)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --provider)
+                    COMPREPLY=($(compgen -W "github gitlab local" -- "${cur}"))
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --repo)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__repo__ruleset__help)
+            opts="list get help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__repo__ruleset__help__get)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__repo__ruleset__help__help)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__repo__ruleset__help__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__repo__ruleset__list)
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
                 --format)
                     COMPREPLY=($(compgen -W "text json" -- "${cur}"))
                     return 0

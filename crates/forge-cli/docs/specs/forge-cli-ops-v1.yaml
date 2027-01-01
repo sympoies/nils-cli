@@ -2347,6 +2347,38 @@ operations:
         warnings: list<string>
     notes: "Delete safeguards: --confirm must match the target before any backend call (repo_delete_confirm_required / repo_delete_confirm_mismatch); a non-archived repository is refused without --allow-unarchived (repo_not_archived); 401/403 maps to repo_delete_forbidden. Dry-run reads state and counts (read-only): GitHub open_issues_count includes pull requests; GitLab counts come from bounded opened-issues/opened-MR list calls and are best-effort. Read-back: GitHub 404 => deleted; GitLab marked_for_deletion_on => deletion_scheduled (GitLab.com retention 30 days; self-managed instance setting). A post-send mutation failure reports repo_mutation_outcome_unknown and a failed read-back reports repo_delete_readback_unverified — the change may have been applied; verify the repository state before retrying."
 
+  - id: repo.ruleset.list
+    schema_version: cli.forge-cli.repo.ruleset.list.v1
+    summary: List applicable GitHub rulesets with their sources.
+    inputs: []
+    backends:
+      github: { program: gh, argv: [[api, "repos/{repo}/rulesets?includes_parents=true&per_page=100", --paginate, --slurp]], env: { GH_HOST: "{resolved_authority}" } }
+      gitlab: provider_unsupported
+    output:
+      data:
+        provider: enum<github>
+        host: string
+        repo: string
+        rulesets: list<object>
+    notes: "Requires governed api_read. Unreadable pages are protection_unknown."
+
+  - id: repo.ruleset.get
+    schema_version: cli.forge-cli.repo.ruleset.get.v1
+    summary: Read one applicable GitHub ruleset.
+    inputs:
+      - { name: "<id>", type: integer, required: true }
+    backends:
+      github: { program: gh, argv: [[api, "repos/{repo}/rulesets/{id}?includes_parents=true"]], env: { GH_HOST: "{resolved_authority}" } }
+      gitlab: provider_unsupported
+    output:
+      data:
+        provider: enum<github>
+        host: string
+        repo: string
+        ruleset: object
+        digest: string
+    notes: "Missing bypass_actors means visibility is incomplete."
+
   - id: repo.settings.view
     schema_version: cli.forge-cli.repo.settings.view.v1
     summary: Print the current value of every known baseline key for one repository, so an operator can author a baseline from real state. GitHub only.

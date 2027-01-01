@@ -17,6 +17,7 @@ use std::path::PathBuf;
 mod app_operation;
 pub(crate) mod fallback;
 mod graphql_operation;
+pub(crate) mod protection;
 mod queue_cmd;
 mod usage;
 pub(crate) mod write_authority;
@@ -302,6 +303,14 @@ pub fn scope(cli: &Cli, global: &GlobalFlags) -> Result<Scope, ForgeError> {
         if ctx.provider != Provider::GitHub {
             if matches!(
                 &cli.command,
+                Some(Command::Repo(RepoArgs {
+                    command: Some(RepoCommand::Ruleset(_))
+                }))
+            ) {
+                return Ok(none()); // The command reports provider_unsupported.
+            }
+            if matches!(
+                &cli.command,
                 Some(Command::Issue(crate::cli::IssueArgs {
                     command: Some(
                         crate::cli::IssueCommand::Events(_)
@@ -383,7 +392,9 @@ pub fn prepare_api(
     cmd: &mut std::process::Command,
     deadline: Option<std::time::Instant>,
 ) -> Result<Option<Authorization>, ForgeError> {
-    identity::with_probe_deadline(deadline, || prepare_api_inner(call, cmd))
+    let auth = identity::with_probe_deadline(deadline, || prepare_api_inner(call, cmd))?;
+    protection::check(auth.as_ref())?;
+    Ok(auth)
 }
 fn prepare_api_inner(
     call: &BackendCall,

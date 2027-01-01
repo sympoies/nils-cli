@@ -1538,32 +1538,6 @@ pub struct IssueViewArgs {
     pub with_comments: bool,
 }
 
-/// `repo` subtree.
-#[derive(Subcommand, Debug)]
-pub enum RepoCommand {
-    /// Resolve the repo slug, default branch, and supported merge methods.
-    View,
-    /// List GitHub organization repositories.
-    List(RepoListArgs),
-    /// Create or adopt an empty GitHub repository, or create a private Forgejo repository.
-    Bootstrap(RepoBootstrapArgs),
-    /// Deliver one signed commit to the default branch with a normal fast-forward push.
-    PushDefault(RepoPushDefaultArgs),
-    /// Start, end, or report a GitHub merge freeze (an open `merge-freeze` issue).
-    Freeze(RepoFreezeArgs),
-    /// List GitHub repository webhooks or switch one's URL safely.
-    Hook(RepoHookArgs),
-    /// Archive a repository (read-back reports the observed archive flag).
-    Archive(RepoLifecycleArgs),
-    /// Unarchive a repository (read-back reports the observed archive flag).
-    Unarchive(RepoLifecycleArgs),
-    /// Delete a repository; requires --confirm and refuses non-archived
-    /// repositories without --allow-unarchived. Never prompted.
-    Delete(RepoDeleteArgs),
-    /// View, diff, or apply a declarative repository settings baseline.
-    Settings(RepoSettingsArgs),
-}
-
 /// `auth` subtree.
 #[derive(Subcommand, Debug)]
 pub enum AuthCommand {
@@ -1711,6 +1685,9 @@ pub(crate) fn dispatch_parsed(cli: Cli) -> i32 {
         Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Hook(args)),
         })) => ops::repo_hook::run(&global, args.command, format),
+        Some(Command::Repo(RepoArgs {
+            command: Some(RepoCommand::Ruleset(cmd)),
+        })) => ops::repo_protection::ruleset(&global, cmd, format),
         Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Settings(args)),
         })) => ops::repo_settings::run(&global, args.command, format),

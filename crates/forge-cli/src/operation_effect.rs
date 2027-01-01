@@ -160,6 +160,14 @@ pub(crate) fn classify(cli: &Cli) -> (&'static str, Effect, ProviderEffect, Vec<
             vec!["provider", "identity_policy"],
         ),
         Some(Command::Repo(RepoArgs {
+            command: Some(RepoCommand::Ruleset(cmd)),
+        })) => (
+            cmd.operation(),
+            read,
+            network,
+            vec!["provider", "identity_policy"],
+        ),
+        Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Settings(RepoSettingsArgs { command })),
         })) => match command {
             RepoSettingsCommand::View(_) => (
