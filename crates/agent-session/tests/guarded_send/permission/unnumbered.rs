@@ -174,20 +174,15 @@ fn unnumbered_permission_report_footer_admits_all_four_keys() {
 }
 
 #[test]
-fn unnumbered_permission_report_footer_variants_and_wrapping() {
+fn unnumbered_permission_report_footer_without_amend_admits_key() {
     const OLD_FOOTER: &str = "tab to amend · esc to cancel";
-    for footer in [
+    let f = pending(&DIALOG.replace(
+        OLD_FOOTER,
         "ctrl+x r to report unwanted prompt · esc to cancel",
-        "tab to amend · ctrl+x r to report\nunwanted prompt · esc to cancel",
-        "tab to amend ·\nctrl+x r to report unwanted prompt ·\nesc to cancel",
-        "tab to amend · ctrl+x r to report unwanted prompt\n· esc to cancel",
-        "ctrl+x r to report unwanted prompt\n· esc to cancel",
-    ] {
-        let f = pending(&DIALOG.replace(OLD_FOOTER, footer));
-        let out = send(&f, &["--key", "enter"]);
-        assert_eq!(out.code, 0, "footer={footer:?} out={}", out.stdout_text());
-        assert_eq!(writes(&f), ["Enter"]);
-    }
+    ));
+    let out = send(&f, &["--key", "enter"]);
+    assert_eq!(out.code, 0, "{}", out.stdout_text());
+    assert_eq!(writes(&f), ["Enter"]);
 }
 
 #[test]
@@ -214,6 +209,22 @@ fn unnumbered_permission_refuses_invalid_report_footers_and_scrollback() {
         DIALOG.replace(
             OLD_FOOTER,
             "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel now",
+        ),
+        DIALOG.replace(
+            OLD_FOOTER,
+            "tab to amend · ctrl+x r to report\nunwanted prompt · esc to cancel",
+        ),
+        DIALOG.replace(
+            OLD_FOOTER,
+            "tab to amend ·\nctrl+x r to report unwanted prompt ·\nesc to cancel",
+        ),
+        DIALOG.replace(
+            OLD_FOOTER,
+            "tab to amend · ctrl+x r to report unwanted prompt\n· esc to cancel",
+        ),
+        DIALOG.replace(
+            OLD_FOOTER,
+            "ctrl+x r to report unwanted prompt\n· esc to cancel",
         ),
         DIALOG.replace(OLD_FOOTER, "tab to amend\nesc to cancel"),
         DIALOG.replace(OLD_FOOTER, "tab to amend ·\nunknown hint ·\nesc to cancel"),

@@ -4,12 +4,11 @@
 ### Result
 
 - agent-session now admits single permission keys on Claude Code 2.1.354
-  numbered and unnumbered MCP permission dialogs whose footer includes the
-  report hint, with or without the amend hint and when wrapped across narrow
-  rows.
-- Both numbered and unnumbered permission dialog matchers share a strict closed
-  ordered footer check ending with esc to cancel, and session-runtime-v1.md
-  documents the updated footer contract.
+  numbered and unnumbered MCP permission dialogs whose single-row footer
+  includes the report hint, with or without the amend hint.
+- Both numbered and unnumbered permission dialog matchers share a strict
+  single-row closed ordered footer check ending with esc to cancel, and
+  session-runtime-v1.md documents the updated footer contract.
 
 ### Why / context
 

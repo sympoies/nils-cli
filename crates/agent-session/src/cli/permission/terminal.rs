@@ -70,20 +70,16 @@ pub(super) fn input_key(text: Option<&str>, keys: &[SpecialKey]) -> Result<Speci
     }
 }
 
-/// Claude Code 2.1.354 spells permission footers lower case as a closed,
-/// ordered list of hints separated by ` · ` and ending with `esc to cancel`.
-/// Optional hints may be omitted (for example `tab to amend` while a
-/// `Yes, and ...` choice is selected), and narrow panes can wrap the footer
-/// across rows.
+/// Claude Code 2.1.354 spells permission footers lower case as a single row
+/// containing a closed, ordered list of hints separated by ` · ` and ending
+/// with `esc to cancel`. Optional hints may be omitted (for example
+/// `tab to amend` while a `Yes, and ...` choice is selected, or the report
+/// hint on panes of 70 columns or fewer).
 const OPTIONAL_FOOTER_HINTS: [&str; 2] = ["tab to amend", "ctrl+x r to report unwanted prompt"];
 const CANCEL_FOOTER_HINT: &str = "esc to cancel";
 
-fn permission_footer(rows: &[&str]) -> bool {
-    if rows.is_empty() {
-        return false;
-    }
-    let joined = rows.join(" ");
-    let mut parts = joined.split(" · ").peekable();
+fn permission_footer(row: &str) -> bool {
+    let mut parts = row.split(" · ").peekable();
     for hint in OPTIONAL_FOOTER_HINTS {
         if parts.peek().is_some_and(|part| *part == hint) {
             parts.next();
@@ -201,7 +197,7 @@ fn plan_dialog(rows: &[&str]) -> bool {
 fn unnumbered_permission_dialog(dialog: &[&str], title: Option<&str>) -> bool {
     matches!(
         dialog,
-        ["❯ No", "Yes", footer @ ..] | ["No", "❯ Yes", footer @ ..]
+        ["❯ No", "Yes", footer] | ["No", "❯ Yes", footer]
             if permission_footer(footer)
     ) && title.is_none_or(unnumbered_title_rule)
 }
@@ -240,8 +236,10 @@ fn permission_dialog(dialog: &[&str]) -> bool {
         .iter()
         .filter_map(|row| numbered_choice(row))
         .collect();
-    let footer_ok =
-        permission_footer(footer) || matches!(footer, [row] if row.starts_with("Esc to cancel"));
+    let footer_ok = matches!(
+        footer,
+        [row] if permission_footer(row) || row.starts_with("Esc to cancel")
+    );
     footer_ok
         && dialog.iter().filter(|r| r.starts_with('❯')).count() == 1
         && dialog.iter().filter(|r| r.starts_with('❯')).all(|r| {

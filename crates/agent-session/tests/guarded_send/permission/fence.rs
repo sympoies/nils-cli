@@ -367,7 +367,7 @@ fn claude_permission_report_footer_admits_all_four_keys() {
 }
 
 #[test]
-fn claude_permission_report_footer_without_amend_and_wrapped_admits_key() {
+fn claude_permission_report_footer_without_amend_admits_key() {
     // Captured 80-column three-choice pane with "Yes, and ..." selected:
     // the amend hint is hidden while the report hint remains.
     let captured_no_amend = format!(
@@ -376,18 +376,6 @@ fn claude_permission_report_footer_without_amend_and_wrapped_admits_key() {
     let f = pending("2.1.354");
     pane(&f, &captured_no_amend);
     admitted(&f);
-
-    // Constructed wrapped footers for narrow panes.
-    for footer in [
-        "tab to amend · ctrl+x r to report\nunwanted prompt · esc to cancel",
-        "tab to amend ·\nctrl+x r to report unwanted prompt ·\nesc to cancel",
-        "tab to amend · ctrl+x r to report unwanted prompt\n· esc to cancel",
-        "ctrl+x r to report unwanted prompt\n· esc to cancel",
-    ] {
-        for titled in [false, true] {
-            admitted(&pending_with_footer("2.1.354", footer, titled));
-        }
-    }
 }
 
 #[test]
@@ -400,6 +388,10 @@ fn claude_permission_report_footer_refuses_invalid_variants_scrollback_and_batch
         "tab to amend · tab to amend · esc to cancel",
         "note: tab to amend · ctrl+x r to report unwanted prompt · esc to cancel",
         "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel now",
+        "tab to amend · ctrl+x r to report\nunwanted prompt · esc to cancel",
+        "tab to amend ·\nctrl+x r to report unwanted prompt ·\nesc to cancel",
+        "tab to amend · ctrl+x r to report unwanted prompt\n· esc to cancel",
+        "ctrl+x r to report unwanted prompt\n· esc to cancel",
         "tab to amend\nesc to cancel",
         "unknown hint ·\nesc to cancel",
         "note: tab to amend ·\nesc to cancel",

@@ -344,10 +344,9 @@ or authenticated `/send` on an ordinary permission dialog may deliver a single
 Immediately before the write, under the record lock and provider-ingress fence,
 a fresh pane capture must show the live dialog with no composer below it.
 An ordinary dialog requires a permission question. Both numbered and unnumbered
-Claude Code 2.1.354 dialogs share a strict footer check: the rows after the
-choices, joined with spaces when wrapped across narrow rows, must form a
-closed, ordered list of ` · `-separated hints ending with `esc to cancel`,
-preceded optionally by `tab to amend` and/or
+Claude Code 2.1.354 dialogs share a strict single-row footer check: the single
+row after the choices must form a closed, ordered list of ` · `-separated hints
+ending with `esc to cancel`, preceded optionally by `tab to amend` and/or
 `ctrl+x r to report unwanted prompt` in that order (numbered dialogs also
 accept legacy single-row `Esc to cancel...` footers).
 
