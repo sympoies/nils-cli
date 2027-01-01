@@ -61,6 +61,11 @@ const HOME_DIRS: [(&str, &str); 7] = [
 /// `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and `XDG_*` directories live inside it.
 pub struct HermeticHome {
     dir: tempfile::TempDir,
+    #[cfg(target_os = "linux")]
+    cache: OnceLock<(
+        crate::tempdir::ScopedTempDir,
+        std::os::unix::net::UnixListener,
+    )>,
 }
 
 impl HermeticHome {
@@ -73,7 +78,21 @@ impl HermeticHome {
             std::fs::create_dir_all(dir.path().join(name)).expect("create hermetic home dir");
         }
         std::fs::create_dir_all(dir.path().join("xdg-cache")).expect("create hermetic cache dir");
-        Self { dir }
+        Self {
+            dir,
+            #[cfg(target_os = "linux")]
+            cache: OnceLock::new(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn runtime_dir(&self) -> &Path {
+        let (dir, _) = self.cache.get_or_init(|| {
+            let (dir, socket) = crate::short_socket_path("cache.sock");
+            let listener = std::os::unix::net::UnixListener::bind(socket).expect("bind test cache");
+            (dir, listener)
+        });
+        dir.path()
     }
 
     pub fn path(&self) -> &Path {
@@ -168,6 +187,13 @@ pub fn apply_from(
             command.env(name, value);
         }
     }
+    // Linux agent-session probes the socket before starting sccache. Keep a
+    // private listener alive with the home so even a real sccache on PATH
+    // never starts a server with a throwaway HOME. Explicit command overrides win.
+    #[cfg(target_os = "linux")]
+    if Path::new(command.get_program()).ends_with("agent-session") {
+        command.env("SCCACHE_SERVER_UDS", home.runtime_dir().join("cache.sock"));
+    }
     // Home and config roots the caller has inherited are replaced by the per-spawn
     // layout. A root the caller does not have stays unset, so the child falls back
     // to a path under the hermetic `HOME`; a root the test changed itself (set to a
@@ -244,6 +270,32 @@ mod tests {
         let extra: Vec<String> = extra.iter().map(|name| name.to_string()).collect();
         apply_from(&mut command, &home, &extra, vars(caller), &vars(baseline));
         (home, child_env(&mut command))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn agent_session_launch_uses_a_live_private_cache_socket() {
+        use pretty_assertions::assert_ne;
+        use std::os::unix::net::UnixStream;
+
+        let shared = format!("/tmp/nils-cli-sccache-{}/server.sock", unsafe {
+            libc::geteuid()
+        });
+        for ambient in [vars(&[]), vars(&[("SCCACHE_SERVER_UDS", &shared)])] {
+            let home = HermeticHome::new();
+            let mut launch = Command::new("agent-session");
+            apply_from(&mut launch, &home, &[], ambient.clone(), &ambient);
+            let socket = launch
+                .get_envs()
+                .find_map(|(key, value)| (key == "SCCACHE_SERVER_UDS").then_some(value).flatten())
+                .unwrap_or_else(|| OsStr::new(&shared));
+            assert_ne!(socket, OsStr::new(&shared));
+            let private = home.runtime_dir().join("cache.sock");
+            assert_eq!(socket, private.as_os_str());
+            UnixStream::connect(&private).expect("no server startup needed");
+            drop(home);
+            assert!(!Path::new(socket).exists());
+        }
     }
 
     #[test]
