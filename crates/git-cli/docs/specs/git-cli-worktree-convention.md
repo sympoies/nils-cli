@@ -65,8 +65,11 @@ match exactly. A missing ref, a branch held in another worktree or a
 non-empty target directory stops the operation before checkout. The error
 identifies the holder or reports both commits when they differ.
 
-After checkout, `add` checks HEAD against the same expected commit. On
-`worktree-head-mismatch`, inspect the worktree at the reported path.
+To prevent Git from recreating a branch that disappears during checkout,
+`add` starts detached at the local ref and attaches with `git switch --no-guess`.
+It verifies HEAD after each step. A failed switch leaves the checkout at
+the reported path for inspection. On `worktree-head-mismatch`, inspect that
+worktree before continuing.
 The command leaves it registered and reports both commits. Removing the
 worktree by slug leaves the local branch in place.
 

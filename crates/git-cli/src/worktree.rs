@@ -645,8 +645,8 @@ fn add_worktree(args: &AddArgs) -> Result<AddOutput, CliError> {
     })?;
 
     let path_arg = display_path(&path);
-    if expected.is_some() {
-        git_output(&["worktree", "add", "--no-guess-remote", &path_arg, &branch])
+    if let Some(expected) = expected {
+        existing::checkout(&path_arg, &branch, &expected)?;
     } else {
         // A new branch must not inherit the default remote branch as upstream.
         git_output(&[
@@ -658,16 +658,12 @@ fn add_worktree(args: &AddArgs) -> Result<AddOutput, CliError> {
             &path_arg,
             &base_ref,
         ])
-    }
-    .map_err(|err| {
-        CliError::runtime(
-            "git-worktree-add-failed",
-            summarize_git_error(&err.to_string()),
-        )
-    })?;
-
-    if let Some(expected) = expected {
-        existing::verify_checkout(&path_arg, &branch, &expected)?;
+        .map_err(|err| {
+            CliError::runtime(
+                "git-worktree-add-failed",
+                summarize_git_error(&err.to_string()),
+            )
+        })?;
     }
 
     let build = build_dir::path(&layout, &branch_slug);

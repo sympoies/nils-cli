@@ -244,7 +244,11 @@ fn reports_checkout_drift_and_leaves_worktree_for_inspection() {
     let actual = commit_file(repo, "next", "next", "advance main");
     let hook = repo.join(".git/hooks/post-checkout");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(&hook, "#!/bin/sh\ngit update-ref HEAD refs/heads/main\n").unwrap();
+    fs::write(
+        &hook,
+        "#!/bin/sh\ngit update-ref refs/heads/feat/topic refs/heads/main\n",
+    )
+    .unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     let add = run_with_agent_home(
         &fixture.harness,

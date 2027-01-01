@@ -1,4 +1,7 @@
-use super::{CliError, git_stdout_trimmed_optional, linked_worktrees_by_branch};
+use super::{
+    CliError, git_output, git_stdout_trimmed_optional, linked_worktrees_by_branch,
+    summarize_git_error,
+};
 use serde_json::json;
 
 fn ref_head(reference: &str) -> Option<String> {
@@ -46,7 +49,40 @@ pub(super) fn check(branch: &str, value: &str) -> Result<String, CliError> {
     Ok(expected)
 }
 
-pub(super) fn verify_checkout(path: &str, branch: &str, expected: &str) -> Result<(), CliError> {
+pub(super) fn checkout(path: &str, branch: &str, expected: &str) -> Result<(), CliError> {
+    // Git can create a missing explicit branch from a remote even with
+    // worktree add --no-guess-remote. Only switch offers --no-guess.
+    let reference = format!("refs/heads/{branch}");
+    git_output(&["worktree", "add", "--detach", path, &reference]).map_err(|err| {
+        CliError::runtime(
+            "git-worktree-add-failed",
+            summarize_git_error(&err.to_string()),
+        )
+    })?;
+    verify_head(path, expected)?;
+    git_output(&["-C", path, "switch", "--no-guess", branch]).map_err(|err| {
+        CliError::runtime(
+            "worktree-switch-failed",
+            format!(
+                "could not switch to {branch} at {path}: {}",
+                summarize_git_error(&err.to_string())
+            ),
+        )
+        .with_details(json!({"path": path, "branch": branch}))
+    })?;
+    verify_head(path, expected)?;
+    let head = git_stdout_trimmed_optional(&["-C", path, "symbolic-ref", "--quiet", "HEAD"]);
+    if head != Some(reference) {
+        return Err(CliError::data(
+            "worktree-branch-mismatch",
+            format!("worktree at {path} is not on branch {branch}"),
+        )
+        .with_details(json!({"path": path, "branch": branch, "actual": head})));
+    }
+    Ok(())
+}
+
+fn verify_head(path: &str, expected: &str) -> Result<(), CliError> {
     let actual = git_stdout_trimmed_optional(&["-C", path, "rev-parse", "--verify", "HEAD"])
         .ok_or_else(|| {
             CliError::runtime(
@@ -60,14 +96,6 @@ pub(super) fn verify_checkout(path: &str, branch: &str, expected: &str) -> Resul
             format!("worktree at {path} has HEAD {actual}, expected {expected}"),
         )
         .with_details(json!({"path": path, "expected": expected, "actual": actual})));
-    }
-    let head = git_stdout_trimmed_optional(&["-C", path, "symbolic-ref", "--quiet", "HEAD"]);
-    if head != Some(format!("refs/heads/{branch}")) {
-        return Err(CliError::data(
-            "worktree-branch-mismatch",
-            format!("worktree at {path} is not on branch {branch}"),
-        )
-        .with_details(json!({"path": path, "branch": branch, "actual": head})));
     }
     Ok(())
 }
