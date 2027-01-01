@@ -44,11 +44,22 @@ enum Rule {
     RequiredLinearHistory {},
     RequiredSignatures {},
     NonFastForward {},
-    Update { parameters: Update },
-    RequiredStatusChecks { parameters: Checks },
-    RequiredDeployments { parameters: Deployments },
-    PullRequest { parameters: Reviews },
-    MergeQueue { parameters: Queue },
+    Update {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parameters: Option<Update>,
+    },
+    RequiredStatusChecks {
+        parameters: Checks,
+    },
+    RequiredDeployments {
+        parameters: Deployments,
+    },
+    PullRequest {
+        parameters: Reviews,
+    },
+    MergeQueue {
+        parameters: Queue,
+    },
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -59,14 +70,16 @@ struct Update {
 #[serde(deny_unknown_fields)]
 struct Checks {
     strict_required_status_checks_policy: bool,
-    do_not_enforce_on_create: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    do_not_enforce_on_create: Option<bool>,
     required_status_checks: Vec<Check>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Check {
     context: String,
-    integration_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    integration_id: Option<i64>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -76,12 +89,39 @@ struct Deployments {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Reviews {
-    allowed_merge_methods: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allowed_merge_methods: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dismissal_restriction: Option<Dismissal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    require_extra_approval_for_unattributed_changes: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    required_reviewers: Option<Vec<Reviewer>>,
     dismiss_stale_reviews_on_push: bool,
     require_code_owner_review: bool,
     require_last_push_approval: bool,
     required_approving_review_count: u32,
     required_review_thread_resolution: bool,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Dismissal {
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allowed_actors: Option<Vec<ReviewActor>>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Reviewer {
+    file_patterns: Vec<String>,
+    minimum_approvals: u32,
+    reviewer: ReviewActor,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewActor {
+    id: u64,
+    r#type: String,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

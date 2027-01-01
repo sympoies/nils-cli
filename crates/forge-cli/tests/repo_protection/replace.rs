@@ -160,7 +160,7 @@ fn malformed_or_incomplete_files_never_write() {
         "/conditions",
         "/enforcement",
         "/rules/0/parameters/required_status_checks",
-        "/rules/0/parameters/required_status_checks/0/integration_id",
+        "/rules/0/parameters/required_status_checks/0/context",
     ] {
         let mut bad = desired();
         let (parent, key) = pointer.rsplit_once('/').unwrap();
@@ -260,4 +260,125 @@ fn reordered_checks_are_equivalent_after_replacement() {
     let out = apply(&stub, &digest);
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(calls(&stub).matches("PUT").count(), 1);
+}
+
+#[test]
+fn optional_fields_round_trip_without_inventing_defaults() {
+    let checks = json!({"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"test"}]}});
+    let review = json!({"type":"pull_request","parameters":{"required_approving_review_count":1,"require_last_push_approval":false,"dismiss_stale_reviews_on_push":true,"require_code_owner_review":true,"required_review_thread_resolution":false}});
+    let mut extended = review.clone();
+    extended["parameters"]["allowed_merge_methods"] = json!(["squash"]);
+    extended["parameters"]["dismissal_restriction"] = json!({"allowed_actors":[],"enabled":false});
+    extended["parameters"]["require_extra_approval_for_unattributed_changes"] = json!(true);
+    extended["parameters"]["required_reviewers"] = json!([]);
+    for (target, rules) in [
+        ("branch", json!([checks, review])),
+        (
+            "branch",
+            json!([checks,extended,{"type":"required_signatures"}]),
+        ),
+        ("tag", json!([{"type":"update"},{"type":"deletion"}])),
+    ] {
+        let stub = fixture(POLICY, "writer-a");
+        let mut plan = desired();
+        plan["target"] = json!(target);
+        plan["rules"] = rules;
+        if target == "tag" {
+            plan["conditions"]["ref_name"]["include"] = json!(["refs/tags/v*"]);
+        }
+        let before = response(plan.clone());
+        let old = setup(&stub, &before, &plan);
+        let get = invoke(&stub, &["ruleset", "get", "7"]);
+        assert_eq!(parse_envelope(&get.stdout)["data"]["ruleset"], before);
+        let noop = apply(&stub, &old);
+        assert!(noop.code == 0);
+        assert_eq!(parse_envelope(&noop.stdout)["data"]["changed"], false);
+        plan["name"] = json!("new policy");
+        assert_eq!(setup(&stub, &before, &plan), old);
+        let preview = invoke(
+            &stub,
+            &["ruleset", "replace", "7", "--dry-run", "--file", "file"],
+        );
+        assert_eq!(preview.code, 0, "{preview:?}");
+        assert_eq!(parse_envelope(&preview.stdout)["data"]["after"], plan);
+        assert!(!calls(&stub).contains("PUT"));
+        fs::write(
+            stub.tempdir.path().join("after"),
+            response(plan.clone()).to_string(),
+        )
+        .unwrap();
+        let out = apply(&stub, &old);
+        assert_eq!(out.code, 0, "{out:?}");
+        assert_eq!(calls(&stub).matches("PUT").count(), 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(
+                &fs::read_to_string(stub.tempdir.path().join("sent")).unwrap()
+            )
+            .unwrap(),
+            plan
+        );
+        let mut explicit = before.clone();
+        if target == "tag" {
+            explicit["rules"][0]["parameters"] = json!({"update_allows_fetch_and_merge":false});
+        } else {
+            explicit["rules"][0]["parameters"]["required_status_checks"][0]["integration_id"] =
+                json!(42);
+        }
+        assert_ne!(setup(&fixture(POLICY, "writer-a"), &explicit, &plan), old);
+    }
+}
+#[test]
+fn null_optional_values_are_not_omissions() {
+    let stub = fixture(POLICY, "writer-a");
+    for rule in [
+        json!({"type":"update","parameters":null}),
+        json!({"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"test","integration_id":null}]}}),
+    ] {
+        let mut bad = desired();
+        bad["rules"] = json!([rule]);
+        let out = apply(&stub, &setup(&stub, &current(), &bad));
+        assert!(out.stdout.contains("protection_invalid"));
+        assert!(!calls(&stub).contains("PUT"));
+    }
+}
+
+#[test]
+fn identity_change_after_read_cannot_authorize_a_write() {
+    let stub = fixture(POLICY, "writer-a");
+    let digest = setup(&stub, &current(), &desired());
+    let other = POLICY
+        .replace("expected_login='account-a'", "expected_login='account-b'")
+        .replace("credential='a'", "credential='b'");
+    fs::write(stub.tempdir.path().join("changed-policy"), other).unwrap();
+    let out = apply(&stub, &digest);
+    assert_ne!(out.code, 0);
+    assert!(out.stdout.contains("identity_changed"), "{out:?}");
+    assert!(!calls(&stub).contains("PUT"));
+}
+
+#[test]
+fn optional_field_drift_is_a_readable_mismatch() {
+    let reviews = json!({"type":"pull_request","parameters":{"allowed_merge_methods":["squash"],"required_approving_review_count":1,"require_last_push_approval":false,"dismiss_stale_reviews_on_push":true,"require_code_owner_review":true,"required_review_thread_resolution":false}});
+    let mut extended = reviews.clone();
+    extended["parameters"]["dismissal_restriction"] = json!({"allowed_actors":[],"enabled":false});
+    extended["parameters"]["require_extra_approval_for_unattributed_changes"] = json!(true);
+    extended["parameters"]["required_reviewers"] = json!([]);
+    for (input, actual) in [
+        (reviews, extended),
+        (
+            json!({"type":"update","parameters":{"update_allows_fetch_and_merge":false}}),
+            json!({"type":"update"}),
+        ),
+    ] {
+        let stub = fixture(POLICY, "writer-a");
+        let mut plan = desired();
+        plan["rules"] = json!([input]);
+        let mut after = response(plan.clone());
+        after["rules"] = json!([actual]);
+        fs::write(stub.tempdir.path().join("after"), after.to_string()).unwrap();
+        let out = apply(&stub, &setup(&stub, &current(), &plan));
+        assert!(out.stdout.contains("protection_readback_mismatch"));
+        assert_ne!(out.code, 0);
+        assert_eq!(calls(&stub).matches("PUT").count(), 1);
+    }
 }

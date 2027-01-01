@@ -63,7 +63,9 @@ case "$2" in
       throttle) echo 'API rate limit exceeded' >&2; exit 1;;
     esac
     cat after;;
- *) if test -e sent; then cat after; else cat current; fi;;
+ *)
+    if test -e changed-policy; then cp changed-policy "$XDG_CONFIG_HOME/forge-cli/identity.toml"; fi
+    if test -e sent; then cat after; else cat current; fi;;
  esac;;
  *) exit 98;;
 esac

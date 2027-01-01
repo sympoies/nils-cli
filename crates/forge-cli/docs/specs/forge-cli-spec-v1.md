@@ -271,11 +271,16 @@ All six top-level fields are mandatory. Branch and tag targets support
 (null for DeployKey and OrganizationAdmin) and `bypass_mode`. Use explicit
 empty lists to clear values. The supported rules without parameters are
 creation, deletion, required linear history, required signatures and
-non-fast-forward. For update, required deployments and merge queue supply
-all documented parameters. Status checks require both policy booleans and
-an integration ID per context. Pull requests require the five mandatory
-GitHub parameters and `allowed_merge_methods`. Other variants, push rules,
-unbound checks, unknown fields and incomplete input fail with
+non-fast-forward. Supply all required deployment and merge queue parameters.
+
+An update rule can omit `parameters`. Each status check needs a context.
+Its `integration_id` and the policy flag `do_not_enforce_on_create` are optional.
+Pull requests require the five mandatory GitHub parameters. Optional merge
+methods, dismissal restrictions, extra approval and required reviewers
+are preserved. These [GitHub REST schema](https://github.com/github/rest-api-description/blob/main/descriptions/api.github.com/api.github.com.json)
+options stay absent when omitted. Null is refused and an explicit value
+differs from omission during digest checks and verification. Other variants,
+push rules, unknown fields and incomplete input fail with
 `protection_invalid`. Unsupported or hidden current fields return
 `protection_unreadable`. Parent policy returns `ruleset_inherited`.
 
