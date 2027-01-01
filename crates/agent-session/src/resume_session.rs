@@ -1,6 +1,9 @@
 //! Relaunch existing managed sessions, preserving owned lifecycle continuity.
 use super::*;
 
+#[cfg(test)]
+mod evidence_tests;
+
 pub(super) fn resume_session_by_id(
     context: &CliContext,
     id: &str,
