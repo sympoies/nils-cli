@@ -117,7 +117,10 @@ pub(crate) fn apply_queued_at(
         crate::coordination::lock_private_store(context, &format!("auth-recovery-{id}.lock"))?;
     let _lock = crate::acquire_session_record_lock(context, id)?;
     let mut record = load_session_record(context, id)?;
-    if record.agent != "claude" || !crate::claude_account::has_queued_next(&record) {
+    if record.agent != "claude"
+        || crate::claude_structured::is_ours(&record)
+        || !crate::claude_account::has_queued_next(&record)
+    {
         return Ok(());
     }
     crate::session_config_dir::local_claude::ensure_switch_allowed(&record)?;

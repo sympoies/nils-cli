@@ -66,12 +66,12 @@ pub(crate) struct Harness {
     // Harness::drop stops the launched sessions before the fields drop: the
     // tmux server stop, then the scoped tempdir they write into is removed.
     pub(crate) tmux: Tmux,
-    pub(super) sessions: Mutex<Vec<String>>,
+    pub(crate) sessions: Mutex<Vec<String>>,
     pub(crate) lock: GlobalStateLock,
     _env: Vec<EnvGuard>,
     _dir: nils_test_support::tempdir::ScopedTempDir,
     pub(crate) root: std::path::PathBuf,
-    provider: std::path::PathBuf,
+    pub(crate) provider: std::path::PathBuf,
     pub(crate) context: CliContext,
 }
 
