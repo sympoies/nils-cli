@@ -301,7 +301,7 @@ fn snapshot_github<R: BackendRunner>(
         Err(err) if is_status_rollup_permission_error(&err) => {
             return snapshot_github_rest_fallback(runner, ctx, args);
         }
-        Err(err) => return Err(crate::github_permission::typed(err, "check runs")),
+        Err(err) => return Err(crate::github_permission::typed(err, "the check rollup")),
     };
     let required_call = build_github_required_call(ctx, &args.id);
     let required_output = match run_github_checks_call(runner, &required_call) {
@@ -313,7 +313,7 @@ fn snapshot_github<R: BackendRunner>(
     };
     let mut snapshot = parse_github_snapshot_with_required_output(ctx, &output, &required_output)?;
     if snapshot.checks.is_empty()
-        && let Some(rows) = github_gate::queued_runs_for_empty_snapshot(runner, ctx, &args.id)
+        && let Some(rows) = github_gate::queued_runs_for_empty_snapshot(runner, ctx, &args.id)?
     {
         snapshot = aggregate(ctx, rows, args.required_only, None);
     }
@@ -331,15 +331,21 @@ fn snapshot_github_rest_fallback<R: BackendRunner>(
 ) -> Result<PrChecksPayload, ForgeError> {
     let repo = github_repo_slug(ctx)?;
     let head_call = build_github_head_view_call(ctx, &args.id);
-    let head_output = runner.run(&head_call)?;
+    let head_output = runner
+        .run(&head_call)
+        .map_err(|error| crate::github_permission::typed(error, "headRefOid"))?;
     let head_ref_oid = parse_github_head_ref(&head_output)?;
 
     let check_runs_call = build_github_check_runs_call(ctx, repo, &head_ref_oid);
-    let check_runs_output = runner.run(&check_runs_call)?;
+    let check_runs_output = runner
+        .run(&check_runs_call)
+        .map_err(|error| crate::github_permission::typed(error, "check runs"))?;
     let mut checks = parse_github_rest_check_runs(&check_runs_output, args.required_only)?;
 
     let statuses_call = build_github_statuses_call(ctx, repo, &head_ref_oid);
-    let statuses_output = runner.run(&statuses_call)?;
+    let statuses_output = runner
+        .run(&statuses_call)
+        .map_err(|error| crate::github_permission::typed(error, "commit statuses"))?;
     checks.extend(parse_github_rest_statuses(
         &statuses_output,
         args.required_only,
@@ -355,10 +361,9 @@ fn aggregate_github_unknown_requiredness(
 ) -> Result<PrChecksPayload, ForgeError> {
     // Requiredness is unreadable, so no rows means the required set is unknown:
     // reporting a pending required check would invent one.
-    if required_only && checks.is_empty() {
+    if checks.is_empty() {
         return Err(crate::github_permission::denied(
             "the required-check set (statusCheckRollup)",
-            None,
         ));
     }
     let mut payload = aggregate(ctx, checks, required_only, None);
@@ -478,13 +483,14 @@ fn run_github_checks_call<R: BackendRunner>(
     call: &BackendCall,
 ) -> Result<BackendSuccess, ForgeError> {
     let output = runner.run_raw(call)?;
-    if output.status_success || !output.stdout.trim().is_empty() {
+    let refused = !output.status_success && crate::github_permission::is_denied(&output.stderr);
+    if output.status_success || (!refused && !output.stdout.trim().is_empty()) {
         return Ok(BackendSuccess {
             stdout: output.stdout,
             stderr: output.stderr,
         });
     }
-    if is_no_checks_reported(Some(output.stderr.as_str())) {
+    if !refused && is_no_checks_reported(Some(output.stderr.as_str())) {
         return Ok(BackendSuccess {
             stdout: "[]".into(),
             stderr: output.stderr,

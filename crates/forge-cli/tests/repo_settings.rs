@@ -34,6 +34,7 @@ if [ "$1" = "api" ]; then
     esac
   done
 fi
+if [ "$method" = "$FAIL_METHOD" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
 case "$method $path" in
   "GET repos/acme/widget")
     if [ -e patched ]; then printf '%s' "$APPLIED_JSON"; else printf '%s' "$INITIAL_JSON"; fi ;;
@@ -879,4 +880,23 @@ fn empty_baseline_is_rejected_before_any_backend_call() {
         "repo_settings_baseline_empty"
     );
     assert!(!env.tempdir.path().join("all_calls").exists());
+}
+
+#[test]
+fn settings_404_distinguishes_missing_repo_from_refused_write() {
+    for (method, code, exit) in [
+        ("PATCH", "repo_settings_forbidden", 1),
+        ("GET", "repo_not_found", 65),
+    ] {
+        let env = stub()
+            .env("INITIAL_JSON", private_repo_json())
+            .env("FAIL_METHOD", method);
+        let out = run_settings(&env, "apply", "[repo]\nhas_wiki = false\n", &[]);
+        let error = &parse_envelope(&out.stdout)["error"];
+        assert_eq!(error["code"], code, "{error}");
+        assert_eq!(out.code, exit);
+        if method == "PATCH" {
+            assert!(error["message"].as_str().unwrap().contains("admin"));
+        }
+    }
 }

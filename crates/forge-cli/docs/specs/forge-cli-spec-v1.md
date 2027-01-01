@@ -1392,6 +1392,13 @@ without exception:
 or another listed code. `repo settings diff --help` lists it under
 `EXIT CODES`.
 
+For GitHub repository writes, an initial 404 means `repo_not_found` (65).
+After a successful read, a write 404 points to missing admin rights.
+`repo settings apply` reports `repo_settings_forbidden` (1) on the first
+write. Archive, unarchive and delete report `repo_archive_forbidden`,
+`repo_unarchive_forbidden` and `repo_delete_forbidden` (65). A 404 on the
+verification read after an accepted delete confirms the repository is gone.
+
 GitHub identity verification reports `github_rate_limited` with exit `69` when
 an exhausted primary or secondary rate limit is identified. The message names
 the selected login and the reset time from the response, or states that the
