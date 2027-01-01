@@ -36,6 +36,21 @@ impl Staged {
         state_name: &str,
         lineage: crate::lineage::MovedLineage,
     ) -> Self {
+        Self::prepare_rollout(fixture, state_name, lineage, |id, cwd| {
+            json!({"type":"session_meta","payload":{
+                "id":id,"cwd":cwd,"source":"cli",
+                "timestamp":"2026-01-01T00:00:00Z","history_mode":"legacy"
+            }})
+            .to_string()
+        })
+    }
+
+    fn prepare_rollout(
+        fixture: &Fixture,
+        state_name: &str,
+        lineage: crate::lineage::MovedLineage,
+        rollout: impl FnOnce(&str, &std::path::Path) -> String,
+    ) -> Self {
         let root = fs::canonicalize(fixture.directory.path()).unwrap();
         let context = CliContext {
             state_dir: root.join(state_name),
@@ -60,11 +75,7 @@ impl Staged {
             "sessions/2026/01/01/rollout-{}.jsonl",
             original.provider_session_id
         );
-        let rollout = json!({"type":"session_meta","payload":{
-            "id":original.provider_session_id,"cwd":source_cwd,"source":"cli",
-            "timestamp":"2026-01-01T00:00:00Z","history_mode":"legacy"
-        }})
-        .to_string();
+        let rollout = rollout(&original.provider_session_id, &source_cwd);
         let plan = source::Plan {
             source_host: original.source_host.clone(),
             destination_host: original.destination_host.clone(),
@@ -270,4 +281,49 @@ fn an_unusable_moved_lineage_is_refused_before_the_writer_is_admitted() {
         None,
     )
     .unwrap();
+}
+
+#[test]
+fn stage_refuses_paginated_and_invalid_rollouts_even_with_exact_signed_bytes() {
+    for (case, expected) in [
+        ("paginated", Refusal::HistoryUnsupported),
+        ("dependent", Refusal::HistoryUnsupported),
+        ("malformed", Refusal::HistoryUnsupported),
+        ("oversized", Refusal::HistoryUnsupported),
+        ("conversation", Refusal::SessionMismatch),
+        ("checkout", Refusal::PathMismatch),
+    ] {
+        let fixture = Fixture::new(Provider::Codex).unwrap();
+        let staged =
+            Staged::prepare_rollout(&fixture, "destination", Default::default(), |id, cwd| {
+                let mut meta = json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}});
+                match case {
+                    "paginated" => return super::paginated_rollout(id, cwd),
+                    "dependent" => {
+                        meta["payload"]["history_base"] = json!({"end_ordinal_exclusive":5})
+                    }
+                    "malformed" => meta["payload"]["history_mode"] = json!(null),
+                    "oversized" => meta["payload"]["extra"] = json!("x".repeat(65536)),
+                    "conversation" => meta["payload"]["id"] = json!(fixture.binding.move_id),
+                    "checkout" => meta["payload"]["cwd"] = json!(cwd.join("other")),
+                    _ => unreachable!(),
+                }
+                meta.to_string()
+            });
+        let result = destination::stage(
+            &staged.context,
+            &staged.binding.move_id,
+            &staged.proof,
+            &fixture.verifier,
+            &staged.binding.destination_host,
+            staged.now,
+        );
+        assert_eq!(
+            result.err().map(|e| e.code().to_owned()).as_deref(),
+            Some(expected.code()),
+            "{case}"
+        );
+        assert!(!staged.writer_path().exists());
+        assert!(!staged.context.state_dir.join("sessions").exists());
+    }
 }

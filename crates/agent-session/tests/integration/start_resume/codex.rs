@@ -548,6 +548,42 @@ fn move_source_plan_checks_incarnation_and_returns_portable_metadata_read_only()
             .contains(f.tmp.path().to_str().unwrap())
     );
 
+    assert_eq!(response["data"]["history_mode"], "legacy");
+    let path = f
+        .root
+        .join(format!("sessions/2026/01/01/rollout-{CONVERSATION}.jsonl"));
+    let mut meta: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for mode in [
+        json!("paginated"),
+        json!("future"),
+        json!(null),
+        json!(7),
+        json!({"legacy":null}),
+    ] {
+        meta["payload"]["history_mode"] = mode;
+        fs::write(&path, meta.to_string()).unwrap();
+        let refused = plan(LAUNCH);
+        assert_ne!(refused.code, 0);
+        assert_eq!(
+            refused.stdout_json()["error"]["code"],
+            "resume-move-history-unsupported"
+        );
+    }
+    meta["payload"]["history_mode"] = json!("legacy");
+    meta["payload"]["history_base"] = json!(null);
+    fs::write(&path, meta.to_string()).unwrap();
+    assert_eq!(plan(LAUNCH).stdout_json()["data"]["history_mode"], "legacy");
+    let misplaced = f.root.join("sessions/other.jsonl");
+    fs::rename(path, &misplaced).unwrap();
+    assert_eq!(
+        plan(LAUNCH).stdout_json()["error"]["code"],
+        "resume-move-history-unsupported"
+    );
+    fs::remove_file(misplaced).unwrap();
+    assert_eq!(
+        plan(LAUNCH).stdout_json()["error"]["code"],
+        "resume-move-history-unsupported"
+    );
     let refused = plan(OTHER_LAUNCH);
     assert_ne!(refused.code, 0);
     assert_eq!(

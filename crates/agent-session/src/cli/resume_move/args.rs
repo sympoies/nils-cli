@@ -26,7 +26,7 @@ pub struct MoveArgs {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Inspect the exact portable source history without stopping the source.
+    /// Check source history and classify Codex rollouts without stopping the source.
     Plan {
         /// Managed source session ID.
         #[arg(long)]
@@ -40,7 +40,7 @@ enum Command {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
-    /// Gracefully stop an exact idle local source and retain it for export.
+    /// Recheck history before asking an idle local source to exit for export.
     Stop {
         /// Full managed source session ID.
         #[arg(long)]
@@ -68,7 +68,7 @@ enum Command {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
-    /// Inspect or reserve the local destination for an exact source plan.
+    /// Check or reserve the destination using a classified source plan.
     Prepare {
         /// Unique UUID for this move.
         #[arg(long)]
@@ -79,7 +79,7 @@ enum Command {
         /// Local destination checkout or working directory.
         #[arg(long, value_hint = ValueHint::DirPath)]
         cwd: PathBuf,
-        /// Validate the destination without writing a reservation.
+        /// Check history support and destination readiness without reserving a move.
         #[arg(long)]
         check: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
@@ -360,7 +360,7 @@ fn read_record(path: &Path) -> Result<SignedRecord, CliError> {
 struct PlanEnvelope {
     schema_version: String,
     ok: bool,
-    data: source::Plan,
+    data: source::ExchangePlan,
 }
 
 fn read_plan(path: &Path) -> Result<source::Plan, CliError> {
@@ -370,7 +370,15 @@ fn read_plan(path: &Path) -> Result<source::Plan, CliError> {
     if envelope.schema_version != "cli.agent-session.resume-move-plan.v1" || !envelope.ok {
         return Err(malformed());
     }
-    Ok(envelope.data)
+    let source::ExchangePlan { plan, history_mode } = envelope.data;
+    match (plan.provider, history_mode) {
+        (Provider::Codex, Some(mode)) => {
+            super::codex::classify(&mode)?;
+        }
+        (Provider::Claude, None) => {}
+        _ => return Err(cli_refusal(Refusal::HistoryUnsupported)),
+    }
+    Ok(plan)
 }
 
 fn signing_key() -> Result<PathBuf, CliError> {

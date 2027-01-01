@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use nils_provider_resume::{
@@ -12,7 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CliContext, CliError, SessionRecord, claude_account, codex_account};
 
-use super::{HistoryRole, Provider, Refusal, canonical_uuid, host_identity, sha256};
+use super::{
+    HistoryRole, Provider, Refusal, canonical_uuid, cli_refusal, codex, host_identity, sha256,
+};
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -55,13 +58,70 @@ pub(super) struct Source {
     pub(super) provider_root: PathBuf,
 }
 
-pub(crate) fn plan(
+// Keep the wire-only classification out of persisted destination reservations.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ExchangePlan {
+    #[serde(flatten)]
+    pub plan: Plan,
+    #[serde(
+        default,
+        deserialize_with = "codex::present_mode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub history_mode: Option<serde_json::Value>,
+}
+
+pub(super) fn plan(
     context: &CliContext,
     id: &str,
     incarnation: &str,
     destination: &str,
-) -> Result<Plan, CliError> {
-    inspect(context, id, incarnation, &local_host()?, destination).map(|source| source.plan)
+) -> Result<ExchangePlan, CliError> {
+    let source = inspect(context, id, incarnation, &local_host()?, destination)?;
+    let plan = source.plan;
+    let history_mode = if plan.provider == Provider::Codex {
+        let mode = preflight(
+            &source.history_path,
+            &plan.provider_session_id,
+            &plan.source_checkout_sha256,
+        )?;
+        Some(mode.into())
+    } else {
+        None
+    };
+    Ok(ExchangePlan { plan, history_mode })
+}
+
+pub(super) fn open_history(path: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(path)
+}
+
+fn preflight(path: &Path, thread: &str, checkout: &str) -> Result<&'static str, CliError> {
+    let unsupported = || cli_refusal(Refusal::HistoryUnsupported);
+    let mut file = open_history(path).map_err(|_| unsupported())?;
+    let meta = file.metadata().map_err(|_| unsupported())?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(unsupported());
+    }
+    let rollout = codex::validate(&mut file, thread)?;
+    if rollout.checkout != checkout {
+        return Err(cli_refusal(Refusal::PathMismatch));
+    }
+    Ok(rollout.mode)
+}
+
+pub(super) fn check_codex_stop(root: &Path, thread: &str, cwd: &str) -> Result<(), CliError> {
+    let root = fs::canonicalize(root).map_err(|_| cli_refusal(Refusal::HistoryUnsupported))?;
+    let found = find_history(Provider::Codex, &root, thread)?;
+    let (_, path) = describe_history(Provider::Codex, &root, &found.path, thread)?;
+    let cwd =
+        crate::resolve_cwd(Some(Path::new(cwd))).map_err(|_| cli_refusal(Refusal::PathMismatch))?;
+    preflight(&path, thread, &sha256(cwd.as_os_str().as_encoded_bytes()))?;
+    Ok(())
 }
 
 pub(super) fn inspect(
@@ -94,7 +154,7 @@ pub(super) fn inspect(
             identity.provider == record.agent && canonical_uuid(&identity.session_id)
         })
         .ok_or_else(|| super::cli_refusal(Refusal::SessionMismatch))?;
-    let root = fs::canonicalize(root).map_err(|_| history_missing())?;
+    let root = fs::canonicalize(root).map_err(|_| history_missing(provider))?;
     let found = find_history(provider, &root, &conversation.session_id)?;
     let cwd = crate::resolve_cwd(Some(Path::new(&record.cwd)))
         .map_err(|_| super::cli_refusal(Refusal::PathMismatch))?;
@@ -104,7 +164,8 @@ pub(super) fn inspect(
     let cwd_text = cwd
         .to_str()
         .ok_or_else(|| super::cli_refusal(Refusal::PathMismatch))?;
-    let (history, history_path) = describe_history(provider, &root, &found.path)?;
+    let (history, history_path) =
+        describe_history(provider, &root, &found.path, &conversation.session_id)?;
     let plan = Plan {
         source_host: source_host.to_owned(),
         destination_host: destination.to_owned(),
@@ -154,7 +215,7 @@ pub(super) fn binding(
                     nils_provider_resume::codex_sessions_root()
                         .and_then(|root| root.parent().map(Path::to_path_buf))
                 })
-                .ok_or_else(history_missing)?;
+                .ok_or_else(|| history_missing(Provider::Codex))?;
             Ok((Provider::Codex, account, revision, root))
         }
         "claude" => {
@@ -206,22 +267,24 @@ pub(super) fn find_history(
     if truncated || matches.len() > 1 {
         return Err(crate::start_resume::refusal("resume-source-unknown"));
     }
-    matches.pop_first().ok_or_else(history_missing)
+    matches.pop_first().ok_or_else(|| history_missing(provider))
 }
 
 fn describe_history(
     provider: Provider,
     root: &Path,
     path: &Path,
+    thread: &str,
 ) -> Result<(HistoryPlacement, PathBuf), CliError> {
     let unsupported = || super::cli_refusal(Refusal::HistoryUnsupported);
-    let path_on_disk = fs::canonicalize(path).map_err(|_| history_missing())?;
+    let path_on_disk = fs::canonicalize(path).map_err(|_| history_missing(provider))?;
     let expected = match provider {
         Provider::Codex => path.to_path_buf(),
         Provider::Claude => {
             let projects = root.join("projects");
             let relative = path.strip_prefix(&projects).map_err(|_| unsupported())?;
-            let projects_on_disk = fs::canonicalize(&projects).map_err(|_| history_missing())?;
+            let projects_on_disk =
+                fs::canonicalize(&projects).map_err(|_| history_missing(provider))?;
             projects_on_disk.join(relative)
         }
     };
@@ -242,7 +305,11 @@ fn describe_history(
                 .ok_or_else(unsupported)?,
         ),
     };
-    let metadata = fs::symlink_metadata(&path_on_disk).map_err(|_| history_missing())?;
+    if provider == Provider::Codex {
+        role.validate_path(provider, thread, &relative_path)
+            .map_err(cli_refusal)?;
+    }
+    let metadata = fs::symlink_metadata(&path_on_disk).map_err(|_| history_missing(provider))?;
     if !metadata.is_file() || metadata.len() == 0 {
         return Err(unsupported());
     }
@@ -276,8 +343,11 @@ pub(super) fn git_checkout(cwd: &Path) -> Option<GitCheckout> {
     })
 }
 
-fn history_missing() -> CliError {
-    crate::start_resume::refusal("resume-history-missing")
+fn history_missing(provider: Provider) -> CliError {
+    match provider {
+        Provider::Codex => cli_refusal(Refusal::HistoryUnsupported),
+        Provider::Claude => crate::start_resume::refusal("resume-history-missing"),
+    }
 }
 
 #[cfg(test)]
@@ -302,7 +372,8 @@ mod claude_layout_tests {
         fs::write(&transcript, b"synthetic history").unwrap();
 
         let route = account.join("projects/project/session.jsonl");
-        let (placement, bound_path) = describe_history(Provider::Claude, &account, &route).unwrap();
+        let (placement, bound_path) =
+            describe_history(Provider::Claude, &account, &route, "thread").unwrap();
         assert_eq!(
             placement.source_relative_path,
             "projects/project/session.jsonl"
@@ -313,6 +384,6 @@ mod claude_layout_tests {
         let redirected = shared.join("project/redirected.jsonl");
         symlink(&transcript, &redirected).unwrap();
         let route = account.join("projects/project/redirected.jsonl");
-        assert!(describe_history(Provider::Claude, &account, &route).is_err());
+        assert!(describe_history(Provider::Claude, &account, &route, "thread").is_err());
     }
 }
