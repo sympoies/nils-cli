@@ -2559,7 +2559,7 @@ fn ingest_event_with_lock(
     validate_event(&event, admission)?;
     let observed = load_session_record(context, id)?;
 
-    let record_lock = pending::acquire_record(context, &observed.id, lock_mode)?;
+    let record_lock = pending::acquire_record(context, &observed.id, lock_mode, admission)?;
     let record = load_session_record(context, &observed.id)?;
     crate::ensure_same_session_identity(&observed, &record)?;
     if !claude_stream::admitted(&record, admission)

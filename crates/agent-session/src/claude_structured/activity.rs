@@ -86,3 +86,29 @@ pub(super) fn record_outcome(admission: EventAdmission, document: &mut ActivityD
         last.outcome = "interrupted".into();
     }
 }
+
+#[test]
+fn projection_serializes_record_writes_without_claiming_new_ingress() {
+    use pretty_assertions::assert_eq;
+    let dir = tempfile::tempdir().unwrap();
+    let context = CliContext {
+        state_dir: dir.path().to_owned(),
+        host: None,
+    };
+    let id = "projecting";
+    std::fs::create_dir_all(session_dir(&context, id)).unwrap();
+    for (source, ingress) in [
+        (EventAdmission::Generic, true),
+        (EventAdmission::CodexProtocol, true),
+        (EventAdmission::Structured(Some(Outcome::Completed)), false),
+    ] {
+        let _writer =
+            pending::acquire_record(&context, id, ActivityLockMode::Blocking, source).unwrap();
+        assert!(
+            crate::try_acquire_session_record_lock(&context, id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(pending::event_pending(&context, id).unwrap(), ingress);
+    }
+}
