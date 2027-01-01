@@ -273,6 +273,23 @@ fn credential_wait_changed_epoch_delivered_before_oauth_revoke() {
     );
     assert_eq!(provider_probes(root), 0);
     assert_only_focus_checks(root, &record, &before, 1);
+
+    // An explicit same-account restart captures a fresh launch checkpoint.
+    let _observations = tmux.synchronous_observations();
+    let launch = launch_id(&record).unwrap();
+    let exited = tmux.observe_provider_exit(&context, &launch);
+    let watcher = on_relaunched_prompt(&context, root, &launch);
+    restart(&context, &restart_args(&tmux, false, 10)).unwrap();
+    exited.join().unwrap();
+    watcher.join().unwrap();
+    let current = load_session_record(&context, ID).unwrap();
+    assert_eq!(generation::baseline(&current), Some(delivered));
+    assert!(recovery::ensure_input_allowed(&context, &current).is_ok());
+    assert_eq!(log(root)[before.len()..].matches("new-session").count(), 1);
+    assert_eq!(
+        fs::read_to_string(root.join("pasted-input")).unwrap(),
+        "/exit"
+    );
 }
 
 #[test]
