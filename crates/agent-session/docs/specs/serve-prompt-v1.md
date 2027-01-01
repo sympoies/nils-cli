@@ -363,9 +363,10 @@ the contract below describes implemented behavior.
   Remove exactly one leading `!` from the reply. The input must match the
   remaining command exactly, except that Claude can omit all whitespace
   immediately after `!` when draining a queued command. For example,
-  `! echo hello` matches either ` echo hello` or `echo hello`. If the row
-  retains any leading whitespace, it must retain all of it. Internal and
-  trailing whitespace must always match.
+  `! echo hello` matches either `<bash-input> echo hello</bash-input>` or
+  `<bash-input>echo hello</bash-input>`. If the row retains any leading
+  whitespace, it must retain all of it. Internal and trailing whitespace
+  must always match.
 
   A row marked as a human prompt, a hook, a queue entry or shell output
   alone cannot confirm it. A busy session may enqueue the bare command.
