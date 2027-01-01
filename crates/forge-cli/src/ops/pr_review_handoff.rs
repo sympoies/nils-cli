@@ -9,6 +9,7 @@ use crate::backend::{BackendCall, BackendProgram, BackendRunner};
 use crate::cli::{BINARY, GlobalFlags, PrReviewHandoffArgs, PrReviewHandoffCommand};
 use crate::envelope::emit_success;
 use crate::error::ForgeError;
+use crate::ops::review_state::coordinator_transfer::effective_handoff;
 use crate::ops::review_sync_carry_over::{self, SyncCarryOver};
 use crate::ops::{pr_review, pr_reviews, pr_view, review_state};
 use crate::provider::{Provider, ProviderContext, detect, git_remote_url};
@@ -511,7 +512,7 @@ pub(crate) fn ensure_handoff_append(
     remote: &str,
 ) -> Result<(), ForgeError> {
     let actor = actor_digest()?;
-    if let Some(old) = latest(chain) {
+    if let Some(old) = effective_handoff(chain).as_ref() {
         if next.assignment_generation == old.assignment_generation && next.surrendered {
             return surrender::require_reviewer(chain).map(|_| ());
         }
@@ -1431,7 +1432,7 @@ fn execute(
             require_head(head, &a.expected_head)?;
             require_tip(chain.tip_digest.as_deref(), &a.expected_state)?;
             let coordinator = actor_digest()?;
-            if latest(&chain).is_some_and(|h| h.coordinator_digest != coordinator) {
+            if effective_handoff(&chain).is_some_and(|h| h.coordinator_digest != coordinator) {
                 return Err(fail(
                     "review_writer_conflict",
                     "only the handoff coordinator may reassign review ownership",
@@ -1492,7 +1493,7 @@ fn execute(
                     )
                 })?,
             };
-            if latest(&chain).is_some_and(|h| {
+            if effective_handoff(&chain).as_ref().is_some_and(|h| {
                 !h.surrendered && h.returned_reason.is_none() && !valid_scope_refresh(h, &next)
             }) {
                 return Err(fail(
@@ -1503,7 +1504,7 @@ fn execute(
             proposed = Some(next);
         }
         PrReviewHandoffCommand::Surrender(a) => {
-            let handoff = latest(&chain)
+            let handoff = effective_handoff(&chain)
                 .ok_or_else(|| fail("review_assignment_missing", "no handoff to surrender"))?;
             let unobserved_head_advance = head != a.expected_head
                 && handoff.assigned_head == a.expected_head
@@ -1513,7 +1514,7 @@ fn execute(
             }
             require_tip(chain.tip_digest.as_deref(), &a.expected_state)?;
             surrender::require_reviewer(&chain)?;
-            let mut h = handoff.clone();
+            let mut h = handoff;
             if unobserved_head_advance {
                 h.assigned_head = head.to_string();
             }
@@ -1523,8 +1524,7 @@ fn execute(
         PrReviewHandoffCommand::Recover(a) => {
             require_head(head, &a.expected_head)?;
             require_tip(chain.tip_digest.as_deref(), &a.expected_state)?;
-            let mut h = latest(&chain)
-                .cloned()
+            let mut h = effective_handoff(&chain)
                 .ok_or_else(|| fail("review_assignment_missing", "no handoff to recover"))?;
             let actor = actor_digest()?;
             h.coordinator_transfer = None;
@@ -1695,7 +1695,7 @@ fn execute(
             .then(|| state.handoff_created_at.filter(|at| !at.is_empty())),
         ignored_stale_records: chain.ignored_stale_records.clone(),
         state_tip_digest: chain.tip_digest.clone(),
-        handoff: latest(&chain).cloned(),
+        handoff: effective_handoff(&chain),
         publisher_provenance: inspecting.then_some(state.publisher_provenance).flatten(),
         sync_carry_over,
         status,

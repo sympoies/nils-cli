@@ -208,6 +208,7 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
                 && matches!(
                     record.payload,
                     review_state::ReviewStatePayload::ReviewHandoff { .. }
+                        | review_state::ReviewStatePayload::ReviewCoordinatorTransfer { .. }
                 )
             {
                 handoff_candidates.insert(record.record_digest);
