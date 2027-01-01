@@ -1,3 +1,6 @@
+#[path = "saved_profiles.rs"]
+mod saved_profiles;
+
 use super::{Env, TOKEN_A, TOKEN_B, fs};
 use nils_common::provider_runtime::agy::LoginKind;
 use pretty_assertions::assert_eq;

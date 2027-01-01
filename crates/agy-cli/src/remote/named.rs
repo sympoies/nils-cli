@@ -21,6 +21,12 @@ fn pull_email(value: &Value) -> Option<&str> {
         .filter(|email| email.contains('@') && !email.contains(char::is_whitespace))
 }
 
+/// Local identity for display only. A switch still requires provider confirmation.
+pub fn retained_email(live: &Login) -> Option<String> {
+    let value: Value = serde_json::from_slice(&live.payload).ok()?;
+    pull_email(&value).map(str::to_owned)
+}
+
 /// Read only the selected login in a named pull. Check every directory
 /// before read_in inspects the session marker and the regular token file.
 fn read_pull(home: &Path) -> Option<Profile> {

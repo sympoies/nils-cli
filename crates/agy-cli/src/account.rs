@@ -80,23 +80,28 @@ fn login_email(copy: Option<&Login>) -> Option<String> {
     .map(|(email, _provider)| email)
 }
 
-/// Only saved profiles can require a provider status check after renewal.
-fn saved_identity(dir: &std::path::Path, live: &Login) -> Option<(String, MatchMode, Profile)> {
-    if store::profile_files(dir).is_empty() {
-        return None;
-    }
-    let email = login_email(Some(live))?;
-    store::match_live(dir, live, Some(&email))
+/// Use provider confirmation for changed bytes when protecting a login or
+/// when the live login has no retained email for display.
+pub fn confirmed_saved_match(
+    dir: &std::path::Path,
+    live: &Login,
+) -> Option<(String, MatchMode, Profile)> {
+    store::match_live(dir, live, None).or_else(|| {
+        if store::profile_files(dir).is_empty() {
+            return None;
+        }
+        let email = login_email(Some(live))?;
+        store::match_live(dir, live, Some(&email))
+    })
 }
 
-/// A local display match is a saved file name or a bare named pull directory.
-/// Never run the provider when rendering a cached prompt.
-pub fn local_match(dir: &std::path::Path, live: &Login) -> Option<(String, MatchMode, Profile)> {
-    store::match_live(dir, live, None).or_else(|| crate::remote::match_named(dir, live))
-}
-
+/// Prefer a saved profile even when a named pull matches byte for byte.
 pub fn display_match(dir: &std::path::Path, live: &Login) -> Option<(String, MatchMode, Profile)> {
-    local_match(dir, live).or_else(|| saved_identity(dir, live))
+    let saved = match crate::remote::retained_email(live) {
+        Some(email) => store::match_live(dir, live, Some(&email)),
+        None => confirmed_saved_match(dir, live),
+    };
+    saved.or_else(|| crate::remote::match_named(dir, live))
 }
 
 fn invalid_name(out: &AccountOutput, target: &str, allow_email: bool) -> Option<Result<i32>> {
@@ -228,7 +233,7 @@ fn loses_renewal(saved: &Login, live: &Login) -> bool {
 pub(crate) fn is_saved(live: &Login) -> bool {
     store::secret_dir()
         .filter(|dir| dir.is_dir())
-        .and_then(|dir| store::match_live(&dir, live, None).or_else(|| saved_identity(&dir, live)))
+        .and_then(|dir| confirmed_saved_match(&dir, live))
         .is_some_and(|(_, _, saved)| !loses_renewal(live, &saved.login))
 }
 
