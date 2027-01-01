@@ -1595,6 +1595,8 @@ operations:
     backends:
       github: { program: gh,   argv: [pr, merge, "{id}", "--{method}", "--delete-branch?"] }
       github_rescue_authority: { program: gh, argv: [api, "repos/{repo}/rulesets/{id}?includes_parents=true"], requires: "current_user_can_bypass=pull_requests_only on all active queue rulesets" }
+      github_rescue_merge: { program: gh, argv: [pr, merge, "{id}", "--{queue_method}", --match-head-commit, "{expected_head}", --admin], attempts: 1, timeout_seconds: 30 }
+      github_rescue_readback: { program: gh, argv: [pr, view, "{id}", --json, "number,url,state,headRefOid,baseRefName,mergeCommit"] }
       github_hold_labels: { program: gh, argv: [api, --paginate, --slurp, "repos/{repo}/issues/{id}/labels?per_page=100"] }
       gitlab_hold_labels: { program: glab, argv: [api, --hostname, "{host}", "projects/{encoded_repo}/merge_requests/{id}"] }
       github_merge_policy: { program: gh, argv: [api, graphql, -f, "query=ForgeMergePolicy(owner,name,base,pr)", ...] }
@@ -1602,6 +1604,19 @@ operations:
       gitlab: { program: glab, argv: [mr, merge, "{id}", "--squash?", "--remove-source-branch?"] }
     output:
       rescue_preview: { outcome: dry_run, repository: string, number: integer, head_sha: string, base: string, method: string, reason_digest: string, checks: object }
+      rescue_receipt: # data on confirmation, error.details on rescue_outcome_unknown
+        provider: github
+        repository: string
+        number: integer
+        head_sha: string
+        base: string
+        method: enum<squash|merge|rebase>
+        reason_digest: string
+        timestamp: string
+        acknowledged: bool
+        outcome: enum<merged|unknown>
+        merge_sha: string|null
+        follow_up?: string
       data:
         number: integer
         url: string

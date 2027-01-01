@@ -190,7 +190,7 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             None,
         );
         let admission = call_budget::settle(runner, admission)?;
-        return rescue::finish(global, format, admission, digest);
+        return rescue::finish(runner, &ctx, global, format, admission, digest);
     }
 
     if global.dry_run {
