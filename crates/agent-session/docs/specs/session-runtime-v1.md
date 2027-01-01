@@ -343,15 +343,21 @@ or authenticated `/send` on an ordinary permission dialog may deliver a single
 
 Immediately before the write, under the record lock and provider-ingress fence,
 a fresh pane capture must show the live dialog with no composer below it.
-An ordinary dialog requires a permission question. Numbered dialogs require
-Yes/No choices, a selected numbered choice and an escape-to-cancel footer.
-For Claude Code 2.1.354's unnumbered tool dialog, the only rows after the
-question are `No`, then `Yes` (exactly one prefixed with `❯` and a space), then either
-`tab to amend · esc to cancel` or `esc to cancel` as a whole row. Blank lines
-are ignored. Only one optional title row may follow the footer. It must start
-with at least three `─` characters and end with exactly one `─`, with a single
-space on each side of the title, as in `─── Session title ─`. The title must
-be nonempty and contain no `─` or control characters.
+An ordinary dialog requires a permission question. Both numbered and unnumbered
+Claude Code 2.1.354 dialogs share a strict single-row footer check: the single
+row after the choices must form a closed, ordered list of ` · `-separated hints
+ending with `esc to cancel`, preceded optionally by `tab to amend` and/or
+`ctrl+x r to report unwanted prompt` in that order (numbered dialogs also
+accept legacy single-row `Esc to cancel...` footers).
+
+Numbered dialogs require Yes/No choices, a selected numbered choice and that
+footer. For Claude Code 2.1.354's unnumbered tool dialog, the only rows after
+the question are `No`, then `Yes` (exactly one prefixed with `❯` and a space),
+then that footer. Blank lines are ignored. Only one optional title row may
+follow the footer. It must start with at least three `─` characters and end
+with exactly one `─`, with a single space on each side of the title, as in
+`─── Session title ─`. The title must be nonempty and contain no `─` or control
+characters.
 
 For `ExitPlanMode` with current approval attention outside the reviewed range,
 `send` and authenticated `/send` admit **one Escape only**. The Claude Code
