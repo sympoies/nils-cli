@@ -5,6 +5,10 @@ use super::support::{
 use pretty_assertions::{assert_eq, assert_ne};
 use std::fs;
 
+fn credential_marker() -> String {
+    format!("ghp_{}", "0".repeat(36))
+}
+
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const REASON: &str = "Emergency repair of stalled queue";
 const APPROVAL: &str = r#"{"id":"R1","databaseId":1,"url":"https://github.com/acme/widgets/pull/7#pullrequestreview-1","author":{"id":"U1","login":"reviewer","__typename":"User"},"state":"APPROVED","commit":{"oid":"head123"},"submittedAt":"2026-10-01T01:00:00Z"}"#;
@@ -67,7 +71,7 @@ fn run(edit: impl FnOnce(String) -> String, extra: &[&str]) -> (CmdOutput, Strin
     let log = fs::read_to_string(calls).unwrap_or_default();
     for value in [&out.stdout, &out.stderr, &log] {
         assert!(!value.contains(REASON));
-        assert!(!value.contains("ghp_000000000000000000000000000000000000"));
+        assert!(!value.contains(&credential_marker()));
     }
     assert!(!log.contains("dispatches"));
     (out, log)
@@ -337,12 +341,7 @@ fn invalid_rescue_subject_and_reason_fail_before_provider_access() {
         ("github", "0", HEAD, REASON),
         ("github", "7", "abc", REASON),
         ("github", "7", HEAD, " \n"),
-        (
-            "github",
-            "7",
-            HEAD,
-            "ghp_000000000000000000000000000000000000",
-        ),
+        ("github", "7", HEAD, &credential_marker()),
         ("github", "7", HEAD, &"x".repeat(2001)),
     ] {
         fs::write(&path, reason).unwrap();
