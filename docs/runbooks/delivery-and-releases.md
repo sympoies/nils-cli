@@ -374,7 +374,33 @@ ordinary PR. Use merged PR bodies and devlog fragments to cover these sections:
 `## Limitations`. Write `None.` under Upgrade notes when no action is required.
 Preparation and publication reject a missing file or an empty or missing Upgrade
 notes section. The release publishes the curated file followed by the generated
-changelog.
+changelog. A release that bumps a lineage, protocol or wire-schema version
+completes the [Schema/protocol bump gate](#schemaprotocol-bump-gate) first;
+the gate's plans are written in that release's `## Upgrade notes`.
+
+### Schema/protocol bump gate
+
+Recognize a bump by a new or changed `schema_version` value in stored session
+records, create bodies or remote service messages. The `agent-session` readers
+reject unknown fields, so even an added field is a cross-version break and
+needs this gate. The lineage v2 rollout in v1.47.11 is the reference incident
+(#4999, #4996). Before the release is cut, record all three items:
+
+1. **Migration plan.** What converts, the conversion command, the order across
+   daemons, live managed sessions and their per-session sidecars, the rollback
+   path, and how the operator tells it is done on every host. Worked example:
+   the lineage v2
+   [Rollout order](../../crates/agent-session/docs/specs/session-lineage-work-v2.md#rollout-order).
+2. **Cross-version plan.** Choose one: adjacent-version wire compatibility for
+   a stated window, following the bounded rollback window rule in
+   [DEVELOPMENT.md](../../DEVELOPMENT.md); or an explicit fleet cut-over where
+   every managed host upgrades in one window and no cross-host dispatch runs
+   until all hosts are done.
+3. **Live-session guard.** Conversion must not silently stop or strand live
+   managed sessions: it refuses while one would be affected, or it documents
+   the supported continuity path. Example: the `lineage-migrate-live-sessions`
+   refusal in the [v1.47.12 Upgrade
+   notes](../releases/v1.47.12.md#upgrade-notes).
 
 Before opening a version-bump PR, the release owner must:
 
@@ -464,35 +490,6 @@ before any crate is published, while dry runs skip the audit.
 
 After a release, upgrade hosts that run reviewers to the new forge-cli version
 before starting new reviews.
-
-### Schema/protocol bump gate
-
-A release that bumps a lineage, protocol or wire-schema version must complete
-this gate before the release is cut. The lineage v2 rollout in v1.47.11
-(#4999) is the reference incident: host-by-host upgrading left mixed-version
-hosts refusing each other's cross-host dispatch with `lineage-invalid`, and
-the migration step cut live sessions' broker coordination (#4996). Record the
-completed plans in the release notes' `## Upgrade notes` section, or in a
-design document the release notes link. All three items are required:
-
-1. **Migration plan.** Name what converts (stored records, create bodies,
-   configuration), the conversion command, the order of steps across daemons,
-   live managed sessions and their per-session sidecars, the rollback path,
-   and how an operator tells the migration is complete on every host.
-2. **Cross-version plan.** Choose one and state it explicitly:
-   - Adjacent-version wire compatibility for a stated window. Follow the
-     bounded rollback window rule in [DEVELOPMENT.md](../../DEVELOPMENT.md):
-     name the exact adjacent release pair, the cross-host justification, the
-     concrete first-disallowed release and the hard calendar expiry.
-   - An explicit fleet cut-over: every managed host upgrades in one window,
-     and no cross-host dispatch runs until all hosts are done.
-3. **Live-session guard.** The conversion path must not silently stop or
-   strand live sessions. Either the migration command refuses while a live
-   session or sidecar would be affected, like the `lineage migrate`
-   `lineage-migrate-live-sessions` refusal (#4996), or it documents the
-   supported continuity path. Name the required restart step in the rollout
-   order, as [session-lineage-work-v2.md](../../crates/agent-session/docs/specs/session-lineage-work-v2.md)
-   does.
 
 ### Devlog fold review admission and recovery
 
