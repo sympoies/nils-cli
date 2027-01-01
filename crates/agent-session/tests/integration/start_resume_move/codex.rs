@@ -106,7 +106,7 @@ fn staged_codex_move_launches_in_the_per_move_home_keeps_lineage_and_replays_one
             "ok": true, "data":{
                 "source_host":"host-a","destination_host":"host-b","source_session_id":"source",
                 "source_incarnation":"00000000-0000-4000-8000-000000000030",
-                "history_mode":"legacy","source_generation":1,"provider":"codex","provider_session_id":THREAD,
+                "history_mode":super::SINGLE_FILE_MODE,"source_generation":1,"provider":"codex","provider_session_id":THREAD,
                 "account":"fixture-account","account_binding_revision":1,
                 "source_checkout_sha256":source_checkout,
                 "history":{"role":"codex_rollout","relative_path":relative_path,

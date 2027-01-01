@@ -2,6 +2,8 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+pub(crate) const SINGLE_FILE_MODE: &str = "legacy"; // stale-audit: keep-contract
+
 pub(super) fn fixture() -> Fixture {
     configure(Fixture::new())
 }
@@ -548,7 +550,7 @@ fn move_source_plan_checks_incarnation_and_returns_portable_metadata_read_only()
             .contains(f.tmp.path().to_str().unwrap())
     );
 
-    assert_eq!(response["data"]["history_mode"], "legacy");
+    assert_eq!(response["data"]["history_mode"], SINGLE_FILE_MODE);
     let path = f
         .root
         .join(format!("sessions/2026/01/01/rollout-{CONVERSATION}.jsonl"));
@@ -558,7 +560,7 @@ fn move_source_plan_checks_incarnation_and_returns_portable_metadata_read_only()
         json!("future"),
         json!(null),
         json!(7),
-        json!({"legacy":null}),
+        json!({(SINGLE_FILE_MODE): null}),
     ] {
         meta["payload"]["history_mode"] = mode;
         fs::write(&path, meta.to_string()).unwrap();
@@ -569,10 +571,13 @@ fn move_source_plan_checks_incarnation_and_returns_portable_metadata_read_only()
             "resume-move-history-unsupported"
         );
     }
-    meta["payload"]["history_mode"] = json!("legacy");
+    meta["payload"]["history_mode"] = json!(SINGLE_FILE_MODE);
     meta["payload"]["history_base"] = json!(null);
     fs::write(&path, meta.to_string()).unwrap();
-    assert_eq!(plan(LAUNCH).stdout_json()["data"]["history_mode"], "legacy");
+    assert_eq!(
+        plan(LAUNCH).stdout_json()["data"]["history_mode"],
+        SINGLE_FILE_MODE
+    );
     let misplaced = f.root.join("sessions/other.jsonl");
     fs::rename(path, &misplaced).unwrap();
     assert_eq!(

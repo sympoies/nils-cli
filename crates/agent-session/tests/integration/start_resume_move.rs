@@ -1,6 +1,8 @@
 use nils_test_support::cmd::{CmdOptions, run_resolved};
 use pretty_assertions::assert_eq;
 
+use crate::start_resume::codex::SINGLE_FILE_MODE;
+
 #[test]
 fn move_requests_require_local_trust_and_direct_transport() {
     let fixture = tempfile::tempdir().unwrap();
@@ -179,7 +181,7 @@ esac
         Some(json!("paginated")),
         Some(json!("unknown")),
         Some(json!(false)),
-        Some(json!({"legacy":null})),
+        Some(json!({(SINGLE_FILE_MODE): null})),
         Some(json!(null)),
     ] {
         if let Some(mode) = mode {
@@ -196,7 +198,7 @@ esac
             assert!(!state.exists());
         }
     }
-    plan["data"]["history_mode"] = json!("legacy");
+    plan["data"]["history_mode"] = json!(SINGLE_FILE_MODE);
     plan["data"]["unrecognized"] = json!(true);
     fs::write(&plan_file, plan.to_string()).unwrap();
     assert_eq!(
