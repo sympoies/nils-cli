@@ -311,43 +311,85 @@ fn create_outcome_unknown_missing_malformed_conflicting_or_codeless_502_stays_un
         ),
     ];
     for (idx, (label, body)) in cases.iter().enumerate() {
-        let fixture = Fixture::new();
-        let aggregator = Aggregator::start();
-        let _serve = fixture.serve(&[], Some(&aggregator));
-        aggregator.reply_json(502, body);
-        let op = fresh_operation_id(200 + idx as u128);
-        let output = fixture.start_via_console(
-            &[
-                "--agent",
-                "claude",
-                "--operation-id",
-                &op,
-                "--format",
-                "json",
-            ],
-            true,
-        );
-        assert_eq!(output.code, 1, "{label}: {}", output.stdout_text());
-        let error = error_of(&output);
-        assert!(
-            error["details"].get("created_session_id").is_none(),
-            "{label}: {error}"
-        );
-        assert!(
-            error["details"].get("outcome").is_none(),
-            "{label}: {error}"
-        );
-
-        let reconciled = fixture.start_via_console(
-            &["--operation-id", &op, "--reconcile", "--format", "json"],
-            true,
-        );
-        assert_eq!(reconciled.code, 0, "{label}: {}", reconciled.stdout_text());
-        let data = &reconciled.stdout_json()["data"];
-        assert_eq!(data["reconciliation"]["state"], "ambiguous", "{label}");
-        assert_eq!(data["reconciliation"]["safe_to_retry"], false, "{label}");
-        assert!(data.get("session").is_none(), "{label}: {data}");
+        assert_ambiguous_start(label, 502, body, 200 + idx as u128);
     }
+}
+
+#[test]
+fn create_outcome_unknown_409_ignores_session_id() {
+    assert_ambiguous_start(
+        "non_502",
+        409,
+        &json!({"error":{"code":"create-outcome-unknown","session_id":"edge-child"}}),
+        501,
+    );
+}
+
+#[test]
+fn create_outcome_unknown_502_rejects_null_session_id() {
+    assert_ambiguous_start(
+        "null_session_id",
+        502,
+        &json!({"error":{
+            "code":"create-outcome-unknown",
+            "session_id":null,
+            "details":{"created_session_id":"details-child"}
+        }}),
+        502,
+    );
+}
+
+#[test]
+fn create_outcome_unknown_502_rejects_null_created_session_id() {
+    assert_ambiguous_start(
+        "null_created_session_id",
+        502,
+        &json!({"error":{
+            "code":"create-outcome-unknown",
+            "session_id":"edge-child",
+            "details":{"created_session_id":null}
+        }}),
+        503,
+    );
+}
+
+fn assert_ambiguous_start(label: &str, status: u16, body: &Value, seq: u128) {
+    let fixture = Fixture::new();
+    let aggregator = Aggregator::start();
+    let _serve = fixture.serve(&[], Some(&aggregator));
+    aggregator.reply_json(status, body);
+    let op = fresh_operation_id(seq);
+    let output = fixture.start_via_console(
+        &[
+            "--agent",
+            "claude",
+            "--operation-id",
+            &op,
+            "--format",
+            "json",
+        ],
+        true,
+    );
+    assert_eq!(output.code, 1, "{label}: {}", output.stdout_text());
+    let error = error_of(&output);
+    assert!(
+        error["details"].get("created_session_id").is_none(),
+        "{label}: {error}"
+    );
+    assert!(
+        error["details"].get("outcome").is_none(),
+        "{label}: {error}"
+    );
+
+    let reconciled = fixture.start_via_console(
+        &["--operation-id", &op, "--reconcile", "--format", "json"],
+        true,
+    );
+    assert_eq!(reconciled.code, 0, "{label}: {}", reconciled.stdout_text());
+    let data = &reconciled.stdout_json()["data"];
+    assert_eq!(data["reconciliation"]["state"], "ambiguous", "{label}");
+    assert_eq!(data["reconciliation"]["safe_to_retry"], false, "{label}");
+    assert!(data.get("session").is_none(), "{label}: {data}");
 }
 
 #[test]

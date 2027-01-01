@@ -25,29 +25,17 @@ pub(super) fn id(details: &Value) -> Option<&str> {
     valid_id(&details["created_session_id"])
 }
 
-/// The created session id an upstream Console error reports.
-///
-/// For `create-outcome-unknown` only, `error.session_id` is also accepted with
-/// the same shape check as `error.details.created_session_id`. When both fields
-/// are present and disagree, neither is reported.
+/// A 502 create-outcome-unknown may also name the session in error.session_id.
+/// If both keys are present, both must contain the same valid ID.
 pub(super) fn upstream_id(error: &Value) -> Option<&str> {
-    let details_raw = error
-        .pointer("/details/created_session_id")
-        .filter(|value| !value.is_null());
-    let details_id = details_raw.and_then(valid_id);
+    let details = &error["details"];
     if error["code"] != "create-outcome-unknown" {
-        return details_id;
+        return id(details);
     }
-    let session_raw = error.get("session_id").filter(|value| !value.is_null());
-    let session_id = session_raw.and_then(valid_id);
-    match (details_raw.is_some(), session_raw.is_some()) {
-        (true, true) => match (details_id, session_id) {
-            (Some(a), Some(b)) if a == b => Some(a),
-            _ => None,
-        },
-        (true, false) => details_id,
-        (false, true) => session_id,
-        (false, false) => None,
+    match (details.get("created_session_id"), error.get("session_id")) {
+        (Some(a), Some(b)) if a != b => None,
+        (Some(value), _) | (_, Some(value)) => valid_id(value),
+        (None, None) => None,
     }
 }
 

@@ -4,8 +4,9 @@
 ### Result
 
 - Accepted error.session_id with the same shape check as
-  error.details.created_session_id for create-outcome-unknown Console start
-  failures, rejecting conflicting IDs and keeping other error codes unchanged.
+  error.details.created_session_id only for HTTP 502 create-outcome-unknown.
+  When both keys are present, both must contain the same valid ID. An explicit
+  null in either field leaves the operation ambiguous.
 - Persisted the recovered session ID in the operation receipt so reconciliation
   returns it without starting another session.
 

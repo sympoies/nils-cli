@@ -623,7 +623,11 @@ fn relay_create(
         ));
     }
     let error = &body["error"];
-    let created_id = created_with_errors::upstream_id(error);
+    let created_id = if status.as_u16() == 502 {
+        created_with_errors::upstream_id(error)
+    } else {
+        created_with_errors::id(&error["details"])
+    };
     if error["code"] == UNAVAILABLE_CODE
         || (error["code"] == "create-outcome-unknown" && created_id.is_some())
     {
