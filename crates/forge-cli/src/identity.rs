@@ -240,7 +240,18 @@ pub fn scope(cli: &Cli, global: &GlobalFlags) -> Result<Scope, ForgeError> {
     ) {
         return Ok(none());
     }
-    let Some(policy) = identity::load().map_err(error)? else {
+    let Some(policy) = identity::load_for_host(|| {
+        detect_unscoped(
+            global.provider_hint(),
+            &global.remote,
+            global.repo.as_deref(),
+            git_remote_url,
+        )
+        .ok()
+        .map(|ctx| ctx.host)
+    })
+    .map_err(error)?
+    else {
         return Ok(none());
     };
     let cross_repository = matches!(
@@ -419,7 +430,9 @@ struct ApiAuthority {
 }
 /// `None` when no identity policy applies.
 fn api_authority(call: &BackendCall) -> Result<Option<ApiAuthority>, ForgeError> {
-    let Some(policy) = identity::load().map_err(error)? else {
+    let Some(policy) =
+        identity::load_for_host(|| call.resolved_host().map(str::to_owned)).map_err(error)?
+    else {
         return Ok(None);
     };
     if call.program != BackendProgram::Gh {

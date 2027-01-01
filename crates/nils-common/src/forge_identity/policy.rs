@@ -237,6 +237,22 @@ pub(super) fn identifier(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 impl Policy {
+    /// Warning coverage spans principals. A provider declaration alone grants no scope.
+    pub(super) fn declares_host(&self, host: &str) -> bool {
+        let host = crate::git::canonical_git_host(host);
+        let matches = |key: &str| key.split_once('/').is_some_and(|(name, _)| name == host);
+        self.rules.iter().any(|rule| {
+            rule.repo.as_deref().is_some_and(matches)
+                || rule.org.as_deref().is_some_and(matches)
+                || rule.repositories.iter().any(|key| matches(key))
+        }) || self.principals.values().any(|principal| {
+            principal
+                .default_repositories
+                .iter()
+                .any(|key| matches(key))
+        })
+    }
+
     pub fn parse(text: &str) -> Result<Self> {
         let policy = super::policy_parse::parse(text)?;
         policy.validate()?;
