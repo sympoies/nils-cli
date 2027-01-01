@@ -11,6 +11,8 @@ use std::mem::take;
 /// of the statement counts as an assertion and a skip, so a row is required.
 const MAX_FRAMES: usize = 32;
 const MAX_EMBEDDED: usize = 4;
+/// Each name passed to a command keeps the name of that command.
+const MAX_HEAD: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Open {
@@ -98,7 +100,7 @@ struct Reader<'a> {
     embedded: usize,
     statement: Statement,
     definitions: Vec<(String, usize)>,
-    calls: Vec<String>,
+    calls: Counts,
     assertions: Counts,
     skips: Counts,
 }
@@ -136,7 +138,7 @@ pub(super) fn scan<'a>(
             embedded: 0,
             statement: Statement::default(),
             definitions: Vec::new(),
-            calls: Vec::new(),
+            calls: Counts::new(),
             assertions: Counts::new(),
             skips: Counts::new(),
         };
@@ -155,9 +157,7 @@ pub(super) fn scan<'a>(
             *occurrence += 1;
             define(&name, *occurrence, line);
         }
-        for name in reader.calls {
-            *tests.entry(name).or_default() += 1;
-        }
+        merge(&mut tests, reader.calls);
         merge(&mut assertions, reader.assertions);
         merge(&mut skips, reader.skips);
     }
@@ -627,13 +627,15 @@ impl<'a> Reader<'a> {
                     | "type"
                     | "for"
             );
-            let call = if command {
-                format!("{name}\0\0")
-            } else {
+            let call = (command || head.len() <= MAX_HEAD).then(|| {
+                let head = if command { "\0" } else { head };
                 format!("{name}\0{head}")
-            };
+            });
             if self.test_path && !text {
-                self.calls.push(call);
+                match call {
+                    Some(call) => *self.calls.entry(call).or_default() += 1,
+                    None => self.overflow(),
+                }
             }
         } else if plain.contains("assert") {
             self.statement.asserts = true;

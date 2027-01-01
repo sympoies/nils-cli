@@ -376,6 +376,18 @@ fn python_moves_require_a_destination_that_pytest_collects() {
         (
             method,
             "tests/test_new.py",
+            format!("class Helper(\n    unittest.TestCase,\n):\n{method}"),
+            true,
+        ),
+        (
+            method,
+            "tests/test_new.py",
+            format!("class Helper(make(Mixin, TestCase, 1)):\n{method}"),
+            false,
+        ),
+        (
+            method,
+            "tests/test_new.py",
             format!("class TestNew:\n    __test__ = False\n{method}"),
             false,
         ),
@@ -398,6 +410,49 @@ fn python_moves_require_a_destination_that_pytest_collects() {
             .unwrap_or_default();
         if detail.contains("deleted-test:") == collected {
             missed.push((path, target));
+        }
+    }
+    // Pytest can collect a class through a base that the file does not show.
+    let renamed = method.replace("old", "new");
+    for header in [
+        "class Api(BaseTestCase):",
+        "class Api(\n    BaseTestCase,\n):",
+        "class Api(APITestCase):",
+    ] {
+        let source = format!("{header}\n{method}");
+        for (path, target, kept) in [
+            ("tests/helpers.py", source.clone(), false),
+            ("tests/test_new.py", source.clone(), false),
+            (
+                "tests/test_new.py",
+                format!("class Helper:\n{method}"),
+                false,
+            ),
+            (
+                "tests/test_new.py",
+                format!("class TestNew:\n{method}"),
+                true,
+            ),
+            ("tests/test_old.py", format!("{header}\n{renamed}"), true),
+            ("tests/test_old.py", format!("class Api:\n{renamed}"), false),
+            (
+                "tests/test_old.py",
+                format!("{header}\n    def __init__(self):\n        pass\n{renamed}"),
+                false,
+            ),
+        ] {
+            let diff = if path == "tests/test_old.py" {
+                patch(path, &source, &target)
+            } else {
+                patch("tests/test_old.py", &source, "") + &patch(path, "", &target)
+            };
+            let detail = check(&diff, "", false)
+                .err()
+                .map(declaration_tests::detail)
+                .unwrap_or_default();
+            if detail.contains("deleted-test:") == kept {
+                missed.push((path, format!("{header} -> {target}")));
+            }
         }
     }
     assert!(missed.is_empty(), "wrong destinations: {missed:#?}");

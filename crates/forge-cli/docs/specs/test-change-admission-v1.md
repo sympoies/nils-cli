@@ -89,8 +89,11 @@ differ between the two files.
 By default, pytest collects tests from files named `test_*.py` or `*_test.py`,
 and from `Test*` or unittest classes without a constructor. A unittest class
 names `TestCase` or `IsolatedAsyncioTestCase` as a base, alone or after
-`unittest.`. Other bases are unknown. A move from a collected place to any
-other place keeps the finding.
+`unittest.`. Other bases are unknown. A class with an unknown base can be
+collected when a test leaves it, and is not assumed to be when a test arrives.
+A move to a place that is not known to be collected keeps the finding, unless
+the test leaves a class that pytest ignores, or stays in the same file inside
+the same class statements.
 
 Rust moves and table targets require a recognized test registration at
 crate or inline module level. A conditional compilation guard alone cannot
@@ -192,7 +195,8 @@ backslash continuations and open conditions belong to their statement.
 A continuation inside a word joins both parts, as in the shell.
 Source that nests more than 31 quotes, substitutions or groups, or that
 repeats its embedded text past a size limit, needs rows for an assertion
-change and a skip when it changes.
+change and a skip when it changes. So does a test name passed to a command
+whose own name is longer than 64 bytes.
 Comments and layout do not. Programs passed in a string or a here-document
 are inspected in their own language when the command names Python, Node.js
 or a shell. Other here-document text counts only when it contains an assertion

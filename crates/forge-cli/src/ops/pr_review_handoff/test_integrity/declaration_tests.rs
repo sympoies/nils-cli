@@ -271,6 +271,7 @@ fn shell_syntax_does_not_hide_lost_tests_or_make_additions_cost_a_row() {
     };
     let deep = nested(40, "x");
     let repeated = nested(10, &"x".repeat(1000));
+    let long = format!("{} test_case", "x".repeat(100));
     let mut wrong = Vec::new();
     for (label, before, after, expected) in [
         (
@@ -448,6 +449,7 @@ fn shell_syntax_does_not_hide_lost_tests_or_make_additions_cost_a_row() {
             ASSERTION,
         ),
         ("nesting past the limit", "", &deep, SKIP),
+        ("a command name past the limit", "", &long, SKIP),
         ("repeated program text past the limit", "", &repeated, SKIP),
         (
             "a skip inside a one-line if",
