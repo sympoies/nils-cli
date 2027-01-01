@@ -92,7 +92,6 @@ pub(crate) fn status_for(error: &CliError) -> StatusCode {
         | "retitle-v3-history-stale"
         | "retitle-v3-idempotency-conflict"
         | "codex-account-session-busy"
-        | "provider-session-already-running"
         | "history-session-live"
         | "agent-blocked"
         | "auth-quarantined"

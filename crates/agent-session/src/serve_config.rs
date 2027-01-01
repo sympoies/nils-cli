@@ -69,9 +69,7 @@ const LAUNCH_PROFILE_KEYS: &[&str] = &[
     "auto_resume_supported",
     "graceful_shutdown",
     "codex_usage_account",
-    "dsh_history",
 ];
-const DSH_HISTORY_KEYS: &[&str] = &["command", "root", "compression", "resume"];
 const RETITLE_KEYS: &[&str] = &[
     "provider",
     "fallback",
@@ -837,7 +835,7 @@ fn resolve_file_launch_profiles(value: Option<&Value>) -> Result<Vec<(String, Va
         ) {
             Ok(ids) => ids,
             Err(error) => {
-                name_unknown_launch_profile_key(table, &key)?;
+                reject_unknown_keys(table, LAUNCH_PROFILE_KEYS, &key)?;
                 return Err(invalid_value(&key, error.message()));
             }
         };
@@ -851,14 +849,6 @@ fn resolve_file_launch_profiles(value: Option<&Value>) -> Result<Vec<(String, Va
         profiles.push((id, item.clone()));
     }
     Ok(profiles)
-}
-
-fn name_unknown_launch_profile_key(table: &Map<String, Value>, key: &str) -> Result<(), CliError> {
-    reject_unknown_keys(table, LAUNCH_PROFILE_KEYS, key)?;
-    if let Some(history) = table.get("dsh_history").and_then(Value::as_object) {
-        reject_unknown_keys(history, DSH_HISTORY_KEYS, &format!("{key}.dsh_history"))?;
-    }
-    Ok(())
 }
 
 fn merge_launch_profiles(
@@ -1302,8 +1292,7 @@ mod tests {
 
     /// The key lists only name keys for diagnostics; the startup validators
     /// decide. Every supported key must appear in a document those validators
-    /// accept. The DSH-only history key is excluded because DSH profiles are
-    /// retired and cannot be accepted by the authoritative validator.
+    /// accept.
     #[test]
     fn every_listed_key_is_accepted_by_the_authoritative_validators() {
         const PROFILE: &str = r#"
@@ -1360,7 +1349,6 @@ timeout_ms = 20000
         let all = bodies.join("\n");
         for key in LAUNCH_PROFILE_KEYS
             .iter()
-            .filter(|key| **key != "dsh_history")
             .chain(RETITLE_KEYS)
             .chain(RETITLE_CONTEXT_KEYS)
         {

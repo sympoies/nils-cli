@@ -743,7 +743,6 @@ fn deadline_during_managed_discovery_keeps_completed_overlays() {
     EXPIRE_IN_SECOND_PROJECT.with(|expire| expire.set(true));
     let snapshot = scan_catalog(
         &sources,
-        &[],
         &state.join("archives"),
         &state.join("stars"),
         Some(state),
@@ -846,7 +845,6 @@ fn inspection_cutoff_keeps_managed_and_newest_files_with_stable_ties() {
         INSPECTIONS_LEFT.with(|left| left.set(Some(2)));
         let snapshot = scan_catalog(
             &sources,
-            &[],
             &archive_root(state),
             &star_root(state),
             Some(state),

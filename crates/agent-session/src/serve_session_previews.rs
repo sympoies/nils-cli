@@ -150,7 +150,6 @@ pub(super) fn history_catalog(
         provider_history::star_root(&context.state_dir),
     )
     .with_session_state_dir(context.state_dir.clone())
-    .with_dsh_sources(launch_profiles.dsh_history_sources())
 }
 
 #[derive(Debug, Serialize)]

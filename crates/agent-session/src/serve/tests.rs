@@ -200,101 +200,6 @@ fn environment_launch_profiles_reject_retired_dsh_profiles() {
 }
 
 #[test]
-fn launch_profiles_project_a_valid_dsh_history_adapter_source() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let launcher = executable(&tmp.path().join("dsh-launcher"), "#!/bin/sh\nexit 0\n");
-    let adapter = executable(&tmp.path().join("dsh-history"), "#!/bin/sh\nexit 0\n");
-    let sessions = tmp.path().join("sessions");
-    fs::create_dir(&sessions).unwrap();
-    let profiles = AgentLaunchProfiles::from_json(
-        &json!([{
-            "id": "dsh-workbench",
-            "label": "DSH",
-            "agent": "dsh",
-            "agent_bin": launcher,
-            "dsh_history": {
-                "command": adapter,
-                "root": sessions,
-                "compression": "zstd"
-            }
-        }])
-        .to_string(),
-    )
-    .unwrap();
-
-    let sources = profiles.dsh_history_sources();
-    assert_eq!(sources.len(), 1);
-    assert_eq!(sources[0].agent_profile, "dsh-workbench");
-    assert_eq!(sources[0].compression, "zstd");
-}
-
-#[test]
-fn launch_profiles_advertise_dsh_history_resume_only_when_exact_id_is_explicit() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let launcher = executable(&tmp.path().join("dsh-launcher"), "#!/bin/sh\nexit 0\n");
-    let adapter = executable(&tmp.path().join("dsh-history"), "#!/bin/sh\nexit 0\n");
-    let sessions = tmp.path().join("sessions");
-    fs::create_dir(&sessions).unwrap();
-
-    let without_resume = AgentLaunchProfiles::from_json(
-        &json!([{
-            "id": "dsh-read-only",
-            "label": "DSH read only",
-            "agent": "dsh",
-            "agent_bin": launcher,
-            "dsh_history": {
-                "command": adapter,
-                "root": sessions
-            }
-        }])
-        .to_string(),
-    )
-    .unwrap();
-    assert!(!without_resume.entries[0].summary().history_resume_supported);
-
-    let exact_resume = AgentLaunchProfiles::from_json(
-        &json!([{
-            "id": "dsh-exact-resume",
-            "label": "DSH exact resume",
-            "agent": "dsh",
-            "agent_bin": launcher,
-            "dsh_history": {
-                "command": adapter,
-                "root": sessions,
-                "resume": "exact-id"
-            }
-        }])
-        .to_string(),
-    )
-    .unwrap();
-    let summary = exact_resume.entries[0].summary();
-    assert!(!summary.provider_resume_import_supported);
-    assert!(summary.history_resume_supported);
-}
-
-#[test]
-fn unavailable_dsh_history_does_not_block_the_launch_profile() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let launcher = executable(&tmp.path().join("dsh-launcher"), "#!/bin/sh\nexit 0\n");
-    let profiles = AgentLaunchProfiles::from_json(
-        &json!([{
-            "id": "dsh-workbench",
-            "label": "DSH",
-            "agent": "dsh",
-            "agent_bin": launcher,
-            "dsh_history": {
-                "command": tmp.path().join("missing-history-adapter"),
-                "root": tmp.path().join("missing-sessions")
-            }
-        }])
-        .to_string(),
-    )
-    .unwrap();
-
-    assert!(profiles.entries[0].is_ready());
-}
-
-#[test]
 fn launch_profiles_reject_unknown_graceful_shutdown_contracts() {
     let tmp = tempfile::TempDir::new().unwrap();
     let launcher = executable(
@@ -5579,64 +5484,6 @@ async fn history_routes_require_token_and_advertise_metadata_only_search() {
     assert_eq!(body["data"]["capabilities"]["full_text_search"], false);
     assert_eq!(body["data"]["capabilities"]["latest_message_paging"], true);
     assert_eq!(body["data"]["capabilities"]["star"], true);
-}
-
-#[tokio::test]
-async fn history_list_enables_only_explicit_ready_dsh_exact_resume() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let cwd = tmp.path().join("repo");
-    let history_root = tmp.path().join("dsh-sessions");
-    fs::create_dir(&cwd).unwrap();
-    fs::create_dir(&history_root).unwrap();
-    let launcher = executable(&tmp.path().join("dsh-launcher"), "#!/bin/sh\nexit 0\n");
-    let adapter = executable(
-        &tmp.path().join("dsh-history"),
-        &format!(
-            r##"#!/bin/sh
-case "$1" in
-  list) printf '%s\n' '{{"schema_version":"dsh-runtime-kit.history.v1","data":[{{"provider_session_id":"dsh-one","cwd":"{}","created_at":"2026-09-12T01:00:00.000Z","updated_at":"2026-09-12T02:00:00.000Z","revision":"rev-1"}}]}}' ;;
-  summaries) printf '%s\n' '{{"schema_version":"dsh-runtime-kit.history.v1","data":[]}}' ;;
-  *) exit 64 ;;
-esac
-"##,
-            cwd.display()
-        ),
-    );
-    let profiles = AgentLaunchProfiles::from_json(
-        &json!([{
-            "id":"dsh-workbench",
-            "label":"DSH",
-            "agent":"dsh",
-            "agent_bin":launcher,
-            "dsh_history":{
-                "command":adapter,
-                "root":history_root,
-                "resume":"exact-id"
-            }
-        }])
-        .to_string(),
-    )
-    .unwrap();
-    let mut st = state(tmp.path(), Some(TOKEN), PathBuf::from("tmux"));
-    Arc::get_mut(&mut st).unwrap().history_catalog = Arc::new(
-        HistoryCatalog::new(
-            Vec::new(),
-            provider_history::archive_root(tmp.path()),
-            provider_history::star_root(tmp.path()),
-        )
-        .with_dsh_sources(profiles.dsh_history_sources()),
-    );
-    Arc::get_mut(&mut st).unwrap().launch_profiles = profiles;
-
-    let (status, body) = call(
-        router(st),
-        get_auth("/history/sessions?provider=dsh", Some(TOKEN)),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::OK, "body={body}");
-    assert_eq!(body["data"]["sessions"][0]["provider"], "dsh");
-    assert_eq!(body["data"]["sessions"][0]["resumable"], true);
     assert_eq!(body["data"]["capabilities"]["resume"], true);
 }
 
@@ -5779,6 +5626,14 @@ async fn history_resume_refuses_a_conversation_a_live_session_already_owns() {
     let id = provider_history::stable_history_id("codex", None, "resume-session-id");
 
     let (status, body) = call(
+        router(st.clone()),
+        post_json(&format!("/history/sessions/{id}/resume"), None, json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "body={body}");
+    assert!(!log.exists(), "unauthorized history resume must not launch");
+
+    let (status, body) = call(
         router(st),
         post_json(
             &format!("/history/sessions/{id}/resume"),
@@ -5800,84 +5655,6 @@ async fn history_resume_refuses_a_conversation_a_live_session_already_owns() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(sessions, vec![std::ffi::OsString::from("live-owner")]);
-}
-
-#[tokio::test]
-async fn history_resume_refuses_retired_dsh_history() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let cwd = tmp.path().join("repo");
-    let history_root = tmp.path().join("dsh-sessions");
-    fs::create_dir(&cwd).unwrap();
-    fs::create_dir(&history_root).unwrap();
-    let launcher = executable(&tmp.path().join("dsh-launcher"), "#!/bin/sh\nexit 0\n");
-    let adapter = executable(
-        &tmp.path().join("dsh-history"),
-        &format!(
-            r##"#!/bin/sh
-case "$1" in
-  list) printf '%s\n' '{{"schema_version":"dsh-runtime-kit.history.v1","data":[{{"provider_session_id":"dsh-one","cwd":"{}","created_at":"2026-09-12T01:00:00.000Z","updated_at":"2026-09-12T02:00:00.000Z","revision":"rev-1"}}]}}' ;;
-  summaries) printf '%s\n' '{{"schema_version":"dsh-runtime-kit.history.v1","data":[]}}' ;;
-  *) exit 64 ;;
-esac
-"##,
-            cwd.display()
-        ),
-    );
-    let profiles = AgentLaunchProfiles::from_json(
-        &json!([{
-            "id":"dsh-workbench",
-            "label":"DSH",
-            "agent":"dsh",
-            "agent_bin":launcher,
-            "dsh_history":{
-                "command":adapter,
-                "root":history_root,
-                "resume":"exact-id"
-            }
-        }])
-        .to_string(),
-    )
-    .unwrap();
-    let log = tmp.path().join("tmux.log");
-    let tmux = resume_tmux(tmp.path(), &log);
-    let mut st = state(tmp.path(), Some(TOKEN), tmux);
-    Arc::get_mut(&mut st).unwrap().history_catalog = Arc::new(
-        HistoryCatalog::new(
-            Vec::new(),
-            provider_history::archive_root(tmp.path()),
-            provider_history::star_root(tmp.path()),
-        )
-        .with_dsh_sources(profiles.dsh_history_sources()),
-    );
-    Arc::get_mut(&mut st).unwrap().launch_profiles = profiles;
-    let id = provider_history::stable_history_id("dsh", Some("dsh-workbench"), "dsh-one");
-
-    let (status, body) = call(
-        router(st.clone()),
-        post_json(&format!("/history/sessions/{id}/resume"), None, json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "body={body}");
-    assert!(!log.exists(), "unauthorized history resume must not launch");
-
-    let (status, body) = call(
-        router(st),
-        post_json(
-            &format!("/history/sessions/{id}/resume"),
-            Some(TOKEN),
-            json!({}),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body={body}");
-    assert_eq!(body["error"]["code"], "history-resume-not-supported");
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("no longer supported")
-    );
-    assert!(!log.exists(), "retired history must not launch");
 }
 
 #[tokio::test]

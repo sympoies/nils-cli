@@ -204,13 +204,12 @@ const STARTUP_STAGE_FILE: &str = ".startup-stage";
 const STARTUP_FAILURE_FILE: &str = ".startup-failure";
 const STARTUP_DIAGNOSTIC_FILE: &str = ".startup-diagnostic.log";
 const RUNTIME_EXIT_STATUS_FILE: &str = ".runtime-exit-status";
-const STARTUP_ARTIFACT_FILES: [&str; 6] = [
+const STARTUP_ARTIFACT_FILES: [&str; 5] = [
     STARTUP_STAGE_FILE,
     STARTUP_FAILURE_FILE,
     STARTUP_DIAGNOSTIC_FILE,
     startup::STDERR_FILE,
     RUNTIME_EXIT_STATUS_FILE,
-    coordination::broker::DSH_PROVIDER_LEASE_FAILURE_FILE,
 ];
 const SESSION_RESUME_FILE: &str = "resume.json";
 const SESSION_LOCKS_DIR: &str = "session-locks";
@@ -9665,32 +9664,6 @@ pub(crate) fn canonical_provider_resume_args(
 
 fn canonical_dsh_provider_resume_args(session_id: &str) -> Vec<String> {
     vec!["--resume".to_string(), session_id.to_string()]
-}
-
-pub(crate) fn dsh_provider_lease_scope(record: &SessionRecord) -> Result<Option<String>, CliError> {
-    let Some(provider_resume) = record
-        .provider_resume
-        .as_ref()
-        .filter(|resume| resume.provider == AgentKind::Dsh.as_str())
-    else {
-        return Ok(None);
-    };
-    validate_resume_metadata(record)?;
-    let root = provider_resume
-        .extra
-        .get(DSH_HISTORY_ROOT_PROVIDER_RESUME_KEY)
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            CliError::data(
-                "session-not-resumable",
-                "DSH resume metadata has no trusted history root",
-                Some(json!({ "id": record.id })),
-            )
-        })?;
-    Ok(Some(format!(
-        "{}\0{}\0{}",
-        provider_resume.provider, root, provider_resume.session_id
-    )))
 }
 
 fn repo_name_from_cwd(cwd: &str) -> Option<String> {

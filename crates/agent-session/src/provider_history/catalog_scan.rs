@@ -63,7 +63,6 @@ pub(super) fn ambiguous_claude_ids<'a>(
 
 pub(super) fn scan_catalog(
     sources: &[HistorySource],
-    dsh_sources: &[DshHistorySource],
     archives_root: &Path,
     stars_root: &Path,
     session_state_dir: Option<&Path>,
@@ -167,61 +166,6 @@ pub(super) fn scan_catalog(
             .push(session.clone());
         if seen.insert(session.id.clone()) {
             sessions.push(session);
-        }
-    }
-
-    for source in dsh_sources {
-        let remaining = SCAN_MAX_ENTRIES.saturating_sub(visited);
-        if remaining == 0 || deadline_expired(deadline) {
-            truncated = true;
-            break;
-        }
-        let Ok(mut listed) = list_dsh_sessions(source) else {
-            truncated = true;
-            continue;
-        };
-        if listed.len() > remaining {
-            listed.truncate(remaining);
-            truncated = true;
-        }
-        visited += listed.len();
-        for item in listed {
-            if !valid_dsh_catalog_item(&item) {
-                truncated = true;
-                continue;
-            }
-            let id = stable_history_id(
-                "dsh",
-                Some(&source.agent_profile),
-                &item.provider_session_id,
-            );
-            if !seen.insert(id.clone()) {
-                continue;
-            }
-            sessions.push(HistorySession {
-                archived_title_mode: Default::default(),
-                id: id.clone(),
-                provider: "dsh".to_string(),
-                provider_version: None,
-                provider_session_id: item.provider_session_id,
-                agent_profile: Some(source.agent_profile.clone()),
-                title: None,
-                prompt_preview: None,
-                first_user_prompt_preview: None,
-                last_user_prompt_preview: None,
-                repo_name: repo_name(&item.cwd),
-                cwd: item.cwd,
-                created_at: item.created_at,
-                updated_at: item.updated_at,
-                archived_at: archives.get(&id).map(|archive| archive.archived_at.clone()),
-                starred_at: stars.get(&id).cloned(),
-                resumable: false,
-                archived_session_id: None,
-                archived_title_state: None,
-                transcript_path: source.root.clone(),
-                catalog_stamp: Default::default(),
-                agy_session_id: None,
-            });
         }
     }
 

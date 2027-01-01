@@ -20,9 +20,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -61,9 +59,6 @@ const REVERSE_MESSAGE_CHUNK_BYTES: usize = 64 * 1024;
 const INCREMENTAL_CONTINUITY_BYTES: u64 = 256;
 const INCREMENTAL_OVERLAP_SEARCH_BYTES: u64 = 4 * 1024 * 1024;
 const INCREMENTAL_INTEGRITY_BLOCK_BYTES: usize = 64 * 1024;
-const DSH_ADAPTER_OUTPUT_MAX_BYTES: u64 = 16 * 1024 * 1024;
-const DSH_ADAPTER_LIST_TIMEOUT: Duration = Duration::from_secs(10);
-const DSH_ADAPTER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const PROMPT_BINDINGS_CACHE_TTL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,14 +66,6 @@ pub(crate) struct HistorySource {
     pub(crate) provider: String,
     pub(crate) agent_profile: Option<String>,
     pub(crate) root: PathBuf,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DshHistorySource {
-    pub(crate) agent_profile: String,
-    pub(crate) command: PathBuf,
-    pub(crate) root: PathBuf,
-    pub(crate) compression: String,
 }
 
 pub(crate) use crate::history_archive::ArchivedSession;
@@ -309,7 +296,6 @@ struct LatestPromptCacheEntry {
 #[derive(Debug)]
 pub(crate) struct HistoryCatalog {
     sources: Vec<HistorySource>,
-    dsh_sources: Vec<DshHistorySource>,
     session_state_dir: Option<PathBuf>,
     archives_root: PathBuf,
     stars_root: PathBuf,
@@ -331,7 +317,6 @@ impl HistoryCatalog {
     ) -> Self {
         Self {
             sources,
-            dsh_sources: Vec::new(),
             session_state_dir: None,
             archives_root,
             stars_root,
@@ -341,11 +326,6 @@ impl HistoryCatalog {
             #[cfg(test)]
             snapshot_accesses: AtomicUsize::new(0),
         }
-    }
-
-    pub(crate) fn with_dsh_sources(mut self, sources: Vec<DshHistorySource>) -> Self {
-        self.dsh_sources = sources;
-        self
     }
 
     pub(crate) fn with_session_state_dir(mut self, path: PathBuf) -> Self {
@@ -398,58 +378,8 @@ impl HistoryCatalog {
         if !is_stable_history_id(history_id) {
             return Err(HistoryError::NotFound);
         }
-        let mut dsh_unavailable = false;
-        for source in &self.dsh_sources {
-            let listed = match list_dsh_sessions(source) {
-                Ok(listed) => listed,
-                Err(_) => {
-                    dsh_unavailable = true;
-                    continue;
-                }
-            };
-            for item in listed.into_iter().filter(valid_dsh_catalog_item) {
-                let id = stable_history_id(
-                    "dsh",
-                    Some(&source.agent_profile),
-                    &item.provider_session_id,
-                );
-                if id == history_id {
-                    let archive = read_archive(&self.archives_root, &id);
-                    return Ok(HistorySession {
-                        archived_title_mode: archive
-                            .as_ref()
-                            .map(|archive| archive.title_mode)
-                            .unwrap_or_default(),
-                        id,
-                        provider: "dsh".to_string(),
-                        provider_version: None,
-                        provider_session_id: item.provider_session_id,
-                        agent_profile: Some(source.agent_profile.clone()),
-                        title: archive.as_ref().and_then(|archive| archive.title.clone()),
-                        prompt_preview: None,
-                        first_user_prompt_preview: None,
-                        last_user_prompt_preview: None,
-                        repo_name: repo_name(&item.cwd),
-                        cwd: item.cwd,
-                        created_at: item.created_at,
-                        updated_at: item.updated_at,
-                        archived_at: archive.as_ref().map(|archive| archive.archived_at.clone()),
-                        starred_at: None,
-                        resumable: false,
-                        archived_session_id: archive
-                            .as_ref()
-                            .and_then(|archive| archive.session_id.clone()),
-                        archived_title_state: archive.and_then(|archive| archive.title_state),
-                        transcript_path: source.root.clone(),
-                        catalog_stamp: Default::default(),
-                        agy_session_id: None,
-                    });
-                }
-            }
-        }
         let snapshot = scan_catalog(
             &self.sources,
-            &[],
             &self.archives_root,
             &self.stars_root,
             self.session_state_dir.as_deref(),
@@ -463,7 +393,7 @@ impl HistoryCatalog {
             self.check_claude_source(&session)?;
             return Ok(session);
         }
-        if snapshot.truncated || dsh_unavailable {
+        if snapshot.truncated {
             Err(HistoryError::Io)
         } else {
             Err(HistoryError::NotFound)
@@ -510,9 +440,6 @@ impl HistoryCatalog {
             cache.latest_prompt_previews.clone()
         };
         self.enrich_previews(&mut page.sessions, &mut prompt_cache);
-        if enrich_dsh_session_summaries(&self.dsh_sources, &mut page.sessions).is_err() {
-            page.truncated = true;
-        }
         let mut cache = self
             .cache
             .lock()
@@ -665,7 +592,6 @@ impl HistoryCatalog {
         }
         let snapshot = Arc::new(scan_catalog(
             &self.sources,
-            &self.dsh_sources,
             &self.archives_root,
             &self.stars_root,
             self.session_state_dir.as_deref(),
@@ -866,7 +792,7 @@ pub(crate) fn list(
     limit: usize,
 ) -> Result<HistoryPage, HistoryError> {
     let mut page = paginate_snapshot(
-        scan_catalog(sources, &[], roots.archives, roots.stars, None),
+        scan_catalog(sources, roots.archives, roots.stars, None),
         machine,
         query,
         provider,
@@ -993,291 +919,6 @@ fn parse_list_cursor(value: &str) -> Result<ListCursor, HistoryError> {
 
 fn session_is_after_cursor(session: &HistorySession, cursor: &ListCursor) -> bool {
     compare_list_keys(&list_key(session), cursor) == std::cmp::Ordering::Greater
-}
-
-#[derive(Debug, Deserialize)]
-struct DshAdapterEnvelope<T> {
-    schema_version: String,
-    data: T,
-}
-
-#[derive(Debug, Deserialize)]
-struct DshCatalogItem {
-    provider_session_id: String,
-    cwd: String,
-    created_at: String,
-    updated_at: String,
-    revision: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct DshSessionSummary {
-    provider_session_id: String,
-    title: Option<String>,
-    first_user_prompt_preview: Option<String>,
-    last_user_prompt_preview: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DshMessagesPage {
-    messages: Vec<HistoryMessage>,
-    next_cursor: Option<String>,
-    older_cursor: Option<String>,
-}
-
-fn valid_dsh_text(value: &str, max: usize) -> bool {
-    !value.is_empty() && value.len() <= max && !value.contains('\0')
-}
-
-fn valid_dsh_timestamp(value: &str) -> bool {
-    valid_dsh_text(value, 64) && value.parse::<jiff::Timestamp>().is_ok()
-}
-
-fn valid_dsh_cursor(value: &str) -> bool {
-    value.len() <= 20 && value.parse::<u64>().is_ok()
-}
-
-fn valid_dsh_catalog_item(item: &DshCatalogItem) -> bool {
-    valid_dsh_text(&item.provider_session_id, 256)
-        && valid_dsh_text(&item.cwd, 16 * 1024)
-        && valid_dsh_timestamp(&item.created_at)
-        && valid_dsh_timestamp(&item.updated_at)
-        && valid_dsh_text(&item.revision, 1024)
-}
-
-fn terminate_dsh_adapter(child: &mut std::process::Child) {
-    // SAFETY: the adapter is the leader of a dedicated process group.
-    unsafe {
-        let _ = libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn run_dsh_adapter(
-    source: &DshHistorySource,
-    command: &str,
-    extra_args: &[String],
-    timeout: Duration,
-) -> Result<Vec<u8>, HistoryError> {
-    let mut process = Command::new(&source.command);
-    process
-        .arg(command)
-        .arg("--root")
-        .arg(&source.root)
-        .arg("--compression")
-        .arg(&source.compression)
-        .args(extra_args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let mut child = process.spawn().map_err(|_| HistoryError::Io)?;
-    let mut stdout = child.stdout.take().ok_or(HistoryError::Io)?;
-    let stdout_fd = stdout.as_raw_fd();
-    // SAFETY: stdout_fd remains owned by `stdout` for the duration of this call.
-    let flags = unsafe { libc::fcntl(stdout_fd, libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(stdout_fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        terminate_dsh_adapter(&mut child);
-        return Err(HistoryError::Io);
-    }
-    let started = Instant::now();
-    let mut output = Vec::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    let mut status = None;
-    let mut stdout_closed = false;
-    loop {
-        while !stdout_closed && output.len() as u64 <= DSH_ADAPTER_OUTPUT_MAX_BYTES {
-            let remaining = (DSH_ADAPTER_OUTPUT_MAX_BYTES + 1 - output.len() as u64) as usize;
-            let read_len = remaining.min(buffer.len());
-            match stdout.read(&mut buffer[..read_len]) {
-                Ok(0) => stdout_closed = true,
-                Ok(read) => output.extend_from_slice(&buffer[..read]),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => {
-                    terminate_dsh_adapter(&mut child);
-                    return Err(HistoryError::Io);
-                }
-            }
-        }
-        if output.len() as u64 > DSH_ADAPTER_OUTPUT_MAX_BYTES {
-            terminate_dsh_adapter(&mut child);
-            return Err(HistoryError::Io);
-        }
-        if status.is_none() {
-            match child.try_wait() {
-                Ok(next) => status = next,
-                Err(_) => {
-                    terminate_dsh_adapter(&mut child);
-                    return Err(HistoryError::Io);
-                }
-            }
-        }
-        if status.is_some_and(|value| !value.success()) {
-            terminate_dsh_adapter(&mut child);
-            return Err(HistoryError::Io);
-        }
-        if status.is_some() && stdout_closed {
-            break;
-        }
-        if started.elapsed() >= timeout {
-            terminate_dsh_adapter(&mut child);
-            return Err(HistoryError::Io);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let status = status.ok_or(HistoryError::Io)?;
-    if !status.success() || output.len() as u64 > DSH_ADAPTER_OUTPUT_MAX_BYTES {
-        return Err(HistoryError::Io);
-    }
-    Ok(output)
-}
-
-fn decode_dsh_adapter<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, HistoryError> {
-    let envelope: DshAdapterEnvelope<T> =
-        serde_json::from_slice(bytes).map_err(|_| HistoryError::Io)?;
-    if envelope.schema_version != "dsh-runtime-kit.history.v1" {
-        return Err(HistoryError::Io);
-    }
-    Ok(envelope.data)
-}
-
-fn list_dsh_sessions(source: &DshHistorySource) -> Result<Vec<DshCatalogItem>, HistoryError> {
-    decode_dsh_adapter(&run_dsh_adapter(
-        source,
-        "list",
-        &[],
-        DSH_ADAPTER_LIST_TIMEOUT,
-    )?)
-}
-
-fn enrich_dsh_session_summaries(
-    sources: &[DshHistorySource],
-    sessions: &mut [HistorySession],
-) -> Result<(), HistoryError> {
-    for source in sources {
-        let targets = sessions
-            .iter()
-            .filter(|session| {
-                session.provider == "dsh"
-                    && session.agent_profile.as_deref() == Some(&source.agent_profile)
-            })
-            .map(|session| session.provider_session_id.clone())
-            .collect::<Vec<_>>();
-        if targets.is_empty() {
-            continue;
-        }
-        let args = targets
-            .iter()
-            .flat_map(|id| ["--session-id".to_string(), id.clone()])
-            .collect::<Vec<_>>();
-        let summaries: Vec<DshSessionSummary> = decode_dsh_adapter(&run_dsh_adapter(
-            source,
-            "summaries",
-            &args,
-            DSH_ADAPTER_READ_TIMEOUT,
-        )?)?;
-        let summaries = summaries
-            .into_iter()
-            .map(|summary| (summary.provider_session_id.clone(), summary))
-            .collect::<HashMap<_, _>>();
-        for session in sessions.iter_mut().filter(|session| {
-            session.provider == "dsh"
-                && session.agent_profile.as_deref() == Some(&source.agent_profile)
-        }) {
-            let Some(summary) = summaries.get(&session.provider_session_id) else {
-                continue;
-            };
-            session.title = summary
-                .title
-                .clone()
-                .filter(|value| valid_dsh_text(value, 1024));
-            session.first_user_prompt_preview = summary
-                .first_user_prompt_preview
-                .clone()
-                .filter(|value| valid_dsh_text(value, MAX_PREVIEW_CHARS * 4));
-            session.last_user_prompt_preview = summary
-                .last_user_prompt_preview
-                .clone()
-                .filter(|value| valid_dsh_text(value, MAX_PREVIEW_CHARS * 4));
-            session.prompt_preview = session.first_user_prompt_preview.clone();
-        }
-    }
-    Ok(())
-}
-
-fn read_dsh_messages(
-    source: &DshHistorySource,
-    provider_session_id: &str,
-    cursor: Option<&str>,
-    limit: usize,
-    direction: HistoryMessageDirection,
-    include_parts: bool,
-) -> Result<HistoryMessagesPage, HistoryError> {
-    if cursor.is_some_and(|value| value.parse::<u64>().is_err())
-        || matches!(direction, HistoryMessageDirection::Latest) && cursor.is_some()
-        || matches!(direction, HistoryMessageDirection::Older) && cursor.is_none()
-    {
-        return Err(HistoryError::InvalidCursor);
-    }
-    let direction = match direction {
-        HistoryMessageDirection::Forward => "forward",
-        HistoryMessageDirection::Latest => "latest",
-        HistoryMessageDirection::Older => "older",
-    };
-    let mut args = vec![
-        "--session-id".to_string(),
-        provider_session_id.to_string(),
-        "--direction".to_string(),
-        direction.to_string(),
-        "--limit".to_string(),
-        limit.clamp(1, 100).to_string(),
-    ];
-    if let Some(cursor) = cursor {
-        args.extend(["--cursor".to_string(), cursor.to_string()]);
-    }
-    let mut page: DshMessagesPage = decode_dsh_adapter(&run_dsh_adapter(
-        source,
-        "messages",
-        &args,
-        DSH_ADAPTER_READ_TIMEOUT,
-    )?)?;
-    // DSH retains its adapter-owned text-only history contract. Typed parts are
-    // projected only from the version-gated Codex and Claude transcript parsers.
-    for message in &mut page.messages {
-        message.parts = include_parts.then(Vec::new);
-    }
-    if page.messages.iter().any(|message| {
-        !matches!(message.role.as_str(), "user" | "assistant")
-            || !valid_dsh_text(&message.id, 512)
-            || message
-                .id
-                .strip_prefix("dsh:")
-                .is_none_or(|seq| !valid_dsh_cursor(seq))
-            || message.text.len() > MAX_MESSAGE_CHARS * 4
-            || message
-                .timestamp
-                .as_deref()
-                .is_some_and(|value| !valid_dsh_timestamp(value))
-    }) || page
-        .next_cursor
-        .as_deref()
-        .is_some_and(|value| !valid_dsh_cursor(value))
-        || page
-            .older_cursor
-            .as_deref()
-            .is_some_and(|value| !valid_dsh_cursor(value))
-        || (direction == "forward" && page.older_cursor.is_some())
-        || (direction != "forward" && page.next_cursor.is_some())
-    {
-        return Err(HistoryError::Io);
-    }
-    Ok(HistoryMessagesPage {
-        messages: page.messages,
-        next_cursor: page.next_cursor,
-        older_cursor: page.older_cursor,
-    })
 }
 
 #[cfg(test)]
@@ -2354,112 +1995,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dsh_adapter_sessions_are_listed_enriched_and_paged_without_resume() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let adapter = tmp.path().join("dsh-history-adapter");
-        fs::write(
-            &adapter,
-            r##"#!/bin/sh
-case "$1" in
-  list) printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[{"provider_session_id":"dsh-one","cwd":"/work/dsh","created_at":"2026-09-12T01:00:00.000Z","updated_at":"2026-09-12T02:00:00.000Z","revision":"rev-1"}]}' ;;
-  summaries) printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[{"provider_session_id":"dsh-one","title":"DSH title","first_user_prompt_preview":"first","last_user_prompt_preview":"last","updated_at":"2026-09-12T02:01:00.000Z"}]}' ;;
-  messages) printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":{"messages":[{"id":"dsh:3","role":"user","text":"hello","timestamp":"2026-09-12T01:00:01.000Z"}],"older_cursor":"3"}}' ;;
-  *) exit 64 ;;
-esac
-"##,
-        )
-        .unwrap();
-        let mut permissions = fs::metadata(&adapter).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&adapter, permissions).unwrap();
-        let root = tmp.path().join("sessions");
-        fs::create_dir(&root).unwrap();
-        let catalog =
-            HistoryCatalog::new(Vec::new(), archive_root(tmp.path()), star_root(tmp.path()))
-                .with_dsh_sources(vec![
-                    DshHistorySource {
-                        agent_profile: "unavailable-dsh".to_string(),
-                        command: tmp.path().join("missing-adapter"),
-                        root: tmp.path().join("missing-sessions"),
-                        compression: "zstd".to_string(),
-                    },
-                    DshHistorySource {
-                        agent_profile: "dsh-workbench".to_string(),
-                        command: adapter,
-                        root,
-                        compression: "zstd".to_string(),
-                    },
-                ]);
-
-        let page = catalog.list("test", None, Some("dsh"), None, 10).unwrap();
-        assert_eq!(page.sessions.len(), 1);
-        assert!(page.truncated);
-        let session = &page.sessions[0];
-        assert_eq!(session.provider, "dsh");
-        assert_eq!(session.agent_profile.as_deref(), Some("dsh-workbench"));
-        assert_eq!(session.title.as_deref(), Some("DSH title"));
-        assert_eq!(session.first_user_prompt_preview.as_deref(), Some("first"));
-        assert_eq!(session.last_user_prompt_preview.as_deref(), Some("last"));
-        assert_eq!(session.updated_at, "2026-09-12T02:00:00.000Z");
-        assert!(!session.resumable);
-
-        let queried = catalog
-            .list("test", Some("/work/dsh"), Some("dsh"), None, 10)
-            .unwrap();
-        assert_eq!(queried.sessions.len(), 1);
-        assert_eq!(queried.sessions[0].provider_session_id, "dsh-one");
-        assert!(
-            catalog
-                .list("test", Some("DSH title"), Some("dsh"), None, 10)
-                .unwrap()
-                .sessions
-                .is_empty(),
-            "provider title enrichment must not trigger a full-catalog transcript scan"
-        );
-
-        let messages = catalog
-            .messages(&session.id, None, 50, HistoryMessageDirection::Latest)
-            .unwrap();
-        assert_eq!(messages.messages.len(), 1);
-        assert_eq!(messages.messages[0].text, "hello");
-        assert_eq!(messages.older_cursor.as_deref(), Some("3"));
-    }
-
-    #[test]
-    fn dsh_adapter_stdout_drain_respects_deadline_after_parent_exit() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let adapter = tmp.path().join("dsh-history-adapter-holds-stdout");
-        fs::write(
-            &adapter,
-            r##"#!/bin/sh
-(sleep 1) &
-printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
-"##,
-        )
-        .unwrap();
-        let mut permissions = fs::metadata(&adapter).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&adapter, permissions).unwrap();
-        let root = tmp.path().join("sessions");
-        fs::create_dir(&root).unwrap();
-        let source = DshHistorySource {
-            agent_profile: "dsh-workbench".to_string(),
-            command: adapter,
-            root,
-            compression: "zstd".to_string(),
-        };
-
-        let started = Instant::now();
-        let result = run_dsh_adapter(&source, "list", &[], Duration::from_millis(50));
-
-        assert!(matches!(result, Err(HistoryError::Io)));
-        assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "stdout draining must remain inside the adapter deadline"
-        );
-    }
-
     fn codex_meta(session_id: &str, timestamp: &str) -> String {
         format!(
             "{{\"timestamp\":\"{timestamp}\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{session_id}\",\"cwd\":\"/work\",\"source\":\"cli\",\"timestamp\":\"{timestamp}\"}}}}\n"
@@ -2611,6 +2146,12 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
             archives,
             star_root(tmp.path()),
         );
+
+        let queried = catalog
+            .list("test", Some("/work/example"), Some("codex"), None, 10)
+            .unwrap();
+        assert_eq!(queried.sessions.len(), 1);
+        assert_eq!(queried.sessions[0].provider_session_id, "abc");
 
         let session = catalog.resolve_fresh(&history_id).unwrap();
 

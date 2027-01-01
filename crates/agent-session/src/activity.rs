@@ -2894,7 +2894,7 @@ fn ingest_event_with_lock(
 fn session_accepts_activity_provider(record: &SessionRecord, provider: &str) -> bool {
     if provider == AgentKind::Dsh.as_str() {
         return dsh_profile_transport(record)
-            || crate::dsh_provider_lease_scope(record).is_ok_and(|scope| scope.is_some());
+            || crate::validate_resume_metadata(record).is_ok_and(|(r, _)| r.provider == provider);
     }
     provider == record.agent
 }
