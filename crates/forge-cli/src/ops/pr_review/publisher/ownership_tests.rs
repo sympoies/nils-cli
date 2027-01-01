@@ -1,7 +1,9 @@
 use super::*;
 use crate::ops::pr_review_handoff::ReviewHandoff;
 use pretty_assertions::assert_eq;
-use review_state::{ReviewStateRecord, coordinator_transfer::Transfer, sha256_digest};
+use review_state::{
+    ReviewStatePayload, ReviewStateRecord, coordinator_transfer::Transfer, sha256_digest,
+};
 
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -39,6 +41,7 @@ enum Ledger {
     Empty,
     Observed,
     Assigned,
+    Ended(ledgers::Event),
 }
 
 fn expected(
@@ -59,54 +62,27 @@ fn expected(
         (Ledger::Empty, true, _) if !edited => REFUSE,
         (Ledger::Empty, true, _) => [[I, R], [R, R]],
         (_, false, _) if uncertain => [[I, R], [R, R]],
-        (Ledger::Observed, false, _) => [[I, I], [R, I]],
+        (Ledger::Observed | Ledger::Ended(_), false, _) => [[I, I], [R, I]],
         (Ledger::Assigned, false, _) => IGNORE,
         (_, true, Outsider) => [[I, deleted], [deleted, deleted]],
         (_, true, _) if valid || uncertain => REFUSE,
-        (Ledger::Observed, true, _) => [[I, I], [R, I]],
+        (Ledger::Observed | Ledger::Ended(_), true, _) => [[I, I], [R, I]],
         (Ledger::Assigned, true, _) => IGNORE,
     }
 }
 
 fn snapshot(author: Option<&str>, ledger: Ledger) -> ReviewStateSnapshot {
-    let state = review_state::observe_review_loop(None, HEAD, &[])
-        .unwrap()
-        .state;
-    let record = ReviewStateRecord::new(
-        "acme/widgets",
-        7,
-        HEAD,
-        0,
-        None,
-        ReviewStatePayload::ReviewLoop { state },
-    )
-    .unwrap();
-    let trusted_comments: Vec<_> = (ledger != Ledger::Empty)
-        .then(|| ReviewStateComment {
-            author: author.map(str::to_owned),
-            body: if ledger == Ledger::Assigned {
-                ReviewStateRecord::new(
-                    "acme/widgets",
-                    7,
-                    HEAD,
-                    0,
-                    None,
-                    ReviewStatePayload::ReviewHandoff {
-                        handoff: assignment(),
-                    },
-                )
-                .unwrap()
-                .marker()
-                .unwrap()
-            } else {
-                record.marker().unwrap()
-            },
-            comment_id: Some(2),
-            unedited: true,
-            ..Default::default()
-        })
-        .into_iter()
-        .collect();
+    use ledgers::Event::*;
+    let mut trusted_comments = match ledger {
+        Ledger::Empty => vec![],
+        Ledger::Observed => ledgers::history(&[Observation]),
+        Ledger::Assigned => ledgers::history(&[Assignment]),
+        Ledger::Ended(ending) => ledgers::history(&[Assignment, ending]),
+    };
+    for (i, comment) in trusted_comments.iter_mut().enumerate() {
+        comment.author = author.map(str::to_owned);
+        comment.comment_id = Some(i as u64 + 2);
+    }
     ReviewStateSnapshot {
         chain: review_state::parse_chain(
             trusted_comments.iter().map(|c| c.body.as_str()),
@@ -273,9 +249,9 @@ impl Case<'_> {
                 Outsider, Allowed, Actorless, WrongApp, NullApp, UserViaApp, Missing, Denied, NoId,
             ] {
                 let mut publishers = publishers(&scope, policy, evidence);
-                if let Some(retained) = self.ledger.trusted_comments.first() {
+                for retained in &self.ledger.trusted_comments {
                     publishers.comments.insert(
-                        2,
+                        retained.comment_id.unwrap(),
                         Some(IssueComment {
                             user: Some(Actor {
                                 id: 1,
@@ -320,7 +296,15 @@ fn review_state_ownership_decision_table() {
     use Author::*;
     let mut failures = Vec::new();
     let mut count = 0;
-    for state in [Ledger::Empty, Ledger::Observed, Ledger::Assigned] {
+    use ledgers::Event::{Recovery, Surrender};
+    for state in [
+        Ledger::Empty,
+        Ledger::Observed,
+        Ledger::Assigned,
+        Ledger::Ended(Recovery("publisher-unavailable")),
+        Ledger::Ended(Recovery("reviewer-closed")),
+        Ledger::Ended(Surrender),
+    ] {
         let authors: &[Author] = if state == Ledger::Empty {
             &[Other, Deleted]
         } else {
@@ -366,7 +350,7 @@ fn review_state_ownership_decision_table() {
             }
         }
     }
-    assert_eq!(count, 36 * 2 * 2 * 4 * 9 * 2 * 2);
+    assert_eq!(count, 84 * 2 * 2 * 4 * 9 * 2 * 2);
     assert!(
         failures.is_empty(),
         "assertion failed: {} ownership decisions disagreed with the table\n{}",

@@ -228,3 +228,66 @@ fn verified_detached_ownership_conflicts_while_an_outsider_has_no_effect() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn ownership_provenance_after_assignment_ends() {
+    let mut failures = Vec::new();
+    for reason in [Some("publisher-unavailable"), Some("reviewer-closed"), None] {
+        let mut rows = records(handoff(None), None);
+        let mut ending = handoff(reason);
+        ending.surrendered = reason.is_none();
+        let mut next = handoff(None);
+        next.assignment_generation = ending.assignment_generation + 1;
+        for handoff in [ending, next] {
+            rows.push(
+                ReviewStateRecord::new(
+                    "acme/widgets",
+                    7,
+                    HEAD,
+                    rows.len() as u64,
+                    Some(rows.last().unwrap().record_digest.clone()),
+                    ReviewStatePayload::ReviewHandoff { handoff },
+                )
+                .unwrap(),
+            );
+        }
+        let ended = publisher_fixture(&rows[..2], REPOSITORY, |_, _| {});
+        let output = inspect_handoff(&ended);
+        assert_eq!(output.code, 0, "{}", output.stdout);
+        let data = &parse_envelope(&output.stdout)["data"];
+        assert_eq!(
+            data["status"],
+            if reason.is_some() {
+                "returned-to-coordinator"
+            } else {
+                "surrendered"
+            }
+        );
+        assert_eq!(
+            data["publisher_provenance"]["records"][1]["record_digest"],
+            rows[1].record_digest
+        );
+
+        let stub = publisher_fixture(&rows, REPOSITORY, |_, _| {});
+        let path = stub.tempdir.path().join("publisher-ledger.json");
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let extra = &mut ledger["data"]["repository"]["pullRequest"]["comments"]["nodes"][2];
+        extra["authorAssociation"] = json!("NONE");
+        extra["author"]["login"] = json!("other");
+        fs::write(path, ledger.to_string()).unwrap();
+        for output in [inspect_handoff(&stub), inspection::ownership(&stub)] {
+            let result = parse_envelope(&output.stdout);
+            if output.code != 69 || result["error"]["code"] != "review_publisher_unavailable" {
+                failures.push(format!(
+                    "{reason:?} exit {} status={} error={}",
+                    output.code, result["data"]["status"], result["error"]["code"]
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "assertion failed: {}",
+        failures.join("\n")
+    );
+}

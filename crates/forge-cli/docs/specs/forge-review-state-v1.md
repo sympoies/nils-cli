@@ -137,7 +137,11 @@ Find the contract by task:
 Apply the first matching row after replay to each excluded `review-handoff`
 or `review-coordinator-transfer` for this PR. Ignore leaves the chain unchanged.
 Refuse returns `review_publisher_unavailable` (exit 69). Empty means no retained
-records. An observation alone leaves the ledger without an assignment.
+records. An assignment is active only if the latest handoff is neither
+surrendered nor returned to the coordinator. An observation alone does
+not assign a reviewer. A live transfer changes only the coordinator.
+Surrender and every recovery, including release and retirement, end the
+assignment. The retained records still supply publisher provenance.
 
 Both inspection modes and the initial transfer check request provenance.
 The merge gate also requests it when `[review_loop]` is enabled and
@@ -155,8 +159,8 @@ merges even with native review convergence disabled.
 | Handoff with no author login, REST identifies an outsider | Ignore | Refuse |
 | REST identifies an outsider | Ignore | Ignore |
 | Bound policy, valid digest or uncertain author | Refuse | Refuse |
-| Handoff without a retained assignment | Ignore | Refuse |
-| Handoff with a retained assignment, no binding, uncertain author | Ignore | Refuse |
+| Handoff without an active assignment | Ignore | Refuse |
+| Handoff with an active assignment, no binding, uncertain author | Ignore | Refuse |
 | Transfer without a binding, uncertain author | Refuse | Refuse |
 | All remaining markers | Ignore | Ignore |
 
@@ -178,7 +182,7 @@ outsider but cannot admit a record or prove publication.
 An author is uncertain when the login is absent, matches the first retained
 comment for any digest, or no retained login is available for comparison.
 Login equality grants no authority. A deleted account can have a placeholder
-REST identity. With a retained assignment and no binding, a handoff from a
+REST identity. With an active assignment and no binding, a handoff from a
 different known login leaves the review intact on both reads. Required
 verification of retained records still applies independently.
 

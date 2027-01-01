@@ -1,16 +1,19 @@
 //! Compare reads of the same provider history without using the decision table.
 use super::*;
+use crate::ops::pr_review_handoff::CoordinatorTransfer;
+use pretty_assertions::assert_eq;
 use review_state::coordinator_transfer::effective_handoff;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Event {
+pub(super) enum Event {
     Observation,
     Assignment,
-    Revocation,
+    Recovery(&'static str),
+    Surrender,
     Transfer,
 }
 
-fn history(events: &[Event]) -> Vec<ReviewStateComment> {
+pub(super) fn history(events: &[Event]) -> Vec<ReviewStateComment> {
     let mut previous = None;
     let mut generation = None;
     let mut coordinator = sha256_digest(b"owner");
@@ -22,14 +25,31 @@ fn history(events: &[Event]) -> Vec<ReviewStateComment> {
                     .unwrap()
                     .state,
             },
-            Event::Assignment | Event::Revocation => {
+            Event::Assignment | Event::Recovery(_) | Event::Surrender => {
                 let mut handoff = assignment();
-                handoff.coordinator_digest = coordinator.clone();
-                if *event == Event::Revocation {
-                    handoff.returned_reason = Some("reviewer-closed".into());
+                handoff.surrendered = *event == Event::Surrender;
+                if let Event::Recovery(reason) = event {
+                    handoff.returned_reason = Some((*reason).into());
+                    if *reason == "coordinator-retired" {
+                        let successor = sha256_digest(b"replacement");
+                        handoff.coordinator_transfer = Some(CoordinatorTransfer {
+                            old_coordinator_digest: coordinator,
+                            new_coordinator_digest: successor.clone(),
+                            lifecycle_source_digest: sha256_digest(b"board"),
+                            reason: (*reason).into(),
+                            supervisor_digest: None,
+                            supervisor_attestation: None,
+                            retirement_evidence: None,
+                        });
+                        coordinator = successor;
+                    }
                 }
-                handoff.assignment_generation =
-                    generation.map_or(if *event == Event::Revocation { 2 } else { 1 }, |g| g + 1);
+                handoff.coordinator_digest = coordinator.clone();
+                handoff.assignment_generation = match event {
+                    Event::Surrender => generation.unwrap(),
+                    Event::Recovery(_) => generation.unwrap_or(1) + 1,
+                    _ => generation.unwrap_or(0) + 1,
+                };
                 generation = Some(handoff.assignment_generation);
                 ReviewStatePayload::ReviewHandoff { handoff }
             }
@@ -283,19 +303,53 @@ fn loss(row: Row, unusable: bool) -> Row {
 fn exercise(events: &[Event], failures: &mut Vec<String>) {
     let comments = history(events);
     let choices = &ROWS[..Removed as usize];
+    // For transfer followed by an ending, keep the first three records trusted.
+    let fixed = if events.len() == 4 { 3 } else { 0 };
+    if matches!(
+        events,
+        [
+            Event::Assignment,
+            ..,
+            Event::Recovery(_) | Event::Surrender,
+            Event::Assignment
+        ]
+    ) {
+        let chain =
+            review_state::parse_chain(comments.iter().map(|c| c.body.as_str()), "acme/widgets", 7)
+                .unwrap();
+        assert_eq!(chain.records.len(), events.len());
+    }
     for policy in [None, Some(false), Some(true)] {
         for provenance in [false, true] {
             let reads = Reads::new(&comments, policy, provenance);
-            for mut n in 0..choices.len().pow(events.len() as u32) {
-                let rows: Vec<_> = events
-                    .iter()
-                    .map(|_| {
+            for mut n in 0..choices.len().pow((events.len() - fixed) as u32) {
+                let rows: Vec<_> = (0..events.len())
+                    .map(|i| {
+                        if i < fixed {
+                            return Member;
+                        }
                         let row = choices[n % choices.len()];
                         n /= choices.len();
                         row
                     })
                     .collect();
                 let before = reads.read(&rows);
+                // On these linear histories every unselected handoff is distinct and non-stale.
+                if provenance
+                    && let Ok(owner) = before
+                    && owner.is_none_or(|h| h.surrendered || h.returned_reason.is_some())
+                {
+                    for (i, &row) in rows.iter().enumerate() {
+                        if matches!(
+                            events[i],
+                            Event::Assignment | Event::Recovery(_) | Event::Surrender
+                        ) && !reads.selected[i][row as usize]
+                            && !(policy.is_some() && row == Outsider)
+                        {
+                            failures.push(format!("{events:?} {rows:?} {policy:?} ignored handoff {i} without an active assignment"));
+                        }
+                    }
+                }
                 let compare = |after: Result<Option<&ReviewHandoff>, ()>,
                                change: &str,
                                failures: &mut Vec<String>| {
@@ -333,7 +387,12 @@ fn exercise(events: &[Event], failures: &mut Vec<String>) {
 #[test]
 fn review_state_short_ledgers_preserve_ownership_when_evidence_changes() {
     use Event::*;
-    let events = [Observation, Assignment, Revocation, Transfer];
+    let events = [
+        Observation,
+        Assignment,
+        Recovery("reviewer-closed"),
+        Transfer,
+    ];
     let mut failures = Vec::new();
     for length in 0..=3 {
         for mut n in 0..4usize.pow(length) {
@@ -346,6 +405,20 @@ fn review_state_short_ledgers_preserve_ownership_when_evidence_changes() {
                 .collect();
             exercise(&ledger, &mut failures);
         }
+    }
+    for ending in [
+        Surrender,
+        Recovery("publisher-unavailable"),
+        Recovery("reviewer-closed"),
+        Recovery("reviewer-unreachable"),
+        Recovery("reviewer-declined"),
+        Recovery("reviewer-timeout"),
+        Recovery("coordinator-retired"),
+    ] {
+        if ending != Recovery("reviewer-closed") {
+            exercise(&[Assignment, ending, Assignment], &mut failures);
+        }
+        exercise(&[Assignment, Transfer, ending, Assignment], &mut failures);
     }
     assert!(
         failures.is_empty(),

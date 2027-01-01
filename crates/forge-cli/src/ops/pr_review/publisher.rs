@@ -17,7 +17,7 @@ use super::state_reader::{
 };
 use crate::backend::{BackendCall, BackendProgram, BackendRunner};
 use crate::error::ForgeError;
-use crate::ops::review_state::{self, ReviewStatePayload};
+use crate::ops::{pr_review_handoff, review_state};
 use crate::provider::{Provider, ProviderContext};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,8 +235,8 @@ impl<'a> Publishers<'a> {
 #[derive(Clone, Copy)]
 enum Retained {
     Empty,
-    WithoutAssignment,
-    WithAssignment,
+    WithoutActiveAssignment,
+    WithActiveAssignment,
 }
 
 // This check can refuse a read. Only verified attribution can admit a candidate.
@@ -267,7 +267,7 @@ fn check_ownership_marker(
         (Transfer, Empty, Unbound | Outsider) => false,
         (Transfer, Empty, Unverified) => true,
         (_, _, Outsider) => deleted && include_provenance,
-        (Handoff, WithoutAssignment, _) if include_provenance => true,
+        (Handoff, WithoutActiveAssignment, _) if include_provenance => true,
         (Handoff, _, Unbound) => include_provenance && uncertain,
         (Transfer, _, Unbound) => uncertain,
         // Even a detached valid record can cause a replay conflict when verified.
@@ -287,19 +287,17 @@ pub(super) fn verify_publishers(
         .configured
         .as_ref()
         .is_some_and(|policy| policy.require);
+    // A live transfer changes only the coordinator. The latest handoff still
+    // carries both ending flags and remains part of the provenance history.
+    let handoff = pr_review_handoff::latest(chain);
+    let need_provenance = (include_provenance || require) && handoff.is_some();
     let ledger = if chain.records.is_empty() {
         Retained::Empty
-    } else if chain
-        .records
-        .iter()
-        .any(|record| matches!(record.payload, ReviewStatePayload::ReviewHandoff { .. }))
-    {
-        Retained::WithAssignment
+    } else if handoff.is_some_and(|h| !h.surrendered && h.returned_reason.is_none()) {
+        Retained::WithActiveAssignment
     } else {
-        Retained::WithoutAssignment
+        Retained::WithoutActiveAssignment
     };
-    let need_provenance =
-        (include_provenance || require) && matches!(ledger, Retained::WithAssignment);
     if candidates.is_empty() && !need_provenance {
         return Ok(None);
     }

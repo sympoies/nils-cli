@@ -115,19 +115,7 @@ impl Admission<'_> {
             })
             .collect::<Vec<_>>();
         if self.excluded_assignment {
-            use forge_cli::ops::review_state::{ReviewStatePayload, ReviewStateRecord};
-            let mut handoff = pr_review_handoff::handoff(None);
-            handoff.assigned_head = head.clone();
-            handoff.base_sha = BASE.into();
-            let assignment = ReviewStateRecord::new(
-                "acme/widgets",
-                7,
-                head,
-                1,
-                Some(records[0].record_digest.clone()),
-                ReviewStatePayload::ReviewHandoff { handoff },
-            )
-            .unwrap();
+            let assignment = low_tier_handoff(records.last().unwrap(), None);
             nodes.push(json!({
                 "author":{"login":"other"}, "authorAssociation":"NONE", "fullDatabaseId":21,
                 "body":assignment.marker().unwrap(), "createdAt":AFTER, "lastEditedAt":null
@@ -461,6 +449,9 @@ JSON
                 "assertion failed: filtered assignment reached merge: {detail}"
             );
             assert!(!history.exists());
+        }
+        if refusal == Some("awaiting_designated_review") {
+            assert_eq!(out.code, 65, "{detail}");
         }
         if let Some(code) = refusal {
             assert_eq!(envelope["error"]["code"], code, "{detail}");
@@ -882,6 +873,59 @@ fn ownership_provenance_precedes_low_tier_merge() {
         policy,
         excluded_assignment: true,
         ..Default::default()
+    }
+    .check(&writer, Some("review_publisher_unavailable"));
+}
+
+use forge_cli::ops::review_state::ReviewStateRecord;
+
+fn low_tier_handoff(previous: &ReviewStateRecord, reason: Option<&str>) -> ReviewStateRecord {
+    use forge_cli::ops::review_state::ReviewStatePayload;
+    let mut handoff = pr_review_handoff::handoff(reason);
+    handoff.assigned_head = previous.expected_head.clone();
+    handoff.base_sha = BASE.into();
+    handoff.assignment_generation = previous.assignment_generation.unwrap_or(0) + 1;
+    ReviewStateRecord::new(
+        "acme/widgets",
+        7,
+        &previous.expected_head,
+        previous.generation + 1,
+        Some(previous.record_digest.clone()),
+        ReviewStatePayload::ReviewHandoff { handoff },
+    )
+    .unwrap()
+}
+
+#[test]
+fn ownership_provenance_after_release_at_low_tier_merge() {
+    let policy = "docs = ['docs/**']";
+    let writer = written(policy, Some(ENABLED), &[REPAIR]);
+    let observation = read_records(&writer).remove(0);
+    let assignment = low_tier_handoff(&observation, None);
+    let release = low_tier_handoff(&assignment, Some("publisher-unavailable"));
+    let next = low_tier_handoff(&release, None);
+    let path = writer.tempdir.path().join("ledger.jsonl");
+    let released = format!(
+        "{}{}\n{}\n",
+        ledger(&writer),
+        json!(assignment.marker().unwrap()),
+        json!(release.marker().unwrap())
+    );
+    let admission = Admission {
+        policy,
+        ..Default::default()
+    };
+    fs::write(
+        &path,
+        format!("{released}{}\n", json!(next.marker().unwrap())),
+    )
+    .unwrap();
+    admission.check(&writer, Some("awaiting_designated_review"));
+    fs::write(&path, released).unwrap();
+    admission.check(&writer, None);
+    Admission {
+        excluded_assignment: true,
+        ..admission
     }
     .check(&writer, Some("review_publisher_unavailable"));
 }
