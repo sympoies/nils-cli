@@ -341,12 +341,7 @@ fn direct_start_selects_the_explicit_model_in_the_default_home() {
     let h = harness_with(PROVIDER);
     let id = "explicit-model";
     h.sessions.lock().unwrap().push(id.to_owned());
-    let output = std::process::Command::new(nils_test_support::bin::resolve("agent-session"))
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", h.home())
-        .env("AGENT_HOME", h.home().join("agent-home"))
-        .env("XDG_RUNTIME_DIR", h.home())
+    let output = super::tests::agent_session_command(h.home())
         .env(super::MODEL_ENV, "fixture-carbon")
         .arg("--state-dir")
         .arg(&h.context.state_dir)

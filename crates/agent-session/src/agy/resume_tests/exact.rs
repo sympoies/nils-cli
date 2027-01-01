@@ -1,5 +1,5 @@
 use super::*;
-use crate::agy::tests::{BEARER, launch_serve_with_env};
+use crate::agy::tests::{BEARER, agent_session_command, launch_serve_with_env};
 use pretty_assertions::assert_eq;
 use std::path::PathBuf;
 use std::process::Command;
@@ -31,13 +31,8 @@ fn seed(h: &Harness, archive: bool) -> PathBuf {
 
 pub(super) fn start(h: &Harness, id: &str) -> Command {
     h.sessions.lock().unwrap().push(id.into());
-    let mut command = Command::new(nils_test_support::bin::resolve("agent-session"));
+    let mut command = agent_session_command(h.home());
     command
-        .env_clear()
-        .env("HOME", h.home())
-        .env("PATH", "/usr/bin:/bin")
-        .env("AGENT_HOME", h.home().join("agent-home"))
-        .env("XDG_RUNTIME_DIR", h.home())
         .env("AGENT_SESSION_AGY_MODEL", "fixture-configured")
         .arg("--state-dir")
         .arg(&h.context.state_dir)
