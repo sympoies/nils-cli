@@ -36,6 +36,16 @@ same regular-file, executable, effective-user-owner, and non-group/world-writabl
 trust check used immediately before dispatch. Missing or unsafe handlers return
 typed `handler-unavailable` or `handler-untrusted` errors.
 
+**Upgrade note.** Affected hosts need a reviewed setup re-apply after upgrading.
+Run `agent-hook setup --product <provider> --dry-run --format json` separately
+for Claude and Codex. A duplicate Claude permission dispatcher reports
+`drifted`. A prior selector forwarded by the current Codex notifier reports
+`migration-needed`. Review the groups and apply with
+`--apply --expected-plan-digest <plan_digest>` in place of `--dry-run`.
+Verify that `doctor` reports `converged` and another preview reports
+`would_change: false`. Confirm one current permission check and the original
+user notifier arguments where configured.
+
 Codex `config.toml`, compatibility `hooks.json`, the managed dispatcher, and
 the authoritative `agent-session activity notify --agent codex` argv are one
 reviewed transaction. A singular safe user notifier is composed without a
