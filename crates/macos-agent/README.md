@@ -125,7 +125,9 @@ an output path, Peekaboo saves some `see` captures on the user's Desktop, so
 `exec` refuses them before capture with exit 78. Pass `--path` (or `--save`,
 `--output`, `-o`) for `--no-elements`, `--region`, `--mode area`, `--mode multi`,
 and every `see` that captures an image without `--json`. A `see --json` with
-element detection needs no path.
+element detection needs no path. Repeating an option does not get around this:
+any `--mode area` or `--mode multi` counts, and an output option with a blank
+value means that no path was given.
 
 Observation responses carry `observation_scope.ax_visibility = "unverified"`.
 AX bounds, labels, and actionable status do not prove that a control is visible:
