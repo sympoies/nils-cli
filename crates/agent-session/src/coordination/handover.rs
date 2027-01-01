@@ -10,6 +10,15 @@ use serde::{Deserialize, Serialize};
 )]
 pub(crate) mod participant;
 #[cfg(test)]
+pub(crate) fn seed_origin(ctx: &CliContext, id: &Identity, identity_digest: String, secret: &str) {
+    let mut locked = super::lock_registry(ctx).unwrap();
+    let broker = locked.registry.brokers.get_mut(&id.session_id).unwrap();
+    broker.generation = 1;
+    broker.runtime_identity_digest = identity_digest;
+    broker.capability_digest = super::digest_bytes(secret.as_bytes());
+    locked.save().unwrap();
+}
+#[cfg(test)]
 use super::read_opened_private_file;
 #[cfg(test)]
 use crate::serve::strict_json::Unique;
@@ -39,7 +48,7 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         !self.machine.trim().is_empty()
             && crate::validate_id(&self.session_id).is_ok()
             && valid_creation_time(&self.session_created_at)

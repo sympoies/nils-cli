@@ -1,5 +1,14 @@
 //! Session delivery lookups and authenticated federation ingress.
 use super::*;
+
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "installation requires activation in the next change"
+    )
+)]
+pub(super) mod handover;
 use crate::coordination::{remote, remote_exclusion};
 
 pub(super) fn routes() -> Router<Arc<ServeState>> {

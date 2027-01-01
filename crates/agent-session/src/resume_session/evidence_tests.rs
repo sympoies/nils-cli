@@ -165,3 +165,39 @@ fn unreadable_handover_state_blocks_resume_before_publication() {
     assert_eq!(fs::read(path).unwrap(), b"{");
 }
 mod handover;
+
+pub(crate) fn loopback_endpoint(
+    machine: &str,
+    stopped: bool,
+) -> (
+    impl Drop,
+    CliContext,
+    PathBuf,
+    crate::coordination::handover::Identity,
+) {
+    let mut f = Fixture::new();
+    f.context.host = Some(machine.to_owned());
+    f.resume().unwrap();
+    if stopped {
+        f.exit();
+    }
+    let mut record = f.record();
+    record.role = Some("domain-coordinator".into());
+    record.lineage = Some(crate::lineage::LineageSeed::root(machine, "operator", "cli").finalize());
+    write_session_record(&f.context, &record).unwrap();
+    let identity = crate::coordination::handover::Identity {
+        machine: machine.to_owned(),
+        session_id: ID.into(),
+        session_created_at: record.created_at,
+        session_incarnation: f.record_position().0,
+    };
+    if stopped {
+        f.unread(
+            &uuid::Uuid::now_v7().to_string(),
+            &identity.session_incarnation,
+        );
+    }
+    let context = f.context.clone();
+    let tmux = f.tmux.clone();
+    (f, context, tmux, identity)
+}
