@@ -160,3 +160,44 @@ fn claude_destination_refuses_a_transcript_in_another_project_directory() {
         Refusal::DestinationWriterPresent.code()
     );
 }
+
+#[test]
+fn shared_projects_allow_absence_checks_but_refuse_moves() {
+    let fixture = tempfile::tempdir().unwrap();
+    let account = fixture.path();
+    let shared = account.join("shared");
+    assert!(
+        std::process::Command::new("mkdir")
+            .args(["-m", "0770"])
+            .arg(&shared)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::os::unix::fs::symlink(&shared, account.join("projects")).unwrap();
+    assert!(claude::claude_transcript_absent(account, THREAD));
+    assert_eq!(
+        claude::Destination::observe(account, account, THREAD)
+            .err()
+            .unwrap()
+            .code(),
+        Refusal::PathMismatch.code()
+    );
+    std::os::unix::fs::symlink(account, shared.join("linked-project")).unwrap();
+    assert!(!claude::claude_transcript_absent(account, THREAD));
+}
+
+#[test]
+fn world_writable_projects_cannot_prove_absence() {
+    let fixture = tempfile::tempdir().unwrap();
+    let account = fixture.path();
+    assert!(
+        std::process::Command::new("mkdir")
+            .args(["-m", "0777"])
+            .arg(account.join("projects"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(!claude::claude_transcript_absent(account, THREAD));
+}
