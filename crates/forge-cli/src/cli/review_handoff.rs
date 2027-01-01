@@ -58,6 +58,9 @@ pub struct PrReviewHandoffTestChangesArgs {
 #[derive(Args, Debug, Clone)]
 pub struct PrReviewHandoffInspectArgs {
     pub id: u64,
+    /// Report ownership without evaluating approval. Ignores AGENT_REVIEWER_SESSION.
+    #[arg(long)]
+    pub ownership_only: bool,
     /// Exact provider head SHA for this handoff operation.
     #[arg(long)]
     pub expected_head: Option<String>,
