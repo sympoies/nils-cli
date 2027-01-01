@@ -1811,11 +1811,12 @@ For a fresh agy start, use `--model ID` locally or with `--via-console`, with or
 the effective switch. The destination verifies the listed model and its ACP confirmation.
 
 An exact-ID agy resume refuses `--model`. With no `--env AGENT_SESSION_AGY_MODEL=ID`
-it keeps the model its source conversation ran under, taken from the source record
-or its history archive. A source model the host listing no longer carries refuses
-the resume with `agy-model-unavailable` and creates no session. A source that
-recorded no model launches on the provider default and reports
-`model_source: "unknown"`.
+it keeps the model the most recent of its sources ran under, taken from the source
+record or its history archive; sources that recorded no model are ignored, and a
+difference between sources is not a refusal. A source model the host listing no
+longer carries refuses the resume with `agy-model-unavailable` and creates no
+session. A conversation no source recorded a model for launches on the provider
+default and reports `model_source: "unknown"`.
 
 The daemon pins `PATH`, `CODEX_AUTH_PROFILE_NAMES`, `AGENT_SESSION_BIN`, and
 `AGENT_RUNTIME_TRUSTED_CLI_ROOT` into each new or resumed pane so a long-lived

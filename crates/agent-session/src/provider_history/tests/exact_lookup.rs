@@ -44,7 +44,7 @@ fn exact_claude_id_survives_catalog_limit() {
             agent_profile: None,
             session_id: Some("managed-abc".to_string()),
             title: Some("Saved topic - Saved activity".to_string()),
-            model: None,
+            agy_acp_model: None,
             title_state: Some(title_state.clone()),
             cwd: "/work/repo".to_string(),
             created_at: "2026-09-30T00:00:00Z".to_string(),

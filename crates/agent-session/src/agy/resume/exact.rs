@@ -6,7 +6,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::agy::{self, account, control, protocol};
-use crate::history_archive::ArchivedAccount;
+use crate::history_archive::{ArchivedAccount, ArchivedSession};
 use crate::provider_history::{self, HistoryError, agy as history};
 use crate::start_resume::{self, Request, refusal};
 use crate::{AgentKind, CliContext, CliError, SessionRecord, cli};
@@ -197,26 +197,39 @@ pub(crate) fn admit(
         _ => unknown(),
     })?;
     check_writer(context, id)?;
-    // Every source that names the conversation has to name the same model, or
-    // the resume has no single choice to inherit.
-    let models = records
-        .iter()
-        .map(|record| agy::recorded_model(record).map(str::to_owned))
-        .chain(archive.iter().map(|entry| entry.model.clone()))
-        .collect::<Vec<_>>();
-    if !models.windows(2).all(|pair| pair[0] == pair[1]) {
-        return Err(unknown());
-    }
     Ok(Admission {
         account: account.map(str::to_owned),
         cwd: cwd.to_owned(),
         load: Load {
             id: id.clone(),
             home: home.to_owned(),
-            model: models.first().and_then(|model| model.clone()),
+            model: inherited_model(&records, archive.as_ref()),
         },
         _guards: guards,
     })
+}
+
+/// The model the most recent source that recorded one ran under, which the
+/// resumed launch inherits unless the request names another (#5681).
+///
+/// A source that recorded no model is ignored rather than fatal. Sources
+/// legitimately disagree: a record written before the model was recorded sits
+/// beside one that has it, an archive predates the field entirely, and an
+/// operator who resumed under another model moved the conversation on. Refusing
+/// any of those would drop a working resume, so only a conversation no source
+/// ever recorded a model for reports none. Ties on the timestamp keep the last
+/// source scanned, which is the archive the session left behind.
+fn inherited_model(records: &[SessionRecord], archive: Option<&ArchivedSession>) -> Option<String> {
+    records
+        .iter()
+        .filter_map(|record| Some((record.created_at.as_str(), agy::recorded_model(record)?)))
+        .chain(
+            archive.into_iter().filter_map(|entry| {
+                Some((entry.created_at.as_str(), entry.agy_acp_model.as_deref()?))
+            }),
+        )
+        .max_by(|(recorded, _), (other, _)| recorded.cmp(other))
+        .map(|(_, model)| model.to_owned())
 }
 
 pub(crate) fn start(

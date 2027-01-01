@@ -8,6 +8,10 @@ use std::process::Command;
 /// A model the scripted host lists, so a source can run under it.
 const SOURCE_MODEL: &str = "fixture-configured";
 
+/// Another model the same host lists, so a later source can move the
+/// conversation on to one.
+const OTHER_MODEL: &str = "fixture-other";
+
 fn seed(h: &Harness, archive: bool) -> PathBuf {
     let path = crate::provider_history::agy::conversations_root(h.home())
         .join(SID)
@@ -260,6 +264,141 @@ fn exact_start_reports_a_source_model_the_listing_no_longer_carries() {
     let result = run(&mut command);
     assert_eq!(result["error"]["code"], "agy-model-unavailable", "{result}");
     assert!(methods(&h).is_empty(), "no launch may run");
+}
+
+/// A further stopped record for the conversation under test, which is another
+/// source for the next resume. `model` is the model that source ran under; none
+/// leaves it recording no model.
+///
+/// A record without a model is the population a resume can no longer produce,
+/// because a resume now inherits one, so it is the record a conversation left
+/// behind before the model was recorded. Launching a session that selected none
+/// is the only way the fixture can make one.
+///
+/// It launches on a conversation of its own and is then bound to the one under
+/// test: the harness stops a session it launched itself, and a resume the CLI
+/// ran cannot be stopped that way, so the second source cannot be a real resume
+/// of the same conversation.
+fn stopped_source(h: &Harness, id: &str, model: Option<&str>) {
+    // A conversation of its own, so the launch does not take the writer the
+    // source under test holds, and one that offers the model to select.
+    h.touch("model-offered");
+    h.touch("new-other");
+    let selected = model.map(|model| EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", model));
+    h.start_idle(id);
+    h.wait_phase(id, "waiting");
+    stop(h, id);
+    drop(selected);
+    let mut record = crate::load_session_record(&h.context, id).unwrap();
+    record.provider_resume.as_mut().unwrap().session_id = SID.into();
+    crate::write_session_record(&h.context, &record).unwrap();
+}
+
+/// An exact-ID resume whose own request names no model, with the provider's
+/// recorded options cleared so only that launch can be observed.
+fn resume_without_model(h: &Harness, id: &str) -> Value {
+    fs::write(h.root.join("model-recorded"), b"").unwrap();
+    let mut command = start(h, id);
+    command.env_remove("AGENT_SESSION_AGY_MODEL");
+    run(&mut command)
+}
+
+#[test]
+fn exact_start_ignores_a_source_that_recorded_no_model() {
+    // A source that recorded no model sits beside the one that has it. Refusing
+    // that population would drop a resume that worked before, so the resume
+    // inherits the model the conversation last verifiably ran under and leaves
+    // the silent source out of the choice.
+    let h = harness_with(PROVIDER);
+    seed_with_source_model(&h, false);
+    stopped_source(&h, "silent", None);
+    assert_eq!(recorded_model(&h, "silent"), None);
+    let result = resume_without_model(&h, "inherited");
+    assert_eq!(result["data"]["model_source"], "source", "{result}");
+    assert_eq!(
+        recorded_model(&h, "inherited"),
+        Some(SOURCE_MODEL.to_owned())
+    );
+    assert_eq!(applied_model(&h).as_deref(), Some(SOURCE_MODEL));
+}
+
+#[test]
+fn exact_start_keeps_the_model_of_the_most_recent_source() {
+    // A later source moved the conversation onto another model. The newest
+    // source that recorded one is the model to inherit, not the oldest and not
+    // a refusal over the difference.
+    let h = harness_with(PROVIDER);
+    seed_with_source_model(&h, false);
+    stopped_source(&h, "moved-on", Some(OTHER_MODEL));
+    assert_eq!(recorded_model(&h, "moved-on"), Some(OTHER_MODEL.to_owned()));
+    let result = resume_without_model(&h, "inherited");
+    assert_eq!(result["data"]["model_source"], "source", "{result}");
+    assert_eq!(
+        recorded_model(&h, "inherited"),
+        Some(OTHER_MODEL.to_owned())
+    );
+    assert_eq!(applied_model(&h).as_deref(), Some(OTHER_MODEL));
+}
+
+#[test]
+fn exact_start_inherits_the_model_beside_an_archive_without_one() {
+    // An archive written before the model was recorded carries none. A record
+    // that has one is enough: the pair is not a disagreement to refuse.
+    let h = harness_with(PROVIDER);
+    seed(&h, true);
+    let archive = crate::provider_history::archive_root(&h.context.state_dir).join(format!(
+        "{}.json",
+        crate::provider_history::stable_history_id("agy", None, SID)
+    ));
+    let stored: Value = serde_json::from_slice(&fs::read(&archive).unwrap()).unwrap();
+    assert_eq!(stored["agy_acp_model"], Value::Null, "{stored}");
+    stopped_source(&h, "recorded", Some(SOURCE_MODEL));
+    let result = resume_without_model(&h, "inherited");
+    assert_eq!(result["data"]["model_source"], "source", "{result}");
+    assert_eq!(
+        recorded_model(&h, "inherited"),
+        Some(SOURCE_MODEL.to_owned())
+    );
+    assert_eq!(applied_model(&h).as_deref(), Some(SOURCE_MODEL));
+}
+
+#[test]
+fn exact_start_lets_an_explicit_model_win_over_what_the_sources_recorded() {
+    // A request that names a model is the operator's own choice and outranks
+    // every source, including the newest one.
+    let h = harness_with(PROVIDER);
+    seed_with_source_model(&h, false);
+    stopped_source(&h, "moved-on", Some(OTHER_MODEL));
+    fs::write(h.root.join("model-recorded"), b"").unwrap();
+    let mut chosen = start(&h, "chosen");
+    chosen.env("AGENT_SESSION_AGY_MODEL", SOURCE_MODEL);
+    let result = run(&mut chosen);
+    std::assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["data"].get("model_source"), None, "{result}");
+    assert_eq!(recorded_model(&h, "chosen"), Some(SOURCE_MODEL.to_owned()));
+    assert_eq!(applied_model(&h).as_deref(), Some(SOURCE_MODEL));
+}
+
+#[test]
+fn exact_start_reports_no_model_when_only_the_provider_reported_one() {
+    // The owner never chose a model, so the conversation ran on whatever the
+    // provider defaults to and reports it back. That is not the owner's choice,
+    // so the archive keeps no model and the resume reports none rather than
+    // inheriting a default as though the source had picked it.
+    let h = harness_with(PROVIDER);
+    h.touch("model-reported");
+    seed(&h, true);
+    let archive = crate::provider_history::archive_root(&h.context.state_dir).join(format!(
+        "{}.json",
+        crate::provider_history::stable_history_id("agy", None, SID)
+    ));
+    let stored: Value = serde_json::from_slice(&fs::read(&archive).unwrap()).unwrap();
+    assert_eq!(stored["agy_acp_model"], Value::Null, "{stored}");
+    let result = resume_without_model(&h, "inherited");
+    std::assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["data"]["model_source"], "unknown", "{result}");
+    assert_eq!(recorded_model(&h, "inherited"), None);
+    assert_eq!(applied_model(&h), None, "no model option may be set");
 }
 
 #[test]

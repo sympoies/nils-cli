@@ -283,7 +283,7 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
                 format!(
                     "started resumed session {}\n{}{}",
                     value["session"]["id"],
-                    model_source_notice(&value),
+                    model_source_notice(value),
                     source_evidence::gap_text(value)
                 )
             },

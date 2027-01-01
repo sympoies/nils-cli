@@ -22,17 +22,22 @@ const CANARY: &str = "resume-replay-canary";
 /// Every received method is appended to `methods.log`. Switches are files in
 /// the working directory: `no-load` withholds the load capability, `wrong-id`
 /// replays another conversation, `new-other` starts another conversation,
-/// `model-offered` makes a new conversation offer one model option to select.
-/// A loaded conversation always offers one model option to select.
+/// `model-offered` makes a new conversation offer one model option to select,
+/// `model-reported` makes it report the model it currently runs without one
+/// having been selected. A loaded conversation always offers one model option
+/// to select.
 const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
 if [ "$*" = "acp --help" ]; then printf '  --stdio  Run over stdio\n  --process-per-session  Separate workers\n'; exit 0; fi
 if [ "$*" = "usage --json" ]; then printf '%s\n' '{"response":"fixture\tWeekly Limit Remaining\t50%\t"}'; exit 0; fi
-if [ "$*" = "models" ]; then printf 'fixture-configured\tFixture Configured\n'; exit 0; fi
+if [ "$*" = "models" ]; then printf 'fixture-configured\tFixture Configured\nfixture-other\tFixture Other\n'; exit 0; fi
 case "$*" in "acp --stdio"|"acp --stdio --process-per-session") ;; *) exit 10 ;; esac
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 OTHER=0b6e3c39-5d0e-4c1e-9d0e-6a3c1a2b7f41
 MODES='"modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}'
+# A conversation the owner never chose a model for still reports the model the
+# provider currently runs, which the owner never picked.
+[ -f model-reported ] && MODES='"models":{"currentModelId":"fixture-provider"},"modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}'
 # Extract the simple fields in these synthetic frames in this shell. Linux
 # verifies a stable process list at stop, so do not spawn parser processes.
 string_field() {
