@@ -69,6 +69,7 @@ mod integration {
     mod repo_view;
     mod required_check_gate;
     mod run_cancel;
+    mod run_cancel_live;
     mod run_rerun;
     mod run_start_job;
     mod search;

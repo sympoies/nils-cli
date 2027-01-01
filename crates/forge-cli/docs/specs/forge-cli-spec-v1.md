@@ -504,8 +504,8 @@ freeing a runner pool:
 - The run must be `queued` or `waiting`. An `in_progress` run is refused with
   `run_in_progress` unless `--force-running` is also given; any other
   non-completed status is refused with `run_status_not_cancellable`.
-- `--reason` (1 to 2000 bytes, no credentials) and `--force-running` require
-  `--current-head`.
+- This form requires `--reason` (1 to 2000 bytes after trimming, no credentials).
+  Only `--current-head` accepts `--force-running`.
 - After the single cancel request, the reason is posted as a short pull request
   comment, only when the run is confirmed cancelled.
 - The receipt adds `reason`, `comment_url` and `comment_error`. A failed
@@ -519,7 +519,7 @@ of a superseded GitHub `merge_group` run. The full group commit and run ID
 must match. The command derives the base branch from the run's
 `gh-readonly-queue/<base>/pr-…` branch and reads its merge queue immediately
 before the request. Any live entry with that head commit blocks cancellation
-(`merge_group_live`). There is no live-entry override.
+(`merge_group_live`).
 
 An entry with an explicit `headCommit: null` has no group commit to match. The command skips
 it and checks the remaining entries. A missing queue, missing `headCommit`
@@ -530,9 +530,34 @@ The receipt identifies the run and `run_head_sha` and omits `pr` and
 `current_head`. A `pending` outcome means the request was accepted and the
 run may still be running. Only a confirmed cancellation yields `cancelled`.
 
-A push or queue change can occur between the last read and the single
-`POST .../actions/runs/<run-id>/cancel` request. The command requests `/cancel` only, never `/force-cancel`, and
-never replays the write; a failed receipt read within
+`run cancel <run-id> --merge-group --expected-head <sha> --failed-required-check
+--reason "<text>"` targets exactly one live queue entry. It applies the same
+reason checks as `--current-head`. An absent or shared group commit refuses
+the write. The run must be in progress in the target repository.
+
+The base branch’s active rulesets or branch protection must require the check
+by context and, when specified, app. The latest check on the group commit and
+its job must both report `completed` with conclusion `failure`. The job must
+belong to this run and attempt on the same commit and link to that exact
+check run. A competing result under the same name blocks that evidence.
+Cancelled, skipped, neutral, timed-out, stale, missing and pending results
+do not qualify. A failed macOS partition behind the required `test` gate
+(as in run 51998802150) still refuses cancellation while the gate is pending.
+Job names and retry naming conventions cannot establish finality.
+
+The command reads all REST pages and checks job and check totals. It reads
+the rules, attempt jobs, queue and checks again and confirms the same entry,
+PR, failed check, job and run attempt immediately before cancellation.
+Incomplete reads or a rerun block the write. The live receipt adds `pr`,
+`failed_required_check` and `reason` to the group receipt. It posts no PR
+comment, starts no rerun and changes no label. Queue removal is a separate
+`pr dequeue` command.
+
+A push, rerun or queue change can still occur between the last read and the single
+`POST .../actions/runs/<run-id>/cancel` request. The command uses only `/cancel`
+and never replays the write or calls `/force-cancel`. An ambiguous live write
+returns `cancel_unknown`. Check the run before taking further action.
+After an accepted request, a failed receipt read within
 `--receipt-timeout-secs` (default 10) is reported in the receipt and never
 fails the command. GitLab and local targets are unsupported.
 

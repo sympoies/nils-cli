@@ -11,10 +11,12 @@ pub enum RunCommand {
     Rerun(RunRerunArgs),
     /// Approve a workflow run awaiting approval at the reviewed head.
     Approve(RunApproveArgs),
-    /// Request cancellation of a PR run or a superseded merge group.
+    /// Request cancellation of a PR run or a merge-group run.
     ///
     /// Use --pr with the current PR head, or --merge-group with the group
-    /// commit. Live entries and incomplete queue reads are always refused.
+    /// commit. A live entry needs --failed-required-check and --reason.
+    /// Only a completed failure of a required check from this run's current
+    /// attempt on that commit counts. Incomplete reads block cancellation.
     /// A pending receipt confirms the request only.
     Cancel(RunCancelArgs),
     /// Start one manual job of an existing GitLab pipeline at the expected commit.
@@ -64,18 +66,22 @@ pub struct RunCancelArgs {
         conflicts_with = "merge_group"
     )]
     pub pr: Option<u64>,
-    /// Cancel only a merge_group run whose commit is absent from the live queue.
-    #[arg(long, conflicts_with_all = ["current_head", "reason", "force_running"])]
+    /// Cancel a superseded merge group by default.
+    #[arg(long, conflicts_with_all = ["current_head", "force_running"])]
     pub merge_group: bool,
+    /// Require one live entry and a failed required check. Requires --merge-group and --reason.
+    #[arg(long, group = "reason_mode", requires_all = ["merge_group", "reason"])]
+    pub failed_required_check: bool,
     /// Full SHA of the group commit or current PR head. PR runs must be
     /// superseded unless `--current-head` is given.
     #[arg(long)]
     pub expected_head: String,
     /// Cancel a run at the current head instead of a superseded one; requires `--reason`.
-    #[arg(long, requires = "reason")]
+    #[arg(long, group = "reason_mode", requires = "reason")]
     pub current_head: bool,
-    /// Why the current-head run is cancelled; posted as a comment on the pull request.
-    #[arg(long, requires = "current_head")]
+    /// Reason for --current-head or --failed-required-check (1–2000 bytes, no credentials).
+    /// Only --current-head posts a PR comment after confirmed cancellation.
+    #[arg(long, requires = "reason_mode")]
     pub reason: Option<String>,
     /// Also allow cancelling a current-head run that is already in progress.
     #[arg(long, requires = "current_head")]
