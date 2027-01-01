@@ -125,7 +125,10 @@ fn handover_checks_both_roots_at_both_steps() {
                 "{fault}"
             );
             assert_eq!(p.inspect(&op).unwrap(), State::Absent);
-            assert!(!f.context.state_dir.join("handover.json").exists());
+            assert!(
+                !f.context.state_dir.join("handover-index.json").exists()
+                    && !f.context.state_dir.join("handover.json").exists()
+            );
             write_session_record(&f.context, &before).unwrap();
             f.edit_evidence(|v| *v = evidence.clone());
             let mut locked = crate::coordination::lock_registry(&f.context).unwrap();
@@ -159,7 +162,7 @@ fn handover_decisions_survive_restart_and_exclude_late_prepares() {
             Some("handover-binding-conflict")
         );
         assert_eq!(host(&f).inspect(&op).unwrap(), State::Prepared);
-        let path = f.context.state_dir.join("handover.json");
+        let path = f.context.state_dir.join("handover-pairs").join(H);
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
@@ -612,3 +615,4 @@ fn handover_abort_of_a_row_does_not_release_an_already_bound_pair() {
     assert_eq!(f.message("row")["state"], "unread");
 }
 mod maintenance;
+mod storage;
