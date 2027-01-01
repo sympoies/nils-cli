@@ -180,16 +180,25 @@ selection picks the credential for a target.
 - `private_key_file` is an absolute path, or a path relative to the directory
   that contains the policy file (for example `app-keys/monitor.pem` next to
   `identity.toml`), so one policy can be deployed to hosts whose home directories
-  differ. No `~` or environment-variable expansion is performed. A path with a
-  `..` component is refused with `identity_policy_invalid`, so a relative path
-  cannot leave the policy directory.
+  differ. There is no `~` or environment-variable expansion. Policy validation
+  rejects an empty value, `.`, or any `..` component with `identity_policy_invalid`.
+  For an empty value or `.`, the error names the credential and field even if
+  no profile selects that credential.
+- For relative paths, selection and each signing read resolve the key's parent
+  directory and the policy directory to canonical paths. The parent must be the
+  policy directory or one of its descendants. Directory symlinks within that
+  boundary and a symlink to the policy directory are allowed. A link outside
+  the boundary returns `identity_policy_invalid` only for the selected credential.
+  The signing read opens the key relative to the checked directory descriptor
+  so replacing a directory with a symlink cannot redirect the open. Absolute
+  paths have no policy-directory restriction.
 - The resolved key path names a regular file (not a symlink) owned by the current
   user, readable, with no group or world access (mode `0600`).
   Policy parsing validates only the credential's shape, so a host where the key is
   not materialized still serves every other principal. The file's metadata (never
   its content) is checked when the credential is selected for an operation, and
-  again on the opened file when it is read to sign; a missing, non-regular or
-  group/world-accessible file refuses that operation with
+  again on the opened file when it is read to sign. A missing key or directory,
+  non-regular file or group/world-accessible file refuses that operation with
   `identity_app_key_unusable`.
 - There is no environment-variable key source, because a multi-line PEM in the
   environment leaks to child processes.

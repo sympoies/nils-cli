@@ -1222,6 +1222,48 @@ mod relative_key_path {
     }
 
     #[test]
+    fn replacing_the_policy_directory_cannot_rebase_a_loaded_credential() {
+        let (home, loaded) = load_with("app-key.pem", |dir| {
+            super::write_key(dir, 0o600);
+            super::write_key(dir.parent().unwrap(), 0o600);
+        });
+        let loaded = loaded.unwrap().unwrap();
+        assert_eq!(selected_code(&loaded), None);
+        let dir = home.path().join("forge-cli");
+        fs::rename(&dir, home.path().join("original")).unwrap();
+        symlink(home.path(), dir).unwrap();
+        assert_eq!(selected_code(&loaded), Some("identity_policy_invalid"));
+    }
+
+    #[test]
+    fn signing_rechecks_the_key_directory_after_selection() {
+        let harness = super::Harness::with_policy(|key| {
+            let keys = key.parent().unwrap().join("forge-cli/keys");
+            fs::create_dir(&keys).unwrap();
+            super::write_key(&keys, 0o600);
+            policy_text(Path::new("keys/app-key.pem"), "", "")
+        });
+        let first = harness.authorize().unwrap();
+        first.observe_output(&super::failed("gh: Bad credentials (HTTP 401)"));
+        // The cached token probe runs after selection. Replace the directory before
+        // rejecting the token, which triggers signing without another selection.
+        harness.bins.write_exe(
+            "gh",
+            r#"#!/bin/sh
+set -eu
+cd "$FIXTURE_DIR/../forge-cli"
+mv keys original
+ln -s .. keys
+printf 'HTTP/2 401 Unauthorized\r\n\r\n{}'
+exit 1
+"#,
+        );
+        let error = harness.authorize().err().unwrap();
+        assert_eq!(error.to_string(), "identity_policy_invalid");
+        assert_eq!(harness.curl_calls(), 1);
+    }
+
+    #[test]
     fn linked_policy_and_in_tree_key_directories_allow_signing() {
         let harness = super::Harness::with_policy(|key| {
             let home = key.parent().unwrap();
