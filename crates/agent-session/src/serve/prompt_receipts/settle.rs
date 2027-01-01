@@ -166,6 +166,11 @@ fn decide(state: &ServeState, checked: ResultRecord) -> Result<Option<Decision>,
     let Some(claim) = store::claim_payload(context, receipt) else {
         return Ok(Some(Decision::Return(Box::new(original))));
     };
+    // Reconciliation above is the only settlement action for an owner
+    // command. A remaining draft never authorizes another Enter.
+    if claim.claude_command.is_some() {
+        return Ok(Some(Decision::Return(Box::new(original))));
+    }
     let Some(lease) = store::try_lease(context, receipt)? else {
         return Ok(Some(Decision::Return(Box::new(original))));
     };

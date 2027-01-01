@@ -421,3 +421,6 @@ mod ownership;
 
 #[path = "shell_escape.rs"]
 mod shell_escape;
+
+#[path = "slash_command.rs"]
+mod slash_command;
