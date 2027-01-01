@@ -22,16 +22,23 @@ fn path(state_dir: &Path, session_id: &str) -> PathBuf {
     state_dir.join("sessions").join(session_id).join(FILE)
 }
 
-pub(super) fn exists(state_dir: &Path, session_id: &str) -> bool {
-    fs::symlink_metadata(path(state_dir, session_id)).is_ok()
+pub(super) fn missing(state_dir: &Path, session_id: &str) -> bool {
+    fs::symlink_metadata(path(state_dir, session_id))
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
-/// `None` for evidence that is missing, unreadable, untrusted or unknown.
-pub(super) fn load(state_dir: &Path, session_id: &str) -> Option<Ledger> {
-    let bytes = coordination::read_private_file(&path(state_dir, session_id), MAX_BYTES).ok()?;
-    serde_json::from_slice::<Ledger>(&bytes)
-        .ok()
-        .filter(|ledger| ledger.schema_version == SCHEMA)
+/// Only a missing file means there is no saved evidence.
+pub(super) fn load(state_dir: &Path, session_id: &str) -> io::Result<Option<Ledger>> {
+    let bytes = match coordination::read_private_file(&path(state_dir, session_id), MAX_BYTES) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let ledger: Ledger = serde_json::from_slice(&bytes)?;
+    if ledger.schema_version != SCHEMA {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(ledger))
 }
 
 pub(super) fn save(state_dir: &Path, ledger: &mut Ledger) -> io::Result<()> {
@@ -80,9 +87,15 @@ fn drop_oldest_settled(ledger: &mut Ledger) -> bool {
         .is_some()
 }
 
-/// Make the saved evidence unreadable. Returns whether nothing is left that
-/// could still be read as proof.
-pub(super) fn invalidate(state_dir: &Path, session_id: &str) -> bool {
-    let _ = fs::remove_file(path(state_dir, session_id));
-    load(state_dir, session_id).is_none()
+/// A failed read cannot prove removal. Check the directory entry itself.
+pub(super) fn invalidate(state_dir: &Path, session_id: &str) -> Result<(), CliError> {
+    if let Err(error) = fs::remove_file(path(state_dir, session_id))
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(unavailable(session_id));
+    }
+    if !missing(state_dir, session_id) {
+        return Err(unavailable(session_id));
+    }
+    Ok(())
 }

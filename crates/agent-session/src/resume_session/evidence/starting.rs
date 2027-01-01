@@ -66,6 +66,7 @@ pub(crate) fn check(
         .filter(|broker| broker.position == position)
         .ok_or(NotProved::BrokerMismatch)?;
     let ledger = store::load(&context.state_dir, &record.id)
+        .map_err(|_| NotProved::EvidenceMissing)?
         .filter(|ledger| ledger.describes(record))
         .ok_or(NotProved::EvidenceMissing)?;
     if ledger.pending() > 0 || settle::unfinished_termination(record) {

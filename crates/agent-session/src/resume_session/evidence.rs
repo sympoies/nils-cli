@@ -8,8 +8,8 @@
 //!
 //! Every writer holds the session record lock. Nothing here takes another
 //! lock except [`starting::check`], which takes the registry lock after it.
-//! An ordinary resume never fails because evidence could not be saved: the
-//! attempt is left unproved instead.
+//! An ordinary resume can proceed unproved only when stale evidence cannot
+//! later claim to cover the launch.
 use super::*;
 use crate::coordination::resume_link::{BrokerLink, Committed, CommittedBroker, Position};
 
@@ -262,7 +262,7 @@ pub(crate) fn created(context: &CliContext, record: &SessionRecord) {
     let Some(position) = Position::of(record) else {
         return;
     };
-    if position.runtime_generation != 1 || store::exists(&context.state_dir, &record.id) {
+    if position.runtime_generation != 1 || !store::missing(&context.state_dir, &record.id) {
         return;
     }
     let Ok(committed) = Committed::read(context) else {
@@ -384,12 +384,12 @@ impl<'a> Recorder<'a> {
     /// evidence that already has a gap cannot.
     fn leave_unrecorded(&self) -> Result<(), CliError> {
         let state_dir = &self.context.state_dir;
-        if store::load(state_dir, &self.session_id).is_none_or(|ledger| ledger.gap)
-            || store::invalidate(state_dir, &self.session_id)
+        if let Ok(saved) = store::load(state_dir, &self.session_id)
+            && saved.is_none_or(|ledger| ledger.gap)
         {
             return Ok(());
         }
-        Err(unavailable(&self.session_id))
+        store::invalidate(state_dir, &self.session_id)
     }
 
     /// Native cleanup proved Y and its processes stopped. Call before any
@@ -413,7 +413,7 @@ impl<'a> Recorder<'a> {
             return;
         };
         let state_dir = &self.context.state_dir;
-        if let Some(mut ledger) = store::load(state_dir, &self.session_id)
+        if let Ok(Some(mut ledger)) = store::load(state_dir, &self.session_id)
             && let Some(attempt) = ledger.attempt_mut(launch)
         {
             change(attempt);

@@ -27,8 +27,10 @@ pub(crate) fn launch(
 }
 
 fn consume(state_dir: &Path, record: &SessionRecord) -> Result<(), CliError> {
-    let Some((mut ledger, launch_id)) = recorded(state_dir, record) else {
-        return Ok(());
+    let (mut ledger, launch_id) = match recorded(state_dir, record) {
+        Ok(Some(saved)) => saved,
+        Ok(None) => return Ok(()),
+        Err(_) => return store::invalidate(state_dir, &record.id),
     };
     let Some(attempt) = ledger.attempt_mut(&launch_id) else {
         return Ok(());
@@ -42,8 +44,8 @@ fn consume(state_dir: &Path, record: &SessionRecord) -> Result<(), CliError> {
     }
     attempt.launch = Launch::Consumed;
     // An unconsumed marker must not survive the launch it denies.
-    if store::save(state_dir, &mut ledger).is_err() && !store::invalidate(state_dir, &record.id) {
-        return Err(unavailable(&record.id));
+    if store::save(state_dir, &mut ledger).is_err() {
+        store::invalidate(state_dir, &record.id)?;
     }
     Ok(())
 }
@@ -53,7 +55,7 @@ fn save_result(
     record: &SessionRecord,
     result: &Result<TmuxRuntimeIdentity, CliError>,
 ) {
-    let Some((mut ledger, launch_id)) = recorded(state_dir, record) else {
+    let Ok(Some((mut ledger, launch_id))) = recorded(state_dir, record) else {
         return;
     };
     let Some(attempt) = ledger.attempt_mut(&launch_id) else {
@@ -71,10 +73,10 @@ fn save_result(
     let _ = store::save(state_dir, &mut ledger);
 }
 
-fn recorded(state_dir: &Path, record: &SessionRecord) -> Option<(Ledger, String)> {
-    let launch_id = Position::of(record)?.session_incarnation;
-    let ledger = store::load(state_dir, &record.id).filter(|ledger| ledger.describes(record))?;
-    Some((ledger, launch_id))
+fn recorded(state_dir: &Path, record: &SessionRecord) -> io::Result<Option<(Ledger, String)>> {
+    let ledger = store::load(state_dir, &record.id)?.filter(|ledger| ledger.describes(record));
+    let launch_id = Position::of(record).map(|position| position.session_incarnation);
+    Ok(ledger.zip(launch_id))
 }
 
 fn created_nothing(error: &CliError) -> bool {

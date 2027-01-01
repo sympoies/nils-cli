@@ -9,6 +9,59 @@ fn block(path: &Path) {
     fs::create_dir(path).unwrap();
 }
 
+#[test]
+fn unreadable_marker_cannot_survive_an_ambiguous_spawn() {
+    let fixture = Fixture::new();
+    fixture.mark(GARBLED_LAUNCH, "");
+    let path = fixture.evidence_path();
+    on_reaching(Boundary::ActivityWritten, move || {
+        // The private reader rejects group permissions even for a privileged user.
+        fs::set_permissions(path, fs::Permissions::from_mode(0o010)).unwrap();
+    });
+    fixture.resume().unwrap_err();
+    assert_eq!(fixture.record_position().1, 2);
+    let path = fixture.evidence_path();
+    if path.try_exists().unwrap() {
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    fixture.repair();
+    assert_eq!(
+        fixture.resume().err().map(|error| error.code().to_string()),
+        Some("session-termination-failed".to_string())
+    );
+    assert!(!path.try_exists().unwrap());
+    assert!(fixture.check().is_err());
+}
+
+#[test]
+fn failed_invalidation_of_unreadable_evidence_refuses_before_spawn() {
+    let fixture = Fixture::new();
+    block(&fixture.evidence_path());
+    let result = evidence::launch(&fixture.context.state_dir, &fixture.record(), || {
+        panic!("tmux must not run while the evidence path is blocked")
+    });
+    assert_eq!(result.unwrap_err().code(), "resume-evidence-unavailable");
+}
+
+#[test]
+fn an_unrecorded_launch_cannot_keep_an_unreadable_gap_free_ledger() {
+    let fixture = Fixture::new();
+    fixture.resume().unwrap();
+    fixture.exit();
+    let mut record = fixture.record();
+    let mut recorder = evidence::Recorder::open(&fixture.context, &record, &fixture.tmux);
+    assert_eq!(fixture.evidence()["gap"], false);
+    let runtime = record.runtime.as_mut().unwrap();
+    runtime.generation += 1;
+    runtime.launch_id = uuid::Uuid::new_v4().to_string();
+
+    let path = fixture.evidence_path();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o010)).unwrap();
+    fail_save_on_nth_call(1);
+    recorder.begin(&record).unwrap();
+    assert!(!path.try_exists().unwrap());
+}
+
 /// A failure before the spawn that leaves Y in the record: the launch never
 /// ran, the broker and its mail stay, and the next resume replaces B.
 fn assert_never_launched_record(fixture: &Fixture, case: &str) {

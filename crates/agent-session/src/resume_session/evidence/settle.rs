@@ -86,7 +86,7 @@ pub(super) fn unfinished_termination(record: &SessionRecord) -> bool {
 /// ran also gets the launch-specific marker the native stop checks read.
 pub(super) fn settle_current(context: &CliContext, session_id: &str, launch_id: &str) {
     let state_dir = &context.state_dir;
-    let Some(mut ledger) = store::load(state_dir, session_id) else {
+    let Ok(Some(mut ledger)) = store::load(state_dir, session_id) else {
         return;
     };
     let Ok(mut record) = load_session_record(context, session_id) else {
@@ -136,6 +136,8 @@ pub(in crate::resume_session) fn recover(
         return;
     };
     let never_launched = store::load(&context.state_dir, &record.id)
+        .ok()
+        .flatten()
         .filter(|ledger| ledger.describes(record))
         .is_some_and(|ledger| {
             ledger.attempts.iter().any(|attempt| {
@@ -158,12 +160,14 @@ pub(super) fn reconcile_stopped(
     let position = Position::of(previous)?;
     // `previous` no longer carries a finished termination's marker. Save that
     // before a settlement relies on it.
-    let relied_on = store::load(&context.state_dir, &previous.id).is_some_and(|ledger| {
-        ledger
-            .attempts
-            .iter()
-            .any(|attempt| attempt.settlement.is_none() && attempt.to == position)
-    });
+    let relied_on = store::load(&context.state_dir, &previous.id)
+        .ok()?
+        .is_some_and(|ledger| {
+            ledger
+                .attempts
+                .iter()
+                .any(|attempt| attempt.settlement.is_none() && attempt.to == position)
+        });
     let cleared = !relied_on || write_session_record(context, previous).is_ok();
     reconcile(context, previous, tmux_bin, cleared)
 }
@@ -179,8 +183,9 @@ fn reconcile(
     let position = Position::of(record)?;
     let committed = Committed::read(context).ok()?;
     let broker = committed.broker(record);
-    let saved =
-        store::load(&context.state_dir, &record.id).filter(|ledger| ledger.describes(record));
+    let saved = store::load(&context.state_dir, &record.id)
+        .ok()?
+        .filter(|ledger| ledger.describes(record));
     let mut ledger = match saved.clone() {
         Some(ledger) => ledger,
         None if proven_stopped => Ledger::new(context, record, &position),

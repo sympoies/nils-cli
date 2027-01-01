@@ -18,15 +18,16 @@
 - A handover must not start from a session whose earlier resume has no known
   result. The session record alone cannot show that, because each failure
   rewrites or restores it.
-- Evidence that cannot be saved leaves the attempt unproved and never fails the
-  resume. A release that does not know the evidence leaves a gap, which only a
-  fully recorded successful resume ends.
+- A temporary read failure can hide a not-spawned marker until after tmux
+  runs. An unproved resume can proceed only when stale evidence cannot
+  survive as proof. A release that does not know the evidence leaves a gap,
+  which only a fully recorded successful resume ends.
 
 ### Evidence
 
 - Deterministic tests stop a resume at every write boundary, with and without
-  unread mail, and cover lost evidence writes, owner recovery, a changed boot
-  ID and an older release.
+  unread mail, and cover lost writes, unreadable evidence, failed removal,
+  owner recovery, a changed boot ID and an older release.
 - A focused macOS CI step runs the same tests, including the same-boot
   replacement.
 
