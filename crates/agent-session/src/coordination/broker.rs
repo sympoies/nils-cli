@@ -657,6 +657,7 @@ pub(crate) fn provision_with_previous(
             now,
         );
     }
+    super::deleted_codex::supersede(&mut locked.registry, record);
     locked.registry.brokers.insert(
         record.id.clone(),
         BrokerRecord {
@@ -765,6 +766,7 @@ fn revoke_locked(
     mut locked: super::LockedRegistry,
 ) -> Result<(), CliError> {
     let now = now_epoch();
+    super::deleted_codex::supersede(&mut locked.registry, record);
     let current_incarnation = incarnation(record).ok();
     if let Some(broker) = locked.registry.brokers.get_mut(&record.id)
         && current_incarnation

@@ -377,3 +377,6 @@ fn move_ledger_error_still_refuses_deletion() {
     assert!(!f.state.join(DIRECTORY).exists());
     assert!(load_coordination_registry(&f.state)["deleted_codex"].is_null());
 }
+
+#[path = "start_resume/deleted_codex.rs"]
+mod deleted_codex;

@@ -180,8 +180,15 @@ pub(super) fn capture(record: &mut SessionRecord) {
     else {
         return;
     };
-    let mut value = serde_json::to_value(derive(&record.agent, &record.agent_args, true).facts)
-        .expect("primitive launch facts serialize");
+    let mut value = serde_json::to_value(
+        derive(
+            &record.agent,
+            &record.agent_args,
+            !crate::claude_structured::is_ours(record),
+        )
+        .facts,
+    )
+    .expect("primitive launch facts serialize");
     value["runtime_id"] = json!(runtime_id);
     value["agent"] = json!(record.agent);
     value["configuration_digest"] = json!(configuration_digest(record));
@@ -212,6 +219,10 @@ fn for_record(record: &SessionRecord) -> Facts {
 
 pub(crate) fn claude_window(record: &SessionRecord) -> Option<u64> {
     for_record(record).claude_window_tokens
+}
+
+pub(crate) fn codex_account_applicable(args: &[String]) -> bool {
+    derive("codex", args, true).facts.account_applicable
 }
 
 pub(crate) fn account_applicable(record: &SessionRecord) -> bool {

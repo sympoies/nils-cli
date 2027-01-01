@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use super::claude::{INTERRUPT_MARKER, is_command, prompt_text};
+use super::claude::{INTERRUPT_MARKER, is_command, prompt_text, stated_session};
 use super::claude_versions::VersionRange;
 
 /// Where a row comes from.
@@ -29,6 +29,7 @@ use Origin::*;
 struct Line<'a> {
     line: &'a str,
     uuid: Option<String>,
+    session: Option<String>,
     parent: Parent,
     part: Part,
     /// The `promptId` of a `user` row.
@@ -66,15 +67,21 @@ enum Part {
     End,
 }
 
-/// The rows of `file` in their real order, and where each comes from.
-pub(super) fn rows(file: &str) -> Vec<(&str, Origin)> {
+/// The rows of `file` in their real order, where each comes from, and how many
+/// rows before it the own row stands that `continues` finds.
+pub(super) fn rows(file: &str) -> Vec<(&str, Origin, Option<usize>)> {
     let lines: Vec<_> = file.lines().filter_map(Line::read).collect();
     let ordered = in_order(&lines);
     let origins = origins(&lines, &ordered);
+    let continues = continues(&lines, &ordered, &origins);
     ordered
         .iter()
         .zip(origins)
-        .map(|((index, _), origin)| (lines[*index].line, origin))
+        .zip(continues)
+        .enumerate()
+        .map(|(row, (((index, _), origin), own))| {
+            (lines[*index].line, origin, own.map(|own| row - own))
+        })
         .collect()
 }
 
@@ -131,7 +138,10 @@ fn origins(lines: &[Line], ordered: &[(usize, Option<usize>)]) -> Vec<Origin> {
     let mut start = 0;
     for (index, parent) in ordered {
         let line = &lines[*index];
-        let mut own = line.proof || parent.is_some_and(|parent| origins[parent] == Own);
+        let mut own = line.proof
+            || parent.is_some_and(|parent| {
+                origins[parent] == Own && line.same_session(&lines[ordered[parent].0])
+            });
         if let Some(id) = &line.prompt_id {
             own |= id.is_some() && shared.is_some_and(|shared| shared != id);
             shared.get_or_insert(id);
@@ -145,7 +155,7 @@ fn origins(lines: &[Line], ordered: &[(usize, Option<usize>)]) -> Vec<Origin> {
         origins.push(if own { Own } else { Unproven });
         if line.proof && line.part == Part::Answer {
             // The answer also proves its input, and the rows between them.
-            for row in input_of(lines, ordered, *parent) {
+            for row in input_of(lines, ordered, line, *parent) {
                 if row >= start {
                     origins[row] = Own;
                 }
@@ -155,18 +165,49 @@ fn origins(lines: &[Line], ordered: &[(usize, Option<usize>)]) -> Vec<Origin> {
     origins
 }
 
+/// The nearest own row that the parents of each row lead to, if the session
+/// changes on the way. Such a row has no proof, but it follows the own row.
+fn continues(
+    lines: &[Line],
+    ordered: &[(usize, Option<usize>)],
+    origins: &[Origin],
+) -> Vec<Option<usize>> {
+    let mut reached: Vec<Option<(usize, bool)>> = Vec::with_capacity(ordered.len());
+    for (index, parent) in ordered {
+        reached.push(parent.and_then(|parent| {
+            let (own, changed) = match origins[parent] {
+                Own => (parent, false),
+                _ => reached[parent]?,
+            };
+            let same = lines[*index].same_session(&lines[ordered[parent].0]);
+            Some((own, changed || !same))
+        }));
+    }
+    let changed = |(own, changed): (usize, bool)| changed.then_some(own);
+    reached
+        .into_iter()
+        .map(|row| row.and_then(changed))
+        .collect()
+}
+
 /// The rows from `parent` back to the input of a turn. If the turn has no input,
 /// they go back to its text for the model.
 fn input_of(
     lines: &[Line],
     ordered: &[(usize, Option<usize>)],
+    answer: &Line,
     mut parent: Option<usize>,
 ) -> Vec<usize> {
     let mut path = Vec::new();
     let mut note = None;
     while let Some(row) = parent {
+        let line = &lines[ordered[row].0];
+        if !answer.same_session(line) {
+            // No input was reached, so the intervening rows have no proof either.
+            return Vec::new();
+        }
         path.push(row);
-        match lines[ordered[row].0].part {
+        match line.part {
             Part::Input { prompt } if !prompt || note.is_none() => return path,
             Part::Note => note = note.or(Some(path.len())),
             Part::Between | Part::Other => {}
@@ -179,6 +220,10 @@ fn input_of(
 }
 
 impl<'a> Line<'a> {
+    fn same_session(&self, other: &Self) -> bool {
+        self.session.is_some() && self.session == other.session
+    }
+
     fn read(line: &'a str) -> Option<Self> {
         let row: Value = serde_json::from_str(line).ok()?;
         if row["isSidechain"].as_bool() == Some(true) {
@@ -199,6 +244,7 @@ impl<'a> Line<'a> {
         Some(Self {
             line,
             uuid: string("uuid"),
+            session: stated_session(&row).map(str::to_owned),
             parent,
             part,
             prompt_id: user.then(|| string("promptId")),

@@ -103,7 +103,7 @@ impl DeliveryProof {
     pub(super) fn of_send(sent: &crate::send::SendResult) -> Option<Self> {
         match sent.native.as_ref().map(|native| native.transport) {
             Some("codex_app_server") => Some(Self::NativeAck),
-            Some("agy_acp") => Some(Self::BridgeAck),
+            Some("agy_acp" | "claude_stream_json") => Some(Self::BridgeAck),
             _ if sent
                 .submission
                 .is_some_and(|s| s.outcome == crate::send_submit::SubmitOutcome::Queued) =>
@@ -682,7 +682,9 @@ async fn dispatch_observing(
         }),
         require_idle: true,
         require_empty_composer: true,
-        claude_structured_prompt: record.agent == "claude" && owner_command.is_none(),
+        claude_structured_prompt: record.agent == "claude"
+            && !crate::claude_structured::is_ours(&record)
+            && owner_command.is_none(),
         receipt_request_id: receipt_key.map(str::to_owned),
         client_message_id,
         expected_idle_ready_boundary,

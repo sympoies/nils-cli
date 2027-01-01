@@ -177,6 +177,9 @@ fn decide(state: &ServeState, checked: ResultRecord) -> Result<Option<Decision>,
     crate::auth_incident::recovery::ensure_input_allowed(context, &record)?;
     crate::restart::ensure_not_fenced(context, &record)?;
 
+    if crate::claude_structured::is_ours(&record) {
+        return Ok(Some(Decision::Return(Box::new(original))));
+    }
     let result = if record.agent == "claude" {
         claude(state, record, original, &claim, lease)?
     } else if native::not_delivered(state, &record, &original, &claim) {

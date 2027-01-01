@@ -528,8 +528,16 @@ pub(crate) fn writer_guard(
         AgentKind::Agy | AgentKind::Dsh => return Ok(None),
     };
     let control = lock(context)?;
-    deny_reserved(&read_moves(context)?, provider, thread)?;
+    ensure_unreserved(context, provider, thread)?;
     Ok(Some(control))
+}
+
+pub(crate) fn ensure_unreserved(
+    context: &CliContext,
+    provider: Provider,
+    thread: &str,
+) -> Result<(), CliError> {
+    deny_reserved(&read_moves(context)?, provider, thread)
 }
 
 fn deny_reserved(moves: &Moves, provider: Provider, thread: &str) -> Result<(), CliError> {
