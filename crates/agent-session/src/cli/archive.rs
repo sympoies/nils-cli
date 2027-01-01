@@ -258,7 +258,6 @@ fn harness(agent: &str) -> Option<Harness> {
         AgentKind::Claude => Some(Harness::Claude),
         AgentKind::Codex => Some(Harness::Codex),
         AgentKind::Agy => Some(Harness::Agy),
-        _ => None,
     }
 }
 

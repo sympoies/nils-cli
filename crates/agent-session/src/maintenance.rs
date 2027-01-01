@@ -291,7 +291,7 @@ fn preview_locked(
         assessment.state == "repairable",
         record_only_removable,
     );
-    if is_retired_external_runtime(record) {
+    if has_unknown_runtime(record) {
         actions.retain(|action| !action.destructive);
     }
     let session_incarnation = record
@@ -355,7 +355,7 @@ fn assess(
     tmux_bin: &Path,
     operation: MaintenanceOperation,
 ) -> Result<PreviewAssessment, CliError> {
-    if is_retired_external_runtime(record) {
+    if has_unknown_runtime(record) {
         let mut assessment = blocked_assessment(
             "runtime_identity_unavailable",
             "the recorded runtime cannot be safely managed by this release",

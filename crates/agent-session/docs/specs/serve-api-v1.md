@@ -215,12 +215,10 @@ semantics for its provider; the default is fail-closed `false`.
 A profile with this capability disabled can still create its initial managed Codex thread and turn; it
 does not gain automatic continuation support.
 
-The retired base agent `hermes` is refused: serve does not start with a
-profile that names it.
-
-DSH launch profiles are retired. Serve configuration that names `agent = "dsh"`
-is rejected with an actionable error; remove the DSH profile before starting
-the daemon. DSH sessions cannot be created through the serve API.
+Launch profiles must identify a supported base agent. An unknown agent fails
+configuration validation and returns `invalid-agent` on session creation.
+Stored sessions remain visible under their original agent name. Resume
+returns `unsupported-agent-profile` for an unsupported agent or runtime.
 
 ## Trust model
 

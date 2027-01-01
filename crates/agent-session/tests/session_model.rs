@@ -45,7 +45,7 @@ fn session_model_launch_arguments_reach_list_and_board() {
         "pypi-synthetic-canary",
         "123456:synthetic_public_canary",
     ] {
-        for provider in ["codex", "claude", "dsh"] {
+        for provider in ["codex", "claude", "retired"] {
             cases.push((
                 provider,
                 json!(["--model", model]),

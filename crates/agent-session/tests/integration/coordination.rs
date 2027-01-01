@@ -1341,7 +1341,7 @@ fn self_targeting_context_set_if_absent_preserves_an_existing_declaration() {
             "--tier",
             "program",
             "--summary",
-            "generic DSH context",
+            "generic context",
             "--format",
             "json",
         ],
@@ -1373,7 +1373,7 @@ fn self_targeting_context_set_if_absent_preserves_an_existing_declaration() {
             "--tier",
             "program",
             "--summary",
-            "fresh DSH context",
+            "fresh context",
             "--format",
             "json",
         ],
@@ -1382,7 +1382,7 @@ fn self_targeting_context_set_if_absent_preserves_an_existing_declaration() {
     assert_eq!(created.code, 0, "stderr={}", created.stderr_text());
     assert_eq!(data(&created)["changed"], true);
     assert_eq!(data(&created)["context"]["tier"], "program");
-    assert_eq!(data(&created)["context"]["summary"], "fresh DSH context");
+    assert_eq!(data(&created)["context"]["summary"], "fresh context");
 
     let cleared = run_with_env(
         &checkout,
@@ -4597,7 +4597,7 @@ fn descendant_pid_reader_waits_for_complete_publication_and_enforces_deadline() 
 }
 
 #[test]
-fn dsh_tmux_owned_entrypoints_refuse_before_provider_side_effects() {
+fn retired_tmux_owned_entrypoints_refuse_before_provider_side_effects() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let state_dir = tmp.path().join("state");
     let checkout = tmp.path().join("checkout");
@@ -4615,7 +4615,7 @@ fn dsh_tmux_owned_entrypoints_refuse_before_provider_side_effects() {
             state_arg.as_str(),
             verb,
             "--agent",
-            "dsh",
+            "retired",
             "--cwd",
             checkout_arg.as_str(),
         ];
@@ -4655,7 +4655,7 @@ fn dsh_tmux_owned_entrypoints_refuse_before_provider_side_effects() {
             "activity",
             "setup",
             "--agent",
-            "dsh",
+            "retired",
             "--dry-run",
             "--format",
             "json",
@@ -4671,7 +4671,7 @@ fn dsh_tmux_owned_entrypoints_refuse_before_provider_side_effects() {
     assert_eq!(refused_setup.stdout_json()["error"]["code"], "parse-error");
     assert!(
         !provider_marker.exists(),
-        "the unsupported DSH activity setup must refuse before invoking a provider binary"
+        "the unsupported activity setup must refuse before invoking a provider binary"
     );
 }
 

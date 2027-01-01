@@ -33,7 +33,7 @@ use crate::SessionTitleState;
 
 use clap::{
     Args, Parser, Subcommand, ValueEnum, ValueHint,
-    builder::{PossibleValue, PossibleValuesParser, TypedValueParser},
+    builder::{PossibleValuesParser, TypedValueParser},
 };
 use nils_common::cli_contract::OutputFormat;
 use serde::{Deserialize, Serialize};
@@ -1832,9 +1832,6 @@ pub enum AgentKind {
     Claude,
     #[value(skip)]
     Agy,
-    /// Retained for reading existing session records; no new launch accepts it.
-    #[value(skip)]
-    Dsh,
 }
 
 impl AgentKind {
@@ -1843,7 +1840,6 @@ impl AgentKind {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Agy => "agy",
-            Self::Dsh => "dsh",
         }
     }
 
@@ -1854,7 +1850,6 @@ impl AgentKind {
             "codex" => Some(Self::Codex),
             "claude" => Some(Self::Claude),
             "agy" => Some(Self::Agy),
-            "dsh" => Some(Self::Dsh),
             _ => None,
         }
     }
@@ -1866,12 +1861,7 @@ fn start_agent_value_parser() -> impl TypedValueParser<Value = AgentKind> {
 }
 
 fn activity_provider_value_parser() -> impl TypedValueParser<Value = AgentKind> {
-    PossibleValuesParser::new([
-        PossibleValue::new("codex"),
-        PossibleValue::new("claude"),
-        PossibleValue::new("dsh").hide(true),
-    ])
-    .map(|value: String| {
+    PossibleValuesParser::new(["codex", "claude"]).map(|value: String| {
         AgentKind::from_name(&value).expect("activity provider parser validates provider values")
     })
 }

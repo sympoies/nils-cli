@@ -34,18 +34,6 @@ pub(in crate::serve) async fn dispatch_coordination_notification(
         update_notification_undeliverable(&state, &candidate, "coordination-disabled").await;
         return;
     }
-    // DSH (an external `dsh` lane or a dsh launch-profile pane) has no serve
-    // prompt route; its policy hook claims the reminder at a model-step
-    // boundary through `message reminder`.
-    if record.agent == AgentKind::Dsh.as_str() {
-        update_notification_undeliverable(
-            &state,
-            &candidate,
-            crate::coordination::NOTIFICATION_REASON_HOOK_DELIVERED,
-        )
-        .await;
-        return;
-    }
     if crate::claude_structured::is_ours(&record)
         || coordination_notification_provider_unsupported(&record)
     {

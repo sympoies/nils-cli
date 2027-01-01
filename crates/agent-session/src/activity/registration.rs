@@ -65,13 +65,6 @@ pub(super) fn provider_config_path(agent: AgentKind) -> Result<PathBuf, CliError
                 None,
             ));
         }
-        AgentKind::Dsh => {
-            return Err(CliError::usage(
-                "unsupported-activity-agent",
-                "dsh activity comes from the dsh-runtime-kit bridge hook installed by the launch profile, or from the external runtime's liveness sidecar; there is no provider activity configuration to manage",
-                Some(serde_json::json!({ "agent": agent.as_str() })),
-            ));
-        }
     })
 }
 

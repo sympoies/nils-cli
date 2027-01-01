@@ -396,58 +396,7 @@ fn launch_env_allowlist_is_configurable_and_refuses_credentials() {
 }
 
 #[test]
-fn start_rejects_the_retired_dsh_agent_value() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let mut command = Command::new(bin::resolve("agent-session"));
-    nils_test_support::cmd::strip_ambient_managed_session_env(&mut command);
-    let output = command
-        .arg("--state-dir")
-        .arg(tmp.path().join("state"))
-        .args(["start", "--agent", "dsh", "--format", "json"])
-        .output()
-        .unwrap();
-
-    assert_eq!(output.status.code(), Some(64));
-    let body: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(body["error"]["code"], "parse-error");
-    assert!(!tmp.path().join("state/sessions").exists());
-}
-
-#[test]
-fn retained_activity_hook_and_notify_accept_dsh_without_advertising_it() {
-    use agent_session::cli::{ActivityCommand, AgentKind, Cli, Command as SessionCommand};
-    use clap::{CommandFactory, Parser};
-
-    let hook = Cli::try_parse_from(["agent-session", "activity", "hook", "--agent", "dsh"])
-        .expect("retained DSH activity hook");
-    let SessionCommand::Activity(activity) = hook.command else {
-        panic!("activity command");
-    };
-    let ActivityCommand::Hook(args) = activity.command else {
-        panic!("activity hook command");
-    };
-    assert_eq!(args.agent, AgentKind::Dsh);
-
-    let notify = Cli::try_parse_from([
-        "agent-session",
-        "activity",
-        "notify",
-        "--agent",
-        "dsh",
-        "{}",
-    ])
-    .expect("retained DSH activity notification");
-    let SessionCommand::Activity(activity) = notify.command else {
-        panic!("activity command");
-    };
-    let ActivityCommand::Notify(args) = activity.command else {
-        panic!("activity notify command");
-    };
-    assert_eq!(args.agent, AgentKind::Dsh);
-
-    let help = Cli::command().render_help().to_string();
-    assert!(!help.contains("dsh"));
-
+fn activity_completions_offer_only_supported_hook_providers() {
     let completion = Command::new(bin::resolve("agent-session"))
         .args(["completion", "zsh"])
         .output()
@@ -465,10 +414,6 @@ fn retained_activity_hook_and_notify_accept_dsh_without_advertising_it() {
         assert!(
             agent_suggestion.contains(":AGENT:(codex claude)"),
             "supported-provider completions should be preserved: {agent_suggestion}"
-        );
-        assert!(
-            !agent_suggestion.contains("dsh"),
-            "retired DSH must stay hidden from completion: {agent_suggestion}"
         );
     }
 }

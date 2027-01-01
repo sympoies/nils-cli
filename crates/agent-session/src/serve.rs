@@ -422,9 +422,7 @@ impl AgentLaunchProfiles {
         let Some(raw) = non_empty_env("AGENT_SESSION_LAUNCH_PROFILES") else {
             return Ok(Self::default());
         };
-        let profiles = Self::from_json(&raw)?;
-        reject_retired_dsh_launch_profiles(&profiles)?;
-        Ok(profiles)
+        Self::from_json(&raw)
     }
 
     fn from_json(raw: &str) -> Result<Self, CliError> {
@@ -712,25 +710,11 @@ fn run_agent_profile_readiness(mut command: ProcessCommand, timeout: Duration) -
 /// is parsed at startup, returning the accepted ids in order.
 pub(crate) fn validate_launch_profiles_json(raw: &str) -> Result<Vec<String>, CliError> {
     let profiles = AgentLaunchProfiles::from_json(raw)?;
-    reject_retired_dsh_launch_profiles(&profiles)?;
     Ok(profiles
         .entries
         .into_iter()
         .map(|profile| profile.id)
         .collect())
-}
-
-fn reject_retired_dsh_launch_profiles(profiles: &AgentLaunchProfiles) -> Result<(), CliError> {
-    if profiles
-        .entries
-        .iter()
-        .any(|profile| profile.agent == AgentKind::Dsh)
-    {
-        return Err(invalid_agent_launch_profiles(
-            "DSH launch profiles are retired; remove the profile and configure a supported agent",
-        ));
-    }
-    Ok(())
 }
 
 fn invalid_agent_launch_profiles(message: &str) -> CliError {
@@ -6365,9 +6349,7 @@ async fn reconcile_coordination_notifications(state: Arc<ServeState>) {
     }
 }
 
-/// A recipient with no delivery path: a retained record whose agent this build
-/// no longer knows (a retired `hermes` pane). Deferring would retry it until
-/// the pane is replaced. DSH recipients are hook-delivered before this check.
+/// Unknown recipients have no delivery path. Deferring would retry indefinitely.
 fn coordination_notification_provider_unsupported(record: &crate::SessionRecord) -> bool {
     AgentKind::from_name(&record.agent).is_none()
 }
@@ -6394,7 +6376,7 @@ fn terminal_notification_waiting(
                     .is_some_and(|last_turn| last_turn.outcome == "completed")
                 && turn.current_turn.is_none()
         }),
-        AgentKind::Agy | AgentKind::Dsh => false,
+        AgentKind::Agy => false,
     }
 }
 
@@ -6839,6 +6821,7 @@ async fn resume_handler_inner(
         let _mutation = mutation;
         let _journal_owner = crate::lifecycle::ServeGuard::enter("resume");
         let record = load_session_record(&context, &id)?;
+        crate::session_model::ensure_supported_session(&record)?;
         if crate::session_agent_profile(&record).is_some()
             && let Err(error) = crate::admission::check_relaunch(&context, &record)
             && !matches!(
@@ -8128,7 +8111,7 @@ const ATTACH_REPLAY_RESET: &str = "\x1b]8;;\x1b\\\x1b[0m\x0f";
 /// edge — the client then repaints the same content correctly underneath, which
 /// is what surfaced as a duplicated, mangled attach screen.
 ///
-/// This is provider-agnostic on purpose: Codex, Claude Code, and DSH all
+/// This is provider-agnostic on purpose: Codex and Claude Code both
 /// stream through this one capture path, and each of their TUIs repaints over
 /// this baseline on its next render or on the resize the client sends right
 /// after attach.
@@ -8801,7 +8784,7 @@ fn provider_prompt_new_runtime_source_authorized(record: &crate::SessionRecord) 
         Some(AgentKind::Claude) => {
             resume.provider == "claude" && resume.capture_method == "claude-explicit-session-id"
         }
-        Some(AgentKind::Agy | AgentKind::Dsh) | None => false,
+        Some(AgentKind::Agy) | None => false,
     }
 }
 
@@ -8820,7 +8803,7 @@ fn provider_prompt_pending_fresh_runtime(record: &crate::SessionRecord) -> bool 
                 && resume.capture_method == "claude-explicit-session-id"
                 && !resume.session_id.trim().is_empty()
         }),
-        Some(AgentKind::Agy | AgentKind::Dsh) | None => false,
+        Some(AgentKind::Agy) | None => false,
     }
 }
 
@@ -9027,7 +9010,7 @@ async fn next_outbound_message(
 /// After a fresh (re)attach the client rebuilds its terminal emulator from
 /// scratch and sends its real size as the first resize frame. A `resize-window`
 /// to dimensions the tmux pane already has is a no-op — no SIGWINCH — so a
-/// full-screen agent (codex/claude/dsh) never repaints, and the client is
+/// full-screen agent (codex/claude) never repaints, and the client is
 /// left rendering the stale pre-attach snapshot mis-wrapped against its new
 /// grid. Force exactly one guaranteed size change on that first resize so the
 /// agent redraws its whole frame into the fresh grid. The short pause lets the

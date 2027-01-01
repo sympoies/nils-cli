@@ -17,40 +17,40 @@ pub(crate) struct ModelSettings {
 
 pub(crate) use agent_hook::session_metadata::{effort_label, model_label};
 
-pub(crate) fn is_retired_dsh_session(record: &SessionRecord) -> bool {
-    record.agent == "dsh"
-        || record.provider_resume.as_ref().is_some_and(|resume| {
-            resume.provider == "dsh"
-                || resume.capture_method.starts_with("dsh-")
-                || resume.extra.contains_key("dsh_history_root")
-        })
-        || record
-            .runtime
-            .as_ref()
-            .is_some_and(|runtime| runtime.kind == "dsh_external")
-}
-
-pub(crate) fn retired_dsh_session_error(record: &SessionRecord) -> CliError {
-    let profile_id = crate::session_agent_profile(record);
-    let message = if profile_id.is_some() {
-        "this session uses a retired DSH launch profile and cannot be resumed; create a new session with a supported agent"
-    } else {
-        "this session uses a retired DSH identity and cannot be resumed; create a new session with a supported agent"
-    };
-    CliError::runtime(
+pub(crate) fn ensure_supported_session(record: &SessionRecord) -> Result<(), CliError> {
+    use crate::AgentKind;
+    let unsupported_resume = record.provider_resume.as_ref().is_some_and(|resume| {
+        AgentKind::from_name(&resume.provider).is_none()
+            || resume
+                .capture_method
+                .strip_suffix("-history-exact-id")
+                .is_some_and(|provider| AgentKind::from_name(provider).is_none())
+            || resume
+                .extra
+                .keys()
+                .filter_map(|key| key.strip_suffix("_history_root"))
+                .any(|provider| AgentKind::from_name(provider).is_none())
+    });
+    if AgentKind::from_name(&record.agent).is_some()
+        && !unsupported_resume
+        && !crate::has_unknown_runtime(record)
+    {
+        return Ok(());
+    }
+    Err(CliError::runtime(
         "unsupported-agent-profile",
-        message,
+        "this session uses an unsupported agent or runtime. Create a new session with a supported agent",
         Some(json!({
             "id": record.id,
-            "agent_profile": profile_id,
+            "agent_profile": crate::session_agent_profile(record),
             "agent": record.agent,
         })),
-    )
+    ))
 }
 
 impl ModelSettings {
     pub(crate) fn from_launch(agent: &str, args: &[String]) -> Self {
-        if !matches!(agent, "codex" | "claude" | "dsh") {
+        if !matches!(agent, "codex" | "claude") {
             return Self::default();
         }
         let mut settings = Self::default();
@@ -423,7 +423,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     #[test]
-    fn supported_provider_with_dsh_prefixed_profile_is_not_retired() {
+    fn supported_provider_with_arbitrary_profile_is_not_retired() {
         let record: SessionRecord = serde_json::from_value(json!({
             "schema_version": "agent-session.session.v1",
             "id": "supported-profile",
@@ -441,12 +441,12 @@ mod tests {
                 "tmux_session": "supported-profile",
                 "generation": 1,
                 "started_at": "2026-01-01T00:00:00Z",
-                "agent_profile": "dsh-migration"
+                "agent_profile": "retired-migration"
             }
         }))
         .unwrap();
 
-        assert!(!is_retired_dsh_session(&record));
+        assert!(ensure_supported_session(&record).is_ok());
     }
 
     #[test]
@@ -494,7 +494,7 @@ mod tests {
                 Some("high"),
             ),
             (
-                "dsh",
+                "claude",
                 vec!["--model=local-model"],
                 Some("local-model"),
                 None,

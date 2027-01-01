@@ -339,7 +339,7 @@ returns `409 session-incarnation-conflict` before provider dispatch.
 
 A provider whose file sandbox makes the state directory read-only can still
 report turn activity. Append `--via http` to each hook command, for example
-`agent-session activity hook --agent dsh --event pre_llm_call --via http`.
+`agent-session activity hook --agent claude --event UserPromptSubmit --via http`.
 The hook then posts the same payload to the daemon's loopback
 `POST /activity/hook/v1`, authenticated by the session capability that the
 managed runtime already exports through `AGENT_SESSION_CAPABILITY_FILE`.
@@ -548,10 +548,9 @@ fail-closed.
   `capabilities.codex_account_switch` / `capabilities.claude_account_switch`.
 - `AGENT_SESSION_LAUNCH_PROFILES`: JSON array of server-owned launch profiles.
   Only profiles whose executable, optional provider root, and readiness probe
-  pass are advertised. Only Codex and Claude profiles are supported. Retired
-  DSH profiles are rejected with an actionable configuration error and must be
-  removed before starting the daemon. Retained DSH session records can be read,
-  but resume refuses them with an unsupported-profile error.
+  pass are advertised. Only Codex and Claude profiles are supported. Remove
+  unsupported profiles before startup. Stored sessions with an unknown agent
+  remain visible and return `unsupported-agent-profile` on resume.
 - `AGENT_SESSION_CODEX_RUNTIME=raw|app-server`: force the Codex runtime choice.
   The default probes the installed CLI and degrades to raw TUI when the audited
   app-server capability or a private runtime directory is unavailable. See

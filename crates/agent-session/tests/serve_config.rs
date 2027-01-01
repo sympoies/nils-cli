@@ -212,7 +212,7 @@ fn check_accepts_the_same_document_as_json() {
 }
 
 #[test]
-fn check_rejects_a_retired_dsh_launch_profile_with_actionable_error() {
+fn check_rejects_an_unsupported_launch_profile_with_actionable_error() {
     let fixture = Fixture::new();
     let config = fixture.write(
         "serve.toml",
@@ -220,10 +220,10 @@ fn check_rejects_a_retired_dsh_launch_profile_with_actionable_error() {
 schema_version = "agent-session.serve-config.v1"
 
 [[launch_profiles]]
-id = "dsh-workbench"
-label = "DSH"
-agent = "dsh"
-agent_bin = "/opt/example/dsh"
+id = "retired-workbench"
+label = "retired"
+agent = "retired"
+agent_bin = "/opt/example/retired"
 "#,
     );
 
@@ -234,7 +234,7 @@ agent_bin = "/opt/example/dsh"
         error["message"]
             .as_str()
             .expect("error message")
-            .contains("DSH launch profiles are retired")
+            .contains("launch profiles must reference a supported base agent")
     );
 }
 

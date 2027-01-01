@@ -660,6 +660,13 @@ pub(crate) async fn response(
                 CliError::runtime("serve-operation-failed", "serve operation failed", None)
             })
         });
+    // Refusing an unsupported stored record is read-only, even for HTTP callers.
+    if error
+        .as_ref()
+        .is_some_and(|e| e.code() == "unsupported-agent-profile")
+    {
+        return response;
+    }
     let context = context.clone();
     let operation = operation.to_owned();
     let refreshed = tokio::task::spawn_blocking(move || {

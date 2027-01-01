@@ -159,7 +159,7 @@ async fn post_write_admission_checks_the_live_identity() {
     let fixture = DirectFixture::new("claude");
     let context = &fixture.state.context;
     let mut other = test_record("other", "hs-other");
-    other.agent = "dsh".into();
+    other.agent = "retired".into();
     fs::create_dir_all(session_dir(context, &other.id)).unwrap();
     crate::write_session_record(context, &other).unwrap();
     let inventory = set_up_inventory(&fixture);

@@ -111,14 +111,6 @@ pub(super) fn normalize_provider_hook(
         (AgentKind::Claude, "Notification", Some("idle_prompt")) => {
             (TurnEventKind::TurnCompleted, None, Confidence::Observed)
         }
-        (AgentKind::Dsh, "pre_llm_call", _) => {
-            (TurnEventKind::TurnStarted, None, Confidence::Observed)
-        }
-        (AgentKind::Dsh, "post_llm_call", _) => (
-            TurnEventKind::TurnCompleted,
-            None,
-            Confidence::Authoritative,
-        ),
         _ => return Ok(None),
     };
     let failure_reason = (agent == AgentKind::Claude && event_name == "StopFailure")

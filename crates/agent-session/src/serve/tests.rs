@@ -172,7 +172,7 @@ fn launch_profiles_accept_a_bounded_double_ctrl_c_graceful_shutdown_contract() {
 fn launch_profiles_reject_the_retired_hermes_base_agent() {
     let tmp = tempfile::TempDir::new().unwrap();
     let launcher = executable(&tmp.path().join("launcher"), "#!/bin/sh\nexit 0\n");
-    let raw = json!([{ "id": "dsh-workbench", "label": "DSH", "agent": "hermes", "agent_bin": launcher }])
+    let raw = json!([{ "id": "retired-workbench", "label": "Retired", "agent": "hermes", "agent_bin": launcher }])
             .to_string();
     let error = AgentLaunchProfiles::from_json(&raw).expect_err("hermes is no longer an alias");
     assert_eq!(error.code(), "invalid-agent-launch-profiles");
@@ -180,23 +180,27 @@ fn launch_profiles_reject_the_retired_hermes_base_agent() {
 }
 
 #[test]
-fn environment_launch_profiles_reject_retired_dsh_profiles() {
+fn environment_launch_profiles_reject_unsupported_profiles() {
     let tmp = tempfile::TempDir::new().unwrap();
     let profiles = json!([{
-        "id": "dsh-workbench",
-        "label": "DSH",
-        "agent": "dsh",
-        "agent_bin": tmp.path().join("dsh-launcher")
+        "id": "retired-workbench",
+        "label": "Retired",
+        "agent": "retired",
+        "agent_bin": tmp.path().join("retired-launcher")
     }])
     .to_string();
     let lock = GlobalStateLock::new();
     let _profiles = EnvGuard::set(&lock, "AGENT_SESSION_LAUNCH_PROFILES", &profiles);
 
     let error = AgentLaunchProfiles::from_environment()
-        .expect_err("the live environment must not re-enable retired DSH launches");
+        .expect_err("the live environment must not re-enable unsupported launches");
 
     assert_eq!(error.code(), "invalid-agent-launch-profiles");
-    assert!(error.message().contains("DSH launch profiles are retired"));
+    assert!(
+        error
+            .message()
+            .contains("launch profiles must reference a supported base agent")
+    );
 }
 
 #[test]
@@ -2089,7 +2093,7 @@ async fn websocket_subscription_recovers_fresh_claude_transcript_and_first_promp
 async fn websocket_unsubscribed_client_gets_binary_only_and_unsupported_ack() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let state_dir = tmp.path().join("state");
-    seed_session(&state_dir, "ws-unsupported", "dsh", "hs-dsh-ws");
+    seed_session(&state_dir, "ws-unsupported", "retired", "hs-retired-ws");
     let tmux = minimal_tmux(tmp.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -5658,7 +5662,7 @@ async fn history_resume_refuses_a_conversation_a_live_session_already_owns() {
 }
 
 #[tokio::test]
-async fn fresh_dsh_create_is_rejected_without_side_effects() {
+async fn unknown_agent_create_is_rejected_without_side_effects() {
     let tmp = tempfile::TempDir::new().unwrap();
     let cwd = tmp.path().join("repo");
     fs::create_dir(&cwd).unwrap();
@@ -5672,21 +5676,25 @@ async fn fresh_dsh_create_is_rejected_without_side_effects() {
             "/sessions",
             Some(TOKEN),
             json!({
-                "agent":"dsh", "id":"fresh-dsh", "cwd":cwd,
+                "agent":"retired", "id":"fresh-retired", "cwd":cwd,
             }),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "body={body}");
-    assert_eq!(body["error"]["code"], "unsupported-agent");
+    assert_eq!(body["error"]["code"], "invalid-agent");
     assert!(
         body["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("no longer supported")
+            .contains("unknown agent: retired")
     );
     assert!(!log.exists(), "a retired agent must not launch tmux");
-    assert!(!tmp.path().join("sessions/fresh-dsh/session.json").exists());
+    assert!(
+        !tmp.path()
+            .join("sessions/fresh-retired/session.json")
+            .exists()
+    );
 }
 
 #[tokio::test]
@@ -8604,23 +8612,11 @@ async fn create_imports_claude_session_after_oversized_transcript_line() {
 }
 
 #[tokio::test]
-async fn create_provider_resume_id_rejects_retired_dsh_agent() {
+async fn create_provider_resume_id_rejects_unknown_agents() {
     let tmp = tempfile::TempDir::new().unwrap();
     let st = state(tmp.path(), Some(TOKEN), minimal_tmux(tmp.path()));
 
-    let (status, body) = call(
-        router(st.clone()),
-        post_json(
-            "/sessions",
-            Some(TOKEN),
-            json!({ "agent": "hermes", "provider_resume_id": "external-id" }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"]["code"], "invalid-agent");
-
-    for agent in ["dsh"] {
+    for agent in ["hermes", "retired"] {
         let (status, body) = call(
             router(st.clone()),
             post_json(
@@ -8634,7 +8630,7 @@ async fn create_provider_resume_id_rejects_retired_dsh_agent() {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body["error"]["code"], "unsupported-agent");
+        assert_eq!(body["error"]["code"], "invalid-agent");
     }
 }
 
@@ -9632,7 +9628,7 @@ fn coordination_notifications_refuse_providers_without_a_delivery_path() {
     };
     for (id, agent, runtime_kind, unsupported) in [
         ("retained-hermes", "hermes", "tmux", true),
-        ("dsh-pane", "dsh", "tmux", false),
+        ("retired-pane", "retired", "tmux", true),
         ("codex-pane", "codex", "tmux", false),
         ("claude-pane", "claude", "tmux", false),
     ] {
@@ -16720,12 +16716,12 @@ fn attach_replay_closes_state_left_open_by_the_captured_region() {
 async fn websocket_attach_replays_a_pty_ready_snapshot_for_every_provider() {
     // The staircased attach screen was provider-visible but not
     // provider-specific: the same tmux capture path serves Codex, Claude
-    // Code, and DSH, so every provider must receive CRLF-terminated
+    // Code, and other agents, so every provider must receive CRLF-terminated
     // rows from a deterministic origin.
     for (id, agent, tmux_session) in [
         ("ws-replay-codex", "codex", "hs-codex-ws-replay"),
         ("ws-replay-claude", "claude", "hs-claude-ws-replay"),
-        ("ws-replay-dsh", "dsh", "hs-dsh-ws-replay"),
+        ("ws-replay-retired", "retired", "hs-retired-ws-replay"),
     ] {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let state_dir = tmp.path().join("state");
@@ -20696,27 +20692,21 @@ async fn coordination_message_routes_keep_body_out_of_send_and_inbox() {
 }
 
 #[tokio::test]
-async fn coordination_notification_leaves_dsh_recipients_to_hook_delivery() {
-    // A DSH recipient has no serve prompt route: its policy hook claims
-    // the reminder at a model-step boundary (sympoies/nils-cli#2011), so
-    // serve must neither defer the generation forever nor report the
-    // provider unsupported.
-    // A retained record of the retired `hermes` kind has no prompt route,
-    // whichever profile it was launched from.
-    for (agent, dsh_console, expected_reason) in [
-        ("dsh", false, "hook-delivered"),
-        ("dsh", true, "hook-delivered"),
+async fn coordination_notification_rejects_unsupported_recipients() {
+    for (agent, profiled, expected_reason) in [
+        ("retired", false, "provider-unsupported"),
+        ("retired", true, "provider-unsupported"),
         ("hermes", true, "provider-unsupported"),
         ("hermes", false, "provider-unsupported"),
     ] {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         seed_session_with_runtime(tmp.path(), "alpha", "codex", "hs-codex-alpha");
         seed_session_with_runtime(tmp.path(), "beta", agent, "hs-beta");
-        if dsh_console {
+        if profiled {
             let record_path = tmp.path().join("sessions/beta/session.json");
             let mut record: Value =
                 serde_json::from_str(&fs::read_to_string(&record_path).unwrap()).unwrap();
-            record["runtime"]["agent_profile"] = json!("dsh-workbench");
+            record["runtime"]["agent_profile"] = json!("retired-workbench");
             record["agent_bin"] = json!("/opt/agent-console/bin/run-agent-console-workbench");
             fs::write(record_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
         }
@@ -20725,16 +20715,16 @@ async fn coordination_notification_leaves_dsh_recipients_to_hook_delivery() {
         let beta = load_session_record(&state.context, "beta").expect("beta");
         let alpha_capability = provision_ready_coordination_fixture(&state.context, &alpha);
         provision_ready_coordination_fixture(&state.context, &beta);
-        send_notification_fixture(&state, &alpha_capability, "dsh-hook-delivery-0001").await;
+        send_notification_fixture(&state, &alpha_capability, "retired-hook-delivery-0001").await;
         drain_coordination_notifications(state.clone()).await;
         let notification = notification_fixture(tmp.path());
         assert_eq!(
             notification["state"], "undeliverable",
-            "agent={agent} dsh_console={dsh_console} notification={notification}"
+            "agent={agent} profiled={profiled} notification={notification}"
         );
         assert_eq!(
             notification["last_reason"], expected_reason,
-            "agent={agent} dsh_console={dsh_console}"
+            "agent={agent} profiled={profiled}"
         );
         assert_eq!(notification["notified_generation"], 0);
     }

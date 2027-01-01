@@ -224,7 +224,7 @@ fn named_enter_remains_an_explicit_default_saving_action() {
 
 #[test]
 fn printable_picker_key_refuses_an_unsupported_provider_without_input() {
-    let picker = Picker::new("dsh");
+    let picker = Picker::new("retired");
     let output = picker.command("send", &["--key", "s"]);
     assert_eq!(output.code, 1, "{}", output.stdout_text());
     assert_eq!(

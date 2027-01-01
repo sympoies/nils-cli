@@ -82,6 +82,12 @@ pub(super) async fn create_handler(
     };
     let context = state.context.clone();
     let before = load_session_record(&context, &id).ok();
+    if let Some(record) = &before
+        && record.id == id
+        && let Err(error) = crate::session_model::ensure_supported_session(record)
+    {
+        return envelope_err(error);
+    }
     let caller = lifecycle_request::authenticated(&state, &headers);
     let is_attested = attestation.is_some();
     let mut response =
@@ -119,13 +125,6 @@ pub(super) async fn create_handler_inner(
             None,
         ));
     };
-    if agent == AgentKind::Dsh {
-        return envelope_err(CliError::usage(
-            "unsupported-agent",
-            "DSH sessions are no longer supported; create a session with a supported agent",
-            Some(json!({ "agent": body.agent })),
-        ));
-    }
     if agent == AgentKind::Agy && body.agent_profile.is_some() {
         return envelope_err(CliError::usage(
             "agy-launch-overrides-unsupported",
@@ -154,13 +153,6 @@ pub(super) async fn create_handler_inner(
             AgentKind::Agy => agy_account = Some(account),
             AgentKind::Codex => body.codex_account = Some(account),
             AgentKind::Claude => body.claude_account = Some(account),
-            _ => {
-                return envelope_err(CliError::usage(
-                    "invalid-account",
-                    "account requires Codex, Claude or agy",
-                    None,
-                ));
-            }
         }
     }
     if resuming

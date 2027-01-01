@@ -199,7 +199,6 @@ const AGENT_PROFILE_PROVIDER_CONFIG_DIR_RUNTIME_KEY: &str = "agent_profile_provi
 const AGENT_PROFILE_AUTO_RESUME_SUPPORTED_RUNTIME_KEY: &str = "agent_profile_auto_resume_supported";
 const AGENT_PROFILE_GRACEFUL_SHUTDOWN_RUNTIME_KEY: &str = "agent_profile_graceful_shutdown";
 const AGENT_PROFILE_CODEX_USAGE_ACCOUNT_RUNTIME_KEY: &str = "agent_profile_codex_usage_account";
-const DSH_HISTORY_ROOT_PROVIDER_RESUME_KEY: &str = "dsh_history_root";
 const STARTUP_STAGE_FILE: &str = ".startup-stage";
 const STARTUP_FAILURE_FILE: &str = ".startup-failure";
 const STARTUP_DIAGNOSTIC_FILE: &str = ".startup-diagnostic.log";
@@ -1470,6 +1469,14 @@ pub(crate) fn start_session_with_claude_account(
     failure_disposition: StartFailureDisposition,
     claude_account: Option<InitialClaudeAccount>,
 ) -> Result<StartView, CliError> {
+    if let Some(id) = &args.id
+        && validate_id(id).is_ok()
+        && session_dir(context, id).join("session.json").is_file()
+        && let Ok(record) = load_session_record(context, id)
+        && record.id == *id
+    {
+        session_model::ensure_supported_session(&record)?;
+    }
     let mut args = args;
     session_mode::admit_start(context, &args)?;
     if args.move_id.is_none()
@@ -1502,13 +1509,6 @@ fn start_session_inner_unjournaled(
     let initial_lineage =
         origin::for_start(context, args.initial_lineage, args.workspace.as_deref())?;
     let launch_env = launch_env::from_flags(&args.launch_env)?;
-    if args.agent == AgentKind::Dsh {
-        return Err(CliError::usage(
-            "unsupported-start-agent",
-            "DSH sessions are no longer supported; create a session with a supported agent",
-            None,
-        ));
-    }
     validate_agent_args(args.agent, &args.agent_args, Invocation::Interactive)?;
     let cwd = agy::resolve_workspace(args.agent, args.cwd.as_deref())?;
     let _worktree_lifecycle = acquire_worktree_lifecycle(context, &cwd)?;
@@ -2121,17 +2121,6 @@ fn start_resolved_provider_resume_session(
         return Err(error);
     }
 
-    // DSH's durable provider identity becomes valid only after the owning
-    // profile context is persisted.
-    // Re-seed the still-unreleased runtime activity document at that point so
-    // the first provider event is fenced to the exact historical session.
-    if provider_resume.provider == AgentKind::Dsh.as_str()
-        && let Err(error) = activity::activate_runtime(context, &created.record)
-    {
-        cleanup_created_record(context, &created);
-        return Err(error);
-    }
-
     if let Err(err) =
         codex_app_server::configure_runtime(context, &agent_bin, &mut created.record, true)
     {
@@ -2610,13 +2599,6 @@ fn resolve_provider_resume_source(
         AgentKind::Codex => ResumeProvider::Codex,
         AgentKind::Claude => ResumeProvider::Claude,
         AgentKind::Agy => return Err(agy::resume_unsupported()),
-        AgentKind::Dsh => {
-            return Err(CliError::usage(
-                "unsupported-provider-resume-agent",
-                "dsh sessions cannot be imported by provider resume id",
-                Some(json!({ "agent": agent.as_str() })),
-            ));
-        }
     };
     // The shared resolver owns the bounded history scan and returns a structured
     // outcome; the user-facing error text and exit-code mapping stay here.
@@ -2738,7 +2720,7 @@ pub(crate) fn resolve_provider_transcript_path_from_roots(
             );
             budget.truncated
         }
-        AgentKind::Agy | AgentKind::Dsh => return None,
+        AgentKind::Agy => return None,
     };
     if truncated || matches.len() != 1 {
         return None;
@@ -3080,10 +3062,10 @@ fn start_run_tmux(
         AgentKind::Claude => {
             parts.push("-p".to_string());
         }
-        AgentKind::Agy | AgentKind::Dsh => {
+        AgentKind::Agy => {
             return Err(CliError::usage(
                 "unsupported-run-agent",
-                "dsh does not support one-shot run mode",
+                "this agent does not support one-shot run mode",
                 None,
             ));
         }
@@ -4074,7 +4056,7 @@ fn update_session_title_if_revision(
     // session would show a stale name in the terminal while the console shows the
     // new one. Claude exposes `/rename <name>` as a runtime rename, so push the
     // new title into the live pane to keep the two in sync. Best-effort: a tmux
-    // hiccup must not fail the title update, and Codex/DSH have no such display
+    // hiccup must not fail the title update, and Codex has no such display
     // name so this is Claude-only and only when the title actually changed.
     if status == "running"
         && AgentKind::from_name(&record.agent) == Some(AgentKind::Claude)
@@ -5994,15 +5976,13 @@ fn validate_durable_profile_resume_context(
 fn durable_profile_resume_context(
     record: &SessionRecord,
 ) -> Result<Option<DurableProfileResumeContext>, CliError> {
+    session_model::ensure_supported_session(record)?;
     let Some(profile_id) = session_agent_profile(record) else {
         return Ok(None);
     };
     let Some(agent) = AgentKind::from_name(&record.agent) else {
         return Err(profile_metadata_unavailable(profile_id));
     };
-    if agent == AgentKind::Dsh {
-        return Err(session_model::retired_dsh_session_error(record));
-    }
     let Some(agent_bin) = record
         .agent_bin
         .as_deref()
@@ -6448,17 +6428,18 @@ where
     Ok((prepared, deleted))
 }
 
-fn is_retired_external_runtime(record: &SessionRecord) -> bool {
-    record
-        .runtime
-        .as_ref()
-        .is_some_and(|runtime| runtime.kind == "dsh_external")
+fn has_unknown_runtime(record: &SessionRecord) -> bool {
+    record.runtime.as_ref().is_some_and(|runtime| {
+        !matches!(
+            runtime.kind.as_str(),
+            "tmux" | codex_app_server::RUNTIME_KIND
+        )
+    })
 }
 
 fn ensure_session_deletion_supported(record: &SessionRecord) -> Result<(), CliError> {
-    if is_retired_external_runtime(record) {
-        // Retiring the runtime engine supplies no proof that an issued lane
-        // has stopped and no authority to dispose of its durable state.
+    if has_unknown_runtime(record) {
+        // Absence of a tmux target cannot prove an unknown runtime stopped.
         return Err(session_termination_error(
             record,
             SessionTerminationFailure::RuntimeIdentityUnavailable,
@@ -9590,16 +9571,7 @@ fn validate_resume_metadata(
             Some(json!({ "id": record.id.clone(), "agent": record.agent.clone() })),
         )
     })?;
-    let dsh_history_resume = agent == AgentKind::Dsh
-        && provider_resume.provider == AgentKind::Dsh.as_str()
-        && provider_resume.capture_method == "dsh-history-exact-id"
-        && session_agent_profile(record).is_some()
-        && provider_resume
-            .extra
-            .get(DSH_HISTORY_ROOT_PROVIDER_RESUME_KEY)
-            .and_then(Value::as_str)
-            .is_some_and(|root| Path::new(root).is_absolute());
-    if provider_resume.provider != agent.as_str() && !dsh_history_resume {
+    if provider_resume.provider != agent.as_str() {
         return Err(CliError::data(
             "session-provider-mismatch",
             "session provider resume metadata does not match the agent",
@@ -9611,24 +9583,19 @@ fn validate_resume_metadata(
         ));
     }
     validate_stored_agent_args(record, agent)?;
-    let expected_args = if dsh_history_resume {
-        Some(canonical_dsh_provider_resume_args(
-            &provider_resume.session_id,
-        ))
-    } else {
+    let expected_args =
         canonical_provider_resume_args(agent, &record.cwd, &provider_resume.session_id)
-    }
-    .ok_or_else(|| {
-        CliError::data(
-            "session-not-resumable",
-            format!("session provider is not resumable: {}", record.id),
-            Some(json!({
-                "id": record.id.clone(),
-                "agent": record.agent.clone(),
-                "provider": provider_resume.provider.clone(),
-            })),
-        )
-    })?;
+            .ok_or_else(|| {
+                CliError::data(
+                    "session-not-resumable",
+                    format!("session provider is not resumable: {}", record.id),
+                    Some(json!({
+                        "id": record.id.clone(),
+                        "agent": record.agent.clone(),
+                        "provider": provider_resume.provider.clone(),
+                    })),
+                )
+            })?;
     if provider_resume.session_id.trim().is_empty() || provider_resume.resume_args != expected_args
     {
         return Err(CliError::data(
@@ -9658,12 +9625,8 @@ pub(crate) fn canonical_provider_resume_args(
             "--no-alt-screen".to_string(),
         ]),
         AgentKind::Claude => Some(vec!["--resume".to_string(), session_id.to_string()]),
-        AgentKind::Agy | AgentKind::Dsh => None,
+        AgentKind::Agy => None,
     }
-}
-
-fn canonical_dsh_provider_resume_args(session_id: &str) -> Vec<String> {
-    vec!["--resume".to_string(), session_id.to_string()]
 }
 
 fn repo_name_from_cwd(cwd: &str) -> Option<String> {
@@ -14740,11 +14703,7 @@ fi
     fn create_record_untitled_default_ids_do_not_repeat_agent_slug() {
         let tmp = tempfile::TempDir::new().unwrap();
 
-        for (agent, slug) in [
-            (AgentKind::Codex, "codex"),
-            (AgentKind::Claude, "claude"),
-            (AgentKind::Dsh, "dsh"),
-        ] {
+        for (agent, slug) in [(AgentKind::Codex, "codex"), (AgentKind::Claude, "claude")] {
             let context = test_context(&tmp.path().join(slug));
             let id = create_test_record_id(&context, agent, None, None);
 
@@ -15279,7 +15238,7 @@ fi
         let mut record = load_session_record(context, id).unwrap();
         let incarnation = format!("retired-{id}");
         record.runtime = Some(super::RuntimeInfo {
-            kind: "dsh_external".to_string(),
+            kind: "external-worker".to_string(),
             tmux_session: record.tmux_session.clone(),
             generation: 1,
             started_at: record.created_at.clone(),
@@ -15527,15 +15486,6 @@ fi
         let views = super::session_views::list_sessions(&context, Some(&tmux)).unwrap();
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].agent, "hermes");
-    }
-
-    #[test]
-    fn interactive_dsh_records_are_tmux_backed_and_not_external() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let context = test_context(tmp.path());
-        let id = create_test_record_id(&context, AgentKind::Dsh, None, Some("profile-dsh"));
-        let record = load_session_record(&context, &id).unwrap();
-        assert_eq!(record.runtime.as_ref().unwrap().kind, "tmux");
     }
 
     #[test]
@@ -16289,14 +16239,14 @@ fi
         let context = test_context(tmp.path());
         let id = create_test_record_id(
             &context,
-            AgentKind::Dsh,
+            AgentKind::Claude,
             None,
             Some("profiled-graceful-delete"),
         );
         let mut record = load_session_record(&context, &id).unwrap();
         record.runtime.as_mut().unwrap().extra.insert(
             "agent_profile".to_string(),
-            serde_json::json!("dsh-workbench"),
+            serde_json::json!("fixture-workbench"),
         );
         record.runtime.as_mut().unwrap().extra.insert(
             "agent_profile_graceful_shutdown".to_string(),
@@ -16370,14 +16320,14 @@ fi
         let context = test_context(tmp.path());
         let id = create_test_record_id(
             &context,
-            AgentKind::Dsh,
+            AgentKind::Claude,
             None,
             Some("profiled-graceful-delete-success"),
         );
         let mut record = load_session_record(&context, &id).unwrap();
         record.runtime.as_mut().unwrap().extra.insert(
             "agent_profile".to_string(),
-            serde_json::json!("dsh-workbench"),
+            serde_json::json!("fixture-workbench"),
         );
         record.runtime.as_mut().unwrap().extra.insert(
             "agent_profile_graceful_shutdown".to_string(),

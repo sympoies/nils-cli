@@ -64,22 +64,10 @@ fn claude_blocking_stop_continuation_resolves_after_quiet_threshold() {
 
 #[test]
 fn missing_completion_has_uniform_read_only_uncertainty() {
-    for agent in [AgentKind::Codex, AgentKind::Claude, AgentKind::Dsh] {
+    for agent in [AgentKind::Codex, AgentKind::Claude] {
         let tmp = tempfile::tempdir().unwrap();
         let clock = TestClock::freeze();
-        let (context, mut created) = test_session_for_agent(&tmp, agent);
-        if agent == AgentKind::Dsh {
-            created.record.agent_bin =
-                Some(tmp.path().join("fixture-launcher").display().to_string());
-            created
-                .record
-                .runtime
-                .as_mut()
-                .unwrap()
-                .extra
-                .insert("agent_profile".into(), json!("fixture"));
-            write_session_record(&context, &created.record).unwrap();
-        }
+        let (context, created) = test_session_for_agent(&tmp, agent);
         activate_runtime(&context, &created.record).unwrap();
         for (kind, key) in [
             (TurnEventKind::TurnStarted, "start"),

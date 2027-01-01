@@ -112,7 +112,7 @@ pub(super) fn validate_stored_agent_args(
             .agent_args
             .iter()
             .find_map(|arg| reserved_claude_resume_arg(arg)),
-        AgentKind::Agy | AgentKind::Dsh => None,
+        AgentKind::Agy => None,
     };
     if let Some(flag) = flag {
         return Err(CliError::data(

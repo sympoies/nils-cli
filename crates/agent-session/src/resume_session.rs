@@ -21,8 +21,12 @@ pub(super) fn resume_expecting(
     tmux_bin: &Path,
     expected: Option<String>,
 ) -> Result<SessionView, CliError> {
+    let observed = load_session_record(context, id);
+    if let Ok(record) = &observed {
+        session_model::ensure_supported_session(record)?;
+    }
     crate::lifecycle::attempt(context, id, "resume", || {
-        let observed = load_session_record(context, id)?;
+        let observed = observed?;
         let (lock, record) =
             session_record::lock_for_relaunch(context, &observed, expected.as_deref())?;
         let outcome = resume_session_locked(context, record, tmux_bin)?;
@@ -109,9 +113,7 @@ pub(super) fn resume_runtime<T>(
     {
         return Err(runtime.unsupported_resume());
     }
-    if session_model::is_retired_dsh_session(&record) {
-        return Err(session_model::retired_dsh_session_error(&record));
-    }
+    session_model::ensure_supported_session(&record)?;
     ensure_session_lifecycle_mutation_allowed(context, &record)?;
     let _worktree_lifecycle = acquire_worktree_lifecycle(context, Path::new(&record.cwd))?;
     match restart::resume_status(tmux_bin, &record) {

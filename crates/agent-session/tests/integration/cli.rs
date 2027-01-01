@@ -1432,18 +1432,18 @@ fn activity_events_are_runtime_bound_private_and_deterministic() {
 }
 
 #[test]
-fn dsh_launch_profile_admits_dsh_activity_for_profile_backed_panes_only() {
+fn activity_projects_session_and_turn_ids_in_the_provider_domain() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let state_dir = tmp.path().join("state");
     let cwd = tmp.path().join("repo");
     fs::create_dir_all(&cwd).expect("repo dir");
     let (tmux_bin, tmux_log) = fake_tmux(tmp.path());
-    let dsh_launcher = fake_agent(tmp.path(), "dsh-workbench-launcher");
+    let launcher = fake_agent(tmp.path(), "fixture-launcher");
 
     let state_arg = state_dir.to_string_lossy().to_string();
     let cwd_arg = cwd.to_string_lossy().to_string();
     let tmux_arg = tmux_bin.to_string_lossy().to_string();
-    let dsh_launcher_arg = dsh_launcher.to_string_lossy().to_string();
+    let launcher_arg = launcher.to_string_lossy().to_string();
     let tmux_log_arg = tmux_log.to_string_lossy().to_string();
     let start = run(
         tmp.path(),
@@ -1458,7 +1458,7 @@ fn dsh_launch_profile_admits_dsh_activity_for_profile_backed_panes_only() {
             "--tmux-bin",
             &tmux_arg,
             "--agent-bin",
-            &dsh_launcher_arg,
+            &launcher_arg,
             "--format",
             "json",
         ],
@@ -1470,96 +1470,12 @@ fn dsh_launch_profile_admits_dsh_activity_for_profile_backed_panes_only() {
         .expect("session id")
         .to_string();
     let record_path = state_dir.join("sessions").join(&id).join("session.json");
-    let mut record: Value =
-        serde_json::from_slice(&fs::read(&record_path).expect("session record"))
-            .expect("session json");
+    let record: Value = serde_json::from_slice(&fs::read(&record_path).expect("session record"))
+        .expect("session json");
     let runtime_id = record["runtime"]["launch_id"]
         .as_str()
         .expect("runtime id")
         .to_string();
-    // A dsh pane is only started through a server-owned launch profile, which
-    // the CLI cannot select; project the record serve would have written.
-    record["agent"] = json!("dsh");
-    record["runtime"]["agent_profile"] = json!("dsh-workbench");
-    record["runtime"]
-        .as_object_mut()
-        .expect("runtime object")
-        .remove("codex_attention_authority");
-    fs::write(
-        &record_path,
-        serde_json::to_vec_pretty(&record).expect("serialize session record"),
-    )
-    .expect("write session record");
-
-    let hook_env = [
-        ("AGENT_SESSION_ID", id.as_str()),
-        ("AGENT_SESSION_RUNTIME_ID", runtime_id.as_str()),
-        ("AGENT_SESSION_STATE_DIR", state_arg.as_str()),
-    ];
-    let bridge_hook = |event: &str| {
-        run_with_stdin(
-            tmp.path(),
-            &["activity", "hook", "--agent", "dsh", "--event", event],
-            &hook_env,
-            &json!({
-                "session_id": "provider-session",
-                "turn_id": "bridge-turn-1"
-            })
-            .to_string(),
-        )
-    };
-    let activity_status = || {
-        run(
-            tmp.path(),
-            &[
-                "--state-dir",
-                &state_arg,
-                "activity",
-                "status",
-                &id,
-                "--format",
-                "json",
-            ],
-            &[],
-        )
-    };
-
-    let bridge_started = bridge_hook("pre_llm_call");
-    assert_eq!(
-        bridge_started.code,
-        0,
-        "stderr={}",
-        bridge_started.stderr_text()
-    );
-    let bridge_started_status = activity_status().stdout_json();
-    let bridge_started_state = &data(&bridge_started_status)["turn_state"];
-    assert_eq!(bridge_started_state["phase"], "working");
-    assert_eq!(bridge_started_state["source"]["provider"], "dsh");
-    assert_eq!(
-        bridge_started_state["current_turn"]["provider_turn_id"],
-        projected_provider_identifier(&runtime_id, "dsh", "turn", "bridge-turn-1")
-    );
-    let bridge_started_revision = bridge_started_state["revision"]
-        .as_u64()
-        .expect("bridge started revision");
-
-    let bridge_completed = bridge_hook("post_llm_call");
-    assert_eq!(
-        bridge_completed.code,
-        0,
-        "stderr={}",
-        bridge_completed.stderr_text()
-    );
-    let bridge_completed_status = activity_status().stdout_json();
-    let bridge_completed_state = &data(&bridge_completed_status)["turn_state"];
-    assert_eq!(bridge_completed_state["phase"], "waiting");
-    assert_eq!(bridge_completed_state["last_turn"]["outcome"], "completed");
-    assert!(
-        bridge_completed_state["revision"]
-            .as_u64()
-            .expect("bridge completed revision")
-            > bridge_started_revision
-    );
 
     let submit = |provider: &str, event_id: &str, kind: &str| {
         run_with_stdin(
@@ -1589,15 +1505,15 @@ fn dsh_launch_profile_admits_dsh_activity_for_profile_backed_panes_only() {
         )
     };
 
-    let started = submit("dsh", "evt-dsh-start", "turn_started");
+    let started = submit("codex", "evt-start", "turn_started");
     assert_eq!(started.code, 0, "stderr={}", started.stderr_text());
     let started_json = started.stdout_json();
     let started_state = &data(&started_json)["turn_state"];
     assert_eq!(started_state["phase"], "working");
-    assert_eq!(started_state["source"]["provider"], "dsh");
+    assert_eq!(started_state["source"]["provider"], "codex");
     assert_eq!(
         started_state["current_turn"]["provider_turn_id"],
-        projected_provider_identifier(&runtime_id, "dsh", "turn", "1")
+        projected_provider_identifier(&runtime_id, "codex", "turn", "1")
     );
     let activity: Value = serde_json::from_slice(
         &fs::read(
@@ -1611,60 +1527,16 @@ fn dsh_launch_profile_admits_dsh_activity_for_profile_backed_panes_only() {
     .expect("activity JSON");
     assert_eq!(
         activity["provider_session_id"],
-        projected_provider_identifier(&runtime_id, "dsh", "session", "provider-session")
+        projected_provider_identifier(&runtime_id, "codex", "session", "provider-session")
     );
     assert_ne!(
         activity["provider_session_id"],
-        projected_provider_identifier(&runtime_id, "codex", "session", "provider-session")
+        projected_provider_identifier(&runtime_id, "claude", "session", "provider-session")
     );
     let retired_provider = submit("hermes", "evt-retired-provider", "progress");
     assert_eq!(
         retired_provider.stdout_json()["error"]["code"],
         "activity-provider-unsupported"
-    );
-
-    record["agent_bin"] = json!("dsh-workbench-launcher");
-    fs::write(
-        &record_path,
-        serde_json::to_vec_pretty(&record).expect("serialize relative launcher record"),
-    )
-    .expect("write relative launcher record");
-    let relative_launcher = submit("dsh", "evt-relative-launcher", "progress");
-    assert_eq!(
-        relative_launcher.stdout_json()["error"]["code"],
-        "activity-provider-mismatch"
-    );
-
-    record["agent"] = json!("codex");
-    record["agent_bin"] = json!(dsh_launcher_arg);
-    fs::write(
-        &record_path,
-        serde_json::to_vec_pretty(&record).expect("serialize codex profile record"),
-    )
-    .expect("write codex profile record");
-    let other_agent = submit("dsh", "evt-other-agent", "progress");
-    assert_eq!(
-        other_agent.stdout_json()["error"]["code"],
-        "activity-provider-mismatch",
-        "a non-dsh profile cannot claim the DSH provider transport"
-    );
-
-    record["agent"] = json!("dsh");
-    record["agent_bin"] = Value::Null;
-    record["runtime"]
-        .as_object_mut()
-        .expect("runtime object")
-        .remove("agent_profile");
-    fs::write(
-        &record_path,
-        serde_json::to_vec_pretty(&record).expect("serialize profile-less DSH record"),
-    )
-    .expect("write profile-less DSH record");
-    let profileless_dsh = submit("dsh", "evt-profileless-dsh", "progress");
-    assert_eq!(
-        profileless_dsh.stdout_json()["error"]["code"],
-        "activity-provider-mismatch",
-        "changing the agent field cannot turn an ordinary session into a DSH pane"
     );
 }
 
@@ -6646,58 +6518,6 @@ fn parse_context_data_and_session_reference_errors_follow_contract() {
 }
 
 #[test]
-fn delete_retired_external_runtime_preserves_existing_state() {
-    let tmp = tempfile::TempDir::new().expect("tempdir");
-    let state_dir = tmp.path().join("state");
-    let id = "retained-external";
-    let dir = write_session_record(&state_dir, id, "codex", "hs-retained-external");
-    let record_path = dir.join("session.json");
-    let mut record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
-    record["runtime"] = json!({
-        "kind": "dsh_external", "tmux_session": "hs-retained-external", "generation": 1,
-        "started_at": "2000-01-01T00:00:00Z", "launch_id": "retired-incarnation"
-    });
-    fs::write(&record_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
-    let sidecar = dir.join("retired-sidecar.json");
-    fs::write(&sidecar, b"{\"opaque_receipt\":\"retain\"}\n").unwrap();
-    let before = [record_path, sidecar].map(|path| {
-        let bytes = fs::read(&path).unwrap();
-        (path, bytes)
-    });
-    let (tmux_bin, tmux_calls) = fake_tmux(tmp.path());
-    let output = run(
-        tmp.path(),
-        &[
-            "--state-dir",
-            state_dir.to_str().unwrap(),
-            "delete",
-            id,
-            "--format",
-            "json",
-        ],
-        &[
-            ("AGENT_SESSION_TMUX_BIN", tmux_bin.to_str().unwrap()),
-            ("AGENT_SESSION_FAKE_TMUX_LOG", tmux_calls.to_str().unwrap()),
-            ("AGENT_SESSION_FAKE_TMUX_ABSENT", "1"),
-        ],
-    );
-    assert_eq!(output.code, 1, "{}", output.stderr_text());
-    let payload = output.stdout_json();
-    assert_eq!(payload["error"]["code"], "session-termination-failed");
-    assert_eq!(
-        payload["error"]["details"]["reason"],
-        "runtime-identity-unavailable"
-    );
-    for (path, bytes) in before {
-        assert_eq!(fs::read(path).unwrap(), bytes);
-    }
-    assert!(
-        !tmux_calls.exists(),
-        "retained external deletion must not signal tmux"
-    );
-}
-
-#[test]
 fn list_ignores_retired_mode_registry_without_changing_existing_state() {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let state_dir = tmp.path().join("state");
@@ -9823,80 +9643,6 @@ fn resume_refuses_non_resumable_or_invalid_identity_without_starting_tmux() {
             .iter()
             .all(|call| call.first().is_none_or(|arg| arg != "new-session")),
         "resume refusals should not create tmux sessions: {calls:?}"
-    );
-}
-
-#[test]
-fn resume_refuses_a_retained_hermes_dsh_profile_record_with_actionable_error() {
-    let tmp = tempfile::TempDir::new().expect("tempdir");
-    let state_dir = tmp.path().join("state");
-    let cwd = tmp.path().join("repo");
-    let history_root = tmp.path().join("dsh-sessions");
-    fs::create_dir_all(&cwd).expect("repo dir");
-    let (tmux_bin, tmux_log) = fake_tmux(tmp.path());
-    let launcher = fake_agent(tmp.path(), "run-agent-console-dsh");
-    let session = write_resumable_session_record_with_agent_bin(
-        &state_dir,
-        "retained-dsh-tui",
-        "hermes",
-        "hs-hermes-retained-dsh-tui",
-        &cwd,
-        &["--resume", "dsh-one"],
-        Some(&launcher),
-    );
-    let record_path = session.join("session.json");
-    let mut record: Value =
-        serde_json::from_str(&fs::read_to_string(&record_path).unwrap()).unwrap();
-    record["provider_resume"]["provider"] = json!("dsh");
-    record["provider_resume"]["session_id"] = json!("dsh-one");
-    record["provider_resume"]["capture_method"] = json!("dsh-history-exact-id");
-    record["provider_resume"]["dsh_history_root"] = json!(history_root);
-    record["runtime"]["agent_profile"] = json!("dsh-tui");
-    fs::write(&record_path, serde_json::to_string_pretty(&record).unwrap())
-        .expect("retained hermes fixture");
-    let before = fs::read(&record_path).expect("record before resume");
-
-    let state_arg = state_dir.to_string_lossy().to_string();
-    let tmux_arg = tmux_bin.to_string_lossy().to_string();
-    let tmux_log_arg = tmux_log.to_string_lossy().to_string();
-    let resumed = run(
-        tmp.path(),
-        &[
-            "--state-dir",
-            &state_arg,
-            "resume",
-            "retained-dsh-tui",
-            "--tmux-bin",
-            &tmux_arg,
-            "--format",
-            "json",
-        ],
-        &[
-            ("AGENT_SESSION_FAKE_TMUX_LOG", tmux_log_arg.as_str()),
-            ("AGENT_SESSION_FAKE_TMUX_HAS_SESSION", "0"),
-        ],
-    );
-    assert_eq!(resumed.code, 1, "stdout={}", resumed.stdout_text());
-    let refusal = resumed.stdout_json();
-    assert_eq!(refusal["ok"], false);
-    assert_eq!(refusal["error"]["code"], "unsupported-agent-profile");
-    assert!(
-        refusal["error"]["message"]
-            .as_str()
-            .expect("error message")
-            .contains("retired DSH launch profile")
-    );
-    assert_eq!(
-        fs::read(&record_path).expect("record after resume"),
-        before,
-        "a refused retained record must stay byte-identical"
-    );
-    let calls = tmux_calls(&tmux_log);
-    assert!(
-        calls
-            .iter()
-            .all(|call| call.first().is_none_or(|arg| arg != "new-session")),
-        "a refused retained record must not start tmux: {calls:?}"
     );
 }
 

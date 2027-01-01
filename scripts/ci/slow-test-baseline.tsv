@@ -51,11 +51,11 @@ nils-agent-session::guarded_send	live_composer::wrapped_submit::owned_word_wrapp
 nils-agent-session::guarded_send	live_composer::wrapped_submit::uncertain_wrapped_rendering_never_submits
 nils-agent-session::guarded_send	repair::notice::notice_summary_contract_reaches_native_transport_with_exact_bytes
 nils-agent-session::integration	cli::activity_events_are_runtime_bound_private_and_deterministic
+nils-agent-session::integration	cli::activity_projects_session_and_turn_ids_in_the_provider_domain
 nils-agent-session::integration	cli::codex_adapter_uses_authoritative_notify_after_conservative_raw_stop
 nils-agent-session::integration	cli::codex_composed_notify_fans_out_while_activity_lock_is_contended
 nils-agent-session::integration	cli::codex_protocol_authority_suppresses_permission_hook_and_breach_fails_closed
 nils-agent-session::integration	cli::delete_uses_launch_identity_after_runtime_stops_before_first_delete
-nils-agent-session::integration	cli::dsh_launch_profile_admits_dsh_activity_for_profile_backed_panes_only
 nils-agent-session::integration	cli::fake_tmux_call_log_times_out_behind_a_live_writer
 nils-agent-session::integration	cli::lifecycle_review_generated_id_is_resolved_after_prompt_input
 nils-agent-session::integration	cli::send_retries_a_swallowed_enter_through_real_tmux

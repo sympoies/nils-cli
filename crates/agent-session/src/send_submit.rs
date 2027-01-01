@@ -1135,6 +1135,6 @@ mod exact_composer_tests {
         ] {
             assert_eq!(exact_composer_input("codex", pane), None);
         }
-        assert_eq!(exact_composer_input("dsh", "› "), None);
+        assert_eq!(exact_composer_input("retired", "› "), None);
     }
 }

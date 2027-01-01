@@ -474,10 +474,10 @@ pub(crate) fn validate_value(label: &str, value: &str) -> Result<(), CliError> {
     let value_bytes = trimmed.as_bytes();
     let is_separator = |byte: u8| matches!(byte, b'-' | b'.');
     let grammar_valid = if label == "acceptance.synthetic" {
-        let Some(suffix) = trimmed.strip_prefix("DSH-METADATA-") else {
+        let Some(suffix) = trimmed.strip_prefix("SESSION-METADATA-") else {
             return Err(request_error(
                 "metadata-value-invalid",
-                "acceptance.synthetic values must use the DSH-METADATA public marker grammar",
+                "acceptance.synthetic values must use the SESSION-METADATA public marker grammar",
             ));
         };
         !suffix.is_empty()

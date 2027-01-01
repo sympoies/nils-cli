@@ -1441,10 +1441,7 @@ fn provider_session_for_runtime(
         .as_ref()
         .and_then(|resume| {
             let provider = AgentKind::from_name(&resume.provider)?;
-            let accepted = resume.provider == record.agent
-                || (provider == AgentKind::Dsh
-                    && session_accepts_activity_provider(record, &resume.provider));
-            accepted.then_some((resume, provider))
+            (resume.provider == record.agent).then_some((resume, provider))
         })
         .map(|(resume, provider)| {
             projected_provider_identifier(runtime_id, provider, "session", &resume.session_id)
@@ -2562,9 +2559,7 @@ fn ingest_event_with_lock(
     let record_lock = pending::acquire_record(context, &observed.id, lock_mode, admission)?;
     let record = load_session_record(context, &observed.id)?;
     crate::ensure_same_session_identity(&observed, &record)?;
-    if !claude_stream::admitted(&record, admission)
-        || !session_accepts_activity_provider(&record, &event.provider)
-    {
+    if !claude_stream::admitted(&record, admission) || event.provider != record.agent {
         return Err(CliError::data(
             "activity-provider-mismatch",
             "activity event provider does not match the session provider",
@@ -2889,26 +2884,6 @@ fn ingest_event_with_lock(
         turn_state: state,
         duplicate: false,
     })
-}
-
-fn session_accepts_activity_provider(record: &SessionRecord, provider: &str) -> bool {
-    if provider == AgentKind::Dsh.as_str() {
-        return dsh_profile_transport(record)
-            || crate::validate_resume_metadata(record).is_ok_and(|(r, _)| r.provider == provider);
-    }
-    provider == record.agent
-}
-
-/// A tmux pane started through a dsh launch profile. External dsh workers own
-/// their activity through the plugin-owned lane instead, and a record without
-/// a server-owned profile launcher cannot claim the DSH provider transport.
-pub(crate) fn dsh_profile_transport(record: &SessionRecord) -> bool {
-    record.agent == AgentKind::Dsh.as_str()
-        && crate::session_agent_profile(record).is_some()
-        && record
-            .agent_bin
-            .as_deref()
-            .is_some_and(|agent_bin| Path::new(agent_bin).is_absolute())
 }
 
 pub fn activity_status(context: &CliContext, id: &str) -> Result<ActivityResult, CliError> {
@@ -3473,7 +3448,7 @@ pub(crate) fn doctor(
                     Vec::new(),
                 ),
             },
-            AgentKind::Agy | AgentKind::Dsh => (
+            AgentKind::Agy => (
                 false,
                 None,
                 None,
@@ -3512,12 +3487,12 @@ pub(crate) fn doctor(
                     "Claude settings hooks compose additively and execute with the user's permissions",
                     "Refresh activity setup --agent claude before upgrade: PermissionRequest requires a 600s hook; answers support reviewed Claude Code 2.1.317 only",
                 ),
-                AgentKind::Agy | AgentKind::Dsh => (
+                AgentKind::Agy => (
                     "unverified",
-                    "profile-launched dsh panes report pre_llm_call as observed start and post_llm_call as authoritative completion through the DSH bridge hook (activity hook --agent dsh); external dsh workers take turn evidence only from their plugin-owned liveness sidecar",
-                    "no provider attention correlation exists for dsh panes or external workers",
-                    "the dsh-runtime-kit bundle owns the DSH bridge hook and Cordis registration; no files are managed here",
-                    &*crate::command_identity::dsh_readiness_guidance(),
+                    "turn evidence is supplied by the runtime bridge",
+                    "provider hook attention correlation is unavailable",
+                    "no provider hook files are managed here",
+                    &*crate::command_identity::bridge_readiness_guidance(),
                 ),
             };
         let audited = version
@@ -3555,7 +3530,7 @@ pub(crate) fn doctor(
                 },
                 "hook",
             ),
-            AgentKind::Agy | AgentKind::Dsh => ("unverified", "bridge hook or external runtime"),
+            AgentKind::Agy => ("unverified", "bridge hook or external runtime"),
         };
         let mut guidance = if matches!(classification, "unavailable" | "unverified") {
             format!(
@@ -3785,9 +3760,7 @@ fn audited_floor(agent: AgentKind) -> (u64, u64, u64) {
     match agent {
         AgentKind::Codex => (0, 144, 1),
         AgentKind::Claude => (2, 1, 206),
-        // No provider activity pipeline exists for dsh; the config-path gate
-        // refuses `--agent dsh` before any floor comparison can run.
-        AgentKind::Agy | AgentKind::Dsh => (u64::MAX, 0, 0),
+        AgentKind::Agy => (u64::MAX, 0, 0),
     }
 }
 
@@ -3856,10 +3829,7 @@ fn provider_specs(agent: AgentKind) -> Vec<ProviderSpec> {
                 matcher: None,
             },
         ],
-        // agent-session installs no dsh hooks: profile panes receive the
-        // dsh-runtime-kit bridge hook from their launcher, and external workers
-        // report through their liveness sidecar.
-        AgentKind::Claude | AgentKind::Agy | AgentKind::Dsh => Vec::new(),
+        AgentKind::Claude | AgentKind::Agy => Vec::new(),
     }
 }
 

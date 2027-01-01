@@ -163,7 +163,7 @@ pub(crate) fn initial_provider_resume_plan(
                 ..Default::default()
             }
         }
-        AgentKind::Codex | AgentKind::Agy | AgentKind::Dsh => InitialProviderPlan::default(),
+        AgentKind::Codex | AgentKind::Agy => InitialProviderPlan::default(),
     };
     Ok(plan)
 }

@@ -158,7 +158,7 @@ fn resume_metrics_ignores_stale_configuration_and_oversized_receipts() {
 #[test]
 fn resume_metrics_leaves_other_providers_uninstrumented() {
     let tmp = tempfile::tempdir().unwrap();
-    let (context, record) = fixture(tmp.path(), "dsh");
+    let (context, record) = fixture(tmp.path(), "retired");
     let dir = session_dir(&context, &record.id);
     let gate = dir.join("fixture-gate");
     release_gate(&context, &record, LaunchKind::Resume, &gate).unwrap();

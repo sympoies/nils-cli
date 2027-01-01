@@ -1666,12 +1666,17 @@ to 4096 bytes of redacted stderr when available. This also covers a Claude
 pane that disappears after creation succeeds. Inspect logs before resuming,
 since a new launch clears the previous diagnostic files.
 
-## Retained DSH session records
+## Sessions with an unsupported agent or runtime
 
-`agent-session` no longer starts DSH sessions. Existing session records remain
-readable, but resume returns an actionable unsupported-profile error without
-changing the record or starting a tmux session. Remove DSH launch profiles from
-the serve configuration before starting the daemon.
+`list` shows the stored agent name alongside current sessions. Start and resume
+refuse records with an unsupported agent, provider resume identity, or runtime
+with `unsupported-agent-profile` before locking or changing the record or
+contacting tmux. Remove unsupported launch profiles before starting the daemon.
+
+An upgrade leaves session and conversation files in place. Explicit deletion
+of a tmux session requires the usual runtime identity checks and removes only
+that session directory. An unknown runtime kind blocks deletion, including
+when the matching resume sidecar supplies the runtime.
 
 ## Switch provider accounts
 

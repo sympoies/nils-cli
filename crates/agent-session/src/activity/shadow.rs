@@ -1097,7 +1097,7 @@ mod tests {
         assert!(!eligible("codex", "running", &fresh));
         assert!(eligible("codex", "running", &unknown));
         assert!(eligible("claude", "running", &unknown));
-        assert!(!eligible("dsh", "running", &unknown));
+        assert!(!eligible("retired", "running", &unknown));
         assert!(!eligible("codex", "stopped", &unknown));
         let mut completed = fresh.clone();
         completed.phase = TurnPhase::Waiting;

@@ -635,9 +635,8 @@ DocumentOptions}`. agy adds `DocumentOptions` by itself for a PDF. `args` equals
 `rawInput`, and `locations` repeats the path. A link inside the workspace that
 points outside also asks. A relative or `~` path fails inside agy without a
 request. In one session, a read under the system temporary directory did not
-ask. agy also lists more members of the two options objects, and
-`AudioOptions`, `SpreadsheetOptions` and `VideoOptions`. They were not observed
-and stay refused.
+ask. agy also lists more members of the two options objects and options
+for audio, workbooks and video. These were not observed and stay refused.
 
 ### Write approvals
 

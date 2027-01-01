@@ -1343,7 +1343,6 @@ fn frozen_normalized_fixtures_parse_and_contain_no_content_keys() {
     for fixture in [
         include_str!("../../../tests/fixtures/activity/codex-events.jsonl"),
         include_str!("../../../tests/fixtures/activity/claude-events.jsonl"),
-        include_str!("../../../tests/fixtures/activity/dsh-events.jsonl"),
         events,
     ] {
         for forbidden in [

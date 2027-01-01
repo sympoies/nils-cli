@@ -658,13 +658,13 @@ mod tests {
             "schema_version": REQUEST_SCHEMA,
             "session_id": "alpha",
             "session_incarnation": "launch-alpha",
-            "agent": "dsh",
-            "event": "pre_llm_call",
+            "agent": "codex",
+            "event": "UserPromptSubmit",
             "payload": "{}",
         });
         let (agent, _) =
             parse_request(&headers, valid.to_string().as_bytes()).expect("valid request");
-        assert_eq!(agent, AgentKind::Dsh);
+        assert_eq!(agent, AgentKind::Codex);
 
         let mut long_selector = valid.clone();
         long_selector["event"] = json!("e".repeat(MAX_SELECTOR_CHARS + 1));
