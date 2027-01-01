@@ -236,6 +236,55 @@ async fn activity_terminal_failures_win_over_a_blocked_successful_retry() {
     }
 }
 
+fn root_lost_event(sessions_root: &std::path::Path) -> notify::Result<NotifyEvent> {
+    Ok(
+        NotifyEvent::new(EventKind::Remove(notify::event::RemoveKind::Folder))
+            .add_path(sessions_root.to_path_buf()),
+    )
+}
+
+// A superseded watcher generation can deliver its queued removal after the
+// rearm already recreated the root. That stale notification must not degrade
+// a healthy broker even when the capacity-one change queue is full
+// (sympoies/nils-cli#5429).
+#[test]
+fn stale_root_lost_notification_does_not_degrade_a_recreated_root() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let sessions_root = tmp.path().join("sessions");
+    std::fs::create_dir_all(&sessions_root).unwrap();
+    let (lifecycle, _lifecycle_rx) = watch::channel(ActivityBrokerLifecycle::Ready);
+    let (tx, _rx) = mpsc::channel(1);
+    tx.try_send(ActivityChange::Refresh).expect("occupy queue");
+    activity_watch_callback(
+        root_lost_event(&sessions_root),
+        &tx,
+        &lifecycle,
+        &sessions_root,
+    );
+    assert_eq!(*lifecycle.borrow(), ActivityBrokerLifecycle::Ready);
+}
+
+// The fail-safe boundary the stale case must not cross: while the root is
+// genuinely gone and the queued RootLost cannot be delivered, the broker
+// still degrades so session polling reconciles instead of stalling deaf.
+#[test]
+fn genuine_root_lost_with_a_full_queue_still_degrades() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let sessions_root = tmp.path().join("sessions");
+    std::fs::create_dir_all(&sessions_root).unwrap();
+    std::fs::remove_dir_all(&sessions_root).unwrap();
+    let (lifecycle, _lifecycle_rx) = watch::channel(ActivityBrokerLifecycle::Ready);
+    let (tx, _rx) = mpsc::channel(1);
+    tx.try_send(ActivityChange::Refresh).expect("occupy queue");
+    activity_watch_callback(
+        root_lost_event(&sessions_root),
+        &tx,
+        &lifecycle,
+        &sessions_root,
+    );
+    assert_eq!(*lifecycle.borrow(), ActivityBrokerLifecycle::Degraded);
+}
+
 #[tokio::test(start_paused = true)]
 async fn activity_channel_close_during_backoff_prevents_recovery() {
     let mut run = Recovery::new(Arc::new(|_, _| Err(synthetic_failure())));

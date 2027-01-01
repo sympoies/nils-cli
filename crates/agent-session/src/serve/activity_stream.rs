@@ -96,6 +96,24 @@ pub(super) fn activity_notify_event_relevant(event: &NotifyEvent) -> bool {
         )
 }
 
+/// Reports a removal or rename of the watched sessions root itself, and only
+/// while that root is actually missing.
+///
+/// A superseded watcher generation can deliver its queued root removal after
+/// the rearm already recreated the directory (sympoies/nils-cli#5429). Such a
+/// stale notification describes a past loss that no longer exists; treating it
+/// as a current loss would degrade a healthy broker, and degradation is
+/// terminal until restart. Falling through to the generic notification path
+/// keeps the coalescing refresh as the only consequence.
+pub(super) fn activity_notify_event_root_lost(event: &NotifyEvent, sessions_root: &Path) -> bool {
+    !sessions_root.is_dir()
+        && matches!(
+            event.kind,
+            EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
+        )
+        && event.paths.iter().any(|path| path == sessions_root)
+}
+
 pub(super) fn shadow_refresh_interval() -> tokio::time::Interval {
     let mut interval = tokio::time::interval(Duration::from_secs(15));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

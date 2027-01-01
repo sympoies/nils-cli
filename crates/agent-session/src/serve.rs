@@ -90,7 +90,7 @@ use crate::{
     send_input_serialized, session_clipboard_buffer, session_dir, start_provider_resume_session,
     update_session_title_if_revision,
 };
-use activity_stream::activity_notify_event_relevant;
+use activity_stream::{activity_notify_event_relevant, activity_notify_event_root_lost};
 
 mod account_drain;
 mod activity_recovery;
@@ -2228,13 +2228,6 @@ fn activity_watch_callback(
             "activity filesystem notification failed; activity stream disabled",
         ),
     }
-}
-
-fn activity_notify_event_root_lost(event: &NotifyEvent, sessions_root: &Path) -> bool {
-    matches!(
-        event.kind,
-        EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
-    ) && event.paths.iter().any(|path| path == sessions_root)
 }
 
 fn collect_activity_stream_sessions(
