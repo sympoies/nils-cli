@@ -214,6 +214,10 @@ pub(crate) fn claude_window(record: &SessionRecord) -> Option<u64> {
     for_record(record).claude_window_tokens
 }
 
+pub(crate) fn codex_account_applicable(args: &[String]) -> bool {
+    derive("codex", args, true).facts.account_applicable
+}
+
 pub(crate) fn account_applicable(record: &SessionRecord) -> bool {
     for_record(record).account_applicable
 }

@@ -20,7 +20,6 @@ pub(crate) struct Moment {
 }
 
 impl Moment {
-    #[allow(dead_code)] // Guarded deletion and admission supply fresh observations in #5315.
     pub(crate) fn current() -> Self {
         #[cfg(target_os = "linux")]
         let boot = crate::linux_boot_id().ok();
@@ -48,7 +47,97 @@ pub(crate) struct Rollout {
     pub sha256: String,
 }
 
-#[derive(Deserialize, Serialize)]
+impl Rollout {
+    pub(crate) fn capture(record: &SessionRecord, conversation: &str) -> Option<Self> {
+        use nils_provider_resume as provider;
+        let root = crate::session_provider_config_dir(record)
+            .or_else(|| {
+                provider::codex_sessions_root()?
+                    .parent()
+                    .map(Path::to_owned)
+            })?
+            .canonicalize()
+            .ok()?;
+        Self::discover(&root, Path::new(&record.cwd), conversation).map(|(rollout, _)| rollout)
+    }
+
+    fn discover(root: &Path, cwd: &Path, conversation: &str) -> Option<(Self, PathBuf)> {
+        use crate::send::claude_notice::store::FileStamp;
+        use nils_provider_resume as provider;
+        use sha2::{Digest, Sha256};
+        use std::fs;
+        use std::io::{Read, Seek};
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+        if root.canonicalize().ok()? != root {
+            return None;
+        }
+        let sessions = root.join("sessions");
+        let mut matches = std::collections::BTreeSet::new();
+        let mut budget = provider::CodexResumeScanBudget::from_env();
+        if sessions.canonicalize().ok()? != sessions
+            || !provider::collect_codex_provider_resume_matches(
+                &sessions,
+                0,
+                conversation,
+                &mut matches,
+                &mut budget,
+            )
+            || budget.truncated
+            || matches.len() != 1
+        {
+            return None;
+        }
+        let path = matches.pop_first()?.path;
+        if path.canonicalize().ok()? != path {
+            return None;
+        }
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .ok()?;
+        let before = file.metadata().ok()?;
+        let stamp = FileStamp::from_metadata(&before)?;
+        let meta = provider::read_codex_resumable_session_meta_from_file(&mut file)?;
+        if before.nlink() != 1
+            || meta.session_id != conversation
+            || fs::canonicalize(&meta.cwd).ok()? != fs::canonicalize(cwd).ok()?
+        {
+            return None;
+        }
+        file.rewind().ok()?;
+        let mut hash = Sha256::new();
+        let mut reader = file.take(before.len().checked_add(1)?);
+        let mut buffer = [0; 8192];
+        let mut bytes = 0;
+        loop {
+            let read = reader.read(&mut buffer).ok()?;
+            if read == 0 {
+                break;
+            }
+            hash.update(&buffer[..read]);
+            bytes += read as u64;
+        }
+        if bytes != before.len()
+            || FileStamp::from_metadata(&reader.get_ref().metadata().ok()?)? != stamp
+            || FileStamp::from_metadata(&fs::symlink_metadata(&path).ok()?)? != stamp
+        {
+            return None;
+        }
+        Some((
+            Self {
+                relative_path: path.strip_prefix(root).ok()?.to_owned(),
+                provider_root: root.to_owned(),
+                bytes,
+                sha256: hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+            },
+            meta.cwd.into(),
+        ))
+    }
+}
+
+#[derive(Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Receipt {
     schema_version: String,
@@ -73,7 +162,7 @@ pub(crate) struct Receipt {
     pub rollout_sha256: String,
 }
 
-fn uuid(value: &str) -> bool {
+pub(crate) fn uuid(value: &str) -> bool {
     uuid::Uuid::parse_str(value).is_ok_and(|id| !id.is_nil() && id.to_string() == value)
 }
 
@@ -95,6 +184,30 @@ fn normalized(path: &Path, absolute: bool) -> bool {
 }
 
 impl Receipt {
+    pub(crate) fn ensure_source_absent(&self, context: &CliContext) -> Result<(), CliError> {
+        // The general scan skips directories without a session document.
+        match std::fs::symlink_metadata(crate::session_dir(context, &self.source_id)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(unknown()),
+        }
+    }
+
+    pub(super) fn rollout_cwd(&self) -> Result<PathBuf, CliError> {
+        if self.cwd.canonicalize().map_err(|_| unknown())? != self.cwd {
+            return Err(unknown());
+        }
+        let (rollout, cwd) =
+            Rollout::discover(&self.provider_root, &self.cwd, &self.conversation_id)
+                .ok_or_else(unknown)?;
+        if rollout.relative_path != self.rollout_path
+            || rollout.bytes != self.rollout_bytes
+            || rollout.sha256 != self.rollout_sha256
+        {
+            return Err(unknown());
+        }
+        Ok(cwd)
+    }
+
     fn valid(&self) -> bool {
         let identity = |id: &TmuxRuntimeIdentity, prior| {
             id.launch_id.as_deref() == Some(self.incarnation.as_str())
@@ -149,7 +262,6 @@ impl Staged {
     }
 }
 
-#[allow(dead_code)] // Called only after guarded stop verification in the deletion slice of #5315.
 pub(crate) fn stage(
     context: &CliContext,
     record: &SessionRecord,

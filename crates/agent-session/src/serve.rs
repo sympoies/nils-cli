@@ -87,8 +87,8 @@ use crate::{
     canonicalize_structured_title_pair, cleanup_session_delete_tombstones, load_session_record,
     non_empty_env, prepare_session_attachment, profile_unavailable, repo_remote_url_from_cwd,
     resolve_tmux_bin, resume_session_by_id, search_workdirs, send_auto_resume_input,
-    send_input_serialized, session_clipboard_buffer, session_dir, session_status,
-    start_provider_resume_session, update_session_title_if_revision,
+    send_input_serialized, session_clipboard_buffer, session_dir, start_provider_resume_session,
+    update_session_title_if_revision,
 };
 use activity_stream::activity_notify_event_relevant;
 
