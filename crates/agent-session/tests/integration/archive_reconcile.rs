@@ -46,18 +46,60 @@ impl Host {
     }
 
     /// Write a Claude transcript from `(type, text or tool, second)` lines.
+    /// When the archive already has live rows for `id`, reuse each matching
+    /// row's timestamp so reconcile checks the same month file regardless of
+    /// calendar date or midnight/month-end crossings in UTC or local time.
     pub(super) fn transcript(&self, id: &str, lines: &[(&str, &str)]) {
+        let mut live_timestamps = std::collections::HashMap::new();
+        let mut turn_timestamps = std::collections::HashMap::new();
+        for (path, bytes) in tree(&self.path("archive")) {
+            if !path.extension().is_some_and(|ext| ext == "jsonl") {
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
+            for line in text.lines() {
+                let Ok(archived) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                if archived["provider_session_id"].as_str() != Some(id) {
+                    continue;
+                }
+                let (Some(turn_id), Some(cls), Some(ts)) = (
+                    archived["turn_id"].as_str(),
+                    archived["cls"].as_str(),
+                    archived["ts"].as_str(),
+                ) else {
+                    continue;
+                };
+                live_timestamps.insert((turn_id.to_owned(), cls.to_owned()), ts.to_owned());
+                turn_timestamps
+                    .entry(turn_id.to_owned())
+                    .or_insert_with(|| ts.to_owned());
+            }
+        }
+
         let mut content = String::new();
         let mut turn = 0;
         for (index, (kind, value)) in lines.iter().enumerate() {
-            let mut row = json!({
-                "uuid": format!("{id}-{index}"), "sessionId": id,
-                "timestamp": format!("2026-12-08T10:00:{index:02}.000Z"),
-            });
             if *kind == "ask" {
                 turn += 1;
+            }
+            let turn_id = format!("p-{turn}");
+            let cls = if *kind == "ask" { "human" } else { "final" };
+            let timestamp = live_timestamps
+                .get(&(turn_id.clone(), cls.to_owned()))
+                .or_else(|| turn_timestamps.get(&turn_id))
+                .cloned()
+                .unwrap_or_else(|| format!("2026-12-08T10:00:{index:02}.000Z"));
+            let mut row = json!({
+                "uuid": format!("{id}-{index}"), "sessionId": id,
+                "timestamp": timestamp,
+            });
+            if *kind == "ask" {
                 row["type"] = "user".into();
-                row["promptId"] = format!("p-{turn}").into();
+                row["promptId"] = turn_id.into();
                 row["turnPromptId"] = row["promptId"].clone();
                 row["message"] = json!({"role": "user", "content": value});
             } else {
@@ -408,7 +450,6 @@ fn the_last_answer_of_a_working_session_is_held_back() {
 fn a_different_live_answer_stays_the_record_of_the_turn() {
     let host = Host::new();
     host.record("claude-one", "claude", Some("aide"), "prov-a");
-    host.transcript("prov-a", &[("ask", "question"), ("say", "transcript text")]);
     let stop = json!({"hook_event_name": "Stop", "session_id": "prov-a", "prompt_id": "p-1",
         "last_assistant_message": "live text"});
     // On a busy host the hook can give up before it stores the row. The row is
@@ -417,6 +458,7 @@ fn a_different_live_answer_stays_the_record_of_the_turn() {
         host.hook("claude-one", &stop, true, &[]);
         !host.answers().is_empty()
     });
+    host.transcript("prov-a", &[("ask", "question"), ("say", "transcript text")]);
     host.reconcile(&[]);
     let archive = tree(&host.path("archive"));
     host.reconcile(&[]);
