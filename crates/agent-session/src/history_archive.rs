@@ -28,6 +28,12 @@ pub(crate) struct ArchivedSession {
     pub(crate) session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) title: Option<String>,
+    /// The model the archived conversation ran under, so an exact-ID resume
+    /// inherits the owner's choice instead of the provider default. Absent in
+    /// archives written before it was recorded, and absent for a session that
+    /// never selected one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) title_state: Option<crate::SessionTitleState>,
     pub(crate) cwd: String,
@@ -92,6 +98,11 @@ pub(crate) fn prepare_session_archive(
         agent_profile,
         session_id: Some(record.id.clone()),
         title: record.title.clone(),
+        // agy also reports the family the provider echoed, so its own verified
+        // binding wins; the shared settings cover the other agents.
+        model: crate::agy::recorded_model(record)
+            .map(str::to_owned)
+            .or_else(|| crate::session_model::ModelSettings::for_record(record).model),
         title_state: record.title_state.clone(),
         cwd: record.cwd.clone(),
         created_at: record.created_at.clone(),

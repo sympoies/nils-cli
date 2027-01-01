@@ -17,9 +17,16 @@ pub(crate) const LOAD_KEY: &str = "agy_acp_load";
 pub(crate) struct Load {
     id: String,
     home: PathBuf,
+    model: Option<String>,
 }
 
 impl Load {
+    /// The model the source conversation ran under, which the resumed launch
+    /// inherits rather than dropping to the provider default (#5681).
+    pub(crate) fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     // A provider_resume binding would prematurely advertise a successful
     // launch and require published process evidence during the handshake.
     pub(crate) fn stage(&self, record: &mut SessionRecord, home: &Path) -> Result<(), CliError> {
@@ -190,12 +197,23 @@ pub(crate) fn admit(
         _ => unknown(),
     })?;
     check_writer(context, id)?;
+    // Every source that names the conversation has to name the same model, or
+    // the resume has no single choice to inherit.
+    let models = records
+        .iter()
+        .map(|record| agy::recorded_model(record).map(str::to_owned))
+        .chain(archive.iter().map(|entry| entry.model.clone()))
+        .collect::<Vec<_>>();
+    if !models.windows(2).all(|pair| pair[0] == pair[1]) {
+        return Err(unknown());
+    }
     Ok(Admission {
         account: account.map(str::to_owned),
         cwd: cwd.to_owned(),
         load: Load {
             id: id.clone(),
             home: home.to_owned(),
+            model: models.first().and_then(|model| model.clone()),
         },
         _guards: guards,
     })
@@ -208,6 +226,7 @@ pub(crate) fn start(
     let request = Request::from_args(&args);
     let tmux = crate::resolve_tmux_bin(args.tmux_bin.as_deref());
     let admitted = admit(context, &request, &tmux)?;
+    let inherited = admitted.load.model().map(str::to_owned);
     args.cwd = Some(admitted.cwd);
     args.agy_account = admitted.account;
     let plan = crate::InitialProviderPlan {
@@ -220,7 +239,7 @@ pub(crate) fn start(
         args.agent,
         args.title.as_deref(),
     )?;
-    crate::lifecycle::attempt_created(context, &journal_id, "start", || {
+    let mut view = crate::lifecycle::attempt_created(context, &journal_id, "start", || {
         crate::start_session_inner_unjournaled(
             context,
             args,
@@ -228,5 +247,14 @@ pub(crate) fn start(
             None,
             Some(plan),
         )
-    })
+    })?;
+    // Report the model the launch actually bound. A launch request that names
+    // another one is the operator's own choice, so it reports neither.
+    let record = crate::load_session_record(context, &view.result.id)?;
+    view.model_source = match (inherited.as_deref(), agy::recorded_model(&record)) {
+        (Some(source), Some(bound)) if source == bound => Some(start_resume::ModelSource::Source),
+        (None, None) => Some(start_resume::ModelSource::Unknown),
+        _ => None,
+    };
+    Ok(view)
 }

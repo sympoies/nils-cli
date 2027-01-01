@@ -42,9 +42,31 @@ pub struct StartView {
     pub(crate) replayed: bool,
     pub(crate) pending_launch: Option<crate::lifecycle::writer::start::PendingLaunch>,
     pub(crate) stop_gaps: StopGaps,
+    /// Where the resumed conversation's model came from, when the resume
+    /// inherits one at all (#5681). Absent for a resume that selects its own.
+    pub(crate) model_source: Option<ModelSource>,
     pub(crate) format: OutputFormat,
     pub result: SessionView,
     pub prompt_delivery_observation: Option<PromptDeliveryObservation>,
+}
+
+/// The provenance of the model a resumed conversation runs under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelSource {
+    /// The source conversation's own recorded model, which the launch bound.
+    Source,
+    /// Neither the source nor a request named one, so the provider default
+    /// applies. The result says so rather than leaving it implicit (#5681).
+    Unknown,
+}
+
+impl ModelSource {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 impl StartView {
@@ -60,13 +82,27 @@ impl StartView {
             replayed: false,
             pending_launch: None,
             stop_gaps: StopGaps::new(),
+            model_source: None,
         }
     }
 
     pub(crate) fn resume_data(&self) -> Value {
         let mut data = json!({"session":self.result});
+        if let Some(source) = self.model_source {
+            data["model_source"] = json!(source.label());
+        }
         report_gaps(&mut data, &self.stop_gaps);
         data
+    }
+}
+
+/// The warning a rendered resume result carries about its model, if any.
+fn model_source_notice(value: &Value) -> &'static str {
+    match value["model_source"].as_str() {
+        Some("unknown") => {
+            "the resumed conversation recorded no model, so this launch runs on the provider default\n"
+        }
+        _ => "",
     }
 }
 
@@ -245,8 +281,9 @@ pub(super) fn run_start(context: &CliContext, mut args: cli::StartArgs) -> i32 {
             },
             |value| {
                 format!(
-                    "started resumed session {}\n{}",
+                    "started resumed session {}\n{}{}",
                     value["session"]["id"],
+                    model_source_notice(&value),
                     source_evidence::gap_text(value)
                 )
             },

@@ -164,6 +164,15 @@ terminal or MCP capabilities.
 See [the capability inventory](https://github.com/sympoies/nils-cli/issues/4391#issuecomment-7353341108)
 and [the launch decision](https://github.com/sympoies/nils-cli/issues/4392).
 
+An exact-ID resume has no `--model`. With no request it inherits the model the
+source conversation's runtime verified and applied, which the source record and
+its history archive both keep. Every source that names the conversation has to
+name the same model. A resume that inherits a model the listing no longer carries
+refuses with `agy-model-unavailable` and creates no session, because the provider
+default would spend quota the owner did not pick. A resume with neither a
+recorded nor a requested model reports `model_source: "unknown"` rather than
+leaving the default implicit.
+
 ### Self-update opt-out
 
 agy replaces its own executable in the background, which a managed session

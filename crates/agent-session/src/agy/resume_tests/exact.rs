@@ -1,8 +1,12 @@
 use super::*;
 use crate::agy::tests::{BEARER, launch_serve_with_env};
+use nils_test_support::EnvGuard;
 use pretty_assertions::assert_eq;
 use std::path::PathBuf;
 use std::process::Command;
+
+/// A model the scripted host lists, so a source can run under it.
+const SOURCE_MODEL: &str = "fixture-configured";
 
 fn seed(h: &Harness, archive: bool) -> PathBuf {
     let path = crate::provider_history::agy::conversations_root(h.home())
@@ -96,6 +100,166 @@ fn exact_start_continues_stopped_history_once() {
     assert_eq!(appended.lines().count(), 1);
     assert!(appended.contains("continue"));
     assert_eq!(refusal(resume(&h, ID)).0, "agy-resume-writer-live");
+}
+
+/// The model option the bridge set on the loaded conversation, if any.
+fn applied_model(h: &Harness) -> Option<String> {
+    fs::read_to_string(h.root.join("model-recorded"))
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// The model a resumed record bound to its own runtime.
+fn recorded_model(h: &Harness, id: &str) -> Option<String> {
+    let record = crate::load_session_record(&h.context, id).unwrap();
+    crate::agy::recorded_model(&record).map(str::to_owned)
+}
+
+/// Seed a stopped (or archived) source that ran under SOURCE_MODEL, then
+/// resume it with no model environment at all.
+fn seed_with_source_model(h: &Harness, archive: bool) {
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", SOURCE_MODEL);
+    // The seeding launch applies SOURCE_MODEL through session/new, so the
+    // conversation has to offer the option to select it.
+    h.touch("model-offered");
+    seed(h, archive);
+    // Only the resumed launch may record a model option: the seeding launch
+    // already applied SOURCE_MODEL and would otherwise satisfy the assertion.
+    fs::write(h.root.join("model-recorded"), b"").unwrap();
+}
+
+#[test]
+fn exact_start_inherits_the_stopped_source_recorded_model() {
+    let h = harness_with(PROVIDER);
+    seed_with_source_model(&h, false);
+    let mut command = start(&h, "inherited");
+    command.env_remove("AGENT_SESSION_AGY_MODEL");
+    let result = run(&mut command);
+    std::assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["data"]["model_source"], "source", "{result}");
+    assert_eq!(
+        recorded_model(&h, "inherited"),
+        Some(SOURCE_MODEL.to_owned())
+    );
+    assert_eq!(applied_model(&h).as_deref(), Some(SOURCE_MODEL));
+}
+
+#[test]
+fn exact_start_inherits_the_archived_source_recorded_model() {
+    let h = harness_with(PROVIDER);
+    seed_with_source_model(&h, true);
+    let mut command = start(&h, "inherited");
+    command.env_remove("AGENT_SESSION_AGY_MODEL");
+    let result = run(&mut command);
+    std::assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["data"]["model_source"], "source", "{result}");
+    assert_eq!(
+        recorded_model(&h, "inherited"),
+        Some(SOURCE_MODEL.to_owned())
+    );
+    assert_eq!(applied_model(&h).as_deref(), Some(SOURCE_MODEL));
+}
+
+#[test]
+fn exact_start_inherits_the_model_without_a_launch_environment() {
+    // A source launched before the model was recorded still knows it through
+    // the runtime binding, which is what the archive keeps as well.
+    let h = harness_with(PROVIDER);
+    let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", SOURCE_MODEL);
+    h.touch("model-offered");
+    seed(&h, false);
+    let record = crate::load_session_record(&h.context, ID).unwrap();
+    let mut cleared = record.clone();
+    cleared.extra.remove("launch_env");
+    crate::write_session_record(&h.context, &cleared).unwrap();
+    let mut command = start(&h, "inherited");
+    command.env_remove("AGENT_SESSION_AGY_MODEL");
+    let result = run(&mut command);
+    std::assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["data"]["model_source"], "source", "{result}");
+    assert_eq!(
+        recorded_model(&h, "inherited"),
+        Some(SOURCE_MODEL.to_owned())
+    );
+}
+
+#[test]
+fn exact_start_says_so_when_the_source_recorded_no_model() {
+    // The harness clears AGENT_SESSION_AGY_MODEL, so this source has none.
+    let h = harness_with(PROVIDER);
+    seed(&h, false);
+    let mut command = start(&h, "unknown");
+    command.env_remove("AGENT_SESSION_AGY_MODEL");
+    let result = run(&mut command);
+    std::assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(recorded_model(&h, "unknown"), None);
+    assert_eq!(result["data"]["model_source"], "unknown", "{result}");
+    assert_eq!(applied_model(&h), None, "no model option may be set");
+}
+
+#[test]
+fn history_resume_inherits_the_archived_source_model() {
+    // History resume shares the exact-ID admission, so the archived model is
+    // the same inheritance and needs its own route covered (#5681).
+    let h = harness_with(PROVIDER);
+    seed_with_source_model(&h, true);
+    let history_id = crate::provider_history::stable_history_id("agy", None, SID);
+    let (_daemon, url) = launch_serve_with_env(
+        &h.context,
+        &h.tmux,
+        h.home(),
+        &[("AGENT_SESSION_AGY_BIN", &h.home().join("fake-agy"))],
+    );
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let endpoint = url
+        .join(&format!("history/sessions/{history_id}/resume"))
+        .unwrap();
+    let lock =
+        h.context
+            .state_dir
+            .join("coordination")
+            .join(crate::start_resume::conversation_lock_name(
+                AgentKind::Agy,
+                SID,
+            ));
+    fs::remove_file(&lock).unwrap();
+    let response: Value = client
+        .post(endpoint)
+        .bearer_auth(BEARER)
+        .json(&json!({}))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    std::assert_eq!(response["ok"], true, "{response}");
+    let id = response["data"]["session"]["id"].as_str().unwrap();
+    assert_eq!(recorded_model(&h, id), Some(SOURCE_MODEL.to_owned()));
+    assert_eq!(applied_model(&h).as_deref(), Some(SOURCE_MODEL));
+}
+
+#[test]
+fn exact_start_reports_a_source_model_the_listing_no_longer_carries() {
+    let h = harness_with(PROVIDER);
+    seed_with_source_model(&h, false);
+    let mut record = crate::load_session_record(&h.context, ID).unwrap();
+    // Replace the recorded model with one the scripted host does not list.
+    record
+        .runtime
+        .as_mut()
+        .unwrap()
+        .extra
+        .insert("agy_acp_model".into(), serde_json::json!("fixture-retired"));
+    record.extra.remove("launch_env");
+    crate::write_session_record(&h.context, &record).unwrap();
+    let mut command = start(&h, "unavailable");
+    command.env_remove("AGENT_SESSION_AGY_MODEL");
+    let result = run(&mut command);
+    assert_eq!(result["error"]["code"], "agy-model-unavailable", "{result}");
+    assert!(methods(&h).is_empty(), "no launch may run");
 }
 
 #[test]

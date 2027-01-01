@@ -56,6 +56,7 @@ fn saved_overlays(root: &Path) -> String {
             agent_profile: Some("profile-a".into()),
             session_id: Some("managed-fixture".into()),
             title: Some("Saved title".into()),
+            model: None,
             title_state: None,
             cwd: "/work/repo".into(),
             created_at: "2026-01-01T00:00:00Z".into(),

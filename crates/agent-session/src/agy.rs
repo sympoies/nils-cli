@@ -260,21 +260,32 @@ fn check_launch_flag(path: &Path, cwd: &Path, home: &Path) -> Result<(), CliErro
     }
 }
 
-/// Admit the configured model only when the launch host's `agy models`
-/// listing carries it verbatim (#4757): the ACP session surface offers model
-/// families while the listing carries concrete ids, and model ids stay
-/// configuration, never a hard-coded table.
-fn verify_model_listed(
-    agent_bin: &Path,
-    cwd: &Path,
-    home: &Path,
-    model: &str,
-) -> Result<(), CliError> {
+/// What the launch host's `agy models` listing said about one model.
+enum Listing {
+    /// The listing carries the id verbatim.
+    Listed,
+    /// The host answered, and the id is not in its list.
+    Unlisted,
+    /// The host produced no usable listing, so nothing is known about the id.
+    Unavailable(CliError),
+}
+
+/// Ask the launch host's `agy models` listing about one model. The listing
+/// carries concrete ids while the ACP session surface offers families, so a
+/// model is admitted only when the listing names it verbatim (#4757). A host
+/// that produced no usable listing stays distinct from one that answered "not
+/// here": only the latter is a model this host retired.
+fn list_model(agent_bin: &Path, cwd: &Path, home: &Path, model: &str) -> Listing {
     let mut command = child_command(agent_bin, cwd, home);
     command.arg("models");
-    let output =
-        crate::run_output_with_timeout_and_strict_cap(command, MODELS_TIMEOUT, MODELS_LIMIT)
-            .map_err(|_| protocol::model_unverified())?;
+    let output = match crate::run_output_with_timeout_and_strict_cap(
+        command,
+        MODELS_TIMEOUT,
+        MODELS_LIMIT,
+    ) {
+        Ok(output) => output,
+        Err(_) => return Listing::Unavailable(protocol::model_unverified()),
+    };
     if !output.status.success() {
         // agy 1.6.4 and 1.6.5 use this diagnostic for a signed-out listing.
         // Never forward the provider's output.
@@ -286,25 +297,50 @@ fn verify_model_listed(
                     | "Please sign in to view available models."
                     | "Please sign in to view available models. Launch the CLI without arguments to sign in.")
             }) {
-                return Err(protocol::not_logged_in());
+                return Listing::Unavailable(protocol::not_logged_in());
             }
         }
-        return Err(protocol::model_unverified());
+        return Listing::Unavailable(protocol::model_unverified());
     }
-    let stdout = std::str::from_utf8(&output.stdout).map_err(|_| protocol::model_unverified())?;
+    let Ok(stdout) = std::str::from_utf8(&output.stdout) else {
+        return Listing::Unavailable(protocol::model_unverified());
+    };
     // agy 1.5.30 prints one `<id>\t<name>` row per model on stdout; the fetch
     // notice goes to stderr. Require the configured id in the first column.
-    let mut listed = stdout
+    if stdout
         .lines()
-        .filter_map(|line| line.split_once('\t').map(|(id, _)| id));
-    if !listed.any(|id| id == model) {
-        return Err(protocol::model_unverified());
+        .filter_map(|line| line.split_once('\t').map(|(id, _)| id))
+        .any(|id| id == model)
+    {
+        Listing::Listed
+    } else {
+        Listing::Unlisted
     }
-    Ok(())
 }
 
 pub(super) fn is_ours(record: &SessionRecord) -> bool {
     record.agent == AgentKind::Agy.as_str()
+}
+
+/// The model this session's own runtime verified and applied, read from its
+/// binding rather than from the environment. A source session keeps this after
+/// it stops, so an exact-ID resume can inherit the owner's choice (#5681).
+pub(crate) fn recorded_model(record: &SessionRecord) -> Option<&str> {
+    crate::runtime_extra_string(record, MODEL_KEY)
+}
+
+/// The exact-ID resume refuses a source model the launch host no longer lists.
+/// Falling back to the provider default would silently spend more quota than
+/// the owner chose, which is the harm this inheritance exists to prevent.
+pub(super) fn model_unavailable(model: &str) -> CliError {
+    CliError::data(
+        "agy-model-unavailable",
+        "the resumed conversation ran under a model this host no longer lists",
+        Some(json!({
+            "session_created": false,
+            "model": model,
+        })),
+    )
 }
 
 pub(super) fn admit_start(args: &cli::StartArgs) -> Result<(), CliError> {
@@ -405,9 +441,16 @@ fn configure_runtime(
     let version = installed_version(&agent_bin, cwd, &home)?;
     launch::verify_version(&version)?;
     check_launch_flag(&agent_bin, cwd, &home)?;
-    let model = crate::launch_env::from_record(record)?
+    // An exact-ID resume inherits the model the source conversation ran under
+    // (#5681). A current request still wins, so an operator who sets the name
+    // explicitly is not overridden; only a resume with no request falls back
+    // to the source instead of the provider default.
+    let inherited = load.and_then(resume::Load::model).map(str::to_owned);
+    let requested = crate::launch_env::from_record(record)?
         .remove(MODEL_ENV)
         .or_else(|| crate::non_empty_env(MODEL_ENV));
+    let inherits_model = requested.is_none() && inherited.is_some();
+    let model = requested.or(inherited);
     if fresh && nickname.is_some() {
         account::verify_usage(&agent_bin, cwd, &home, model.as_deref())?;
     }
@@ -441,7 +484,16 @@ fn configure_runtime(
         if model.is_empty() || model.len() > 128 || model.chars().any(char::is_control) {
             return Err(protocol::model_unverified());
         }
-        verify_model_listed(&agent_bin, cwd, &home, &model)?;
+        match list_model(&agent_bin, cwd, &home, &model) {
+            Listing::Listed => {}
+            // An inherited choice the host answered for and no longer carries
+            // is not one to fall back from: the provider default would spend
+            // quota the owner did not pick, so the resume refuses instead.
+            Listing::Unlisted if inherits_model => return Err(model_unavailable(&model)),
+            Listing::Unlisted => return Err(protocol::model_unverified()),
+            // No listing at all says nothing about the model, requested or not.
+            Listing::Unavailable(error) => return Err(error),
+        }
         runtime.extra.insert(MODEL_KEY.into(), json!(model));
     }
     Ok(())
