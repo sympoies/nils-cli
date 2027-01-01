@@ -480,9 +480,41 @@ the contract below describes implemented behavior.
   sent. A keyed request reaches the guarded send, and if its turn ends with
   only a quota error the route returns HTTP 409
   `structured-prompt-outcome-unknown`, because the error marks the prompt
-  dispatched. The stored receipt records only the outcome and code, so
-  `resets_at` is not returned. The prompt reached the provider, the key
-  stays consumed, and nothing is sent again automatically.
+  dispatched. The prompt reached the provider, the key stays consumed, and
+  nothing is sent again automatically.
+
+  The agy receipt then names the reason in `provider_failure`:
+
+  ```json
+  {
+    "request_id": "attempt-1",
+    "session_id": "session-id",
+    "session_incarnation": "launch-id",
+    "outcome": "unknown",
+    "code": "structured-prompt-outcome-unknown",
+    "provider_failure": {
+      "code": "agy-quota-exhausted",
+      "resets_at": "2026-01-02T03:04:05Z"
+    }
+  }
+  ```
+
+  `provider_failure.code` is `agy-quota-exhausted` with `resets_at` (RFC 3339,
+  or null when agy names no reset), or `agy-no-provider-work` without
+  `resets_at` when the turn ended without work for another reason. Such a
+  receipt is final. An `unknown` receipt without this field can still settle.
+
+  agy can also answer after the request stopped waiting. Lookup, same-key
+  replay and settlement then read the
+  [late settlement](agy-provider-design.md#late-settlement) of the bridge for
+  this exact claim, also after a daemon restart. Provider work makes the
+  receipt `submitted`, and a later quota error does not change that. The
+  `delivery_proof` is `transcript_match` if the conversation also gained
+  exactly one whole user turn with the claimed text, otherwise `bridge_ack`.
+
+  A matching user turn alone never confirms an agy prompt, because agy records
+  the input before it knows whether the turn can do work. If the proof of the
+  bridge is missing, damaged or not final, the receipt stays `unknown`.
 
   Owner-typed slash commands on the authenticated v2 conversation route always
   use the existing guarded live TUI composer, including when `require_idle` is
@@ -851,7 +883,8 @@ HTTP 409 `prompt-not-delivered`. Missing or contradictory observations keep the
 outcome unknown. This can resolve an attempt that stayed unknown at send time
 because Enter was pressed or cleanup found the composer already empty. The
 settled receipt carries no `composer_cleanup`. Codex and agy only reconcile or
-assess non-delivery. Settlement performs no new paste, provider prompt dispatch
+assess non-delivery. An agy prompt that the bridge may have written is never
+refused as not delivered. Only the proof of the bridge settles it. Settlement performs no new paste, provider prompt dispatch
 or owner command.
 
 ## Idle-ready boundary

@@ -1,8 +1,12 @@
 //! agy sessions on the keyed prompt receipt route, against a scripted bridge.
 use super::*;
-use crate::agy::send_tests::PROVIDER;
+use crate::agy::send_tests::{PROVIDER, late};
 use crate::agy::turn_tests::{Harness, harness_with};
 use pretty_assertions::assert_eq;
+
+#[path = "agy_late_receipts.rs"]
+mod late_evidence;
+use late_evidence::Reader;
 
 const ID: &str = "agy-keyed";
 const REQUEST: &str = "attempt-1";
@@ -25,7 +29,10 @@ struct Keyed {
 
 impl Keyed {
     fn new() -> Self {
-        let harness = harness_with(PROVIDER);
+        Self::with(harness_with(PROVIDER))
+    }
+
+    fn with(harness: Harness) -> Self {
         harness.start_idle(ID);
         // Count every tmux invocation so a pane write is observable.
         let wrapper = harness.root.join("recording-tmux");
@@ -39,16 +46,7 @@ impl Keyed {
         )
         .unwrap();
         nils_test_support::make_executable_and_warm(&wrapper);
-        let mut state = state(&harness.context.state_dir, Some(TOKEN), wrapper);
-        let dir = state.context.state_dir.clone();
-        Arc::get_mut(&mut state).unwrap().history_catalog = Arc::new(
-            provider_history::HistoryCatalog::new(
-                Vec::new(),
-                provider_history::archive_root(&dir),
-                provider_history::star_root(&dir),
-            )
-            .with_session_state_dir(dir),
-        );
+        let state = Self::daemon(&harness.context.state_dir, wrapper);
         let record = load_session_record(&state.context, ID).unwrap();
         let launch = record.runtime.as_ref().unwrap().launch_id.clone();
         let provider = record.provider_resume.as_ref().unwrap().session_id.clone();
@@ -63,6 +61,45 @@ impl Keyed {
             launch,
             transcript,
         }
+    }
+
+    /// The snapshot can show waiting while its event still owns the ingress
+    /// lock. Age the snapshot after the event has committed.
+    async fn completion_committed(&self) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while activity::pending::event_pending(&self.state.context, ID).unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("completion event released the ingress lock");
+    }
+
+    /// A daemon that starts over the durable state in `dir`.
+    fn daemon(dir: &Path, tmux: PathBuf) -> Arc<ServeState> {
+        let mut state = state(dir, Some(TOKEN), tmux);
+        let dir = state.context.state_dir.clone();
+        Arc::get_mut(&mut state).unwrap().history_catalog = Arc::new(
+            provider_history::HistoryCatalog::new(
+                Vec::new(),
+                provider_history::archive_root(&dir),
+                provider_history::star_root(&dir),
+            )
+            .with_session_state_dir(dir),
+        );
+        state
+    }
+
+    async fn settle(&self) -> (StatusCode, Value) {
+        let uri = format!(
+            "/sessions/{ID}/prompt/v2/{REQUEST}/settle?expected_session_incarnation={}",
+            self.launch
+        );
+        call(
+            router(self.state.clone()),
+            post_json(&uri, Some(TOKEN), json!({})),
+        )
+        .await
     }
 
     fn tmux_writes(&self) -> usize {
@@ -174,26 +211,20 @@ fn oversized_text_and_stale_incarnation_are_refused_before_dispatch() {
 }
 
 #[test]
-fn unknown_receipt_upgrades_only_on_the_whole_new_user_turn() {
+fn a_matching_user_turn_alone_never_confirms_delivery() {
     let keyed = Keyed::new();
     block_on(async {
-        // An identical turn that predates the dispatch is baseline, not proof.
-        keyed.user_turn(TEXT);
         keyed.harness.touch("silent");
         let (_, body) = keyed.submit(TEXT, &keyed.launch).await;
         assert_eq!(
             body["error"]["details"]["receipt"]["outcome"], "unknown",
             "{body}"
         );
-        assert_eq!(keyed.lookup().await["outcome"], "unknown");
-        // A partial or different turn does not match.
-        keyed.user_turn("synthetic keyed");
-        keyed.user_turn(&format!("{TEXT} and more"));
-        assert_eq!(keyed.lookup().await["outcome"], "unknown");
+        // agy records the input also when the turn then ends without work.
         keyed.user_turn(TEXT);
         let receipt = keyed.lookup().await;
-        assert_eq!(receipt["outcome"], "submitted", "{receipt}");
-        assert_eq!(receipt["delivery_proof"], "transcript_match");
+        assert_eq!(receipt["outcome"], "unknown", "{receipt}");
+        assert_eq!(receipt["delivery_proof"], Value::Null);
     });
 }
 
@@ -635,33 +666,22 @@ fn agy_shell_rejects_stopped_wrong_provider_and_replaced_directory() {
 
 #[test]
 fn settle_agy_unknown_and_confirmed_never_dispatch_again() {
-    let keyed = Keyed::new();
+    let (keyed, _budget) = Keyed::late();
     block_on(async {
         keyed.user_turn("earlier synthetic turn");
-        keyed.harness.touch("silent");
         let (_, first) = keyed.submit(TEXT, &keyed.launch).await;
         assert_eq!(
             first["error"]["details"]["receipt"]["outcome"], "unknown",
             "{first}"
         );
-        let uri = format!(
-            "/sessions/{ID}/prompt/v2/{REQUEST}/settle?expected_session_incarnation={}",
-            keyed.launch
-        );
-        let (_, unknown) = call(
-            router(keyed.state.clone()),
-            post_json(&uri, Some(TOKEN), json!({})),
-        )
-        .await;
+        let (_, unknown) = keyed.settle().await;
         assert_eq!(unknown["error"]["details"]["receipt"]["outcome"], "unknown");
         assert_eq!(keyed.prompts(), 1);
 
         keyed.user_turn(TEXT);
-        let (status, confirmed) = call(
-            router(keyed.state.clone()),
-            post_json(&uri, Some(TOKEN), json!({})),
-        )
-        .await;
+        late::release(&keyed.harness, &[late::text("working")]);
+        keyed.settled(Reader::Settle).await;
+        let (status, confirmed) = keyed.settle().await;
         assert_eq!(status, StatusCode::OK, "{confirmed}");
         assert_eq!(confirmed["data"]["receipt"]["outcome"], "submitted");
         assert_eq!(keyed.prompts(), 1);
@@ -678,6 +698,7 @@ fn settle_agy_idle_refusal_requires_continuous_transcript() {
             if observed {
                 keyed.user_turn("earlier synthetic turn");
             }
+            keyed.without_late_settlement();
             keyed.harness.touch("silent-until-finish");
             let (_, first) = keyed.submit(TEXT, &keyed.launch).await;
             assert_eq!(
@@ -687,22 +708,9 @@ fn settle_agy_idle_refusal_requires_continuous_transcript() {
             keyed.harness.touch("finish");
             let finished = keyed.harness.wait_next_result(ID, &Value::Null);
             assert_eq!(finished["phase"], "waiting");
-            // The snapshot can show waiting while its event still owns the
-            // ingress lock. Age the snapshot after the event has committed.
-            tokio::time::timeout(Duration::from_secs(2), async {
-                while activity::pending::event_pending(&keyed.state.context, ID).unwrap() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("completion event released the ingress lock");
+            keyed.completion_committed().await;
             age_idle_dispatch(&keyed.state, ID, "native-dispatch");
-            let uri = format!(
-                "/sessions/{ID}/prompt/v2/{REQUEST}/settle?expected_session_incarnation={}",
-                keyed.launch
-            );
-            let post = || post_json(&uri, Some(TOKEN), json!({}));
-            let (status, settled) = call(router(keyed.state.clone()), post()).await;
+            let (status, settled) = keyed.settle().await;
             if observed {
                 assert_eq!(status, StatusCode::CONFLICT, "{settled}");
                 assert_eq!(settled["error"]["code"], "prompt-not-delivered");
