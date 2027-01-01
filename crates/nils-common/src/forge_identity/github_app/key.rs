@@ -89,6 +89,47 @@ mod tests {
     }
 
     #[test]
+    fn a_signal_during_an_absolute_open_does_not_fail_it() {
+        extern "C" fn ignore(_: libc::c_int) {}
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fifo");
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // Opening a FIFO blocks until a writer appears, which leaves time to interrupt it.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        // SAFETY: the handler does nothing. Without SA_RESTART the kernel reports EINTR.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = ignore as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            assert_eq!(
+                libc::sigaction(libc::SIGUSR2, &action, std::ptr::null_mut()),
+                0
+            );
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        let target = path.clone();
+        let opener = std::thread::spawn(move || {
+            send.send(unsafe { libc::pthread_self() }).unwrap();
+            KeyPath::resolve(&target, None).unwrap().open().is_ok()
+        });
+        let thread = receive.recv().unwrap();
+        for _ in 0..20 {
+            if opener.is_finished() {
+                break;
+            }
+            // SAFETY: the thread is not joined yet, so its identifier is still valid.
+            unsafe { libc::pthread_kill(thread, libc::SIGUSR2) };
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Read and write access opens a FIFO without waiting for a peer.
+        let _peer = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert!(opener.join().unwrap());
+    }
+
+    #[test]
     fn read_checks_the_opened_file_and_bounds_its_size() {
         let dir = tempfile::tempdir().unwrap();
         let good = file(dir.path(), "good", 0o600, b"pem");

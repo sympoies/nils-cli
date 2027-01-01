@@ -189,6 +189,7 @@ selection picks the credential for a target.
   policy directory or one of its descendants. Directory symlinks within that
   boundary and a symlink to the policy directory are allowed. A link outside
   the boundary returns `identity_policy_invalid` only for the selected credential.
+  So does a policy directory that resolves elsewhere after the first selection.
   The signing read opens the key relative to the checked directory descriptor
   so replacing a directory with a symlink cannot redirect the open. Absolute
   paths have no policy-directory restriction.

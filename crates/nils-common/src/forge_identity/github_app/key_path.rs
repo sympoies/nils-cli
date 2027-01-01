@@ -53,17 +53,23 @@ const DIRECTORY: i32 = libc::O_SEARCH;
 const DIRECTORY: i32 = libc::O_DIRECTORY | libc::O_RDONLY;
 
 fn open_at(parent: RawFd, name: &CStr, flags: i32) -> Result<File> {
-    // SAFETY: name is NUL-terminated and no caller requests file creation.
-    let fd = unsafe {
-        libc::openat(
-            parent,
-            name.as_ptr(),
-            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
+    let fd = loop {
+        // SAFETY: name is NUL-terminated and no caller requests file creation.
+        let fd = unsafe {
+            libc::openat(
+                parent,
+                name.as_ptr(),
+                flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd >= 0 {
+            break fd;
+        }
+        // A signal is not a verdict on the key. Retry as std::fs::File::open does.
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return Err(unusable());
+        }
     };
-    if fd < 0 {
-        return Err(unusable());
-    }
     // SAFETY: openat returned a new descriptor owned by this File.
     Ok(unsafe { File::from_raw_fd(fd) })
 }
