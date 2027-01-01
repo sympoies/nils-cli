@@ -12,12 +12,19 @@ use tokio::{
     time::Instant,
 };
 
+struct Interrupt {
+    id: String,
+    deadline: Instant,
+    outcome: Option<Outcome>,
+}
+
 struct Turns<'a> {
     tracker: Tracker,
     session: &'a str,
     reports: claude_stream::Reports,
     prompt: Option<String>,
-    interrupt: Option<(String, Instant)>,
+    awaiting_start: bool,
+    interrupt: Option<Interrupt>,
     finished: Option<oneshot::Receiver<()>>,
 }
 
@@ -64,6 +71,7 @@ impl Turns<'_> {
         )
         .await?;
         self.prompt = Some(uuid);
+        self.awaiting_start = true;
         self.reports
             .try_send((request, None))
             .map_err(|_| Error::Unavailable)
@@ -87,7 +95,11 @@ impl Turns<'_> {
             Command::Interrupt(reply) => {
                 if self.tracker.arm_interrupt(reply).is_some() {
                     let id = uuid::Uuid::new_v4().to_string();
-                    self.interrupt = Some((id.clone(), Instant::now() + protocol::DEADLINE));
+                    self.interrupt = Some(Interrupt {
+                        id: id.clone(),
+                        deadline: Instant::now() + protocol::DEADLINE,
+                        outcome: None,
+                    });
                     protocol::send(
                         input,
                         &json!({"type":"control_request","request_id":id,
@@ -104,6 +116,7 @@ impl Turns<'_> {
     }
 
     fn work(&mut self, event: Event<'_>) -> Result<(), Error> {
+        self.awaiting_start = false;
         let provider_started = self.tracker.active.is_none();
         self.tracker.observe(event);
         let active = self.tracker.active.as_ref().ok_or(Error::Protocol)?;
@@ -122,8 +135,6 @@ impl Turns<'_> {
         if self.tracker.active.is_none() {
             self.work(Event::Work)?
         }
-        let active = self.tracker.active.as_ref().ok_or(Error::Protocol)?;
-        let request = active.request;
         let outcome = if frame["terminal_reason"] == "aborted_streaming" {
             Outcome::Interrupted
         } else if frame["subtype"] == "success" && frame["is_error"] == false {
@@ -131,6 +142,19 @@ impl Turns<'_> {
         } else {
             Outcome::Failed
         };
+        // Keep the tracker and its interrupt waiter active until the matching
+        // control response arrives. The original receipt deadline still applies.
+        if let Some(interrupt) = &mut self.interrupt {
+            if interrupt.outcome.replace(outcome).is_some() {
+                return Err(Error::Protocol);
+            }
+            return Ok(());
+        }
+        self.finish(outcome)
+    }
+
+    fn finish(&mut self, outcome: Outcome) -> Result<(), Error> {
+        let request = self.tracker.active.as_ref().ok_or(Error::Protocol)?.request;
         self.tracker.observe(Event::Terminal {
             request,
             outcome,
@@ -141,6 +165,7 @@ impl Turns<'_> {
             return Err(Error::Protocol);
         }
         self.prompt = None;
+        self.awaiting_start = false;
         self.reports
             .try_send((request, Some(outcome)))
             .map_err(|_| Error::Unavailable)
@@ -154,12 +179,17 @@ impl Turns<'_> {
         protocol::check_session(&frame, self.session)?;
         match frame["type"].as_str() {
             Some("control_response") => {
-                let (id, _) = self.interrupt.take().ok_or(Error::Protocol)?;
-                protocol::response(&frame, &id)?;
+                let interrupt = self.interrupt.take().ok_or(Error::Protocol)?;
+                protocol::response(&frame, &interrupt.id)?;
+                if let Some(outcome) = interrupt.outcome {
+                    self.finish(outcome)?;
+                }
             }
             Some("control_request") => {
                 protocol::deny(input, &frame).await?;
-                self.work(Event::Permission)?;
+                if !self.awaiting_start {
+                    self.work(Event::Permission)?;
+                }
             }
             Some("command_lifecycle") if frame["state"] == "started" => {
                 if frame["command_uuid"].as_str() != self.prompt.as_deref() && self.prompt.is_some()
@@ -172,10 +202,13 @@ impl Turns<'_> {
                 if frame["isReplay"] == true {
                     return Ok(());
                 }
-                if frame["user_message_uuid"]
-                    .as_str()
-                    .is_some_and(|uuid| Some(uuid) != self.prompt.as_deref())
-                {
+                let source = frame["user_message_uuid"].as_str();
+                // Background work may arrive while a written prompt is queued.
+                // Only its own start or tagged work can acknowledge that prompt.
+                if self.awaiting_start && source.is_none() {
+                    return Ok(());
+                }
+                if source.is_some_and(|uuid| Some(uuid) != self.prompt.as_deref()) {
                     return Err(Error::Protocol);
                 }
                 if frame["type"] == "assistant" {
@@ -230,6 +263,7 @@ pub(super) async fn run(
         session: &status.conversation_id,
         reports,
         prompt: None,
+        awaiting_start: false,
         interrupt: None,
         finished: None,
     };
@@ -267,7 +301,7 @@ async fn drive(
         let frame = control::read_frame(output, protocol::FRAME_LIMIT);
         tokio::pin!(frame);
         loop {
-            let deadline = turns.interrupt.as_ref().map(|(_, deadline)| *deadline);
+            let deadline = turns.interrupt.as_ref().map(|interrupt| interrupt.deadline);
             tokio::select! {
                 biased;
                 _ = async { if let Some(at) = deadline { tokio::time::sleep_until(at).await } },

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import sys
 
 
@@ -60,7 +61,23 @@ for line in sys.stdin:
             continue
         if Path("exit").exists():
             sys.exit()
-        response({})
+        result_first = Path("result-first").exists()
+        if result_first:
+            emit(type="result", subtype="success", session_id=sid, is_error=False,
+                 user_message_uuid=prompt)
+        else:
+            response({})
+        if result_first or Path("receipt-first").exists():
+            Path("interrupt-half").touch()
+            if Path("omit-receipt").exists():
+                continue
+            # Stay responsive to an unexpected write while the test holds the other frame.
+            while not Path("release").exists():
+                if select.select([sys.stdin], [], [], 0.01)[0]:
+                    break
+            if result_first:
+                response({})
+                continue
         if Path("abort").exists():
             emit(type="result", subtype="error_during_execution", session_id=sid,
                  terminal_reason="aborted_streaming", is_error=True, user_message_uuid=prompt)
@@ -72,6 +89,9 @@ for line in sys.stdin:
         prompt = frame["uuid"]
         with open("writes", "ab") as handle:
             handle.write(b"x")
+        if Path("background-exit").exists():
+            emit(type="assistant", session_id=sid, message=dict(content=[]))
+            sys.exit()
         if Path("silent").exists():
             continue
         emit(type="command_lifecycle", state="started", command_uuid=prompt, session_id=sid)

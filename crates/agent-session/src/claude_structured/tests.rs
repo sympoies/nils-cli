@@ -555,3 +555,73 @@ fn missing_interrupt_receipt_closes_admission() {
     );
     assert_eq!(fake.writes(), 1);
 }
+
+#[test]
+fn untagged_background_before_start_keeps_claim_unconfirmed() {
+    let fake = Stream::start();
+    fake.0.touch("background-exit");
+    let record = fake.record();
+    let result = fake.guarded("queued");
+    assert_eq!(
+        result.as_ref().err().map(CliError::code),
+        Some("send-native-unconfirmed")
+    );
+    assert_eq!(result.unwrap_err().details().unwrap()["dispatched"], true);
+    assert_eq!(
+        crate::send_guard::key::check(fake.context(), &record, Some("queued"))
+            .unwrap_err()
+            .code(),
+        "send-idempotency-key-used"
+    );
+    assert_eq!(fake.writes(), 1);
+}
+
+fn interrupt_gap(first: &str, omit_receipt: bool) {
+    use crate::structured_runtime::turn::{Outcome, Refusal, SendRefusal};
+
+    let fake = Stream::start();
+    fake.0.touch(first);
+    if omit_receipt {
+        fake.0.touch("omit-receipt");
+    }
+    fake.guarded("first").unwrap();
+    let record = fake.record();
+    let context = fake.context();
+    let runtime = for_record(&record).unwrap();
+    let outcome = std::thread::scope(|scope| {
+        let interrupt = scope.spawn(|| runtime.interrupt(context, &record));
+        fake.wait("interrupt-half");
+        let send = runtime.send(context, &record, "during interrupt", Duration::from_secs(3));
+        assert_eq!(send, Err(SendRefusal::Busy));
+        assert_eq!(runtime.interrupt(context, &record), Err(Refusal::Busy));
+        assert_eq!(runtime.readiness(context, &record), Readiness::Busy);
+        assert!(!interrupt.is_finished());
+        assert_eq!(fake.writes(), 1);
+        fake.0.touch("release");
+        interrupt.join().unwrap()
+    });
+    if omit_receipt {
+        assert!(outcome.is_err());
+        assert_eq!(runtime.readiness(context, &record), Readiness::Unobservable);
+        assert_eq!(fake.writes(), 1);
+    } else {
+        assert_eq!(outcome, Ok(Outcome::Completed));
+        fake.guarded("later").unwrap();
+        assert_eq!(fake.writes(), 2);
+    }
+}
+
+#[test]
+fn interrupt_gap_result_before_receipt() {
+    interrupt_gap("result-first", false);
+}
+
+#[test]
+fn interrupt_gap_result_without_receipt() {
+    interrupt_gap("result-first", true);
+}
+
+#[test]
+fn interrupt_gap_receipt_before_result() {
+    interrupt_gap("receipt-first", false);
+}
