@@ -1,6 +1,7 @@
 //! Durable observations tied to the claim and the original paste fence.
 use super::*;
 use crate::provider_prompt::receipt_transcript;
+use crate::send_guard::key::input_digest;
 
 /// The longest prompt whose layout the record keeps; `store::read` caps a file.
 const LAYOUT_CHARS: usize = 4096;
@@ -120,7 +121,13 @@ fn unkeyed_path(
     record: &SessionRecord,
     input: &crate::send::stranded::Record,
 ) -> std::path::PathBuf {
-    let prefix = unkeyed_prefix(&runtime_binding(record), &input.input_sha256);
+    let runtime = runtime_binding(record);
+    let mut prefix = unkeyed_prefix(&runtime, &input.input_sha256);
+    // Keep both runtime-bound hashes searchable even if no transcript
+    // could be pinned and a later paste replaces stranded input.
+    if let Some(trimmed) = &input.trimmed_shell_sha256 {
+        prefix = format!("{}+{prefix}", unkeyed_prefix(&runtime, trimmed));
+    }
     crate::session_dir(context, &record.id).join(format!("{prefix}{}.claude", input.attempt_id()))
 }
 
@@ -143,6 +150,28 @@ pub(in crate::serve) fn remember_queue(
     let evidence = Claude::load(context, &receipt).ok_or_else(store::evidence_error)?;
     let path = store::path(context, &receipt).with_extension("claude-queue");
     store::persist_once(&path, &evidence.fingerprint).map(|_| ())
+}
+
+// Only a row with no leading command whitespace can represent a trimmed
+// paste. A single space can also be checked directly against an exact hash.
+fn spaced_input(text: &str) -> Option<String> {
+    let command = text.strip_prefix('!')?;
+    (!command.is_empty() && !command.starts_with(char::is_whitespace))
+        .then(|| format!("! {command}"))
+}
+
+fn matches_input(
+    baseline: Option<&receipt_transcript::Baseline>,
+    text: &str,
+    exact: impl Fn(&str) -> bool,
+) -> bool {
+    exact(text)
+        || spaced_input(text).is_some_and(|spaced| {
+            exact(&spaced)
+                || baseline
+                    .and_then(|b| b.trimmed_shell_sha256.as_ref())
+                    .is_some_and(|digest| *digest == input_digest(text))
+        })
 }
 
 impl Claude {
@@ -183,7 +212,7 @@ impl Claude {
             record,
             self.dispatch_time(context, receipt)?,
             None,
-            matches,
+            |text| matches_input(self.transcript.as_ref(), text, &matches),
             &mut observed,
         )?;
         Some(observed)
@@ -204,10 +233,17 @@ impl Claude {
         let original = self.transcript.as_ref()?;
         let dispatch = self.dispatch_time(context, receipt)?;
         let own_path = store::path(context, receipt).with_extension("claude");
-        let input_digest = crate::send_guard::key::input_digest(&turn.text);
-        let unkeyed = unkeyed_prefix(&self.runtime, &input_digest);
+        let digest = input_digest(&turn.text);
+        let spaced = spaced_input(&turn.text).map(|text| input_digest(&text));
+        let unkeyed = unkeyed_prefix(&self.runtime, &digest);
+        let spaced_prefix = spaced
+            .as_ref()
+            .map(|hash| unkeyed_prefix(&self.runtime, hash));
         let mut untracked = latest.as_ref().filter(|input| {
-            input.attempt_id() != self.stranded_attempt && input.input_sha256 == input_digest
+            input.attempt_id() != self.stranded_attempt
+                && (input.input_sha256 == digest
+                    || spaced.as_ref() == Some(&input.input_sha256)
+                    || input.trimmed_shell_sha256.as_ref() == Some(&digest))
         });
         let mut drained = std::collections::HashSet::new();
         for entry in std::fs::read_dir(own_path.parent()?).ok()? {
@@ -216,19 +252,27 @@ impl Claude {
                 continue;
             }
             let name = path.file_stem()?.to_str()?;
-            let unkeyed_attempt = name.strip_prefix(&unkeyed);
+            let (trimmed, exact) = name.split_once('+').unwrap_or(("", name));
+            let unkeyed_attempt = exact
+                .strip_prefix(&unkeyed)
+                .or_else(|| exact.strip_prefix(spaced_prefix.as_deref()?))
+                .or_else(|| {
+                    (trimmed == unkeyed).then_some(())?;
+                    Some(exact.strip_prefix("prompt-unkeyed-")?.split_once('-')?.1)
+                });
             if unkeyed_attempt.is_none() && !name.starts_with("prompt-receipt-") {
                 continue;
             }
             let modified = std::fs::symlink_metadata(&path).ok()?.modified().ok()?;
             let modified = jiff::Timestamp::try_from(modified).ok()?;
             let earlier = modified < dispatch;
-            let (baseline, confirmed_queue) = if let Some(attempt) = unkeyed_attempt {
+            let (baseline, confirmed_queue, prior_claim) = if let Some(attempt) = unkeyed_attempt {
                 untracked = untracked.filter(|input| input.attempt_id() != attempt);
                 let confirmed = earlier && path.with_extension("claude-queue").try_exists().ok()?;
                 (
                     store::read_json::<Option<receipt_transcript::Baseline>>(&path)?,
                     confirmed,
+                    None,
                 )
             } else {
                 let other: Self = store::read_json(&path)?;
@@ -238,7 +282,9 @@ impl Claude {
                 untracked = untracked.filter(|input| input.attempt_id() != other.stranded_attempt);
                 let other_receipt = store::claimed_receipt(&path.with_extension("json"))?;
                 let claim = store::claim_payload(context, &other_receipt)?;
-                if !claim.matches_claude(&turn.text) {
+                if !matches_input(other.transcript.as_ref(), &turn.text, |text| {
+                    claim.matches_claude(text)
+                }) {
                     continue;
                 }
                 let confirmed = earlier
@@ -246,7 +292,7 @@ impl Claude {
                         || store::lookup_finished(context, &other_receipt).is_some_and(|r| {
                             r.receipt.delivery_proof == Some(DeliveryProof::QueueSighting)
                         }));
-                (other.transcript, confirmed)
+                (other.transcript, confirmed, Some(claim))
             };
             if !earlier {
                 if !baseline?.already_contains(turn) {
@@ -262,7 +308,20 @@ impl Claude {
                     record,
                     modified,
                     Some(original),
-                    |text| text == turn.text,
+                    |text| {
+                        if !turn.text.starts_with('!') {
+                            return text == turn.text;
+                        }
+                        // A prior row must match that paste. The current row
+                        // may have lost whitespace that the earlier one kept.
+                        matches_input(Some(&baseline), text, |candidate| match &prior_claim {
+                            Some(claim) => claim.matches_claude(candidate),
+                            None => exact.starts_with(&unkeyed_prefix(
+                                &self.runtime,
+                                &input_digest(candidate),
+                            )),
+                        })
+                    },
                     &mut prior,
                 )
             });

@@ -152,7 +152,7 @@ async fn lookup_confirms_late_input_after_restart_without_keys() {
 }
 
 #[tokio::test]
-async fn only_fresh_exact_input_in_the_bound_session_proves_delivery() {
+async fn only_fresh_matching_input_in_the_bound_session_proves_delivery() {
     let attempt = baseline();
     attempt.append(&input(&attempt, "before", " pwd"));
     let (_, body) = post(&attempt, "! pwd", "attempt-1").await;
@@ -161,7 +161,7 @@ async fn only_fresh_exact_input_in_the_bound_session_proves_delivery() {
     typed["promptSource"] = json!("typed");
     for row in [
         input(&attempt, "different", " ls"),
-        input(&attempt, "trimmed", "pwd"),
+        input(&attempt, "different-trimmed", "ls"),
         input(&attempt, "extra", " pwd "),
         attempt.row(
             "other",
@@ -280,4 +280,157 @@ fn command_comparison_includes_bytes_past_the_display_limit() {
             .unwrap();
         assert_eq!(observed.turn.is_some(), expected);
     }
+}
+
+#[tokio::test]
+async fn busy_trimmed_input_confirms_after_restart_without_more_keys() {
+    for settle in [false, true] {
+        let attempt = baseline();
+        let context = &attempt.state.context;
+        let record = load_session_record(context, ID).unwrap();
+        hook(
+            context,
+            &record,
+            json!({"hook_event_name":"UserPromptSubmit"}),
+        );
+        let mut queue = enqueue_ok();
+        queue["content"] = json!("echo hello");
+        let ((), (_, body)) = tokio::join!(
+            async {
+                wait_for_file(&attempt.root.path().join("submitted")).await;
+                attempt.append(&queue);
+            },
+            post(&attempt, "! echo hello", "attempt-1")
+        );
+        assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
+        assert_eq!(
+            attempt.lookup(attempt.state.clone()).await["outcome"],
+            "unknown"
+        );
+        hook(
+            context,
+            &record,
+            json!({"hook_event_name":"Stop","stop_hook_active":false,"background_tasks":[]}),
+        );
+        attempt.append(&input(&attempt, "started", "echo hello"));
+        let restarted = state(
+            attempt.root.path(),
+            Some(TOKEN),
+            attempt.state.tmux_bin.clone(),
+        );
+        let receipt = if settle {
+            let uri = format!(
+                "{URI}/attempt-1/settle?expected_session_incarnation={}",
+                attempt.launch
+            );
+            let (_, body) = call(router(restarted), post_json(&uri, Some(TOKEN), json!({}))).await;
+            body["data"]["receipt"].clone()
+        } else {
+            attempt.lookup(restarted).await
+        };
+        assert_eq!(receipt["outcome"], "submitted");
+        assert_eq!(receipt["delivery_proof"], "transcript_match");
+        assert_eq!(attempt.input_calls(), (1, 1));
+    }
+}
+
+#[tokio::test]
+async fn only_all_whitespace_immediately_after_bang_can_disappear() {
+    let attempt = baseline();
+    let (_, body) = post(&attempt, "!  echo  hello", "attempt-1").await;
+    assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
+    for (id, command) in [
+        ("partial", " echo  hello"),
+        ("inside", "echo hello"),
+        ("trailing", "echo  hello "),
+    ] {
+        attempt.append(&input(&attempt, id, command));
+        assert_eq!(
+            attempt.lookup(attempt.state.clone()).await["outcome"],
+            "unknown"
+        );
+    }
+    attempt.append(&input(&attempt, "trimmed", "echo  hello"));
+    assert_eq!(
+        attempt.lookup(attempt.state.clone()).await["outcome"],
+        "submitted"
+    );
+    assert_eq!(attempt.input_calls(), (1, 1));
+}
+
+#[tokio::test]
+async fn trimmed_input_is_ambiguous_across_both_spellings_in_either_order() {
+    for (first, second) in [("! pwd", "!pwd"), ("!pwd", "! pwd")] {
+        let attempt = baseline();
+        let (_, body) = post(&attempt, first, "attempt-1").await;
+        assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
+        let (_, body) =
+            submit_second_with_row(&attempt, second, input(&attempt, "shared", "pwd")).await;
+        assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
+        assert_eq!(
+            attempt.lookup(attempt.state.clone()).await["outcome"],
+            "unknown"
+        );
+        assert_eq!(attempt.input_calls(), (2, 2));
+    }
+}
+
+#[tokio::test]
+async fn trimmed_input_cannot_ignore_unkeyed_or_raw_spaced_input() {
+    for raw in [false, true] {
+        let attempt = baseline();
+        let (_, body) = post(&attempt, "!pwd", "attempt-1").await;
+        assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
+        let context = &attempt.state.context;
+        let record = load_session_record(context, ID).unwrap();
+        if raw {
+            crate::send::stranded::begin(context, &record, "! pwd").unwrap();
+        } else {
+            let resend = post_json(
+                URI,
+                Some(TOKEN),
+                json!({
+                    "text":"! pwd", "expected_session_incarnation":attempt.launch
+                }),
+            );
+            let (_, body) = call(router(attempt.state.clone()), resend).await;
+            assert_eq!(body["error"]["code"], "structured-prompt-outcome-unknown");
+            // Replace stranded input so only the immutable unkeyed record remains.
+            crate::send::stranded::begin(context, &record, "different").unwrap();
+        }
+        attempt.append(&input(&attempt, "shared", "pwd"));
+        assert_eq!(
+            attempt.lookup(attempt.state.clone()).await["outcome"],
+            "unknown"
+        );
+    }
+}
+
+#[tokio::test]
+async fn earlier_space_preserving_input_leaves_the_next_trimmed_row_available() {
+    let attempt = baseline();
+    submit_with_input(&attempt, " pwd", false).await;
+    let (_, body) = submit_second_with_row(&attempt, "! pwd", input(&attempt, "next", "pwd")).await;
+    assert_eq!(body["data"]["receipt"]["outcome"], "submitted");
+    assert_eq!(attempt.input_calls(), (2, 2));
+}
+
+#[tokio::test]
+async fn queued_spaced_replies_need_separate_trimmed_inputs() {
+    let attempt = baseline();
+    for key in ["attempt-1", "attempt-2"] {
+        let (_, body) = post(&attempt, "! ok", key).await;
+        assert_eq!(body["error"]["details"]["receipt"]["outcome"], "unknown");
+        attempt.append(&enqueue_ok());
+        let uri = format!(
+            "{URI}/receipts/{key}?expected_session_incarnation={}",
+            attempt.launch
+        );
+        let (_, before) = call(router(attempt.state.clone()), bearer_get(&uri)).await;
+        assert_eq!(before["data"]["receipt"]["outcome"], "unknown");
+        attempt.append(&input(&attempt, key, "ok"));
+        let (_, after) = call(router(attempt.state.clone()), bearer_get(&uri)).await;
+        assert_eq!(after["data"]["receipt"]["outcome"], "submitted");
+    }
+    assert_eq!(attempt.input_calls(), (2, 2));
 }

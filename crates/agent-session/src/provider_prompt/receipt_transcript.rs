@@ -15,6 +15,8 @@ pub(crate) struct Baseline {
     #[serde(skip_serializing_if = "Option::is_none")]
     command: Option<CommandOrigin>,
     image_caption: Option<ImageCaption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) trimmed_shell_sha256: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -108,6 +110,15 @@ fn queue_text(queued: &str) -> Option<&str> {
     (!text.contains("<pasted_content") && !text.contains("</pasted_content")).then_some(text)
 }
 
+/// Claude Code 2.1.354 can drop the whole whitespace prefix after `!`
+/// when draining a queued command. Keep the exact request identity separate.
+pub(crate) fn trimmed_shell_digest(text: &str) -> Option<String> {
+    let command = text.strip_prefix('!')?;
+    let trimmed = command.trim_start();
+    (!trimmed.is_empty() && trimmed != command)
+        .then(|| crate::send_guard::key::input_digest(&format!("!{trimmed}")))
+}
+
 impl Baseline {
     pub(crate) fn capture(record: &SessionRecord, text: &str) -> Option<Self> {
         let source = ProviderPromptTail::resolve_source(record)?;
@@ -118,6 +129,7 @@ impl Baseline {
             stamp: Some(stamp),
             command: None,
             image_caption: ImageCaption::capture(text, &record.cwd),
+            trimmed_shell_sha256: trimmed_shell_digest(text),
         })
     }
 
@@ -133,6 +145,7 @@ impl Baseline {
             stamp,
             command: Some(command),
             image_caption: None,
+            trimmed_shell_sha256: None,
         })
     }
 

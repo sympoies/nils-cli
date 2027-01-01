@@ -360,8 +360,12 @@ the contract below describes implemented behavior.
   same-key replay and settlement all check for one new
   [shell input row](history-row-classes-v1.md#claude-shell-escape-rows)
   after the dispatch baseline in the same conversation and incarnation.
-  The complete command must match the reply after removing exactly one
-  leading `!`. For example, `! echo hello` requires the space before `echo`.
+  Remove exactly one leading `!` from the reply. The input must match the
+  remaining command exactly, except that Claude can omit all whitespace
+  immediately after `!` when draining a queued command. For example,
+  `! echo hello` matches either ` echo hello` or `echo hello`. If the row
+  retains any leading whitespace, it must retain all of it. Internal and
+  trailing whitespace must always match.
 
   A row marked as a human prompt, a hook, a queue entry or shell output
   alone cannot confirm it. A busy session may enqueue the bare command.
@@ -396,6 +400,9 @@ the contract below describes implemented behavior.
   Each earlier identical shell or slash command needs a distinct input
   before the next dispatch.
   A single input after two identical attempts leaves both ambiguous.
+  A row containing `cmd` can belong to either `!cmd` or `! cmd`. If both
+  attempts could own it, both stay `unknown`. The same comparison applies
+  to unkeyed attempts and the current raw terminal input record.
 
   While an earlier ordinary prompt could still account for the turn, the later
   request needs independent evidence. A fresh queue sighting can confirm
