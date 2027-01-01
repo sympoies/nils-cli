@@ -257,6 +257,9 @@ pub struct DoctorArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(
+    after_help = "After upgrading, review --dry-run and re-apply with --expected-plan-digest to remove obsolete Claude dispatchers (including 60-second PermissionRequest hooks) or a prior selector forwarded by the current Codex notifier. Setup preserves user notifier arguments."
+)]
 pub struct SetupArgs {
     /// Provider whose exact owned ingress is managed.
     #[arg(long, value_enum)]

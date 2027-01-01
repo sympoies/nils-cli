@@ -26,7 +26,7 @@ use crate::paths::Layout;
 use crate::strict_json;
 use notification_entrypoint::{
     CodexNotifyMode, codex_forward_argv_is_safe, codex_notify_argv, codex_notify_mode,
-    codex_owned_notify, is_migration_notify, migration_activity_command,
+    codex_owned_notify, composed_argv, is_migration_notify, migration_activity_command,
 };
 
 const CODEX_BLOCK_START: &str = "# >>> agent-hook:provider-ingress:v1 >>>";
@@ -468,21 +468,24 @@ fn plan_codex_notification(
     let remove = action.is_remove();
     let mode = codex_notify_mode(document, config_path, !remove);
     let notify_needs_migration = is_migration_notify(document, &mode);
-    let configured_before = !notify_needs_migration
+    let configured_before = !notify_needs_migration && mode.configured();
+    let migration_needed = !remove
         && matches!(
             mode,
-            CodexNotifyMode::Owned
-                | CodexNotifyMode::Composed(_)
-                | CodexNotifyMode::ComputerUseWrappedOwned(_)
+            CodexNotifyMode::PriorSelector | CodexNotifyMode::NestedPriorSelector(_)
         );
-    let migration_needed = !remove && mode == CodexNotifyMode::PriorSelector;
     let mut requires_review = notify_needs_migration || migration_needed;
     if remove {
+        // A nested selector sits inside our current registration. Restore only
+        // its user callback, even if remove runs before a reviewed migration.
         match mode {
-            CodexNotifyMode::Owned => {
+            CodexNotifyMode::Owned | CodexNotifyMode::NestedPriorSelector(None) => {
                 document.remove("notify");
             }
-            CodexNotifyMode::Composed(forwarded) => set_codex_notify(document, &forwarded),
+            CodexNotifyMode::Composed(forwarded)
+            | CodexNotifyMode::NestedPriorSelector(Some(forwarded)) => {
+                set_codex_notify(document, &forwarded)
+            }
             CodexNotifyMode::ComputerUseWrappedOwned(wrapped) => {
                 set_codex_notify(document, &wrapped.restored)
             }
@@ -493,17 +496,19 @@ fn plan_codex_notification(
         }
     } else {
         match mode {
-            CodexNotifyMode::Absent | CodexNotifyMode::PriorSelector => {
+            CodexNotifyMode::Absent
+            | CodexNotifyMode::PriorSelector
+            | CodexNotifyMode::NestedPriorSelector(None) => {
                 set_codex_notify(document, &codex_notify_argv())
             }
             CodexNotifyMode::Owned if notify_needs_migration => {
                 set_codex_notify(document, &codex_notify_argv())
             }
             CodexNotifyMode::Composed(forwarded) if notify_needs_migration => {
-                let mut argv = codex_notify_argv();
-                argv.push(CODEX_NOTIFY_FORWARD_FLAG.into());
-                argv.push(serde_json::to_string(&forwarded).expect("serializable argv"));
-                set_codex_notify(document, &argv);
+                set_codex_notify(document, &composed_argv(&forwarded))
+            }
+            CodexNotifyMode::NestedPriorSelector(Some(forwarded)) => {
+                set_codex_notify(document, &composed_argv(&forwarded))
             }
             CodexNotifyMode::Owned
             | CodexNotifyMode::Composed(_)
@@ -559,12 +564,7 @@ fn plan_codex_notification(
             }
         }
     }
-    let configured_after = matches!(
-        codex_notify_mode(document, config_path, true),
-        CodexNotifyMode::Owned
-            | CodexNotifyMode::Composed(_)
-            | CodexNotifyMode::ComputerUseWrappedOwned(_)
-    );
+    let configured_after = codex_notify_mode(document, config_path, true).configured();
     let changed = document.get("notify").map(ToString::to_string) != before;
     Ok(CodexNotificationPlan {
         changed,
