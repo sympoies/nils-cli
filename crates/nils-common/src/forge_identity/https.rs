@@ -25,7 +25,12 @@ impl LoadedPolicy {
             {
                 return self.verify_app(selection, app, OsStr::new("gh"));
             }
-            let token = credential(cwd, url, selection.profile.expected_login.as_deref())?;
+            let token = credential(
+                cwd,
+                url,
+                selection.profile.expected_login.as_deref(),
+                self.policy.is_gitlab(&target.host),
+            )?;
             self.verify_token(selection, OsStr::new("gh"), token)
         }).map_err(|error| match error.code {
             "identity_actor_mismatch" => Error::with_detail(error.code,
@@ -59,7 +64,12 @@ impl LoadedPolicy {
     }
 }
 
-fn credential(cwd: Option<&Path>, url: &str, username: Option<&str>) -> Result<String> {
+fn credential(
+    cwd: Option<&Path>,
+    url: &str,
+    username: Option<&str>,
+    gitlab: bool,
+) -> Result<String> {
     reject_local_config(
         cwd,
         "^credential(\\..*)?\\.helper$",
@@ -86,7 +96,10 @@ fn credential(cwd: Option<&Path>, url: &str, username: Option<&str>) -> Result<S
     command
         .current_dir(isolated.path())
         .env("GIT_CEILING_DIRECTORIES", isolated.path());
-    super::clean_gh(&mut command);
+    // Trusted GitHub helpers may use GH_TOKEN to resolve the selected account.
+    if gitlab {
+        super::clean_gh(&mut command);
+    }
     protect(&mut command);
     command
         .env_remove("GH_DEBUG")

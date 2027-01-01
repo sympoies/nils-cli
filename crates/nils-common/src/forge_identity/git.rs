@@ -444,7 +444,9 @@ fn prepare_git_inner(
     } else {
         policy.authorize(&target, Some(&path), op, std::ffi::OsStr::new("gh"))?
     };
-    super::clean_gh(command);
+    if auth.gitlab {
+        super::clean_gh(command);
+    }
     let mut config: Vec<(String, String)> = Vec::new();
     if op == Operation::Commit {
         // History-producing commands require dedicated contracts; do not let rebase,
