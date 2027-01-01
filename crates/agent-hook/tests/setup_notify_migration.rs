@@ -1,6 +1,7 @@
 mod support;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use pretty_assertions::{assert_eq, assert_ne};
@@ -169,13 +170,16 @@ fn codex_setup(fixture: &Fixture, options: &[&str]) -> serde_json::Value {
 }
 
 fn installed_with_forward(fixture: &Fixture, forwarded: &[String]) -> PathBuf {
+    installed_with_notify(fixture, forwarding(support::codex_notify_argv(), forwarded))
+}
+
+fn installed_with_notify(fixture: &Fixture, argv: Vec<String>) -> PathBuf {
     let config = write_config(fixture, "web_search = \"cached\"\n");
     codex_setup(fixture, &["--apply"]);
     let mut doc = fs::read_to_string(&config)
         .unwrap()
         .parse::<toml_edit::DocumentMut>()
         .unwrap();
-    let argv = forwarding(support::codex_notify_argv(), forwarded);
     doc["notify"] = toml_edit::value(argv.into_iter().collect::<toml_edit::Array>());
     fs::write(&config, doc.to_string()).unwrap();
     config
@@ -247,6 +251,62 @@ fn nested_prior_selector_restores_user_argv_on_direct_and_post_migration_removal
         }
         codex_setup(&fixture, &["--remove"]);
         assert_eq!(notify_argv(&fs::read_to_string(&config).unwrap()), user);
+    }
+}
+
+#[test]
+fn computer_use_wrapper_migrates_nested_prior_selector() {
+    let user = [
+        "user-notifier",
+        "--title",
+        "a \"quoted\" argument",
+        "",
+        "🔔",
+    ]
+    .map(String::from);
+    for callback in [None, Some(user.as_slice())] {
+        let fixture = Fixture::new(POLICY);
+        let helper = fixture.home.join(
+            ".codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+        );
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        fs::write(&helper, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        let wrap = |previous: &[String]| {
+            vec![
+                helper.to_string_lossy().into_owned(),
+                "turn-ended".into(),
+                "--previous-notify".into(),
+                serde_json::to_string(previous).unwrap(),
+            ]
+        };
+        let mut prior = notify_argv(PRIOR_CONFIG);
+        let mut expected = support::codex_notify_argv();
+        if let Some(args) = callback {
+            prior = forwarding(prior, args);
+            expected = forwarding(expected, args);
+        }
+        let config = installed_with_notify(
+            &fixture,
+            wrap(&forwarding(support::codex_notify_argv(), &prior)),
+        );
+        let original = fs::read(&config).unwrap();
+        let doctor = ["doctor", "--product", "codex", "--format", "json"];
+        let status = fixture.run(&doctor, None).stdout_json();
+        assert_eq!(status["data"][0]["status"], "migration-needed");
+        let apply = ["setup", "--product", "codex", "--apply", "--format", "json"];
+        assert_eq!(fixture.run(&apply, None).code, 65);
+        assert_eq!(fs::read(&config).unwrap(), original);
+
+        migrate_nested(&fixture, "--apply");
+        let migrated = fs::read_to_string(&config).unwrap();
+        assert_eq!(notify_argv(&migrated), wrap(&expected));
+        assert_eq!(
+            fixture.run(&doctor, None).stdout_json()["data"][0]["status"],
+            "converged"
+        );
+        assert_eq!(codex_setup(&fixture, &["--apply"])["changed"], false);
+        assert_eq!(fs::read_to_string(&config).unwrap(), migrated);
     }
 }
 

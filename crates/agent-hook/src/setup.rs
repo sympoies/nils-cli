@@ -469,11 +469,7 @@ fn plan_codex_notification(
     let mode = codex_notify_mode(document, config_path, !remove);
     let notify_needs_migration = is_migration_notify(document, &mode);
     let configured_before = !notify_needs_migration && mode.configured();
-    let migration_needed = !remove
-        && matches!(
-            mode,
-            CodexNotifyMode::PriorSelector | CodexNotifyMode::NestedPriorSelector(_)
-        );
+    let migration_needed = !remove && mode.needs_selector_migration();
     let mut requires_review = notify_needs_migration || migration_needed;
     if remove {
         // A nested selector sits inside our current registration. Restore only
@@ -489,8 +485,11 @@ fn plan_codex_notification(
             CodexNotifyMode::ComputerUseWrappedOwned(wrapped) => {
                 set_codex_notify(document, &wrapped.restored)
             }
+            // Wrapper migration needs a verified executable. Removal uses the
+            // structural wrapper check above and never installs a replacement.
             CodexNotifyMode::Absent
             | CodexNotifyMode::PriorSelector
+            | CodexNotifyMode::WrappedPriorSelector(_)
             | CodexNotifyMode::Foreign(_)
             | CodexNotifyMode::Invalid => {}
         }
@@ -516,7 +515,8 @@ fn plan_codex_notification(
                 normalized: None,
                 ..
             }) => {}
-            CodexNotifyMode::ComputerUseWrappedOwned(CodexComputerUseWrappedOwned {
+            CodexNotifyMode::WrappedPriorSelector(normalized)
+            | CodexNotifyMode::ComputerUseWrappedOwned(CodexComputerUseWrappedOwned {
                 normalized: Some(normalized),
                 ..
             }) => {

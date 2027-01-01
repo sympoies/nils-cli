@@ -100,6 +100,10 @@ An exact Computer Use `turn-ended --previous-notify <JSON argv>` wrapper is
 treated as composed only when its bounded chain reaches that exact owned argv
 and the helper is the executable regular file at the fixed path below the
 active Codex config root, with no symlink in any relative path component.
+If the wrapper's previous notifier is the current selector forwarding directly
+to the prior selector, doctor and preview report `migration-needed`. Reviewed
+setup keeps the wrapper and any safe user arguments while dropping the prior
+selector.
 
 Ingress and notification entrypoints select the executable at execution time:
 an executable `AGENT_SESSION_BIN` selects its same-release companion for

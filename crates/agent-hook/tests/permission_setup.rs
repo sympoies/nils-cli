@@ -91,7 +91,7 @@ fn permission_hook_setup_refreshes_stale_timeout_and_reports_drift() {
 const PRIOR_COMMAND: &str = include_str!("fixtures/claude-selector-4610d61d.txt");
 
 #[test]
-fn permission_request_removes_obsolete_selector_at_sixty_seconds() {
+fn permission_request_removes_prior_selector_at_sixty_seconds() {
     let fixture = Fixture::new(PERMISSION_POLICY);
     let settings = fixture.home.join(".claude/settings.json");
     let args = ["setup", "--product", "claude", "--format", "json"];

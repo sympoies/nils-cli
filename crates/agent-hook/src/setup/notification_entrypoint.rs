@@ -17,6 +17,7 @@ pub(super) enum CodexNotifyMode {
     Absent,
     PriorSelector,
     NestedPriorSelector(Option<Vec<String>>),
+    WrappedPriorSelector(Vec<String>),
     Owned,
     Composed(Vec<String>),
     ComputerUseWrappedOwned(CodexComputerUseWrappedOwned),
@@ -25,6 +26,13 @@ pub(super) enum CodexNotifyMode {
 }
 
 impl CodexNotifyMode {
+    pub(super) fn needs_selector_migration(&self) -> bool {
+        matches!(
+            self,
+            Self::PriorSelector | Self::NestedPriorSelector(_) | Self::WrappedPriorSelector(_)
+        )
+    }
+
     pub(super) fn configured(&self) -> bool {
         matches!(
             self,
@@ -105,6 +113,13 @@ pub(super) fn codex_notify_mode(
     }
     if prior_selector_tail(&argv) == Some(&[]) {
         return CodexNotifyMode::PriorSelector;
+    }
+    if require_computer_use_executable
+        && let Some((base, previous)) = super::codex_computer_use_previous(&argv, config_path, true)
+        && let Some(CodexNotifyMode::NestedPriorSelector(user)) = nested_prior_selector(&previous)
+        && let Some(normalized) = migrate_wrapped(&base, user.as_deref())
+    {
+        return CodexNotifyMode::WrappedPriorSelector(normalized);
     }
     if let Some(wrapped) =
         codex_computer_use_wrapped_owned(&argv, config_path, require_computer_use_executable)
