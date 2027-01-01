@@ -154,34 +154,11 @@ fn scan_occupancy(
         if exclude_id == Some(id.as_str()) {
             continue;
         }
-        // Read the existing lock without creating or chmodding it. A shared
-        // nonblocking lock can never wait on a creator holding its lifecycle
-        // lock while preparing runtime state. Closing the descriptor unlocks.
-        let lock = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(
-                context
-                    .state_dir
-                    .join(SESSION_LOCKS_DIR)
-                    .join(format!("{id}.lock")),
-            ) {
-            Ok(lock) => Some(lock),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(_) => return Err(state_error()),
-        };
-        let busy = if let Some(lock) = &lock {
-            // SAFETY: this file descriptor stays owned while reading the record.
-            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
-                false
-            } else if io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock {
-                true
-            } else {
-                return Err(state_error());
-            }
-        } else {
-            false
-        };
+        // A shared nonblocking lock can never wait on a creator holding its
+        // lifecycle lock while preparing runtime state. Keep it while reading
+        // the record.
+        let lock = launching::RecordLock::probe(context, &id).map_err(|_| state_error())?;
+        let busy = matches!(lock, launching::RecordLock::Busy);
         let path = entry.path().join("session.json");
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -203,10 +180,7 @@ fn scan_occupancy(
         // A busy stopped record is not yet admitted: resume sets starting
         // under the global guard before releasing it. One-shot records have
         // no startup projection, but hold the same lifecycle lock at launch.
-        if busy
-            && (record.mode == "run"
-                || startup_projection(&record).is_some_and(|startup| startup.state == "starting"))
-        {
+        if busy && launching::admitted(&record) {
             active += 1;
             if let Some(slots) = &mut slots {
                 slots.push(replacement::Slot::observe(&entry, &id, Some(&record))?);
