@@ -111,7 +111,10 @@ fn handover_replay_must_sync_before_acknowledgement() {
 fn handover_alert_is_delivered_while_automatic_recovery_is_fenced() {
     use crate::auth_incident::{self, AuthSource, TerminalObservation};
     for commit in [false, true] {
-        let f = endpoint(false);
+        let mut f = endpoint(false);
+        // The spool refuses symlinked ancestors, including a temporary
+        // directory reached through a system symlink on macOS.
+        f.context.state_dir = fs::canonicalize(&f.context.state_dir).unwrap();
         let op = operation(&f, false);
         let p = host(&f);
         let observed = p.observe(&op, None).unwrap();
@@ -139,7 +142,9 @@ fn handover_alert_is_delivered_while_automatic_recovery_is_fenced() {
             );
             assert_eq!(code(result), None);
         }
-        let alerts = nils_common::observation::read_recent(&f.context.state_dir, 0).unwrap();
+        let result = nils_common::observation::read_recent(&f.context.state_dir, 0);
+        assert_eq!(result.as_ref().err(), None);
+        let alerts = result.unwrap();
         assert_eq!(
             alerts
                 .iter()
