@@ -1,7 +1,7 @@
 //! Claude Code transcript JSONL reader (format is internal and
 //! version-dependent; pinned to the tested fixtures).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use serde_json::Value;
 
@@ -34,6 +34,8 @@ pub(super) const INTERRUPT_MARKER: &str = "[Request interrupted by user";
 
 struct Turn {
     id: String,
+    /// The position of the row that started it.
+    start: usize,
     final_text: Option<Final>,
     model: Option<String>,
     effort: Option<String>,
@@ -42,9 +44,10 @@ struct Turn {
 }
 
 impl Turn {
-    fn new(id: &str) -> Self {
+    fn new(id: &str, start: usize) -> Self {
         Self {
             id: id.to_string(),
+            start,
             final_text: None,
             model: None,
             effort: None,
@@ -69,7 +72,9 @@ pub(super) fn parse(
     unattributed: &mut usize,
 ) -> (Vec<Row>, Versions) {
     let mut rows = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
+    // The first position of each row.
+    let mut firsts: Vec<usize> = Vec::new();
     let mut turn: Option<Turn> = None;
     let mut last_interrupted: Option<String> = None;
     let mut skipped = SkippedPrompts::default();
@@ -77,31 +82,44 @@ pub(super) fn parse(
     let mut old_rows = Vec::new();
 
     let lines = files.iter().flat_map(|file| claude_fork::rows(file));
-    for (line, origin) in lines {
+    for (line, origin, back) in lines {
         let Ok(row) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         // Rotated or continued files repeat rows; the provider uuid is the
-        // identity.
-        if let Some(uuid) = row["uuid"].as_str()
-            && !seen.insert(uuid.to_string())
-        {
+        // identity. A repeated row keeps its first position.
+        let uuid = row["uuid"].as_str();
+        let position = firsts.len();
+        let first = uuid.map_or(position, |uuid| {
+            *seen.entry(uuid.to_string()).or_insert(position)
+        });
+        firsts.push(first);
+        if first != position {
             continue;
         }
-        let uuid = row["uuid"].as_str();
         let ts = row["timestamp"].as_str().unwrap_or_default();
         let prompt = prompt_text(&row);
         oldest = oldest.min(VersionRange::of(&row));
+        let own_row = back.map(|back| firsts[position - back]);
+        let in_turn = turn
+            .as_ref()
+            .is_some_and(|turn| own_row >= Some(turn.start));
+        // An unproven answer is never stored. But when it continues the active
+        // turn, that turn did not end with the answer before it.
+        let continues = in_turn && row["type"] == "assistant";
         let reason = match origin {
             Origin::Own => None,
+            Origin::Unproven if continues => None,
             Origin::MarkedCopy => Some(&mut skipped.marked_copy),
             Origin::OldVersion => Some(&mut skipped.old_version),
             Origin::Unproven => Some(&mut skipped.before_first_own_row),
         };
         if let Some(reason) = reason {
-            // The turn of an earlier file ends where another one starts.
+            // The turn of an earlier file ends where another one starts. A row
+            // such as a tool result does not start one, so the turn goes on.
+            let starts = row["promptId"].is_string() || prompt.is_some() || is_command(&row);
             let other = |turn: &Turn| row["promptId"].as_str() != Some(turn.id.as_str());
-            if row["type"] == "user" && turn.as_ref().is_some_and(other) {
+            if row["type"] == "user" && (starts || !in_turn) && turn.as_ref().is_some_and(other) {
                 flush(&mut turn, build, &mut rows);
             }
             let prompt = prompt.or_else(|| queued_text(&row));
@@ -159,7 +177,7 @@ pub(super) fn parse(
                         .is_none_or(|turn| !turn.id.is_empty() && turn.id != id)
                 {
                     flush(&mut turn, build, &mut rows);
-                    turn = Some(Turn::new(id));
+                    turn = Some(Turn::new(id, position));
                     last_interrupted = None;
                 }
                 let Some(text) = prompt else {
@@ -188,7 +206,7 @@ pub(super) fn parse(
                     stop_reason: None,
                     incomplete: false,
                 }));
-                turn = Some(Turn::new(key));
+                turn = Some(Turn::new(key, position));
             }
             Some("attachment") => {
                 let Some(text) = queued_text(&row) else {
@@ -220,10 +238,11 @@ pub(super) fn parse(
             }
             Some("assistant") => {
                 let Some(turn) = turn.as_mut() else { continue };
-                if let Some(model) = row["message"]["model"].as_str() {
+                let own = origin == Origin::Own;
+                if own && let Some(model) = row["message"]["model"].as_str() {
                     turn.model = Some(model.to_string());
                 }
-                if let Some(eff) = effort(&row["effort"]) {
+                if own && let Some(eff) = effort(&row["effort"]) {
                     turn.effort = Some(eff);
                 }
                 let mut last_text = None;
@@ -241,7 +260,7 @@ pub(super) fn parse(
                     }
                 }
                 if let Some(text) = last_text {
-                    let Some(provider) = stated_session(&row) else {
+                    let Some(provider) = stated_session(&row).filter(|_| own) else {
                         *unattributed += 1;
                         // The skipped text is the newer answer; keeping the
                         // earlier one would promote text from before it.
@@ -435,6 +454,6 @@ fn effort(value: &Value) -> Option<String> {
 
 /// The row's own non-empty `sessionId`; a row that does not state one is not
 /// attributed to any session.
-fn stated_session(row: &Value) -> Option<&str> {
+pub(super) fn stated_session(row: &Value) -> Option<&str> {
     row["sessionId"].as_str().filter(|id| !id.is_empty())
 }

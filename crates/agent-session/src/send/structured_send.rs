@@ -46,7 +46,14 @@ pub(super) fn deliver(
         .map_err(|code| refused_before_claim(&record, &code))?;
     admission.deadline += preparation.elapsed;
     let mut delivery = admission.claim_key()?;
-    preflight(admission.check(None, "claimed"))?;
+    preflight(admission.check(None, "claimed")).map_err(|mut error| {
+        if crate::claude_structured::is_ours(&record)
+            && let Some(details) = error.details_mut()
+        {
+            details["dispatched"] = json!(false);
+        }
+        error
+    })?;
     let mut prepared = false;
     prepare_guarded_input(context, &mut record, true, &mut prepared)?;
     record.updated_at = ZonedDateTime::now().timestamp().to_string();
@@ -107,11 +114,11 @@ pub(super) fn deliver(
         Err(SendRefusal::WorkerUnsettled) => unwritten("agy-worker-unsettled"),
         Err(SendRefusal::Busy) => unwritten("send-session-not-idle"),
         Err(SendRefusal::TargetChanged) => unwritten("send-identity-mismatch"),
-        Err(SendRefusal::Unavailable) => unwritten("agy-bridge-unavailable"),
+        Err(SendRefusal::Unavailable) => unwritten(runtime.bridge().unavailable),
         // A terminal response proves the prompt reached the provider.
         // Keep the claim even if the turn produced no agent work.
         Err(SendRefusal::NoProviderWork) => {
-            Err(refused(&record, "agy-no-provider-work", "submit", true))
+            Err(refused(&record, runtime.bridge().no_work, "submit", true))
         }
         Err(SendRefusal::QuotaExhausted { resets_at }) => {
             let mut error = refused(&record, agy::QUOTA_EXHAUSTED, "submit", true);

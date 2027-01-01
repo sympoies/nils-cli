@@ -112,37 +112,17 @@ async fn structured_interrupt(
             "session_incarnation": launch_id,
             "outcome": outcome,
         })),
-        Err(refusal) => agy_refusal(refusal),
-    }
-}
-
-fn agy_refusal(refusal: crate::structured_runtime::Refusal) -> Response {
-    use crate::structured_runtime::Refusal;
-    match refusal {
-        Refusal::Unsupported => status_json(
-            StatusCode::CONFLICT,
-            "agy-interrupt-unsupported",
-            "this agy runtime has no verified ACP cancellation support",
-        ),
-        Refusal::Busy => status_json(
-            StatusCode::CONFLICT,
-            "agy-interrupt-busy",
-            "another interrupt already holds the agy turn fence",
-        ),
-        Refusal::TargetChanged => status_json(
-            StatusCode::CONFLICT,
-            "agy-interrupt-target-changed",
-            "the managed agy runtime or active turn changed before interruption",
-        ),
-        Refusal::Unavailable => status_json(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "agy-interrupt-unavailable",
-            "agy bridge control or current turn state is unavailable",
-        ),
-        Refusal::OutcomeUnknown => status_json(
-            StatusCode::BAD_GATEWAY,
-            "agy-interrupt-outcome-unknown",
-            "agy did not confirm the targeted turn's terminal outcome",
-        ),
+        Err(refusal) => {
+            use crate::structured_runtime::Refusal;
+            let status = match refusal {
+                Refusal::Unsupported | Refusal::Busy | Refusal::TargetChanged => {
+                    StatusCode::CONFLICT
+                }
+                Refusal::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+                Refusal::OutcomeUnknown => StatusCode::BAD_GATEWAY,
+            };
+            let (code, message) = runtime.interrupt_error(refusal);
+            status_json(status, code, message)
+        }
     }
 }

@@ -180,6 +180,10 @@ pub fn validate_exec_argv(argv: &[String]) -> Result<(), CliError> {
 /// Without an output path, Peekaboo 4.9.6 saves pixel-only captures in its
 /// default directory (`~/Desktop`) and reports null paths. Other captures go
 /// there too unless JSON output selects a temporary file.
+///
+/// Peekaboo keeps the last value of a repeated option, across its aliases. Rather
+/// than model that order, any `area`/`multi` mode counts as pixel-only and any
+/// blank output value counts as no path.
 fn see_saves_to_default_directory(argv: &[String]) -> bool {
     let options: Vec<&str> = argv
         .iter()
@@ -188,25 +192,32 @@ fn see_saves_to_default_directory(argv: &[String]) -> bool {
         .take_while(|value| *value != "--")
         .collect();
     let flag = |names: &[&str]| options.iter().any(|value| names.contains(value));
-    let option = |names: &[&str]| {
-        options.iter().enumerate().find_map(|(index, value)| {
-            if names.contains(value) {
-                return options.get(index + 1).copied();
-            }
-            value
-                .split_once('=')
-                .filter(|(name, _)| names.contains(name))
-                .map(|(_, value)| value)
-        })
+    let values = |names: &[&str]| -> Vec<&str> {
+        options
+            .iter()
+            .enumerate()
+            .filter_map(|(index, value)| {
+                if names.contains(value) {
+                    return options.get(index + 1).copied();
+                }
+                value
+                    .split_once('=')
+                    .filter(|(name, _)| names.contains(name))
+                    .map(|(_, value)| value)
+            })
+            .collect()
     };
+    let paths = values(&["--path", "--save", "--output", "-o"]);
     if flag(&["--help", "-h", "--no-screenshot"])
-        || option(&["--path", "--save", "--output", "-o"]).is_some_and(|path| !path.is_empty())
+        || (!paths.is_empty() && paths.iter().all(|path| !path.is_empty()))
     {
         return false;
     }
     let pixel_only = flag(&["--no-elements"])
-        || option(&["--region"]).is_some()
-        || option(&["--mode"]).is_some_and(|mode| matches!(mode, "area" | "multi"));
+        || !values(&["--region"]).is_empty()
+        || values(&["--mode"])
+            .iter()
+            .any(|mode| matches!(*mode, "area" | "multi"));
     pixel_only || !flag(&["--json", "-j", "--json-output", "--jsonOutput"])
 }
 
@@ -556,7 +567,7 @@ mod tests {
             let argv: Vec<String> = line.split(' ').map(str::to_owned).collect();
             validate_exec_argv(&argv).is_ok()
         };
-        for line in [
+        let leaked: Vec<&str> = [
             "see --app Calculator",
             "see --app Calculator --tree",
             "see --window-id 101 --no-elements --json",
@@ -564,9 +575,16 @@ mod tests {
             "see --region 0,0,10,10 --json",
             "see --app Calculator --mode multi --json",
             "see --app Calculator --no-elements --path= --json",
-        ] {
-            assert!(!admitted(line), "implicit Desktop write admitted: {line}");
-        }
+            "see --mode window --mode multi --json",
+            "see --mode multi --mode window --json",
+            "see --mode=window --mode=area --json",
+            "see --window-id 101 --no-elements --path /private/a.png --path= --json",
+            "see --window-id 101 --no-elements --save /private/a.png --output= --json",
+        ]
+        .into_iter()
+        .filter(|line| admitted(line))
+        .collect();
+        assert!(leaked.is_empty(), "implicit writes admitted: {leaked:#?}");
         for line in [
             "see --app Calculator --json",
             "see --app Calculator -j",
@@ -578,6 +596,8 @@ mod tests {
             "see --window-id 101 --no-elements --save /private/a.png",
             "see --window-id 101 --no-elements --output /private/a.png",
             "see --window-id 101 --no-elements -o /private/a.png",
+            "see --window-id 101 --no-elements --path /private/a.png --path /private/b.png",
+            "see --app Calculator --mode window --mode window --json",
         ] {
             assert!(
                 admitted(line),

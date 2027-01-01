@@ -78,6 +78,7 @@ pub(crate) fn launch_plan(
     context: &CliContext,
     record: &SessionRecord,
 ) -> Result<LaunchPlan, CliError> {
+    crate::claude_structured::refuse(record)?;
     if eligible(context, record) {
         crate::validate_stored_agent_args(record, AgentKind::Codex)?;
         return Ok(LaunchPlan {

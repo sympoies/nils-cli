@@ -78,6 +78,7 @@ pub(super) fn capability(
     if !terminal_command
         && args.guards.notice_envelope
         && record.agent == "claude"
+        && !crate::claude_structured::is_ours(record)
         && args.guards.require_idle
         && args.guards.require_empty_composer
         && super::carries_literal_text(text)

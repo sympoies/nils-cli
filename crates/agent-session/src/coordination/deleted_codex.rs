@@ -77,7 +77,6 @@ pub(crate) fn publish(
 }
 
 /// Read one committed registry generation without locking or maintenance.
-#[allow(dead_code)] // Admission and the one-use claim are deferred to #5315 PR 4.
 pub(crate) fn verify(
     context: &CliContext,
     conversation: &str,
@@ -88,6 +87,15 @@ pub(crate) fn verify(
         return Err(unknown());
     }
     let registry = registry_read::snapshot(context).map_err(|_| unknown())?;
+    verified_entry(context, &registry, conversation, moment)
+}
+
+fn verified_entry(
+    context: &CliContext,
+    registry: &Registry,
+    conversation: &str,
+    moment: &Moment,
+) -> Result<Receipt, CliError> {
     let entry = registry
         .deleted_codex
         .get(&key(conversation))
@@ -103,8 +111,56 @@ pub(crate) fn verify(
         return Err(unknown());
     }
     receipt.check_time(moment)?;
-    check_broker(&registry, &receipt)?;
+    check_broker(registry, &receipt)?;
     Ok(receipt)
+}
+
+/// The caller holds conversation exclusion through launch.
+/// Reopen the canonical bytes under the registry lock. A failed save (including
+/// an uncertain commit) must never proceed to launch or republish the entry.
+pub(crate) fn claim(context: &CliContext, selected: &Receipt) -> Result<(), CliError> {
+    let mut locked = lock_registry_observational(context).map_err(|_| unknown())?;
+    let conversation = &selected.conversation_id;
+    let current = verified_entry(context, &locked.registry, conversation, &Moment::current())?;
+    if &current != selected {
+        return Err(unknown());
+    }
+    current.ensure_source_absent(context)?;
+    locked.registry.deleted_codex.remove(&key(conversation));
+    locked.save().map_err(|_| unknown())
+}
+
+/// Commit invalidation with the broker transition, including records whose
+/// conversation was learned after the original broker was provisioned.
+pub(super) fn supersede(registry: &mut Registry, record: &SessionRecord) {
+    if record.agent == "codex"
+        && let Some(resume) = &record.provider_resume
+        && resume.provider == "codex"
+    {
+        registry.deleted_codex.remove(&key(&resume.session_id));
+    }
+}
+
+/// Publication holds the conversation lock from before staging through commit.
+/// Never wait for a writer or create a lock file during maintenance.
+pub(crate) fn unregistered(context: &CliContext, receipt: &Receipt) -> bool {
+    let Ok(root) = heartbeat_state::observational_root(context) else {
+        return false;
+    };
+    let name = crate::start_resume::conversation_lock_name(
+        crate::AgentKind::Codex,
+        &receipt.conversation_id,
+    );
+    let Ok((guard, _)) = open_private_file(&root.join(name), 0) else {
+        return false;
+    };
+    guard.try_lock().is_ok()
+        && registry_read::snapshot(context).is_ok_and(|registry| {
+            registry
+                .deleted_codex
+                .get(&key(&receipt.conversation_id))
+                .is_none_or(|entry| entry.receipt_id != receipt.receipt_id)
+        })
 }
 
 #[cfg(test)]

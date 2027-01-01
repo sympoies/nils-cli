@@ -29,19 +29,24 @@ pub(super) fn configure(f: Fixture) -> Fixture {
         .unwrap()
         .remove("claude_account_binding");
     fs::write(f.record_path("source"), source.to_string()).unwrap();
+    install_tools(f.tmp.path(), &f.tmp.path().join("provider"));
+    f
+}
+
+pub(crate) fn install_tools(dir: &Path, provider: &Path) {
     executable(
-        &f.broker,
+        &dir.join("broker"),
         &format!(
             r#"#!/bin/sh
 printf '%s\n' "$*" >> {}
 [ "$1" = list ] || exit 64
 printf '%s\n' '{{"schema_version":"agent-session.codex-auth-broker.v1","accounts":[{{"account":"original"}}]}}'
 "#,
-            shell_words::quote(f.tmp.path().join("broker-calls").to_str().unwrap())
+            shell_words::quote(dir.join("broker-calls").to_str().unwrap())
         ),
     );
     executable(
-        &f.tmp.path().join("provider"),
+        provider,
         r#"#!/bin/sh
 case "$*" in
 --version) echo 'codex-cli 0.145.0';;
@@ -51,39 +56,50 @@ case "$*" in
 esac
 "#,
     );
-    f
 }
 pub(super) fn run(f: &Fixture, extra: &[&str]) -> nils_test_support::cmd::CmdOutput {
+    run_at(
+        f.tmp.path(),
+        &f.root,
+        &f.tmp.path().join("provider"),
+        extra,
+        &[],
+    )
+}
+
+pub(crate) fn run_at(
+    dir: &Path,
+    root: &Path,
+    provider: &Path,
+    extra: &[&str],
+    env: &[(&str, &str)],
+) -> nils_test_support::cmd::CmdOutput {
     let (_runtime, socket) = nils_test_support::short_socket_path("resume.sock");
     let runtime_root = socket.parent().unwrap();
     fs::set_permissions(runtime_root, fs::Permissions::from_mode(0o700)).unwrap();
     let runtime_before = deleted_source::snapshot(runtime_root);
     let options = CmdOptions::new()
         .with_env_remove_prefix("AGENT_SESSION_")
-        .with_env("HOME", f.tmp.path().to_str().unwrap())
-        .with_env("CODEX_HOME", f.root.to_str().unwrap())
+        .with_env("HOME", dir.to_str().unwrap())
+        .with_env("CODEX_HOME", root.to_str().unwrap())
         .with_env("XDG_RUNTIME_DIR", runtime_root.to_str().unwrap())
-        .with_env(
-            "AGENT_HOME",
-            f.tmp.path().join("agent-home").to_str().unwrap(),
-        )
+        .with_env("AGENT_HOME", dir.join("agent-home").to_str().unwrap())
         .with_env(
             "AGENT_SESSION_CODEX_ACCOUNT_BROKER",
-            &json!([f.broker]).to_string(),
+            &json!([dir.join("broker")]).to_string(),
         )
-        .with_env(
-            "AGENT_SESSION_CODEX_BIN",
-            f.tmp.path().join("provider").to_str().unwrap(),
-        )
-        .with_env("AGENT_SESSION_TMUX_BIN", f.tmux.to_str().unwrap())
+        .with_env("AGENT_SESSION_CODEX_BIN", provider.to_str().unwrap())
+        .with_env("AGENT_SESSION_TMUX_BIN", dir.join("tmux").to_str().unwrap())
         .with_env(
             "AGENT_SESSION_FAKE_TMUX_LOG",
-            f.tmp.path().join("tmux.log").to_str().unwrap(),
+            dir.join("tmux.log").to_str().unwrap(),
         )
         .with_env("AGENT_SESSION_FAKE_TMUX_ABSENT_BEFORE_LAUNCH", "1");
+    let options = options.with_envs(env);
+    let state = dir.join("state");
     let mut args = vec![
         "--state-dir",
-        f.state.to_str().unwrap(),
+        state.to_str().unwrap(),
         "--host",
         "test-machine",
         "start",
@@ -406,17 +422,10 @@ fn codex_start_rechecks_sources_and_history_after_runtime_preparation() {
                 format!("cp {} {}", quote(&staged), quote(&target))
             }
         };
-        // The first two probes belong to observational and guarded admission.
-        // The third is start-only runtime preparation, before final admission.
-        let provider = f.tmp.path().join("provider");
-        let counter = quote(&f.tmp.path().join("probe-count"));
-        let script = fs::read_to_string(&provider).unwrap();
-        executable(
-            &provider,
-            &script.replace(
-                "--version) echo",
-                &format!("--version) count=$(cat {counter} 2>/dev/null || printf 0); count=$((count + 1)); printf '%s\\n' \"$count\" > {counter}; if [ \"$count\" -eq 3 ]; then {hook}; fi; echo"),
-            ),
+        on_prepare(
+            &f.tmp.path().join("provider"),
+            &f.tmp.path().join("probe-count"),
+            &hook,
         );
         let out = run(&f, &["--id", "raced"]);
         let expected = match case {
@@ -550,3 +559,17 @@ fn move_source_plan_checks_incarnation_and_returns_portable_metadata_read_only()
 
 #[path = "reconnect.rs"]
 mod reconnect;
+
+pub(crate) fn on_prepare(provider: &Path, counter: &Path, hook: &str) {
+    // The first two probes belong to observational and guarded admission.
+    // The third is start-only runtime preparation, before final admission.
+    let counter = shell_words::quote(counter.to_str().unwrap());
+    let script = fs::read_to_string(provider).unwrap();
+    executable(
+            provider,
+            &script.replace(
+                "--version) echo",
+                &format!("--version) count=$(cat {counter} 2>/dev/null || printf 0); count=$((count + 1)); printf '%s\\n' \"$count\" > {counter}; if [ \"$count\" -eq 3 ]; then {hook}; fi; echo"),
+            ),
+        );
+}

@@ -92,6 +92,7 @@ impl Evidence {
 pub(crate) fn refresh(context: &CliContext, id: &str) -> Result<Value, CliError> {
     crate::validate_id(id)?;
     let observed = crate::load_session_record(context, id)?;
+    crate::claude_structured::refuse(&observed)?;
     if !matches!(observed.agent.as_str(), "claude" | "codex" | "agy") {
         return Err(CliError::usage(
             "refresh-unsupported-agent",

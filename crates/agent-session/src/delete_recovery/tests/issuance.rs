@@ -163,3 +163,28 @@ fn changed_conversation_or_binding_cannot_use_the_original_lock() {
         "session-runtime-changed"
     );
 }
+
+#[test]
+fn claim_requires_the_exact_guarded_receipt_and_cannot_be_replayed() {
+    use crate::coordination::deleted_codex::claim;
+    let temp = tempfile::tempdir().unwrap();
+    let context = test_context(temp.path());
+    let first = source(&context, "first");
+    let second = source(&context, "second");
+    delete_if_stopped(&context, &first).unwrap();
+    let stale = verify(&context, THREAD, &Moment::current()).unwrap();
+    delete_if_stopped(&context, &second).unwrap();
+    let _conversation =
+        start_resume::conversation_lock(&context, AgentKind::Codex, THREAD).unwrap();
+    assert_eq!(
+        claim(&context, &stale).unwrap_err().code(),
+        "resume-source-unknown"
+    );
+    let current = verify(&context, THREAD, &Moment::current()).unwrap();
+    claim(&context, &current).unwrap();
+    assert_eq!(
+        claim(&context, &current).unwrap_err().code(),
+        "resume-source-unknown"
+    );
+    assert!(verify(&context, THREAD, &Moment::current()).is_err());
+}

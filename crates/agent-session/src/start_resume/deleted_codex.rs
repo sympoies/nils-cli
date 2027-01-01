@@ -49,13 +49,7 @@ pub(crate) struct Rollout {
 
 impl Rollout {
     pub(crate) fn capture(record: &SessionRecord, conversation: &str) -> Option<Self> {
-        use crate::send::claude_notice::store::FileStamp;
         use nils_provider_resume as provider;
-        use sha2::{Digest, Sha256};
-        use std::fs;
-        use std::io::{Read, Seek};
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-
         let root = crate::session_provider_config_dir(record)
             .or_else(|| {
                 provider::codex_sessions_root()?
@@ -64,6 +58,20 @@ impl Rollout {
             })?
             .canonicalize()
             .ok()?;
+        Self::discover(&root, Path::new(&record.cwd), conversation).map(|(rollout, _)| rollout)
+    }
+
+    fn discover(root: &Path, cwd: &Path, conversation: &str) -> Option<(Self, PathBuf)> {
+        use crate::send::claude_notice::store::FileStamp;
+        use nils_provider_resume as provider;
+        use sha2::{Digest, Sha256};
+        use std::fs;
+        use std::io::{Read, Seek};
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+        if root.canonicalize().ok()? != root {
+            return None;
+        }
         let sessions = root.join("sessions");
         let mut matches = std::collections::BTreeSet::new();
         let mut budget = provider::CodexResumeScanBudget::from_env();
@@ -94,7 +102,7 @@ impl Rollout {
         let meta = provider::read_codex_resumable_session_meta_from_file(&mut file)?;
         if before.nlink() != 1
             || meta.session_id != conversation
-            || fs::canonicalize(meta.cwd).ok()? != fs::canonicalize(&record.cwd).ok()?
+            || fs::canonicalize(&meta.cwd).ok()? != fs::canonicalize(cwd).ok()?
         {
             return None;
         }
@@ -112,20 +120,24 @@ impl Rollout {
             bytes += read as u64;
         }
         if bytes != before.len()
+            || FileStamp::from_metadata(&reader.get_ref().metadata().ok()?)? != stamp
             || FileStamp::from_metadata(&fs::symlink_metadata(&path).ok()?)? != stamp
         {
             return None;
         }
-        Some(Self {
-            relative_path: path.strip_prefix(&root).ok()?.to_owned(),
-            provider_root: root,
-            bytes,
-            sha256: hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
-        })
+        Some((
+            Self {
+                relative_path: path.strip_prefix(root).ok()?.to_owned(),
+                provider_root: root.to_owned(),
+                bytes,
+                sha256: hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+            },
+            meta.cwd.into(),
+        ))
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Receipt {
     schema_version: String,
@@ -172,6 +184,30 @@ fn normalized(path: &Path, absolute: bool) -> bool {
 }
 
 impl Receipt {
+    pub(crate) fn ensure_source_absent(&self, context: &CliContext) -> Result<(), CliError> {
+        // The general scan skips directories without a session document.
+        match std::fs::symlink_metadata(crate::session_dir(context, &self.source_id)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(unknown()),
+        }
+    }
+
+    pub(super) fn rollout_cwd(&self) -> Result<PathBuf, CliError> {
+        if self.cwd.canonicalize().map_err(|_| unknown())? != self.cwd {
+            return Err(unknown());
+        }
+        let (rollout, cwd) =
+            Rollout::discover(&self.provider_root, &self.cwd, &self.conversation_id)
+                .ok_or_else(unknown)?;
+        if rollout.relative_path != self.rollout_path
+            || rollout.bytes != self.rollout_bytes
+            || rollout.sha256 != self.rollout_sha256
+        {
+            return Err(unknown());
+        }
+        Ok(cwd)
+    }
+
     fn valid(&self) -> bool {
         let identity = |id: &TmuxRuntimeIdentity, prior| {
             id.launch_id.as_deref() == Some(self.incarnation.as_str())

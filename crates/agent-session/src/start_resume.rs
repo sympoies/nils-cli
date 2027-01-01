@@ -302,7 +302,24 @@ pub(crate) fn unproven_codex_binding() -> CliError {
     )
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    LocalCli,
+    Daemon,
+}
+
+impl Origin {
+    fn for_start(args: &cli::StartArgs) -> Self {
+        if args.lifecycle.serve || args.app_server_managed {
+            Self::Daemon
+        } else {
+            Self::LocalCli
+        }
+    }
+}
+
 struct Admission {
+    deleted: Option<Box<deleted_codex::Receipt>>,
     stop_gaps: StopGaps,
     account: String,
     config_dir: PathBuf,
@@ -569,11 +586,12 @@ fn admit(
     tmux: &Path,
     account_explicit: bool,
     agent_bin: Option<&Path>,
+    origin: Origin,
 ) -> Result<Admission, CliError> {
     let agent = args.validate()?;
     cli::resume_move::source_fence::ensure_unfenced(context, agent, &args.resume)?;
     if agent == AgentKind::Codex {
-        return codex::admit(context, args, tmux, agent_bin);
+        return codex::admit(context, args, tmux, agent_bin, origin);
     }
     let id = &args.resume;
     let (matching, sources) = matching_sources(context, agent, id, None)?;
@@ -671,6 +689,7 @@ fn admit(
         }
     }
     Ok(Admission {
+        deleted: None,
         stop_gaps,
         account,
         config_dir,
@@ -689,7 +708,7 @@ pub(crate) fn preflight(
     tmux: &Path,
     machine: &str,
 ) -> Result<Value, CliError> {
-    preflight_with_bin(context, request, tmux, machine, None)
+    preflight_with_bin(context, request, tmux, machine, None, Origin::Daemon)
 }
 
 fn preflight_with_bin(
@@ -698,6 +717,7 @@ fn preflight_with_bin(
     tmux: &Path,
     machine: &str,
     agent_bin: Option<&Path>,
+    origin: Origin,
 ) -> Result<Value, CliError> {
     account_broker::adopt_serve_brokers(&context.state_dir);
     if request.agent == AgentKind::Agy.as_str() {
@@ -706,7 +726,7 @@ fn preflight_with_bin(
             json!({"agent":"agy","provider_session_id":request.resume,"machine":machine,"account":admitted.account}),
         );
     }
-    let admitted = admit(context, request, tmux, true, agent_bin)?;
+    let admitted = admit(context, request, tmux, true, agent_bin, origin)?;
     let mut data = json!({"agent":request.agent,"provider_session_id":request.resume,"machine":machine,"account":admitted.account});
     if let Some(scope) = admitted.history_scope {
         data["history_scope"] = json!(scope);
@@ -727,6 +747,7 @@ fn run_check(context: &CliContext, args: &cli::StartArgs) -> i32 {
             &resolve_tmux_bin(args.tmux_bin.as_deref()),
             &board::machine_identity(None, context),
             args.agent_bin.as_deref(),
+            Origin::LocalCli,
         )
     };
     match result {
@@ -756,6 +777,7 @@ pub(crate) fn check_claude_start_settings(
             &resolve_tmux_bin(args.tmux_bin.as_deref()),
             args.initial_resume_account_explicit.unwrap_or(true),
             args.agent_bin.as_deref(),
+            Origin::for_start(args),
         )?
         .cwd
     } else {
@@ -779,12 +801,14 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
     let mut request = Request::from_args(&args);
     let tmux = resolve_tmux_bin(args.tmux_bin.as_deref());
     let account_explicit = args.initial_resume_account_explicit.unwrap_or(true);
+    let origin = Origin::for_start(&args);
     drop(admit(
         context,
         &request,
         &tmux,
         account_explicit,
         args.agent_bin.as_deref(),
+        origin,
     )?);
     let _conversation = conversation_lock(context, args.agent, args.resume.as_deref().unwrap())
         .map_err(|error| {
@@ -800,6 +824,7 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         &tmux,
         account_explicit,
         args.agent_bin.as_deref(),
+        origin,
     )?;
     if args.agent == AgentKind::Claude {
         // Refuse before materialization or settling a source's pending account switch.
@@ -821,7 +846,8 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
     // Broker preparation is an external call. Keep the conversation guard,
     // then reacquire all source guards and recheck authority/history so a
     // source first observed during preparation cannot bypass final admission.
-    drop(admitted);
+    let selected_receipt = admitted.deleted;
+    drop(admitted._sources);
     // Keep the original account request here: a resolved account is not
     // explicit consent to cancel an intent that appeared during preparation.
     let admitted = admit(
@@ -830,7 +856,11 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         &tmux,
         account_explicit,
         args.agent_bin.as_deref(),
+        origin,
     )?;
+    if admitted.deleted != selected_receipt {
+        return Err(deleted_codex::unknown());
+    }
     if admitted.account != selected_account || prepared != admitted.config_dir {
         return Err(refusal("resume-account-mismatch"));
     }
@@ -892,6 +922,12 @@ pub(super) fn start(context: &CliContext, mut args: cli::StartArgs) -> Result<St
         import.agent,
         import.title.as_deref(),
     )?;
+    if let Some(receipt) = &admitted.deleted {
+        if journal_id == receipt.source_id {
+            return Err(deleted_codex::unknown());
+        }
+        coordination::deleted_codex::claim(context, receipt)?;
+    }
     let mut view = lifecycle::attempt_created(context, &journal_id, "start", || {
         start_provider_resume_session(context, None, import)
     })?;

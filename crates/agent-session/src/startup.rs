@@ -162,6 +162,9 @@ pub(super) fn start_interactive_tmux(
             command.args(provider_launch_args);
         }
     }
+    if crate::claude_structured::is_ours(record) {
+        return run_tmux_new_session(command, &[], record);
+    }
     let launch = claude_settings::launch_args(record, agent_args, None)?;
     run_tmux_new_session(command, &launch, record)
 }

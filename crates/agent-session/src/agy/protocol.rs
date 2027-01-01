@@ -1823,7 +1823,7 @@ fn reject_option(options: &Value) -> Option<&str> {
     Some(id)
 }
 
-pub(super) fn prepare_pane() {
+pub(crate) fn prepare_pane() {
     let fd = std::io::stdin().as_raw_fd();
     // SAFETY: termios is initialized by tcgetattr on success, and the
     // stack allocation remains valid for both calls.
