@@ -52,6 +52,13 @@ esac
 if test "$1:$2" = api:user; then printf '{"login":"%s"}' "$actor"; exit 0; fi
 echo "$actor $*" >> calls
 case "$2" in
+ graphql)
+ case "$*" in
+    *"query ForgeProtectionList"*) case "$*" in *"cursor=NEXT"*) cat list2;; *) cat list;; esac;;
+    *"query ForgeProtectionGet"*) cat node;;
+    *"query ForgeProtectionActors"*) cat actors;;
+    *) exit 97;;
+ esac;;
  repos/example/widget/rulesets\?*) cat pages;;
  repos/example/widget/rulesets/7*)
  if test -n "$DENIED"; then echo "gh: (HTTP $DENIED)" >&2; exit 1; fi
@@ -204,3 +211,6 @@ fn ruleset_refuses_other_providers_and_wrong_targets() {
 
 #[path = "repo_protection/replace.rs"]
 mod replace;
+
+#[path = "repo_protection/branch.rs"]
+mod branch;

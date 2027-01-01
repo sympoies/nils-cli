@@ -2405,6 +2405,39 @@ operations:
         dry_run: bool
     notes: "Expected digest required for application. Read-only preview and identical plans send no mutation."
 
+  - id: repo.branch-protection.list
+    schema_version: cli.forge-cli.repo.branch-protection.list.v1
+    summary: List GitHub branch protection rule node IDs and patterns.
+    inputs: []
+    backends:
+      github: { program: gh, argv: [[api, graphql, -f, "query={list_rules}", -f, "owner={owner}", -f, "name={name}"]], env: { GH_HOST: "{resolved_authority}" } }
+      gitlab: provider_unsupported
+    output:
+      data:
+        provider: enum<github>
+        host: string
+        repo: string
+        rules: list<object>
+    notes: "All pages are read. An empty list requires viewerCanAdminister."
+
+  - id: repo.branch-protection.get
+    schema_version: cli.forge-cli.repo.branch-protection.get.v1
+    summary: Read one GitHub branch protection rule and its actor allowances.
+    inputs:
+      - { name: "<id>", type: string, required: true }
+    backends:
+      github: { program: gh, argv: [[api, graphql, -f, "query={rule}", -f, "id={id}"]], env: { GH_HOST: "{resolved_authority}" } }
+      gitlab: provider_unsupported
+    output:
+      data:
+        provider: enum<github>
+        host: string
+        repo: string
+        id: string
+        rule: object
+        digest: string
+    notes: "Only nodes owned by the selected repository are valid. Incomplete data is protection_unknown."
+
   - id: repo.settings.view
     schema_version: cli.forge-cli.repo.settings.view.v1
     summary: Print the current value of every known baseline key for one repository, so an operator can author a baseline from real state. GitHub only.

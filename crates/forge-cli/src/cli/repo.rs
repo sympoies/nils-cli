@@ -26,6 +26,9 @@ pub enum RepoCommand {
     /// Delete a repository; requires --confirm and refuses non-archived
     /// repositories without --allow-unarchived. Never prompted.
     Delete(RepoDeleteArgs),
+    /// Inspect GitHub branch protection rules by GraphQL node ID.
+    #[command(subcommand)]
+    BranchProtection(BranchProtectionCommand),
     /// Inspect GitHub repository and inherited rulesets.
     #[command(subcommand)]
     Ruleset(RulesetCommand),
@@ -221,6 +224,25 @@ impl RulesetCommand {
             Self::List => "repo.ruleset.list",
             Self::Get { .. } => "repo.ruleset.get",
             Self::Replace { .. } => "repo.ruleset.replace",
+        }
+    }
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum BranchProtectionCommand {
+    /// List rule IDs and patterns, including wildcards.
+    List,
+    /// Show one rule, its complete actor lists and current digest.
+    Get {
+        #[arg(value_name = "RULE_ID")]
+        id: String,
+    },
+}
+impl BranchProtectionCommand {
+    pub(crate) fn operation(&self) -> &'static str {
+        match self {
+            Self::List => "repo.branch-protection.list",
+            Self::Get { .. } => "repo.branch-protection.get",
         }
     }
 }

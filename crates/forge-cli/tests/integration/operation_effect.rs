@@ -233,3 +233,29 @@ fn ruleset_replacement_classifies_preview_as_read_only() {
         );
     }
 }
+
+#[test]
+fn branch_protection_inspection_is_an_identity_bound_read() {
+    let stub = StubEnv::new();
+    for verb in ["list", "get"] {
+        let mut args = vec![
+            "operation-effect",
+            "--format",
+            "json",
+            "--",
+            "repo",
+            "branch-protection",
+            verb,
+        ];
+        if verb == "get" {
+            args.push("RULE");
+        }
+        args.extend(["--repo", "example/widget"]);
+        let out = run_forge_cli(&stub, &args);
+        assert_eq!(out.code, 0, "{out:?}");
+        let data = &parse_envelope(&out.stdout)["data"];
+        assert_eq!(data["operation"], format!("repo.branch-protection.{verb}"));
+        assert_eq!(data["effect"], "read_only");
+        assert_eq!(data["provider_effect"], "network_read");
+    }
+}

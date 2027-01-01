@@ -204,6 +204,7 @@ Parity matrix (v1):
 | `repo delete`                                                           | read + `gh api -X DELETE repos/<slug>` + read-back (404 = gone)                                                                                                               | read + `glab api DELETE projects/<id>` + read-back                     | exact; `--confirm` required and must match the target; non-archived refused without `--allow-unarchived`; never prompted                                                 |
 | `repo ruleset` (list, get)                                              | GitHub repository rulesets REST API                                                                                                                                           | `provider_unsupported`                                                 | Selected identity required. Includes inherited policy.                                                                                                                   |
 | `repo ruleset` (replace)                                                | GitHub ruleset PUT                                                                                                                                                            | `provider_unsupported`                                                 | Complete JSON file, digest guard and verified readback.                                                                                                                  |
+| `repo branch-protection` (list, get)                                    | GitHub GraphQL BranchProtectionRule                                                                                                                                           | `provider_unsupported`                                                 | Paginated rule IDs and patterns, allowance IDs and check bindings.                                                                                                       |
 | `repo settings` (view, diff, apply)                                     | read + `gh api repos/<slug>`; `apply` PATCHes only the differing keys and reads back; vulnerability alerts, security updates and CodeQL default setup use their own endpoints | `provider_unsupported`                                                 | GitHub-only; the baseline TOML drives drift detection (`diff` exits `10` on drift, `--org` scans non-archived non-fork repos); booleans transmit typed, never as strings |
 | `repo hook`, `org hook` (list, set-url, set-active, batch; org: create) | `gh api repos/<slug>/hooks…` and `gh api orgs/<org>/hooks…` (reads; `PATCH` of only `url` or only `active`; `POST` for create)                                                | `provider_unsupported`                                                 | GitHub-only; the secret is never output, and only `create` sends one (from an environment variable)                                                                      |
 | `inbox list`                                                            | `gh search prs/issues --json …`                                                                                                                                               | `glab api --hostname <host> …`                                         | normalized aggregation                                                                                                                                                   |
@@ -294,6 +295,28 @@ a failed verification read returns `protection_readback_unverified` and
 different state returns `protection_readback_mismatch`. Inspect with get
 before acting again. The error includes the current and desired digests,
 plus `observed_digest` when readable. There is no replay, queue or rollback.
+
+### GitHub branch protection inspection
+
+`repo branch-protection list --format json` returns `rules` with each
+GraphQL node ID and pattern across all pages. Use the rule ID, including
+for wildcard patterns. An empty response without `viewerCanAdminister`
+returns `protection_unknown`. The CLI never infers absence from HTTP 403
+or 404, a missing node, a GraphQL error or partial data.
+
+`repo branch-protection get RULE_ID --format json` verifies the node type
+and repository. It returns `id`, `rule` and the SHA-256 `digest` of the ID
+and complete writable rule using the same ordering as rulesets. It reads
+every page of push, dismissal and both bypass allowances into actor ID lists.
+Each required check retains its context and the app node ID as `appId`.
+Null app bindings, actor references and other ambiguous null values make
+the rule unreadable.
+
+These [GitHub GraphQL operations](https://docs.github.com/en/graphql/reference/branches)
+require a selected principal with `api_read` and access to the repository,
+rules and referenced actors. Use a credential with repository Administration
+read access. The GraphQL reference does not establish the minimum token
+permissions for every nested field. Confirm them during isolated acceptance.
 
 "emulated" means the backend's native command differs in shape, but
 `forge-cli` normalises both into the same `cli.forge-cli.pr.checks.v1`

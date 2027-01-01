@@ -1686,6 +1686,9 @@ pub(crate) fn dispatch_parsed(cli: Cli) -> i32 {
             command: Some(RepoCommand::Hook(args)),
         })) => ops::repo_hook::run(&global, args.command, format),
         Some(Command::Repo(RepoArgs {
+            command: Some(RepoCommand::BranchProtection(cmd)),
+        })) => ops::repo_protection::branch::run(&global, cmd, format),
+        Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Ruleset(cmd)),
         })) => ops::repo_protection::ruleset(&global, cmd, format),
         Some(Command::Repo(RepoArgs {
