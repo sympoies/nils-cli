@@ -22,6 +22,7 @@ case "$1" in
   api)
     if [ "$2" = "-X" ]; then
       printf '%s\n' "$3 $4" >> calls
+      if [ "$WRITE_404" = "1" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
       case "$3" in
         PATCH)
           if [ "$5" != "-F" ]; then exit 92; fi
@@ -682,4 +683,29 @@ fn archive_dry_run_warning_does_not_mention_delete_confirm() {
             .all(|w| !w.as_str().is_some_and(|s| s.contains("--confirm"))),
         "archive dry-run must not mention the delete confirmation: {warnings:?}"
     );
+}
+
+#[test]
+fn github_write_404_after_read_names_admin_role() {
+    for action in ["archive", "unarchive", "delete"] {
+        let env = stub("github", GH_STUB)
+            .env(
+                "INITIAL",
+                if action == "archive" { "false" } else { "true" },
+            )
+            .env("WRITE_404", "1");
+        let extra: &[&str] = if action == "delete" {
+            &["--confirm", "acme/widget"]
+        } else {
+            &[]
+        };
+        let out = run_forge_cli(
+            &env,
+            &args(action, "acme/widget", "github", "acme/widget", extra),
+        );
+        let error = &parse_envelope(&out.stdout)["error"];
+        assert_eq!(error["code"], format!("repo_{action}_forbidden"), "{error}");
+        assert_eq!(out.code, 65);
+        assert!(error["message"].as_str().unwrap().contains("admin"));
+    }
 }
