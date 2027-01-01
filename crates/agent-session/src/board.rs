@@ -179,6 +179,7 @@ fn snapshot_with(
     let mut skipped_count = 0_u64;
     crate::visit_session_views(context, Some(tmux_bin), false, &mut |view| {
         let projected = view.ok().and_then(|view| {
+            let launching = view.launching;
             let view = serde_json::to_value(&view).ok()?;
             let mut projected =
                 project_record(&view, machine, home.as_deref(), federation_configured)?;
@@ -189,6 +190,10 @@ fn snapshot_with(
                 {
                     projected["unsubmitted_attempt"] = json!(true);
                 }
+            }
+            if launching {
+                // Not stopped, but no runtime can take a message yet.
+                projected["state"] = json!("live");
             }
             Some(projected)
         });

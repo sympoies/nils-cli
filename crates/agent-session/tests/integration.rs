@@ -75,6 +75,8 @@ mod doctor;
 mod gitlab_coordination;
 #[path = "integration/input_origin.rs"]
 mod input_origin;
+#[path = "integration/launch_window.rs"]
+mod launch_window;
 #[path = "integration/lineage.rs"]
 mod lineage;
 #[path = "integration/mailbox_any_unread.rs"]
