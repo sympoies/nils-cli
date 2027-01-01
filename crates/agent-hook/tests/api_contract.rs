@@ -270,6 +270,28 @@ fn two_target_apply_patch_payload(
 }
 
 #[test]
+fn removed_command_groups_are_unknown_subcommands() {
+    let fixture = Fixture::new(ALLOW_POLICY);
+    for removed in [
+        "finish-line",
+        "workspace-lease",
+        "workspace-recovery",
+        "data-policy",
+        "__finish-line-contained-runner",
+    ] {
+        let parse = fixture.run(&[removed, "--format=json"], None);
+        assert_eq!(
+            (
+                parse.code,
+                parse.stdout_json()["error"]["code"].as_str().unwrap_or("")
+            ),
+            (64, "unknown-subcommand"),
+            "{removed}"
+        );
+    }
+}
+
+#[test]
 fn workspace_json_envelope_parse_and_unavailable_exit_contract_is_canonical() {
     let fixture = Fixture::new(ALLOW_POLICY);
     let success = fixture.run(&["validate", "--format", "json"], None);

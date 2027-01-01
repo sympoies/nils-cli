@@ -753,8 +753,6 @@ def run_gate(command, linux):
         raise ValueError('NILS_CLI_GATE_PRIORITY must be normal or urgent')
     threads = positive('NILS_CLI_RUNNER_MAX', runner_limit(os.cpu_count() or 1,
                        available_memory() if linux else 8 * GIB), 64)
-    if linux and threads == 1 and os.environ.get('NILS_CLI_CONTAINED_RUNNER_ACTIVE') == '1':
-        raise RuntimeError('a complete gate inside a contained runner requires NILS_CLI_RUNNER_MAX>=2')
     if linux and minimum * GIB > total_memory():
         raise RuntimeError('NILS_CLI_GATE_MIN_AVAILABLE_GIB exceeds host memory capacity; '
                            'lower the admission floor and memory caps for a smaller dedicated host')

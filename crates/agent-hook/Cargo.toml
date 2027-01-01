@@ -18,13 +18,11 @@ path = "src/main.rs"
 [dependencies]
 clap = { workspace = true }
 clap_complete = { workspace = true }
-git2 = { workspace = true }
 jiff = { workspace = true }
 libc = { workspace = true }
 nils-build-info = { version = "1.47.20", path = "../nils-build-info" }
 nils-common = { version = "1.47.20", path = "../nils-common", package = "nils-common" }
 nils-provider-resume = { version = "1.47.20", path = "../nils-provider-resume", package = "nils-provider-resume" }
-regex = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
