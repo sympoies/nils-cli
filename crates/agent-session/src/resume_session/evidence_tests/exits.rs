@@ -141,6 +141,10 @@ fn a_never_launched_record_cannot_stand_in_for_the_broker() {
     fixture.resume().unwrap_err();
     fixture.repair();
     fixture.forget_broker_identity(OLD);
+    // macOS reads the broker launch's identity from the evidence.
+    fixture.edit_evidence(|evidence| {
+        evidence["broker"].as_object_mut().unwrap().remove("native");
+    });
 
     let refused = fixture.resume().unwrap_err();
     assert_eq!(refused.code(), "coordination-runtime-unverified");

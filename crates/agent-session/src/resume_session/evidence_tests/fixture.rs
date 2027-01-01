@@ -219,6 +219,17 @@ impl Fixture {
         self.expire_heartbeat();
     }
 
+    /// Revoke the committed broker, whichever launch the record names.
+    #[cfg(target_os = "macos")]
+    pub(super) fn revoke_broker(&self) {
+        let mut record = self.record();
+        let (launch, generation) = self.broker_position();
+        let runtime = record.runtime.as_mut().unwrap();
+        runtime.launch_id = launch;
+        runtime.generation = generation;
+        crate::coordination::revoke(&self.context, &record).unwrap();
+    }
+
     /// What recovery by the running owner commits: the broker and its unread
     /// mail move to the record's launch in one registry save.
     pub(super) fn owner_recovery(&self) {

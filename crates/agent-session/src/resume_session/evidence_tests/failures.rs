@@ -130,6 +130,7 @@ fn a_failed_identity_write_settles_only_after_the_stop() {
 }
 
 /// Row 12: a restored record proves nothing while the broker is not revoked.
+/// Linux replaces that broker. macOS refuses until it is revoked, as before.
 #[test]
 fn a_failed_revocation_stays_pending_until_the_broker_is_replaced() {
     let fixture = Fixture::new();
@@ -152,6 +153,13 @@ fn a_failed_revocation_stays_pending_until_the_broker_is_replaced() {
 
     fixture.repair();
     fixture.expire_heartbeat();
+    #[cfg(target_os = "macos")]
+    {
+        let refused = fixture.resume().unwrap_err();
+        assert_eq!(refused.code(), "coordination-runtime-unverified");
+        assert_eq!(fixture.attempts()[0].get("settlement"), None);
+        fixture.revoke_broker();
+    }
     fixture.resume().unwrap();
     fixture.exit();
     assert_recovers(&fixture, "row 12");
