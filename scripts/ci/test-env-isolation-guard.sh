@@ -55,10 +55,38 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 real_cargo_home="${CARGO_HOME:-${HOME:?HOME is required to locate cargo}/.cargo}"
 real_rustup_home="${RUSTUP_HOME:-${HOME}/.rustup}"
 
+# The traps must exist before the first directory is created: a failed mktemp,
+# path resolution or chmod partway through setup would otherwise leave the
+# directories this run already created behind. Both owned paths start empty,
+# and cleanup skips an empty one. A caller-supplied XDG_RUNTIME_DIR only ever
+# reaches `test_runtime_dir`, never `guard_runtime`, so cleanup cannot remove
+# the caller's directory.
+root=""
+guard_runtime=""
+# A run tears its directories down like any other exit, interrupted or not, and
+# still reports failure: the signal traps exit non-zero, which runs this one.
+cleanup() {
+  trap - EXIT INT TERM
+  if [[ "${ENV_GUARD_KEEP:-0}" != 1 ]]; then
+    if [[ -n "$guard_runtime" ]]; then
+      rm -rf -- "$guard_runtime"
+    fi
+    if [[ -n "$root" ]]; then
+      rm -rf -- "$root"
+    fi
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Record each owned path as soon as mktemp returns it, before resolving or
+# changing it, so a failure between the two steps still removes the directory.
 root="$(mktemp -d "${TMPDIR:-/tmp}/nils-env-guard.XXXXXX")"
 # The tests' TMPDIR lives under this root. Production code refuses state paths
 # that contain a symlink, so resolve any symlink in the caller's TMPDIR here.
-root="$(cd -P -- "$root" && pwd -P)"
+resolved_root="$(cd -P -- "$root" && pwd -P)"
+root="$resolved_root"
 
 # A private app-server socket sits at <XDG_RUNTIME_DIR>/agent-session/cx-<hex>,
 # 38 bytes past the runtime directory, and a host whose temp path is already
@@ -68,30 +96,15 @@ root="$(cd -P -- "$root" && pwd -P)"
 # a symlink or reachable by group or other, so resolve the symlink in /tmp and
 # keep the mode at 0700. A caller-supplied XDG_RUNTIME_DIR is used unchanged;
 # `guard_runtime` stays empty for it so cleanup leaves the caller's directory.
-guard_runtime=""
 if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
   test_runtime_dir="$XDG_RUNTIME_DIR"
 else
-  test_runtime_dir="$(mktemp -d /tmp/nils-env-guard.XXXXXX)"
-  test_runtime_dir="$(cd -P -- "$test_runtime_dir" && pwd -P)"
-  chmod 700 "$test_runtime_dir"
-  guard_runtime="$test_runtime_dir"
+  guard_runtime="$(mktemp -d /tmp/nils-env-guard.XXXXXX)"
+  resolved_runtime="$(cd -P -- "$guard_runtime" && pwd -P)"
+  guard_runtime="$resolved_runtime"
+  chmod 700 "$guard_runtime"
+  test_runtime_dir="$guard_runtime"
 fi
-
-# An interrupted run tears its directories down like any other exit, and still
-# reports failure: the signal traps exit non-zero, which runs this one.
-cleanup() {
-  trap - EXIT INT TERM
-  if [[ "${ENV_GUARD_KEEP:-0}" != 1 ]]; then
-    if [[ -n "$guard_runtime" ]]; then
-      rm -rf -- "$guard_runtime"
-    fi
-    rm -rf -- "$root"
-  fi
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 sentinels="$root/sentinels"
 scratch="$root/scratch"

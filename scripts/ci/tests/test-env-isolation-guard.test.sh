@@ -31,6 +31,14 @@ export CARGO_HOME="$work/cargo-home"
 export RUSTUP_HOME="$work/cargo-home"
 export CARGO_TARGET_DIR="$work/target"
 
+# The guard reads the rest of its caller's environment, and an inherited value
+# must not change what these cases observe: a caller runtime directory is
+# never removed by the guard, and ENV_GUARD_KEEP would keep every directory.
+# Each case that needs one of these sets it inline.
+unset XDG_RUNTIME_DIR ENV_GUARD_KEEP ENV_GUARD_SELECTION ENV_GUARD_CARGO_ARGS
+unset TMPDIR CARGO_BUILD_JOBS NEXTEST_TEST_THREADS NILS_CLI_RUNNER_MAX
+unset DBUS_SESSION_BUS_ADDRESS
+
 # The fake answers `nextest --version` and `build` quietly; only the test run
 # executes the case body.
 write_fake_cargo() {
@@ -266,6 +274,29 @@ write_fake_cargo "printf '%s\n' \"\${XDG_RUNTIME_DIR-}\" >'$work/observed'
 exit 7"
 expect_fail "a failing run fails the guard" "exited 7"
 expect_runtime_dir_removed "a failing run removes the runtime directory"
+
+# A setup failure after the first run directory exists must tear every
+# directory the run created down as well, and still exit non-zero. A fake
+# `chmod` first on PATH fails the guard while it makes its private runtime
+# directory, after the run root already exists.
+fail_setup_bin="$work/fail-bin"
+mkdir -p "$fail_setup_bin"
+printf '#!/bin/sh\nexit 1\n' >"$fail_setup_bin/chmod"
+chmod +x "$fail_setup_bin/chmod"
+setup_tmp="$work/setup-fail-tmp"
+mkdir -p "$setup_tmp"
+guard_dirs_before="$(find /tmp "$setup_tmp" -maxdepth 1 -name 'nils-env-guard.*' | sort)"
+if PATH="$fail_setup_bin:$PATH" TMPDIR="$setup_tmp" bash "$guard" >"$work/out" 2>"$work/err"; then
+  echo "FAIL: a setup failure reported success" >&2
+  exit 1
+fi
+guard_dirs_after="$(find /tmp "$setup_tmp" -maxdepth 1 -name 'nils-env-guard.*' | sort)"
+if [[ "$guard_dirs_before" != "$guard_dirs_after" ]]; then
+  echo "FAIL: a setup failure left guard directories behind:" >&2
+  printf '%s\n' "$guard_dirs_after" >&2
+  exit 1
+fi
+echo "ok: a setup failure removes every directory the run created"
 
 # Bash defers a trapped signal until the foreground command returns, so the
 # fake holds the run open until the harness releases it after the interruption.
