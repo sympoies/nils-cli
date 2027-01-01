@@ -124,6 +124,15 @@ JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 - `auth remove <name> [--yes]` deletes a profile; non-interactive use needs `--yes`.
 - `auth current` matches within the selected layout: `exact` for identical bytes, `identity` when agy refreshed the login and the email matches.
 
+On an access-only host, `auth current`, `prompt-segment` and the live row of
+`diag rate-limits --all` can also show a nickname from a named pull under
+`AGY_SECRET_DIR/<name>`. An exact saved profile wins. Among valid, unexpired
+named copies in the same layout, identical bytes win over a case-insensitive
+`id_token_email` match. Ties use the first nickname in lexical order.
+`auth current` reports the directory name in `matched_secret` for a named
+pull and the file name for a saved profile. Named copies only supply a
+display name and cannot authorize a login switch.
+
 Preserving a renewable profile during a replica switch needs no manual save.
 If `auth use` cannot match or update the previous managed profile, it warns on stderr
 and completes the switch. If the provider cannot confirm the identity after

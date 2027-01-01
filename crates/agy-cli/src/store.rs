@@ -355,6 +355,7 @@ pub fn profile_files(dir: &Path) -> Vec<String> {
     };
     let mut files: Vec<String> = entries
         .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| name.ends_with(".json") && !name.starts_with('.'))
         .collect();
@@ -391,11 +392,20 @@ pub fn match_live(
     live: &Login,
     live_email: Option<&str>,
 ) -> Option<(String, MatchMode, Profile)> {
+    let profiles = profile_files(dir).into_iter().filter_map(|file| {
+        let profile = read_profile(&dir.join(&file)).ok()?;
+        Some((file, profile))
+    });
+    match_profiles(profiles, live, live_email)
+}
+
+pub fn match_profiles(
+    profiles: impl Iterator<Item = (String, Profile)>,
+    live: &Login,
+    live_email: Option<&str>,
+) -> Option<(String, MatchMode, Profile)> {
     let mut identity = None;
-    for file in profile_files(dir) {
-        let Ok(profile) = read_profile(&dir.join(&file)) else {
-            continue;
-        };
+    for (file, profile) in profiles {
         if profile.login.kind != live.kind {
             continue;
         }

@@ -190,11 +190,17 @@ fn display_name(login: &Login, cached_name: Option<&str>) -> Option<String> {
     let name_source = std::env::var("AGY_PROMPT_SEGMENT_NAME_SOURCE")
         .map(|value| value.to_ascii_lowercase())
         .unwrap_or_else(|_| "secret".into());
-    let name = exact_profile(login).or_else(|| cached_name.map(str::to_string))?;
+    let dir = store::secret_dir()?;
+    let name = match crate::account::local_match(&dir, login) {
+        Some((key, _, _)) => match key.strip_suffix(".json") {
+            Some(name) => name.to_string(),
+            None => return (name_source != "email").then_some(key),
+        },
+        None => cached_name?.to_string(),
+    };
     if name_source != "email" {
         return Some(name);
     }
-    let dir = store::secret_dir()?;
     let email = store::read_profile(&dir.join(format!("{name}.json")))
         .ok()?
         .email?;
@@ -315,7 +321,10 @@ fn refresh_blocking(login: &Login) -> Option<Cached> {
     let weekly = weekly_values(usage["windows"].as_array()?);
     let fetched_at = now_epoch();
     let mut text = render_cache_entry(fetched_at, &weekly)?;
-    let name = store::secret_dir().and_then(|dir| crate::account::profile_name_for(&dir, login));
+    // Never persist a directory nickname: a later pull may replace that account.
+    let name = store::secret_dir()
+        .and_then(|dir| crate::account::display_match(&dir, login))
+        .and_then(|(key, _, _)| key.strip_suffix(".json").map(str::to_owned));
     if let Some(name) = &name {
         text.push_str(&format!("\nname={name}"));
     }

@@ -80,18 +80,23 @@ fn login_email(copy: Option<&Login>) -> Option<String> {
     .map(|(email, _provider)| email)
 }
 
-/// The saved profile the live login belongs to, trying identical bytes first
-/// and the account email only when those differ.
-fn find_match(dir: &std::path::Path, live: &Login) -> Option<(String, MatchMode, Profile)> {
-    store::match_live(dir, live, None).or_else(|| {
-        let email = login_email(Some(live))?;
-        store::match_live(dir, live, Some(&email))
-    })
+/// Only saved profiles can require a provider status check after renewal.
+fn saved_identity(dir: &std::path::Path, live: &Login) -> Option<(String, MatchMode, Profile)> {
+    if store::profile_files(dir).is_empty() {
+        return None;
+    }
+    let email = login_email(Some(live))?;
+    store::match_live(dir, live, Some(&email))
 }
 
-/// The saved profile name the live login belongs to (exact or by email).
-pub fn profile_name_for(dir: &std::path::Path, live: &Login) -> Option<String> {
-    find_match(dir, live).map(|(file, _, _)| file.trim_end_matches(".json").to_string())
+/// A local display match is a saved file name or a bare named pull directory.
+/// Never run the provider when rendering a cached prompt.
+pub fn local_match(dir: &std::path::Path, live: &Login) -> Option<(String, MatchMode, Profile)> {
+    store::match_live(dir, live, None).or_else(|| crate::remote::match_named(dir, live))
+}
+
+pub fn display_match(dir: &std::path::Path, live: &Login) -> Option<(String, MatchMode, Profile)> {
+    local_match(dir, live).or_else(|| saved_identity(dir, live))
 }
 
 fn invalid_name(out: &AccountOutput, target: &str, allow_email: bool) -> Option<Result<i32>> {
@@ -223,7 +228,7 @@ fn loses_renewal(saved: &Login, live: &Login) -> bool {
 pub(crate) fn is_saved(live: &Login) -> bool {
     store::secret_dir()
         .filter(|dir| dir.is_dir())
-        .and_then(|dir| find_match(&dir, live))
+        .and_then(|dir| store::match_live(&dir, live, None).or_else(|| saved_identity(&dir, live)))
         .is_some_and(|(_, _, saved)| !loses_renewal(live, &saved.login))
 }
 
@@ -430,7 +435,7 @@ pub fn current(output_json: bool) -> Result<i32> {
         Err(error) => return store_fail(&out, error),
     };
     let label = store::label(live.kind);
-    let Some((name, mode, saved)) = find_match(&dir, &live) else {
+    let Some((name, mode, saved)) = display_match(&dir, &live) else {
         return if output_json {
             out.fail(
                 "secret-not-matched",
@@ -443,6 +448,7 @@ pub fn current(output_json: bool) -> Result<i32> {
             Ok(accounts::EXIT_UNMATCHED)
         };
     };
+    let named = !name.ends_with(".json");
     let match_mode = match mode {
         MatchMode::Exact => "exact",
         MatchMode::Identity => "identity",
@@ -455,9 +461,11 @@ pub fn current(output_json: bool) -> Result<i32> {
                 matched: true,
                 matched_secret: Some(name),
                 match_mode: Some(match_mode.to_string()),
-                email: saved.email,
+                email: if named { None } else { saved.email },
             },
         )?;
+    } else if named {
+        println!("agy: {label} matches named pull {name}");
     } else if mode == MatchMode::Exact {
         println!("agy: {label} matches a stored profile");
     } else {
