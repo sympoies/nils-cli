@@ -168,7 +168,7 @@ fn options(dir: &TempDir, dry_run: bool) -> ImportOptions {
         config: ArchiveConfig::resolve(
             &|_| None,
             Some("[archive]\nroles = [\"builder\"]"),
-            archive_dir(dir).into(),
+            archive_dir(dir),
         ),
         host: "host-a".into(),
         since: None,
@@ -382,7 +382,7 @@ fn an_unsafe_role_never_names_a_directory() {
     o.role = "../escape".into();
     let mut options = options(&dir, false);
     let file = "[archive]\nroles = [\"../escape\", \"_unassigned\"]";
-    options.config = ArchiveConfig::resolve(&|_| None, Some(file), archive_dir(&dir).into());
+    options.config = ArchiveConfig::resolve(&|_| None, Some(file), archive_dir(&dir));
     import(&[claude_source(&["claude-main.jsonl"], Some(o))], &options).unwrap();
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
