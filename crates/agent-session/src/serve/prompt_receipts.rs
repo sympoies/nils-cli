@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 mod agy_shell;
+mod bridge;
 mod client_message;
 pub(super) mod codex_shell;
 pub(crate) mod evidence;
@@ -141,6 +142,9 @@ struct Receipt {
     native_idle_reason: Option<codex_app_server::guarded::IdleReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confirmation_diagnostic: Option<ConfirmationDiagnostic>,
+    /// The prompt reached the provider, but its turn ended without work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_failure: Option<bridge::ProviderFailure>,
 }
 
 impl Receipt {
@@ -157,7 +161,20 @@ impl Receipt {
             observation: None,
             native_idle_reason: None,
             confirmation_diagnostic: Some(ConfirmationDiagnostic::AcceptanceUnobservable),
+            provider_failure: None,
         }
+    }
+
+    /// Nothing can change this receipt any more.
+    fn is_final(&self) -> bool {
+        self.provider_failure.is_some()
+            || !matches!(self.outcome, Outcome::Unknown | Outcome::Pending)
+    }
+
+    fn without_work(mut self, failure: bridge::ProviderFailure) -> Self {
+        self.confirmation_diagnostic = None;
+        self.provider_failure = Some(failure);
+        self
     }
 }
 
@@ -485,6 +502,7 @@ async fn publish(
             delivery_kind: None,
             delivery_proof: None,
             confirmation_diagnostic: Some(ConfirmationDiagnostic::AcceptanceUnobservable),
+            provider_failure: None,
             ..result.receipt
         })
         .response(&state.machine),
@@ -896,6 +914,9 @@ async fn classify(response: Response, mut receipt: Receipt) -> ResultRecord {
             agy_baseline: None,
         }
     } else {
+        if let Ok(failure) = serde_json::from_value(details["provider_failure"].clone()) {
+            receipt = receipt.without_work(failure);
+        }
         let mut result = ResultRecord::unknown(receipt);
         if status == StatusCode::CONFLICT {
             result.status = status.as_u16();

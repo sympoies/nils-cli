@@ -526,16 +526,21 @@ pub(super) struct Native {
     dispatched_at: i64,
     pub(super) client_id: Option<String>,
     pub(super) agy_transcript: Option<crate::provider_history::agy::DispatchTranscript>,
+    /// Names the proof that the bridge keeps for the prompt.
+    pub(super) delivery: Option<String>,
 }
 
+/// Record the dispatch before the prompt can be written. Returns the token
+/// under which the bridge keeps its proof, if this launch supports that.
 pub(crate) fn capture_native(
     context: &CliContext,
     record: &SessionRecord,
     request_id: &str,
     client_id: Option<&str>,
-) -> Result<(), CliError> {
+) -> Result<Option<String>, CliError> {
+    use crate::structured_runtime::delivery;
     let Some(runtime) = native_binding(record) else {
-        return Ok(());
+        return Ok(None);
     };
     let launch = record.runtime.as_ref().ok_or_else(store::evidence_error)?;
     let receipt = Receipt::unknown(
@@ -550,10 +555,11 @@ pub(crate) fn capture_native(
         dispatched_at: jiff::Timestamp::now().as_second(),
         client_id: client_id.map(str::to_owned),
         agy_transcript: crate::provider_history::agy::DispatchTranscript::capture(record),
+        delivery: delivery::supported(record).then(delivery::new_token),
     };
     let path = store::path(context, &receipt).with_extension("native-dispatch");
     if store::persist_once(&path, &evidence)? {
-        Ok(())
+        Ok(evidence.delivery)
     } else {
         Err(store::evidence_error())
     }
