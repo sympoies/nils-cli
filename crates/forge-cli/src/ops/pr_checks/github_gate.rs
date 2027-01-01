@@ -2,6 +2,8 @@
 //! set, rather than inferring completeness from already registered rollups.
 use super::*;
 mod latest;
+mod rescue;
+pub(crate) use rescue::verify_rescue;
 mod poll_query;
 
 #[derive(PartialEq, Eq)]
@@ -128,6 +130,7 @@ fn requirements<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     head: &Head,
+    rescue: Option<crate::config::MergeMethod>,
 ) -> Result<Vec<Requirement>, ForgeError> {
     let (owner, name) = head
         .repo
@@ -175,6 +178,13 @@ fn requirements<R: BackendRunner>(
             .and_then(|v| v.as_array())
             .ok_or_else(|| invalid("required check configuration"))?;
         for row in rows {
+            if rescue.is_some()
+                && row.get("app").is_none_or(|app| {
+                    !app.is_null() && app["databaseId"].as_i64().is_none_or(|id| id <= 0)
+                })
+            {
+                return Err(invalid("required check application"));
+            }
             let mut item = requirement(row, "app_id")?;
             item.app = row
                 .pointer("/app/databaseId")
@@ -194,7 +204,7 @@ fn requirements<R: BackendRunner>(
         format!("repos/{}/rules/branches/{base}?per_page=100", head.repo),
     ) {
         Ok(rules) => rules,
-        Err(error) if is_free_plan_rules_limitation(&error) => {
+        Err(error) if rescue.is_none() && is_free_plan_rules_limitation(&error) => {
             eprintln!(
                 "note: GitHub repository rules are unavailable for this repository plan; using GraphQL branch protection requirements"
             );
@@ -205,6 +215,9 @@ fn requirements<R: BackendRunner>(
     let rules = rules
         .as_array()
         .ok_or_else(|| invalid("base branch rules"))?;
+    if let Some(method) = rescue {
+        rescue::authority(runner, ctx, head, rules, method)?;
+    }
     // A full page cannot establish that there are no additional requirements.
     if rules.len() >= 100 {
         return Err(invalid("base branch rules pagination"));
@@ -343,7 +356,7 @@ fn collect<R: BackendRunner>(
     memo: Option<&RequirementsMemo>,
     polling: bool,
 ) -> Result<PrChecksPayload, ForgeError> {
-    collect_rows(runner, ctx, args, memo, polling, None)
+    collect_rows(runner, ctx, args, memo, polling, None, None)
         .map_err(|error| crate::github_permission::typed(error, "GitHub check data"))
 }
 
@@ -352,6 +365,7 @@ fn rest_rows<R: BackendRunner>(
     runner: &R,
     ctx: &ProviderContext,
     id: &str,
+    strict: bool,
 ) -> Result<HeadRows, ForgeError> {
     let head = read_head(runner, ctx, id)?;
     let runs = api(
@@ -380,6 +394,9 @@ fn rest_rows<R: BackendRunner>(
         .get("statuses")
         .and_then(|v| v.as_array())
         .ok_or_else(|| invalid("head statuses"))?;
+    if strict {
+        rescue::validate_rows(&head, &runs, runs_rows, &statuses, status_rows)?;
+    }
     let truncated = json_total_count_exceeds_len(&runs, runs_rows.len())
         || json_total_count_exceeds_len(&statuses, status_rows.len());
     Ok(HeadRows {
@@ -403,7 +420,7 @@ pub(crate) fn snapshot_for_merge<R: BackendRunner>(
     args: &PrChecksArgs,
     checks: MergeChecks<'_>,
 ) -> Result<PrChecksPayload, ForgeError> {
-    collect_rows(runner, ctx, args, None, false, Some(checks))
+    collect_rows(runner, ctx, args, None, false, Some(checks), None)
         .map_err(|error| crate::github_permission::typed(error, "GitHub check data"))
 }
 
@@ -414,6 +431,7 @@ fn collect_rows<R: BackendRunner>(
     memo: Option<&RequirementsMemo>,
     polling: bool,
     merge: Option<MergeChecks<'_>>,
+    rescue: Option<crate::config::MergeMethod>,
 ) -> Result<PrChecksPayload, ForgeError> {
     let target = memo.filter(|_| polling).and_then(RequirementsMemo::target);
     let HeadRows {
@@ -424,7 +442,7 @@ fn collect_rows<R: BackendRunner>(
     } = match target {
         // A waiting poll reads the head metadata and both row sets at once.
         Some((repo, number)) => poll_query::read(runner, ctx, &repo, number)?,
-        None => rest_rows(runner, ctx, &args.id)?,
+        None => rest_rows(runner, ctx, &args.id, rescue.is_some())?,
     };
     if let Some(memo) = memo {
         memo.remember_target(&head);
@@ -434,13 +452,16 @@ fn collect_rows<R: BackendRunner>(
     let mut required = match recalled {
         Some(required) => required,
         None => {
-            let required = requirements(runner, ctx, &head)?;
+            let required = requirements(runner, ctx, &head, rescue)?;
             if let Some(memo) = memo {
                 memo.remember(&head, &required);
             }
             required
         }
     };
+    if rescue.is_some() && (required.is_empty() || head.number.to_string() != args.id) {
+        return Err(invalid("rescue required checks"));
+    }
     if let Some(policy) = merge {
         if policy.sha != Some(head.sha.as_str()) || policy.base != head.base {
             return Err(invalid("merge head and base"));
@@ -480,7 +501,7 @@ fn collect_rows<R: BackendRunner>(
         // A check that is still missing may have been dropped from the required
         // set since the memo was filled. Refresh it now, so the wait cannot be
         // held pending by a requirement that no longer exists.
-        let fresh = requirements(runner, ctx, &head)?;
+        let fresh = requirements(runner, ctx, &head, rescue)?;
         if let Some(memo) = memo {
             memo.remember(&head, &fresh);
         }

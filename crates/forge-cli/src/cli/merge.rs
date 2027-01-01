@@ -18,6 +18,14 @@ pub struct PrDequeueArgs {
 /// `forge-cli-ops-v1.yaml::operations.pr.merge` inputs.
 #[derive(Args, Debug, Clone)]
 pub struct PrMergeArgs {
+    /// Rescue one approved GitHub PR using its queue method and PR-only authority.
+    #[arg(long,
+        conflicts_with_all = ["method", "queue_timeout", "review_convergence", "delete_branch_even_if_stacked",
+            "allow_non_default_base", "allow_no_checks", "allow_merge_freeze", "allow_unresolved_threads", "allow_unchecked_tasks"])]
+    pub bypass_queue: bool,
+    /// UTF-8 rescue justification (1 to 2000 bytes after trimming). Only the digest is reported.
+    #[arg(long, value_name = "PATH", value_hint=clap::ValueHint::FilePath)]
+    pub reason_file: Option<std::path::PathBuf>,
     /// Numeric PR / MR id.
     pub id: u64,
     /// Compare-and-swap head verified by the caller before merge.

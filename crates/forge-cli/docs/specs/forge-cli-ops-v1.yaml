@@ -1556,6 +1556,8 @@ operations:
     summary: Merge a ready PR/MR with the configured method.
     inputs:
       - { name: <id>,                       type: integer,                       required: true }
+      - { name: --bypass-queue, type: bool, default: false, notes: "GitHub only. Requires --reason-file, --expected-head and --expected-base. Rejects method, queue timeout and gate overrides." }
+      - { name: --reason-file, type: path, default: null, notes: "Rescue only. Trimmed UTF-8 reason, SHA-256 digest in output." }
       - { name: --expected-head,            type: string,                        default: null }
       - { name: --expected-base,            type: string,                        default: null }
       - { name: --method,                   type: enum<squash|merge|rebase>,     default: squash }
@@ -1592,12 +1594,14 @@ operations:
       - tasklist_complete
     backends:
       github: { program: gh,   argv: [pr, merge, "{id}", "--{method}", "--delete-branch?"] }
+      github_rescue_authority: { program: gh, argv: [api, "repos/{repo}/rulesets/{id}?includes_parents=true"], requires: "current_user_can_bypass=pull_requests_only on all active queue rulesets" }
       github_hold_labels: { program: gh, argv: [api, --paginate, --slurp, "repos/{repo}/issues/{id}/labels?per_page=100"] }
       gitlab_hold_labels: { program: glab, argv: [api, --hostname, "{host}", "projects/{encoded_repo}/merge_requests/{id}"] }
       github_merge_policy: { program: gh, argv: [api, graphql, -f, "query=ForgeMergePolicy(owner,name,base,pr)", ...] }
       github_merge_queue: { program: gh, argv: [api, graphql, -f, "query=ForgeEnqueuePullRequest(pullRequestId,expectedHeadOid)", ...], poll: "ForgeMergeQueuePoll until MERGED; merge_queue_dequeued | merge_queue_checks_failed | merge_queue_timeout" } # replaces the direct merge when the base requires a merge queue
       gitlab: { program: glab, argv: [mr, merge, "{id}", "--squash?", "--remove-source-branch?"] }
     output:
+      rescue_preview: { outcome: dry_run, repository: string, number: integer, head_sha: string, base: string, method: string, reason_digest: string, checks: object }
       data:
         number: integer
         url: string

@@ -68,6 +68,12 @@ pub struct NativeReviewSummary {
     pub summary_truncated: bool,
 }
 
+impl NativeReviewSummary {
+    pub(crate) fn approves(&self, head: &str) -> bool {
+        self.state == "APPROVED" && self.commit_sha == head
+    }
+}
+
 /// One provider-valid draft review. Pending reviews have no `submittedAt` and
 /// therefore remain separate from submitted current-head/stale activity.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

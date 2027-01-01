@@ -805,6 +805,8 @@ fn build_merge_args(
     expected_base: String,
 ) -> PrMergeArgs {
     PrMergeArgs {
+        bypass_queue: false,
+        reason_file: None,
         id: pr_number,
         expected_head_sha,
         expected_base: Some(expected_base),

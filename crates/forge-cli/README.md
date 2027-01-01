@@ -343,7 +343,9 @@ in repository or user-global config; the compatibility defaults always apply.
 The current provider base configuration is also read fresh at both gates,
 so a PR head cannot remove its configured hold names.
 
-When the base branch requires a merge queue, `pr merge` still runs every gate.
+For a blocked queue, see the [read-only rescue preview](docs/specs/forge-merge-v1.md#merge-queue-rescue).
+
+When the base branch requires a merge queue, ordinary `pr merge` still runs every gate.
 It then enqueues the verified head with `enqueuePullRequest` instead of calling
 the direct merge API, and waits for the queue to land it, bounded by
 `--queue-timeout <seconds>` (default 5700: the documented 90-minute queue
