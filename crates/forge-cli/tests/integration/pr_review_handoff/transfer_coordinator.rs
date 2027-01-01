@@ -252,6 +252,14 @@ fn publication_interval_survives_rotation_and_newer_block_wins() {
         assert!(after["handoff_created_at"].is_string());
         let mut expected = before["handoff"].clone();
         expected["coordinator_digest"] = json!(sha256_digest(B.as_bytes()));
+        let owner = data(inspection::ownership(&stub));
+        assert_eq!(owner["handoff"], expected);
+        assert_eq!(owner["handoff_digest"], *binding);
+        assert_eq!(owner["state_tip_digest"], after["state_tip_digest"]);
+        assert_ne!(owner["state_tip_digest"], rows[1].record_digest);
+        assert_eq!(owner["status"], "assigned");
+        assert_eq!(owner["approval_evaluated"], false);
+        assert!(owner.get("approval").is_none());
         for view in [after, data(check(&stub, HEAD))] {
             assert_eq!(view["handoff"], expected);
             assert_eq!(view["approval"], before["approval"]);
