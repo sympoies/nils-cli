@@ -84,6 +84,7 @@ fn reason(message: &str) -> String {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum KnownCredential {
+    GlabSession { host: String },
     GhUser { user: String },
     Env { name: String },
     GithubApp(super::GithubApp),
@@ -98,7 +99,10 @@ impl<'de> Deserialize<'de> for Credential {
             Some(_) => return Err(reduced("kind: invalid type".to_string())),
             None => return Err(reduced("missing field `kind`".to_string())),
         };
-        if !matches!(kind.as_str(), "gh_user" | "env" | "github_app") {
+        if !matches!(
+            kind.as_str(),
+            "gh_user" | "env" | "github_app" | "glab_session"
+        ) {
             // Keys of an unknown kind cannot be checked; only the kind name is kept.
             if !identifier(&kind) {
                 return Err(reduced("kind: invalid value".to_string()));
@@ -106,6 +110,7 @@ impl<'de> Deserialize<'de> for Credential {
             return Ok(Credential::Unsupported { kind });
         }
         match serde_path_to_error::deserialize::<_, KnownCredential>(value) {
+            Ok(KnownCredential::GlabSession { host }) => Ok(Credential::GlabSession { host }),
             Ok(KnownCredential::GhUser { user }) => Ok(Credential::GhUser { user }),
             Ok(KnownCredential::Env { name }) => Ok(Credential::Env { name }),
             Ok(KnownCredential::GithubApp(app)) => Ok(Credential::GithubApp(app)),

@@ -43,3 +43,6 @@ mod forge_identity_verification_cache;
 #[cfg(unix)]
 #[path = "integration/forge_identity_github_app.rs"]
 mod forge_identity_github_app;
+#[cfg(unix)]
+#[path = "integration/forge_identity_gitlab.rs"]
+mod forge_identity_gitlab;

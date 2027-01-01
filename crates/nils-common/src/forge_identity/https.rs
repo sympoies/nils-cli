@@ -86,6 +86,7 @@ fn credential(cwd: Option<&Path>, url: &str, username: Option<&str>) -> Result<S
     command
         .current_dir(isolated.path())
         .env("GIT_CEILING_DIRECTORIES", isolated.path());
+    super::clean_gh(&mut command);
     protect(&mut command);
     command
         .env_remove("GH_DEBUG")
