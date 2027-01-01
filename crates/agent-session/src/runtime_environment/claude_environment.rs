@@ -17,9 +17,10 @@ pub(super) fn prepare(command: &mut Command, state_dir: &Path, record: &SessionR
         .join(format!(".provider-env-{}", uuid::Uuid::new_v4()));
     command.env(TRANSPORT_ENV, &path);
 
-    if CLAUDE_KEYS
-        .iter()
-        .all(|key| std::env::var_os(key).is_none_or(|value| value.is_empty()))
+    if crate::claude_structured::is_ours(record)
+        || CLAUDE_KEYS
+            .iter()
+            .all(|key| std::env::var_os(key).is_none_or(|value| value.is_empty()))
     {
         command.arg("-e").arg(format!("{TRANSPORT_ENV}="));
         for key in CLAUDE_KEYS {

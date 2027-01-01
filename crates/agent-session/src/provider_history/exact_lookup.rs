@@ -59,8 +59,7 @@ impl HistoryCatalog {
         cache.refreshed_at = Some(Instant::now());
         cache.snapshot = Some(Arc::new(CatalogSnapshot {
             sessions: vec![session],
-            incremental_segments: BTreeMap::new(),
-            truncated: false,
+            ..Default::default()
         }));
         true
     }
@@ -177,6 +176,32 @@ impl HistoryCatalog {
         );
     }
 
+    fn refresh_pending_agy(&self, id: &str) {
+        let Some(state) = &self.session_state_dir else {
+            return;
+        };
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(owners) = cache.snapshot.as_ref().and_then(|s| s.pending_agy.get(id)) else {
+            return;
+        };
+        // The cached IDs are hints only. Recheck the binding before probing
+        // the transcript, then let normal discovery select the writer or
+        // archive for both the list and the following messages request.
+        for owner in owners {
+            let dir = state.join("sessions").join(owner);
+            if let Some(record) = catalog_scan::managed_record(&dir, owner)
+                && agy::binding(&record).is_some_and(|(current, _)| current == id)
+                && agy::catalog_session(&record, Some(&dir)).is_some()
+            {
+                cache.refreshed_at = None;
+                break;
+            }
+        }
+    }
+
     pub(super) fn exact_session_page(
         &self,
         machine: &str,
@@ -189,13 +214,19 @@ impl HistoryCatalog {
         let Some(id) = query.map(str::trim) else {
             return Ok(None);
         };
-        if !matches!(provider, None | Some("claude" | "codex")) || id.len() != 36 {
+        if !matches!(provider, None | Some("claude" | "codex" | "agy")) || id.len() != 36 {
             return Ok(None);
         }
         let Ok(uuid) = uuid::Uuid::parse_str(id) else {
             return Ok(None);
         };
         let id = uuid.to_string();
+        if matches!(provider, None | Some("agy")) {
+            self.refresh_pending_agy(&id);
+            if provider.is_some() {
+                return Ok(None);
+            }
+        }
         let mut sessions = Vec::new();
         let mut seen = HashSet::new();
         let mut truncated = false;

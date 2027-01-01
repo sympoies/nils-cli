@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
+use super::delivery::{Proof, Writer};
+
 pub(crate) const OPEN_TOOL_LIMIT: usize = 64;
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +113,8 @@ pub(crate) struct Active {
     pub(crate) open_tools: BTreeMap<String, bool>,
     interrupt: Option<Reply>,
     send: Option<SendReply>,
+    /// Outlives the sender's wait. Dropping it unsealed proves nothing.
+    delivery: Option<Writer>,
 }
 
 impl Active {
@@ -184,6 +188,7 @@ impl Tracker {
             open_tools: BTreeMap::new(),
             interrupt: None,
             send: None,
+            delivery: None,
         });
         Some(request)
     }
@@ -226,6 +231,11 @@ impl Tracker {
                     return;
                 }
                 let active = self.active.take().expect("matched active turn");
+                if let Some((delivery, proof)) =
+                    active.delivery.zip(Proof::without_work(without_work))
+                {
+                    delivery.seal(proof);
+                }
                 if let Some(reply) = active.send {
                     let _ = reply.send(Err(without_work));
                 }
@@ -298,9 +308,29 @@ impl Tracker {
         }
     }
 
+    /// Keep the proof of the prompt that `begin` opened, until the turn ends.
+    pub(crate) fn track(&mut self, delivery: Writer) {
+        if let Some(active) = self.active.as_mut() {
+            active.delivery = Some(delivery);
+        }
+    }
+
+    /// Release the turn that `begin` opened for a prompt that was not written.
+    pub(crate) fn abandon(&mut self) {
+        self.active = None;
+        self.publish(View::Idle);
+    }
+
     /// The prompt is attributable once the provider does work for its turn.
+    /// The proof is durable before the sender hears of it.
     fn confirm_send(&mut self) {
-        if let Some(reply) = self.active.as_mut().and_then(|active| active.send.take()) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if let Some(delivery) = active.delivery.take() {
+            delivery.seal(Proof::ProviderWork);
+        }
+        if let Some(reply) = active.send.take() {
             let _ = reply.send(Ok(Confirmation::ProviderWork));
         }
     }

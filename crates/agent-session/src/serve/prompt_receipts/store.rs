@@ -23,9 +23,13 @@ struct ClaimRecord {
     receipt: Receipt,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Payload {
     pub(super) fingerprint: String,
+    // Owner commands are typed without leading whitespace and always guard idle.
+    // Keep the original request fingerprint for exact replay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) claude_command: Option<String>,
     // Claim equality includes admission policy. Provider evidence only proves input.
     #[serde(default)]
     pub(super) require_unblocked: bool,
@@ -37,6 +41,7 @@ impl Payload {
     pub(super) fn shell(text: &str) -> Self {
         Self {
             fingerprint: format!("shell:{}", digest(&text)),
+            claude_command: None,
             require_unblocked: false,
             boundary: None,
         }
@@ -54,6 +59,7 @@ impl Payload {
         };
         Self {
             fingerprint,
+            claude_command: None,
             require_unblocked: false,
             boundary: boundary.map(str::to_owned),
         }
@@ -61,6 +67,30 @@ impl Payload {
 
     pub(super) fn matches(&self, text: &str, require_idle: bool) -> bool {
         self.fingerprint == Self::new(text, require_idle, self.boundary.as_deref()).fingerprint
+    }
+
+    pub(super) fn matches_claude(&self, text: &str) -> bool {
+        match &self.claude_command {
+            Some(command) => *command == crate::send_guard::key::input_digest(text),
+            None => self.matches(text, false) || self.matches(text, true),
+        }
+    }
+
+    /// The client-chosen fields that identify a keyed request for replay.
+    /// The destructuring lists every field without `..`: a new `Payload`
+    /// field stops the build here until its author decides whether replay
+    /// equality includes it. `claude_command` stays out because it is derived
+    /// evidence, not request identity: a claim persisted before the field
+    /// existed reads back as `None`, and the identical replay must still
+    /// receive its stored receipt.
+    fn replay_key(&self) -> (&str, bool, Option<&str>) {
+        let Self {
+            fingerprint,
+            claude_command: _,
+            require_unblocked,
+            boundary,
+        } = self;
+        (fingerprint, *require_unblocked, boundary.as_deref())
     }
 
     pub(super) fn delivery_kind(&self) -> Option<super::DeliveryKind> {
@@ -72,6 +102,7 @@ impl Payload {
 
 pub(super) struct Claim {
     pub(super) receipt: Receipt,
+    pub(super) claude_command: bool,
     path: PathBuf,
     _lease: File,
 }
@@ -279,7 +310,9 @@ pub(super) fn claim(
     let path = path(context, &receipt);
     let existing = || {
         // A partial claim from an interrupted writer remains unknown.
-        if claim_payload(context, &receipt).is_some_and(|claimed| claimed != *payload) {
+        if claim_payload(context, &receipt)
+            .is_some_and(|claimed| claimed.replay_key() != payload.replay_key())
+        {
             return Err(CliError::data(
                 "request-id-conflict",
                 "request_id was already used with another payload",
@@ -307,6 +340,7 @@ pub(super) fn claim(
     if let Some(lease) = install_record(&path, staged)? {
         Ok(ClaimResult::New(Claim {
             receipt,
+            claude_command: payload.claude_command.is_some(),
             path,
             _lease: lease,
         }))
@@ -402,10 +436,7 @@ pub(super) fn finish_at(
         .map_err(persist_error)?;
     writer.lock().map_err(persist_error)?;
     if let Some(current) = read_result(&destination, &result.receipt)
-        && matches!(
-            current.receipt.outcome,
-            super::Outcome::Submitted | super::Outcome::CommandDispatched | super::Outcome::Refused
-        )
+        && current.receipt.is_final()
     {
         return Ok(current);
     }
@@ -472,28 +503,15 @@ pub(super) fn publish_confirmed(
     .map(Some)
 }
 
-/// Resolve an unknown agy result whose whole user turn reached its transcript.
-/// Only a result that is still unknown and holds the same baseline resolves.
-pub(super) fn publish_confirmed_by_history(
+/// Record why the turn of a delivered agy prompt ended without work.
+pub(super) fn publish_without_work(
     context: &CliContext,
     result: &ResultRecord,
-) -> Result<Option<ResultRecord>, CliError> {
-    let unresolved = lookup(context, &result.receipt)?.is_some_and(|current| {
-        current.receipt.outcome == super::Outcome::Unknown
-            && current.agy_baseline.is_some()
-            && current.agy_baseline == result.agy_baseline
-    });
-    if !unresolved {
-        return Ok(None);
-    }
-    publish(
-        context,
-        result,
-        None,
-        None,
-        super::DeliveryProof::TranscriptMatch,
-    )
-    .map(Some)
+    failure: super::bridge::ProviderFailure,
+) -> Result<ResultRecord, CliError> {
+    let mut sealed = ResultRecord::unknown(result.receipt.clone().without_work(failure));
+    sealed.status = 409;
+    finish_at(&path(context, &sealed.receipt), &sealed)
 }
 
 /// The exact payload identity recorded by the durable claim for this receipt.

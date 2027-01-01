@@ -383,6 +383,14 @@ fn build_worktree_group() -> Command {
                         .help("Base ref for the new branch")
                         .value_name("ref"),
                 )
+                .arg(
+                    Arg::new("existing")
+                        .long("existing")
+                        .conflicts_with("from")
+                        .help("Open a local branch matching a full commit ID or cached remote branch")
+                        .value_name("commit-or-remote-branch")
+                        .num_args(1),
+                )
                 .arg(kind_arg())
                 .arg(format_arg()),
         )
@@ -809,6 +817,11 @@ mod tests {
         let add = worktree
             .find_subcommand("add")
             .expect("worktree add subcommand present");
+        let existing = add
+            .get_arguments()
+            .find(|arg| arg.get_long() == Some("existing"))
+            .expect("--existing");
+        assert_single_value_argument(existing, false, ValueHint::Unknown, &[]);
         let kind = add
             .get_arguments()
             .find(|arg| arg.get_id() == "kind")

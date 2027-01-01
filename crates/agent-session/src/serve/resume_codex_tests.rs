@@ -56,6 +56,38 @@ async fn codex_target_preflight_is_read_only_and_create_rechecks_the_pinned_acco
     );
     assert_eq!(snapshot(temp.path()), before);
 
+    // A retained account cannot be carried over to a provider without OpenAI auth.
+    for args in [
+        vec![
+            "-c",
+            "model_provider=local",
+            "-c",
+            "model_providers.local.name='Local'",
+        ],
+        vec!["-c", "model_provider=ollama"],
+        vec!["-c", "model_provider=lmstudio"],
+        vec![
+            "-c",
+            "model_provider=local",
+            "-c",
+            "model_providers.local.name=Local",
+        ],
+        vec!["-c", "model_provider=amazon-bedrock"],
+        vec!["-c", "model_provider=amazon-bedrock-runtime"],
+        vec!["-c", "model_provider=gcp"],
+    ] {
+        let (status, refused) = post(
+            router(st.clone()),
+            "/resume-preflight/v1",
+            Some(TOKEN),
+            json!({"agent":"codex","resume":ID,"agent_args":args}),
+        )
+        .await;
+        assert!(!status.is_success(), "{args:?}: {refused}");
+        assert_eq!(refused["error"]["code"], "resume-unsupported");
+        assert_eq!(snapshot(temp.path()), before);
+    }
+
     // The Console's resolved pin uses the shared resume transport account
     // field. A later binding change must refuse before an operation or record.
     source["codex_account_binding"]["selected_account"] = json!("changed");

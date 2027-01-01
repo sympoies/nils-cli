@@ -16,11 +16,72 @@ const PRIOR_NOTIFY_SELECTOR_DIGEST: &str =
 pub(super) enum CodexNotifyMode {
     Absent,
     PriorSelector,
+    NestedPriorSelector(Option<Vec<String>>),
+    WrappedPriorSelector(Vec<String>),
     Owned,
     Composed(Vec<String>),
     ComputerUseWrappedOwned(CodexComputerUseWrappedOwned),
     Foreign(Vec<String>),
     Invalid,
+}
+
+impl CodexNotifyMode {
+    pub(super) fn needs_selector_migration(&self) -> bool {
+        matches!(
+            self,
+            Self::PriorSelector | Self::NestedPriorSelector(_) | Self::WrappedPriorSelector(_)
+        )
+    }
+
+    pub(super) fn configured(&self) -> bool {
+        matches!(
+            self,
+            Self::Owned | Self::Composed(_) | Self::ComputerUseWrappedOwned(_)
+        )
+    }
+}
+
+fn prior_selector_tail(argv: &[String]) -> Option<&[String]> {
+    let [shell, flag, script, rest @ ..] = argv else {
+        return None;
+    };
+    let expected = [
+        "provider-entrypoint",
+        "activity",
+        "notify",
+        "--agent",
+        "codex",
+    ];
+    let (args, tail) = rest.split_at_checked(expected.len())?;
+    (shell == "/bin/sh"
+        && flag == "-c"
+        && argv_matches(args, &expected)
+        && digest(script.as_bytes()) == PRIOR_NOTIFY_SELECTOR_DIGEST)
+        .then_some(tail)
+}
+
+// Only inspect one direct forward from the current selector. A second forwarding
+// flag is valid here only as part of the exact prior selector's own argv.
+fn nested_prior_selector(argv: &[String]) -> Option<CodexNotifyMode> {
+    let [flag, encoded] = argv.strip_prefix(codex_notify_argv().as_slice())? else {
+        return None;
+    };
+    if flag != CODEX_NOTIFY_FORWARD_FLAG || encoded.len() > super::MAX_CODEX_FORWARD_ARGV_BYTES {
+        return None;
+    }
+    let prior = serde_json::from_str::<Vec<String>>(encoded).ok()?;
+    let user = match prior_selector_tail(&prior)? {
+        [] => None,
+        [flag, encoded] if flag == CODEX_NOTIFY_FORWARD_FLAG => {
+            let user = super::decode_codex_forward_notify_argv(encoded)?;
+            if prior_selector_tail(&user) == Some(&[]) {
+                return None;
+            }
+            Some(user)
+        }
+        _ => return None,
+    };
+    Some(CodexNotifyMode::NestedPriorSelector(user))
 }
 
 pub(super) fn codex_notify_mode(
@@ -41,28 +102,24 @@ pub(super) fn codex_notify_mode(
     else {
         return CodexNotifyMode::Invalid;
     };
+    if let Some(mode) = nested_prior_selector(&argv) {
+        return mode;
+    }
     if let Some(owned) = codex_owned_notify(&argv) {
         return match owned {
             CodexOwnedNotify::Owned => CodexNotifyMode::Owned,
             CodexOwnedNotify::Composed(forwarded) => CodexNotifyMode::Composed(forwarded),
         };
     }
-    if let [shell, flag, script, rest @ ..] = argv.as_slice()
-        && shell == "/bin/sh"
-        && flag == "-c"
-        && argv_matches(
-            rest,
-            &[
-                "provider-entrypoint",
-                "activity",
-                "notify",
-                "--agent",
-                "codex",
-            ],
-        )
-        && digest(script.as_bytes()) == PRIOR_NOTIFY_SELECTOR_DIGEST
-    {
+    if prior_selector_tail(&argv) == Some(&[]) {
         return CodexNotifyMode::PriorSelector;
+    }
+    if require_computer_use_executable
+        && let Some((base, previous)) = super::codex_computer_use_previous(&argv, config_path, true)
+        && let Some(CodexNotifyMode::NestedPriorSelector(user)) = nested_prior_selector(&previous)
+        && let Some(normalized) = migrate_wrapped(&base, user.as_deref())
+    {
+        return CodexNotifyMode::WrappedPriorSelector(normalized);
     }
     if let Some(wrapped) =
         codex_computer_use_wrapped_owned(&argv, config_path, require_computer_use_executable)
@@ -114,15 +171,18 @@ pub(super) fn codex_notify_argv() -> Vec<String> {
     nils_common::provider_entrypoint::argv(false, &["activity", "notify", "--agent", "codex"])
 }
 
+pub(super) fn composed_argv(forwarded: &[String]) -> Vec<String> {
+    let mut argv = codex_notify_argv();
+    argv.push(CODEX_NOTIFY_FORWARD_FLAG.into());
+    argv.push(serde_json::to_string(forwarded).expect("serializable argv"));
+    argv
+}
+
 pub(super) fn migrate_wrapped(
     base: &[String],
     forwarded: Option<&[String]>,
 ) -> Option<Vec<String>> {
-    let mut owned = codex_notify_argv();
-    if let Some(forwarded) = forwarded {
-        owned.push(CODEX_NOTIFY_FORWARD_FLAG.to_string());
-        owned.push(serde_json::to_string(forwarded).ok()?);
-    }
+    let owned = forwarded.map_or_else(codex_notify_argv, composed_argv);
     let mut normalized = base.to_vec();
     normalized.push(super::CODEX_COMPUTER_USE_PREVIOUS_NOTIFY_FLAG.to_string());
     normalized.push(serde_json::to_string(&owned).ok()?);

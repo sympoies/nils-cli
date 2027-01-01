@@ -486,7 +486,18 @@ fn unresolved_receipts(registry: &Registry) -> impl Iterator<Item = &Notificatio
         matches!(receipt.state.as_str(), "attempting" | "attempt_unknown")
             && receipt.last_reason.as_deref() != Some("mailbox-drained")
             && receipt.attempted_generation > receipt.notified_generation
+            && !ended_without_work(receipt)
     })
+}
+
+/// The bridge proved that the attempt ended without provider work. This is
+/// final: a later scan or a stale timeout has nothing to add.
+fn ended_without_work(receipt: &NotificationReceipt) -> bool {
+    receipt.state == "attempt_unknown"
+        && matches!(
+            receipt.last_reason.as_deref(),
+            Some("agy-no-provider-work" | crate::agy::QUOTA_EXHAUSTED)
+        )
 }
 
 fn attempted_candidate(receipt: &NotificationReceipt) -> NotificationCandidate {
@@ -734,6 +745,9 @@ fn transition_unknown(
     let Some(receipt) = matching_attempt_mut(registry, candidate) else {
         return false;
     };
+    if ended_without_work(receipt) {
+        return false;
+    }
     record_unknown(receipt, reason, now);
     true
 }
@@ -822,20 +836,30 @@ pub(crate) fn mark_unknown_with_detail(
     reason: &str,
     detail: Option<&str>,
 ) -> Result<bool, CliError> {
-    let detail = detail.and_then(|detail| safe_reason_detail(reason, detail));
     update_attempt(context, |registry, now| {
-        let marked = transition_unknown(registry, candidate, reason, now);
-        if marked
-            && detail.is_some()
-            && let Some(receipt) = matching_attempt_mut(registry, candidate)
-        {
-            if let Some(attempt) = receipt.attempt_history.last_mut() {
-                attempt.reason_detail = detail.clone();
-            }
-            receipt.last_reason_detail = detail;
-        }
-        marked
+        transition_unknown_with_detail(registry, candidate, reason, detail, now)
     })
+}
+
+fn transition_unknown_with_detail(
+    registry: &mut Registry,
+    candidate: &NotificationCandidate,
+    reason: &str,
+    detail: Option<&str>,
+    now: i64,
+) -> bool {
+    let detail = detail.and_then(|detail| safe_reason_detail(reason, detail));
+    let marked = transition_unknown(registry, candidate, reason, now);
+    if marked
+        && detail.is_some()
+        && let Some(receipt) = matching_attempt_mut(registry, candidate)
+    {
+        if let Some(attempt) = receipt.attempt_history.last_mut() {
+            attempt.reason_detail = detail.clone();
+        }
+        receipt.last_reason_detail = detail;
+    }
+    marked
 }
 
 pub(crate) fn mark_undeliverable(
@@ -981,6 +1005,21 @@ pub(crate) fn reconcile_submitted(
         matching_attempt_mut(registry, candidate)
             .is_some_and(|receipt| matches_observed_attempt(receipt, candidate))
             && transition_submitted(registry, candidate, now)
+    })
+}
+
+/// Record why the turn of the exact observed attempt ended without work. The
+/// claim stays consumed.
+pub(crate) fn reconcile_without_work(
+    context: &CliContext,
+    candidate: &NotificationCandidate,
+    reason: &str,
+    detail: Option<&str>,
+) -> Result<bool, CliError> {
+    update_attempt(context, |registry, now| {
+        matching_attempt_mut(registry, candidate)
+            .is_some_and(|receipt| matches_observed_attempt(receipt, candidate))
+            && transition_unknown_with_detail(registry, candidate, reason, detail, now)
     })
 }
 

@@ -18,8 +18,9 @@ pub(super) async fn attach_handler(
         let tmux = tmux.clone();
         move || {
             let record = load_session_record(&context, &id)?;
-            let status = session_status(&context, &tmux, &record);
+            let status = crate::launching::status(&context, &tmux, &record);
             if status == "running" {
+                crate::claude_structured::refuse(&record)?;
                 crate::agy::check_attach(&context, &record)?;
             }
             Ok::<_, CliError>((record, status))

@@ -16,6 +16,21 @@ supervisors = ["role:steward"]
 stale_after = "2h"
 ```
 
+Run `forge-cli config check` before committing. It reads the checkout offline.
+Check that the file was found. A missing file or unknown key alone returns 0.
+Exit 65 means a value is invalid or the file could not be read or parsed.
+
+For a supervisor warning, count from zero in the original array. The warning
+gives the prefix and byte length or identifies a non-string. Correct the
+entry and run the check again. **Valid entries take effect even beside a
+malformed one.** Review them all before landing the policy.
+
+If recovery refuses, check the file at the provider base. An empty or absent
+list needs a supervisor. Invalid selectors mean the value is not an array or
+every entry is malformed. If recovery lists ignored indexes, verify the
+remaining entries match the acting digest or attested role exactly.
+An invalid `stale_after` still blocks recovery.
+
 The trusted operator launcher must start each supervisor with a forge initiator,
 its role, and explicit `--attest-role`. The authenticated broker binding then
 carries `attested_role`. The role selector survives replacement sessions, but

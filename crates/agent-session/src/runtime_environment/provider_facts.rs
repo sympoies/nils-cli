@@ -41,6 +41,11 @@ pub(crate) fn custom_claude_endpoint(args: &[String]) -> bool {
     derive("claude", args, true).custom_claude_endpoint
 }
 
+/// Whether Codex account binding applies to these launch arguments.
+pub(crate) fn codex_account_applicable(args: &[String]) -> bool {
+    derive("codex", args, false).facts.account_applicable
+}
+
 fn derive(agent: &str, args: &[String], ambient: bool) -> Launch {
     let mut custom_claude_endpoint = false;
     let mut facts = Facts {
@@ -98,36 +103,36 @@ fn derive(agent: &str, args: &[String], ambient: bool) -> Launch {
                 _ => None,
             };
             if let Some(config) = config.filter(|value| value.len() <= 64 * 1024) {
-                if let Some(("model_provider", raw)) = config
-                    .split_once('=')
-                    .map(|(key, value)| (key.trim(), value.trim()))
-                {
-                    let quoted = format!("value={raw}")
-                        .parse::<toml_edit::DocumentMut>()
-                        .ok()
-                        .and_then(|doc| {
-                            doc.get("value")
-                                .and_then(toml_edit::Item::as_str)
-                                .map(str::to_string)
-                        });
-                    provider = quoted.unwrap_or_else(|| raw.to_string());
-                }
-                let Ok(doc) = config.parse::<toml_edit::DocumentMut>() else {
+                let Some((key, raw)) = config.split_once('=') else {
                     continue;
                 };
-                if let Some(value) = doc.get("model_provider").and_then(toml_edit::Item::as_str) {
-                    provider = value.to_string();
+                // Codex treats a non-TOML override value as a plain string.
+                // Keep the dotted key so unquoted fields still define a provider.
+                let Ok(doc) = config.parse::<toml_edit::DocumentMut>().or_else(|_| {
+                    let value = toml_edit::Value::from(raw.trim());
+                    format!("{key}={value}").parse::<toml_edit::DocumentMut>()
+                }) else {
+                    continue;
+                };
+                if let Some(value) = doc.get("model_provider") {
+                    provider = value.as_str().unwrap_or(raw.trim()).to_string();
                 }
                 if let Some(providers) = doc
                     .get("model_providers")
                     .and_then(toml_edit::Item::as_table_like)
                 {
                     for (name, config) in providers.iter() {
-                        if let Some(auth) = config
+                        let Some(config) = config.as_table_like() else {
+                            continue;
+                        };
+                        // Codex defaults a defined provider to false. A later
+                        // field such as base_url must preserve an explicit value.
+                        let auth = provider_auth.entry(name.to_string()).or_insert(false);
+                        if let Some(value) = config
                             .get("requires_openai_auth")
                             .and_then(toml_edit::Item::as_bool)
                         {
-                            provider_auth.insert(name.to_string(), auth);
+                            *auth = value;
                         }
                     }
                 }
@@ -146,8 +151,13 @@ fn derive(agent: &str, args: &[String], ambient: bool) -> Launch {
             && CLAUDE_KEYS[2..]
                 .iter()
                 .all(|key| env.get(*key).is_none_or(|value| value.trim().is_empty()));
-    } else if agent == "codex" && provider_auth.get(&provider) == Some(&false) {
-        facts.account_applicable = false;
+    } else if agent == "codex" {
+        facts.account_applicable &= match provider.as_str() {
+            "openai" => true,
+            "ollama" | "lmstudio" | "amazon-bedrock" | "amazon-bedrock-runtime" | "gcp" => false,
+            // A name alone may refer to a provider defined in config.toml.
+            _ => provider_auth.get(&provider).copied().unwrap_or(true),
+        };
     }
     Launch {
         facts,
@@ -180,8 +190,15 @@ pub(super) fn capture(record: &mut SessionRecord) {
     else {
         return;
     };
-    let mut value = serde_json::to_value(derive(&record.agent, &record.agent_args, true).facts)
-        .expect("primitive launch facts serialize");
+    let mut value = serde_json::to_value(
+        derive(
+            &record.agent,
+            &record.agent_args,
+            !crate::claude_structured::is_ours(record),
+        )
+        .facts,
+    )
+    .expect("primitive launch facts serialize");
     value["runtime_id"] = json!(runtime_id);
     value["agent"] = json!(record.agent);
     value["configuration_digest"] = json!(configuration_digest(record));

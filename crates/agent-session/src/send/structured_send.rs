@@ -46,7 +46,14 @@ pub(super) fn deliver(
         .map_err(|code| refused_before_claim(&record, &code))?;
     admission.deadline += preparation.elapsed;
     let mut delivery = admission.claim_key()?;
-    preflight(admission.check(None, "claimed"))?;
+    preflight(admission.check(None, "claimed")).map_err(|mut error| {
+        if crate::claude_structured::is_ours(&record)
+            && let Some(details) = error.details_mut()
+        {
+            details["dispatched"] = json!(false);
+        }
+        error
+    })?;
     let mut prepared = false;
     prepare_guarded_input(context, &mut record, true, &mut prepared)?;
     record.updated_at = ZonedDateTime::now().timestamp().to_string();
@@ -62,14 +69,22 @@ pub(super) fn deliver(
             args.origin.as_ref()
         },
     )?;
-    if let Some(key) = &args.guards.receipt_request_id {
-        crate::serve::prompt_receipts::evidence::capture_native(context, &record, key, None)?;
-    }
+    // A serve claim keeps the token in its own dispatch record.
+    let receipt_token = match &args.guards.receipt_request_id {
+        Some(key) => {
+            crate::serve::prompt_receipts::evidence::capture_native(context, &record, key, None)?
+        }
+        None => None,
+    };
     let wait = admission
         .deadline
         .saturating_duration_since(Instant::now())
         .min(evidence_budget)
         + preparation.evidence_budget;
+    let token = match receipt_token {
+        Some(token) => Some(token),
+        None => delivery.prepare_bridge(&record)?,
+    };
     // An interrupted send must leave Unknown. Only an explicit pre-write
     // refusal can restore the negative evidence when the attempt drops.
     delivery.dispatch();
@@ -77,7 +92,7 @@ pub(super) fn deliver(
         delivery.composer(send_guard::key::Composer::Absent);
         Err(refused(&record, code, "claimed", false))
     };
-    match runtime.send(context, &record, &text, wait) {
+    match runtime.send(context, &record, &text, wait, token.as_deref()) {
         Ok(confirmation) => {
             delivery.submitted();
             Ok(SendResult {
@@ -107,11 +122,11 @@ pub(super) fn deliver(
         Err(SendRefusal::WorkerUnsettled) => unwritten("agy-worker-unsettled"),
         Err(SendRefusal::Busy) => unwritten("send-session-not-idle"),
         Err(SendRefusal::TargetChanged) => unwritten("send-identity-mismatch"),
-        Err(SendRefusal::Unavailable) => unwritten("agy-bridge-unavailable"),
+        Err(SendRefusal::Unavailable) => unwritten(runtime.bridge().unavailable),
         // A terminal response proves the prompt reached the provider.
         // Keep the claim even if the turn produced no agent work.
         Err(SendRefusal::NoProviderWork) => {
-            Err(refused(&record, "agy-no-provider-work", "submit", true))
+            Err(refused(&record, runtime.bridge().no_work, "submit", true))
         }
         Err(SendRefusal::QuotaExhausted { resets_at }) => {
             let mut error = refused(&record, agy::QUOTA_EXHAUSTED, "submit", true);
@@ -122,7 +137,17 @@ pub(super) fn deliver(
         }
         // The prompt may be in the provider; the consumed claim stays.
         Err(SendRefusal::Unconfirmed) => {
-            Err(refused(&record, "send-native-unconfirmed", "submit", true))
+            let mut error = refused(&record, "send-native-unconfirmed", "submit", true);
+            if let Some((_, key)) = token.zip(args.guards.idempotency_key.as_deref()) {
+                let launch = record.runtime.as_ref().map_or("", |rt| &rt.launch_id);
+                error.0.hint = Some(format!(
+                    "Delivery may still be confirmed. Do not resend. Check `agent-session attempt status {} --expect-runtime {} --idempotency-key {} --format json`.",
+                    shell_words::quote(&record.id),
+                    shell_words::quote(launch),
+                    shell_words::quote(key),
+                ));
+            }
+            Err(error)
         }
     }
 }

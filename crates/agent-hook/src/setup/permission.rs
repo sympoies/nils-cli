@@ -43,6 +43,69 @@ pub(super) fn prior_owned_json_handler(handler: &Value, product: Product, event:
         );
     }
     product == Product::Claude
-        && timeout == Some(dispatch_timeout_seconds(product, event))
+        && (timeout == Some(DISPATCH_TIMEOUT_SECONDS)
+            || timeout == Some(dispatch_timeout_seconds(product, event)))
         && OBSOLETE_CLAUDE_COMMANDS.contains(&digest(command.as_bytes()).as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn permission_check_survives_post_replace_failure_and_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let group = HookGroup {
+            event: "PermissionRequest".into(),
+            matcher: None,
+        };
+        let mut current = json!({});
+        append_json_group(&mut current, Product::Claude, &group).unwrap();
+        let mut original = current.clone();
+        let prior = include_str!("../../tests/fixtures/claude-selector-4610d61d.txt");
+        original["hooks"]["PermissionRequest"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"hooks":[{"type":"command", "command":prior, "timeout":60}]}));
+        let original = serde_json::to_vec(&original).unwrap();
+        fs::write(&path, &original).unwrap();
+        let policy = LoadedPolicy {
+            config: serde_json::from_value(json!({
+                "schema_version": crate::model::CONFIG_VERSION,
+                "policy":{"path":"policy.toml","digest":"test"}
+            }))
+            .unwrap(),
+            bundle: serde_json::from_value(json!({
+                "schema_version": crate::model::POLICY_VERSION,
+                "bundle_id":"test","version":"1","rules":[]
+            }))
+            .unwrap(),
+            config_digest: String::new(),
+            policy_digest: String::new(),
+            config_path: dir.path().join("config.toml"),
+        };
+        let plan = build_json_plan(
+            Product::Claude,
+            SetupAction::Apply,
+            path.clone(),
+            Some(original.clone()),
+            vec![group],
+            &policy,
+        )
+        .unwrap();
+        let error = apply_transaction(&plan.files, |file| {
+            apply_candidate(file)?;
+            let installed: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(installed, current);
+            Err(HookError::runtime(
+                "provider-config-write-failed",
+                "simulated failure after replacement",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(error.code, "provider-config-write-failed");
+        assert_eq!(fs::read(path).unwrap(), original);
+    }
 }

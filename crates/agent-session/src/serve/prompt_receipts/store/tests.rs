@@ -320,3 +320,28 @@ fn cleanup_receipt_store_rejects_a_contradictory_refusal() {
         ClaimResult::Existing(_)
     ));
 }
+
+#[test]
+fn a_recorded_ending_without_work_is_final() {
+    use super::super::bridge::ProviderFailure;
+    let (_root, context, receipt) = fixture();
+    let ClaimResult::New(claim) =
+        claim(&context, receipt.clone(), &fingerprint("text", true)).unwrap()
+    else {
+        panic!("new claim");
+    };
+    let failure = ProviderFailure::Quota { resets_at: None };
+    let unknown = ResultRecord::unknown(receipt.clone());
+    let sealed = publish_without_work(&context, &unknown, failure.clone()).unwrap();
+    // The request that stopped waiting publishes last, and its plain unknown
+    // does not erase the reason.
+    let late = finish(claim, &unknown).unwrap();
+    for result in [sealed, late, lookup(&context, &receipt).unwrap().unwrap()] {
+        assert_eq!(
+            result.receipt.outcome,
+            crate::serve::prompt_receipts::Outcome::Unknown
+        );
+        assert_eq!(result.receipt.provider_failure, Some(failure.clone()));
+        assert_eq!(result.status, 409);
+    }
+}

@@ -35,6 +35,9 @@ pub struct GithubApp {
     /// Owner-only (0600) regular file holding the App's RSA private key in PEM form.
     /// Absolute, or relative to the policy file's directory (no `..` component).
     pub private_key_file: PathBuf,
+    /// Set only for a relative key loaded from a policy file.
+    #[serde(skip)]
+    policy_dir: Option<key_path::PolicyDir>,
     /// Reads by default. Comment creation requires explicit opt-in.
     #[serde(default = "read_only")]
     pub operations: Vec<Operation>,
@@ -49,7 +52,15 @@ fn read_only() -> Vec<Operation> {
 }
 
 impl GithubApp {
-    pub(super) fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self, id: &str) -> Result<()> {
+        if self.private_key_file.as_os_str().is_empty()
+            || self.private_key_file == std::path::Path::new(".")
+        {
+            return Err(Error::with_detail(
+                "identity_policy_invalid",
+                format!("credentials.{id}.private_key_file must name a file"),
+            ));
+        }
         let invalid = || Error::new("identity_policy_invalid");
         // A host in canonical form: lowercase, no alias, scheme, port or path.
         let canonical =
@@ -85,7 +96,11 @@ impl GithubApp {
     /// Checks the file's metadata only (regular, not a symlink, owned by the current
     /// user, readable, no group or world access); the content is not read.
     pub(super) fn check_key_file(&self) -> Result<()> {
-        key::check_file(&self.private_key_file).map_err(|_| Error::new("identity_app_key_unusable"))
+        self.key_path()?.check_file()
+    }
+
+    fn key_path(&self) -> Result<key_path::KeyPath> {
+        key_path::KeyPath::resolve(&self.private_key_file, self.policy_dir.as_ref())
     }
 
     /// Mint (or reuse) the installation token. The second value says whether it
@@ -107,7 +122,7 @@ impl GithubApp {
         {
             return Ok((token, true));
         }
-        let pem = key::read(&self.private_key_file)?;
+        let pem = self.key_path()?.read()?;
         let now = jiff::Timestamp::now().as_second().max(0) as u64;
         let jwt = sign(self.app_id, &pem, now)?;
         drop(pem);

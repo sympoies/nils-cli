@@ -905,13 +905,18 @@ async fn observe_frame(
         allow_once(input, &message["id"], option).await?;
     } else {
         if permission_request {
-            turns.denied();
+            if message["params"]["sessionId"] == conversation {
+                turns.denied();
+            } else {
+                // Like any other frame of an unknown conversation.
+                turns.close();
+            }
         }
         if method.is_some() {
             handle_provider_message(input, &message, None, capture).await?;
         }
     }
-    turns.observe(&message);
+    turns.observe_received(&message, frame.turn);
     Ok(())
 }
 
@@ -1064,18 +1069,20 @@ pub(super) async fn drain<R: AsyncBufRead + Unpin>(
     loop {
         clear_state.send_pending_closes(input, turns).await;
         let turn = turns.approval_turn();
+        // An interrupt ends approvals, but the turn's output is still its own.
+        let active = turns.active_request();
         let event = if turn.is_none() {
             // An already-readable idle frame must be classified before any
             // send can start a new turn. A partial idle frame keeps its tag.
             tokio::select! {
                 biased;
-                frame = frames.receive(turn) => Event::Frame(frame?),
+                frame = frames.receive(active) => Event::Frame(frame?),
                 _ = std::future::ready(()), if initial_prompt.is_some() => Event::InitialPrompt,
                 Some(command) = turns.next_command() => Event::Command(command),
             }
         } else {
             tokio::select! {
-                frame = frames.receive(turn) => Event::Frame(frame?),
+                frame = frames.receive(active) => Event::Frame(frame?),
                 Some(command) = turns.next_command() => Event::Command(command),
             }
         };
@@ -1140,6 +1147,7 @@ pub(super) async fn drain<R: AsyncBufRead + Unpin>(
                 text,
                 reply,
                 finished,
+                delivery,
             }) => {
                 if let Some(login) = login.as_mut() {
                     if reply.is_closed() {
@@ -1176,7 +1184,14 @@ pub(super) async fn drain<R: AsyncBufRead + Unpin>(
                     }
                 }
                 turns
-                    .send(input, &current_conversation, &text, reply, finished)
+                    .send(
+                        input,
+                        &current_conversation,
+                        &text,
+                        reply,
+                        finished,
+                        delivery,
+                    )
                     .await?;
             }
             Event::Command(super::turn::Command::ReadyWorker(reply)) => {
@@ -1823,7 +1838,7 @@ fn reject_option(options: &Value) -> Option<&str> {
     Some(id)
 }
 
-pub(super) fn prepare_pane() {
+pub(crate) fn prepare_pane() {
     let fd = std::io::stdin().as_raw_fd();
     // SAFETY: termios is initialized by tcgetattr on success, and the
     // stack allocation remains valid for both calls.

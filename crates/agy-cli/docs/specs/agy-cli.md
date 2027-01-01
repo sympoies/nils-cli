@@ -124,6 +124,25 @@ JSON output uses schema `agy-cli.auth.v1` and the codex-cli result shapes:
 - `auth remove <name> [--yes]` deletes a profile; non-interactive use needs `--yes`.
 - `auth current` matches within the selected layout: `exact` for identical bytes, `identity` when agy refreshed the login and the email matches.
 
+On an access-only host, `auth current`, `prompt-segment` and the live row of
+`diag rate-limits --all` can also show a nickname from a named pull under
+`AGY_SECRET_DIR/<name>`. Saved profiles take priority over every named copy.
+Within the selected layout, identical saved bytes win first, then a saved
+account with the same email. Display lookup uses the live `id_token_email`
+when available. Otherwise, if saved files exist and none matches exactly,
+`auth current`, prompt refresh and diagnostics check provider status.
+Saved files include symbolic links to regular files. Directories and dangling
+links are skipped.
+
+Only when no saved profile matches does the CLI look for a named copy.
+Among valid, unexpired named copies in the same layout, identical bytes win
+over a case-insensitive `id_token_email` match. Ties use the first nickname
+in lexical order.
+`auth current` reports the directory name in `matched_secret` for a named
+pull and the file name for a saved profile. Named copies only supply a
+display name. They cannot authorize a login switch, receive a write-back or
+add a diagnostics probe.
+
 Preserving a renewable profile during a replica switch needs no manual save.
 If `auth use` cannot match or update the previous managed profile, it warns on stderr
 and completes the switch. If the provider cannot confirm the identity after
@@ -176,6 +195,13 @@ Environment: `AGY_PROMPT_SEGMENT_ENABLED`, `_TTL`, `_STALE_SUFFIX`,
 `_REFRESH_MIN_SECONDS`, `_LOCK_STALE_SECONDS`. The weekly window is the usage
 window of 10080 minutes (or labelled weekly); another window is shown as the
 short window.
+
+Rendering a cached line starts no provider process. A saved profile wins
+over a named copy while its bytes or account identity still match the live
+login. When the provider confirmed the identity at refresh, the cache for
+that login holds a fingerprint of the email. The prompt rechecks saved
+profiles against it before considering a named copy. A named copy can
+supply a nickname only for the `secret` name source.
 
 ### Moving a saved profile
 
@@ -250,8 +276,9 @@ transferring unified profiles.
   renew; a larger `--margin` makes export fail for a token that is still valid
   but not yet renewable. `auth remote pull` uses the default.
 - `auth remote pull --ssh <host> --access-only --write-active [--format json]`
-  runs `ssh <host> agy-cli auth remote export --access-only` through the shared
-  provider transport, re-applies the allowlist, requires an access token with a
+  runs `ssh -o ControlPath=none <host> agy-cli auth remote export --access-only`.
+  The shared transport opens a separate connection for each live or named export.
+  Pull re-applies the allowlist, requires an access token with a
   valid expiry and installs the result as the live login (mode 600
   in a mode 700 directory) using the same selection commit as `auth use`.
   Pull checks both layout and bytes under the writer lock after the fetch.

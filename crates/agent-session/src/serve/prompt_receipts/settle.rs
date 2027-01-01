@@ -159,19 +159,27 @@ fn decide(state: &ServeState, checked: ResultRecord) -> Result<Option<Decision>,
     let Some(original) = store::lookup(context, receipt)? else {
         return Ok(None);
     };
-    if original.receipt.outcome != Outcome::Unknown {
+    if original.receipt.outcome != Outcome::Unknown || original.receipt.provider_failure.is_some() {
         return Ok(Some(Decision::Return(Box::new(original))));
     }
     let receipt = &original.receipt;
     let Some(claim) = store::claim_payload(context, receipt) else {
         return Ok(Some(Decision::Return(Box::new(original))));
     };
+    // Reconciliation above is the only settlement action for an owner
+    // command. A remaining draft never authorizes another Enter.
+    if claim.claude_command.is_some() {
+        return Ok(Some(Decision::Return(Box::new(original))));
+    }
     let Some(lease) = store::try_lease(context, receipt)? else {
         return Ok(Some(Decision::Return(Box::new(original))));
     };
     crate::auth_incident::recovery::ensure_input_allowed(context, &record)?;
     crate::restart::ensure_not_fenced(context, &record)?;
 
+    if crate::claude_structured::is_ours(&record) {
+        return Ok(Some(Decision::Return(Box::new(original))));
+    }
     let result = if record.agent == "claude" {
         claude(state, record, original, &claim, lease)?
     } else if native::not_delivered(state, &record, &original, &claim) {

@@ -742,6 +742,7 @@ pub(crate) fn send_provider_exit(
     tmux: &Path,
     identity: Option<&crate::TmuxRuntimeIdentity>,
 ) -> Result<(), CliError> {
+    crate::claude_structured::refuse(record)?;
     let command = match record.agent.as_str() {
         "claude" => "/exit",
         "codex" => "/quit",

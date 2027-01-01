@@ -278,6 +278,7 @@ fn clear_rebinds_the_live_bridge_and_the_record() {
         &record,
         "synthetic prompt",
         Duration::from_secs(10),
+        None,
     )
     .expect("the fresh conversation serves the prompt");
     assert_eq!(confirmation.as_str(), "provider_work");
@@ -349,6 +350,7 @@ fn a_late_clear_answer_cannot_break_the_next_attempt() {
         &record,
         "synthetic prompt",
         Duration::from_secs(10),
+        None,
     )
     .expect("the bridge serves the prompt after the late answer");
     assert_eq!(confirmation.as_str(), "provider_work");
@@ -428,6 +430,7 @@ fn a_refused_clears_late_usage_update_leaves_the_session_usable() {
         &record,
         "synthetic prompt",
         Duration::from_secs(10),
+        None,
     )
     .expect("the recorded conversation still serves the prompt");
     assert_eq!(confirmation.as_str(), "provider_work");
@@ -479,6 +482,7 @@ fn a_refused_clears_late_mode_frames_leave_the_session_usable() {
         &record,
         "synthetic prompt",
         Duration::from_secs(10),
+        None,
     )
     .expect("the recorded conversation still serves the prompt");
     assert_eq!(confirmation.as_str(), "provider_work");
@@ -637,6 +641,7 @@ fn an_outer_timeout_records_the_option_request_it_dropped() {
         &record,
         "synthetic prompt",
         Duration::from_secs(10),
+        None,
     )
     .expect("the bridge serves the prompt after the late frames");
     assert_eq!(confirmation.as_str(), "provider_work");
@@ -681,6 +686,7 @@ fn a_configured_model_timeout_records_the_request_it_dropped() {
         &record,
         "synthetic prompt",
         Duration::from_secs(10),
+        None,
     )
     .expect("the bridge serves the prompt after the late frames");
     assert_eq!(confirmation.as_str(), "provider_work");
@@ -721,6 +727,7 @@ fn an_update_before_the_late_answer_is_dropped_while_it_is_outstanding() {
         &record,
         "synthetic prompt",
         Duration::from_secs(10),
+        None,
     )
     .expect("the recorded conversation still serves the prompt");
     assert_eq!(confirmation.as_str(), "provider_work");
@@ -779,6 +786,7 @@ fn a_retry_records_the_conversation_of_the_late_answer_it_receives() {
         &record,
         "synthetic prompt",
         Duration::from_secs(10),
+        None,
     )
     .expect("the bridge serves the prompt after the late frames");
     assert_eq!(confirmation.as_str(), "provider_work");
@@ -823,6 +831,7 @@ fn a_late_mode_answer_after_a_successful_retry_is_dropped() {
         &record,
         "synthetic prompt",
         Duration::from_secs(10),
+        None,
     )
     .expect("the bridge serves the prompt after the late frames");
     assert_eq!(confirmation.as_str(), "provider_work");

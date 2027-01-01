@@ -213,7 +213,7 @@ fn late_provider_work_ends_the_hold_and_keeps_the_session() {
     let record = crate::load_session_record(&h.context, ID).unwrap();
     let hold = retire::reserve(&h.context, &record).unwrap().unwrap();
     assert!(hold.held(&h.context, &record));
-    let direct = send::dispatch(&h.context, &record, "direct", Duration::from_secs(1));
+    let direct = send::dispatch(&h.context, &record, "direct", Duration::from_secs(1), None);
     assert_eq!(direct.unwrap_err(), send::SendRefusal::Busy);
     h.touch("late");
     let deadline = Instant::now() + Duration::from_secs(10);

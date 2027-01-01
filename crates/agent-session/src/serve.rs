@@ -87,8 +87,8 @@ use crate::{
     canonicalize_structured_title_pair, cleanup_session_delete_tombstones, load_session_record,
     non_empty_env, prepare_session_attachment, profile_unavailable, repo_remote_url_from_cwd,
     resolve_tmux_bin, resume_session_by_id, search_workdirs, send_auto_resume_input,
-    send_input_serialized, session_clipboard_buffer, session_dir, session_status,
-    start_provider_resume_session, update_session_title_if_revision,
+    send_input_serialized, session_clipboard_buffer, session_dir, start_provider_resume_session,
+    update_session_title_if_revision,
 };
 use activity_stream::activity_notify_event_relevant;
 
@@ -6405,36 +6405,7 @@ async fn drain_coordination_notifications(state: Arc<ServeState>) {
 
 async fn reconcile_coordination_notifications(state: Arc<ServeState>) {
     let context = state.context.clone();
-    let candidates = match tokio::task::spawn_blocking(move || {
-        terminal_notification::unresolved_attempts(&context)
-    })
-    .await
-    {
-        Ok(Ok(candidates)) => candidates,
-        _ => return,
-    };
-    for (candidate, attempting) in candidates {
-        let context = state.context.clone();
-        let observed_candidate = candidate.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            crate::coordination::notification_outcome(&context, &observed_candidate, attempting)
-        })
-        .await
-        .ok()
-        .flatten();
-        let Some(outcome) = outcome else {
-            continue;
-        };
-        let context = state.context.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            if outcome == crate::coordination::NotificationOutcome::Observed {
-                crate::coordination::reconcile_notification_submitted(&context, &candidate)
-            } else {
-                crate::coordination::expire_notification_attempt(&context, &candidate)
-            }
-        })
-        .await;
-    }
+    let _ = tokio::task::spawn_blocking(move || terminal_notification::reconcile(&context)).await;
 }
 
 /// A recipient with no delivery path: a retained record whose agent this build
@@ -9272,3 +9243,5 @@ async fn remote_peers_handler(
 pub(crate) mod tests;
 
 pub(crate) use terminal_notification::begin_mailbox_notice;
+#[cfg(test)]
+pub(crate) use terminal_notification::reconcile as reconcile_notifications;

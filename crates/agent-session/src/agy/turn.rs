@@ -45,6 +45,7 @@ const METADATA_UPDATES: [&str; 5] = [
     "config_option_update",
 ];
 
+use crate::structured_runtime::delivery::Delivery;
 use crate::structured_runtime::turn::{self, Event};
 pub(crate) use crate::structured_runtime::turn::{
     OPEN_TOOL_LIMIT, Outcome, Refusal, Reply, SendReply, SharedView, View,
@@ -233,6 +234,24 @@ impl Tracker {
         Some((request, observation))
     }
 
+    /// Keep durable proof for the prompt that `begin` opened. Without it the
+    /// prompt must not be written, and the turn is released.
+    fn bind(&mut self, delivery: Option<Delivery>) -> Result<(), SendRefusal> {
+        let Some(delivery) = delivery else {
+            return Ok(());
+        };
+        match delivery.bind(&self.conversation.get()) {
+            Ok(writer) => {
+                self.turn.track(writer);
+                Ok(())
+            }
+            Err(refusal) => {
+                self.turn.abandon();
+                Err(refusal)
+            }
+        }
+    }
+
     /// The prompt could not be written. The provider state is unknown.
     pub(super) fn begin_failed(&mut self) {
         self.close();
@@ -275,11 +294,23 @@ impl Tracker {
 
     /// Decode one provider notification or response. Permission requests are
     /// answered by the caller and reported through [`Self::denied`].
-    pub(super) fn observe(&mut self, message: &Value) -> Option<Observation> {
+    /// `received` is the request that was active when the frame's first byte
+    /// arrived. ACP updates name no prompt, so a frame that the provider
+    /// started before the active prompt says nothing about it.
+    pub(super) fn observe_received(
+        &mut self,
+        message: &Value,
+        received: Option<u64>,
+    ) -> Option<Observation> {
         if self.turn.closed {
             return None;
         }
+        let attributable = received == self.turn.active.as_ref().map(|active| active.request);
         if message.get("method").is_none() {
+            if !attributable {
+                self.close();
+                return None;
+            }
             return self.response(message);
         }
         if message["method"] != "session/update" {
@@ -322,6 +353,10 @@ impl Tracker {
         }
         if self.needs_worker || self.recovering {
             // Other late output of the failed worker. Admission is shut.
+            return None;
+        }
+        if !attributable {
+            self.close();
             return None;
         }
         if !self.turn.admit_work() {
@@ -407,6 +442,13 @@ impl Tracker {
         let mut observation = self.observation(kind, turn);
         observation.question = Some(question);
         Some(observation)
+    }
+
+    /// Observe a frame that arrived whole during the current turn.
+    #[cfg(test)]
+    fn observe(&mut self, message: &Value) -> Option<Observation> {
+        let received = self.turn.active.as_ref().map(|active| active.request);
+        self.observe_received(message, received)
     }
 
     fn response(&mut self, message: &Value) -> Option<Observation> {
@@ -723,9 +765,14 @@ impl<'a> Turns<'a> {
         }
     }
 
-    pub(super) fn observe(&mut self, message: &Value) {
-        let observation = self.tracker.observe(message);
+    pub(super) fn observe_received(&mut self, message: &Value, received: Option<u64>) {
+        let observation = self.tracker.observe_received(message, received);
         self.report(observation);
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe(&mut self, message: &Value) {
+        self.observe_received(message, self.active_request());
     }
 
     pub(super) fn login_expired(&self) -> bool {
@@ -853,6 +900,7 @@ impl<'a> Turns<'a> {
         text: &str,
         reply: SendReply,
         finished: oneshot::Receiver<()>,
+        delivery: Option<Delivery>,
     ) -> Result<(), CliError> {
         if let Err(error) = self.settings_admitted() {
             // Nothing was written. The bridge ends, so no later prompt can
@@ -868,6 +916,10 @@ impl<'a> Turns<'a> {
             let _ = reply.send(Err(self.tracker.turn.refusal()));
             return Ok(());
         };
+        if let Err(refusal) = self.tracker.bind(delivery) {
+            let _ = reply.send(Err(refusal));
+            return Ok(());
+        }
         self.report(Some(observation));
         match protocol::write_prompt(input, request, conversation, text).await {
             Ok(()) => {
@@ -1283,6 +1335,21 @@ mod tests {
         // The turn completes first: report that, not an interruption.
         tracker.observe(&response(request, "end_turn"));
         assert_eq!(first_rx.try_recv().unwrap(), Ok(Outcome::Completed));
+    }
+
+    #[test]
+    fn a_cancelled_turn_with_an_open_tool_leaves_the_interrupt_unproved() {
+        let (mut tracker, view) = fixture();
+        let (request, _) = tracker.begin().unwrap();
+        tracker.observe(&update(
+            "tool_call",
+            json!({"toolCallId":"t1","kind":"execute","status":"in_progress"}),
+        ));
+        let (reply, mut result) = oneshot::channel();
+        assert_eq!(tracker.arm_interrupt(reply), Some(request));
+        assert!(tracker.observe(&response(request, "cancelled")).is_none());
+        assert_eq!(result.try_recv().unwrap(), Err(Refusal::OutcomeUnknown));
+        assert_eq!(*view.lock().unwrap(), View::Closed);
     }
 
     fn projector_fixture() -> (Sink<'static>, ProjectionDrain) {

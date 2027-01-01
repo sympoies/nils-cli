@@ -712,7 +712,8 @@ an `auth refresh` envelope.
 material, writes the sanitized payload to `CODEX_AUTH_FILE`, and emits only
 metadata in the JSON envelope. Pull exports the remote authority's current
 payload by default; callers must pass `--refresh` to ask the authority to
-refresh before exporting.
+refresh before exporting. Each attempt passes `-o ControlPath=none` before the
+SSH host so the export and any fallback each open a separate connection.
 
 After SSH and any fallback finish, pull takes the [credential locks](../../../nils-common/README.md#credential-locks),
 rechecks the active login and holds the locks through replacement and timestamp update. A lock error exits `1` with

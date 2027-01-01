@@ -58,7 +58,7 @@ fn prompts(h: &Harness) -> usize {
     fs::read_to_string(h.root.join("prompts")).map_or(0, |text| text.lines().count())
 }
 
-pub(super) fn send(h: &Harness, id: &str, text: &str, extra: &[&str]) -> Result<Value, CliError> {
+pub(crate) fn send(h: &Harness, id: &str, text: &str, extra: &[&str]) -> Result<Value, CliError> {
     let record = crate::load_session_record(&h.context, id).unwrap();
     let launch = record.runtime.as_ref().unwrap().launch_id.clone();
     let mut argv = vec![
@@ -85,7 +85,7 @@ pub(super) fn send(h: &Harness, id: &str, text: &str, extra: &[&str]) -> Result<
         .map(|result| serde_json::to_value(result).unwrap())
 }
 
-pub(super) fn refused(result: Result<Value, CliError>) -> (String, Value) {
+pub(crate) fn refused(result: Result<Value, CliError>) -> (String, Value) {
     let error = result.expect_err("the send must be refused");
     (
         error.code().to_string(),
@@ -324,6 +324,7 @@ fn only_one_concurrent_writer_reaches_the_provider() {
                     &record,
                     &format!("writer {n}"),
                     Duration::from_secs(3),
+                    None,
                 )
             })
         })
@@ -506,4 +507,76 @@ fn list_from_another_tmux_server_preserves_the_next_turn() {
             .join("exit-observed.json")
             .exists()
     );
+}
+
+/// A provider that stays silent after each prompt until the test releases
+/// frames for it.
+pub(crate) mod late {
+    use super::*;
+
+    pub(crate) const CONVERSATION: &str = "f9bff36a-8b35-4a34-8be3-706623580c78";
+    pub(crate) const BANNER: &str =
+        "\n⚠ RESOURCE_EXHAUSTED (code 429): Synthetic quota reached. Resets in 2h24m56s.\n";
+    /// Stands for the request id of the prompt that is waiting.
+    const REQUEST: &str = "\"request-id\"";
+
+    pub(crate) fn harness() -> Harness {
+        let (setup, _) = PROVIDER.split_once("while IFS=").unwrap();
+        harness_with(&format!(
+            "{setup}{}",
+            r#"owner=$$
+(
+  while kill -0 $owner 2>/dev/null; do
+    if [ -f release ]; then
+      read -r id < request
+      sed "s/\"request-id\"/$id/" release
+      rm release
+    fi
+    sleep 0.02
+  done
+) &
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"session/prompt"'*)
+      id=${line#*\"id\":}
+      printf '%s\n' "${id%%[!0-9]*}" > request
+      printf '%s\n' "$line" >> prompts
+      ;;
+  esac
+done
+"#
+        ))
+    }
+
+    pub(crate) fn update(update: Value) -> String {
+        json!({"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": CONVERSATION, "update": update}})
+        .to_string()
+    }
+
+    pub(crate) fn text(text: &str) -> String {
+        update(json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text}}))
+    }
+
+    pub(crate) fn end() -> String {
+        format!(r#"{{"jsonrpc":"2.0","id":{REQUEST},"result":{{"stopReason":"end_turn"}}}}"#)
+    }
+
+    /// Let the provider write `frames` for the prompt it received last.
+    pub(crate) fn release(h: &Harness, frames: &[String]) {
+        let pending = h.root.join("release");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pending.exists() {
+            assert!(Instant::now() < deadline, "the provider read no frames");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let staged = h.root.join("release.staged");
+        fs::write(&staged, frames.join("\n") + "\n").unwrap();
+        fs::rename(staged, pending).unwrap();
+    }
+
+    pub(crate) fn prompts(h: &Harness) -> usize {
+        super::prompts(h)
+    }
 }

@@ -13,6 +13,7 @@ pub(super) fn delete_if_idle(
     let machine = board::machine_identity(None, context);
     let children = lineage::guard_children(context, &machine, &args.id, args.orphan_children)?;
     let observed = load_session_record(context, &args.id)?;
+    let recovery = issuance::lock(context, &observed)?;
     let _record_lock = acquire_session_record_lock(context, &observed.id)?;
     let record = load_session_record(context, &observed.id)?;
     let expected = args.expected_incarnation.as_deref().unwrap_or_default();
@@ -35,8 +36,9 @@ pub(super) fn delete_if_idle(
 
     let tmux = resolve_tmux_bin(args.tmux_bin.as_deref());
     require_running(context, &record, &tmux)?;
-    let claude =
-        record.agent == "claude" && record.runtime.as_ref().is_some_and(|r| r.kind == "tmux");
+    let claude = record.agent == "claude"
+        && !crate::claude_structured::is_ours(&record)
+        && record.runtime.as_ref().is_some_and(|r| r.kind == "tmux");
     let agy = crate::agy::retire::supported(&record);
     if record.mode != "interactive"
         || !(claude || agy || codex_app_server::retirement::supported(context, &record))
@@ -134,17 +136,21 @@ pub(super) fn delete_if_idle(
     if let Some(guard) = &agy_guard {
         guard.check_before_teardown(context, &record)?;
     }
-    let (_, mut deleted) = delete_session_locked_with_timeouts_and_prepare(
+    recovery.recheck(&record)?;
+    let (prepared, mut deleted) = delete_session_locked_with_timeouts_and_prepare(
         context,
-        record,
+        record.clone(),
         session_dir,
         &tmux,
         options,
-        |record| match &agy_guard {
-            Some(guard) => guard.verify_workers_ended(record),
-            None => Ok(()),
+        |after| {
+            if let Some(guard) = &agy_guard {
+                guard.verify_workers_ended(after)?;
+            }
+            recovery.prepare_idle(context, &record, after, &tmux)
         },
     )?;
+    recovery.finish(context, prepared, &mut deleted);
     deleted.children = Some(children);
     Ok(deleted)
 }

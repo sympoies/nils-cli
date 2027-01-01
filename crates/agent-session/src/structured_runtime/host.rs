@@ -12,7 +12,7 @@ use crate::{CliContext, CliError, SessionRecord, SessionTerminationFailure};
 pub(crate) type Runtime = &'static dyn StructuredRuntime;
 
 pub(crate) fn for_record(record: &SessionRecord) -> Option<Runtime> {
-    crate::agy::runtime::for_record(record)
+    crate::agy::runtime::for_record(record).or_else(|| crate::claude_structured::for_record(record))
 }
 
 /// Bind a fresh launch once. A failed configuration leaves no session.
@@ -42,6 +42,8 @@ pub(crate) struct SendPreparation {
 /// The adapter is stateless. Every operation rechecks the supplied record
 /// at its existing fence, including after taking a lock or replacing a worker.
 pub(crate) trait StructuredRuntime: Sync {
+    fn bridge(&self) -> &'static super::control::Spec;
+    fn interrupt_error(&self, refusal: Refusal) -> (&'static str, &'static str);
     fn transport(&self) -> &'static str;
     fn controls(&self, record: &SessionRecord) -> Controls;
     fn configure(
@@ -80,6 +82,7 @@ pub(crate) trait StructuredRuntime: Sync {
         record: &SessionRecord,
         text: &str,
         wait: Duration,
+        delivery: Option<&str>,
     ) -> Result<Confirmation, SendRefusal>;
     fn interrupt(&self, context: &CliContext, record: &SessionRecord) -> Result<Outcome, Refusal>;
     fn unsupported_resume(&self) -> CliError;

@@ -178,6 +178,10 @@ directory for them. A bound session whose transcript path is unsafe (a
 symlink, a hard link or not a regular file) stays in the list, while its
 messages route returns the generic 500 `history-read-failed` with no path or
 reason. A missing transcript is not listed unless shell command rows exist.
+When the catalog has seen a managed binding without history, a query for the
+full conversation UUID, with or without `provider=agy`, rechecks that binding.
+If the first transcript has appeared, the query and subsequent messages read
+can see it without waiting for the 30-second snapshot to expire.
 
 Pages report oversized rows and incomplete tails as follows:
 

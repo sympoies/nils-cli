@@ -310,7 +310,7 @@ impl Policy {
                     if app.host == "gitlab.com" || self.gitlab_hosts.contains(&app.host) {
                         return Err(invalid());
                     }
-                    app.validate()?
+                    app.validate(id)?
                 }
                 _ => {}
             }

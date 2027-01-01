@@ -483,26 +483,37 @@ fn resume_daemon(f: &Fixture, config_dir: &Path, codex: bool) -> (Daemon, std::n
     if !codex {
         super::super::cli::fake_agent(f.tmp.path(), "provider");
     }
+    spawn_resume_daemon(
+        f.tmp.path(),
+        config_dir,
+        codex.then(|| f.tmp.path().join("provider")),
+    )
+}
+
+fn spawn_resume_daemon(
+    root: &Path,
+    config_dir: &Path,
+    codex_bin: Option<PathBuf>,
+) -> (Daemon, std::net::SocketAddr) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    let root = f.tmp.path();
     // Bounded tmux probes start in separate process groups. Drain their log
     // writers before the fixture removes the home directory.
-    let tmux = TmuxGroups::new(root, &f.tmux);
+    let tmux = TmuxGroups::new(root, &root.join("tmux"));
     let mut command = crate::serve_fixture::command(
         root,
         nils_test_support::bin::resolve("agent-session"),
-        &f.state,
+        &root.join("state"),
         &tmux.bin,
         |command| {
-            if codex {
+            if let Some(bin) = codex_bin {
                 command
-                    .env("CODEX_HOME", &f.root)
-                    .env("AGENT_SESSION_CODEX_BIN", root.join("provider"))
+                    .env("CODEX_HOME", config_dir)
+                    .env("AGENT_SESSION_CODEX_BIN", bin)
                     .env(
                         "AGENT_SESSION_CODEX_ACCOUNT_BROKER",
-                        json!([f.broker]).to_string(),
+                        json!([root.join("broker")]).to_string(),
                     );
             }
             command
@@ -518,7 +529,7 @@ fn resume_daemon(f: &Fixture, config_dir: &Path, codex: bool) -> (Daemon, std::n
                 .env("CLAUDE_CONFIG_DIR", config_dir)
                 .env(
                     "AGENT_SESSION_CLAUDE_ACCOUNT_BROKER",
-                    json!([f.broker]).to_string(),
+                    json!([root.join("broker")]).to_string(),
                 )
                 .env("AGENT_SESSION_CLAUDE_BIN", root.join("provider"))
                 .env("AGENT_SESSION_FAKE_TMUX_LOG", root.join("tmux.log"))
@@ -536,6 +547,22 @@ fn resume_daemon(f: &Fixture, config_dir: &Path, codex: bool) -> (Daemon, std::n
         thread::sleep(Duration::from_millis(10));
     }
     (daemon, address)
+}
+
+pub(crate) fn deleted_codex_check(root: &Path) -> Value {
+    let (_daemon, address) = spawn_resume_daemon(
+        root,
+        &root.join("provider"),
+        Some(root.join("provider-bin")),
+    );
+    reqwest::blocking::Client::new()
+        .post(format!("http://{address}/resume-preflight/v1"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"agent":"codex","resume":CONVERSATION,"account":"original"}))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap()
 }
 
 fn request_archive(address: std::net::SocketAddr) -> reqwest::blocking::Response {

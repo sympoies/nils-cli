@@ -1,5 +1,5 @@
-# Finish-line validation contract. agent-hook and the agent-runtime-kit
-# finish-line hooks block a turn that edited files until these commands pass.
+# Finish-line validation contract. The agent-runtime-kit finish-line hooks
+# block a turn that edited files until these commands pass.
 
 # Finish-line validation contract: code edits in this workspace must run the
 # local-fast CI gate before a project-dev task is declared done. The Stop hook

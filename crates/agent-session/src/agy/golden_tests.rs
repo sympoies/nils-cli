@@ -99,7 +99,8 @@ fn golden_runtime_keys_socket_and_bridge_command() {
             resume::LOAD_KEY,
             shell::CAPABILITY,
             clear::CAPABILITY,
-            retire::CAPABILITY
+            retire::CAPABILITY,
+            crate::structured_runtime::delivery::CAPABILITY
         ],
         [
             "agy_acp_socket",
@@ -113,7 +114,8 @@ fn golden_runtime_keys_socket_and_bridge_command() {
             "agy_acp_load",
             "agy_shell_v1",
             "agy_clear_v1",
-            "agy_retire_v1"
+            "agy_retire_v1",
+            "agy_delivery_v1"
         ]
     );
 }
@@ -145,4 +147,25 @@ fn golden_projected_event_ids() {
         ended["event"]["event_id"],
         "agy:f9bff36a-8b35-4a34-8be3-706623580c78:100:2"
     );
+}
+
+#[test]
+fn golden_control_refusals_and_conversation_identity() {
+    assert_eq!(
+        [
+            control::invalid_binding().code(),
+            control::invalid_peer().code(),
+            control::unavailable().code()
+        ],
+        [
+            "agy-runtime-binding-invalid",
+            "agy-bridge-peer-unverified",
+            "agy-bridge-unavailable"
+        ]
+    );
+    assert!(protocol::valid_conversation_id(RESUME_ID));
+    assert!(!protocol::valid_conversation_id(&RESUME_ID.to_uppercase()));
+    assert!(!protocol::valid_conversation_id(
+        &uuid::Uuid::nil().to_string()
+    ));
 }

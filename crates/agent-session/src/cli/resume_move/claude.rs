@@ -28,14 +28,14 @@ impl Destination {
     }
 
     pub(super) fn observe(account: &Path, cwd: &Path, thread: &str) -> Result<Self, CliError> {
-        let (account_root, projects) = roots_without_transcript(account, thread)?;
+        let (account_root, projects) = roots_without_transcript(account, thread, Access::Move)?;
         let transcript = projects
             .join(project_slug(cwd)?)
             .join(transcript_name(thread)?);
         // If the checkout directory already exists, verify it now without writing.
         let directory = transcript.parent().ok_or_else(path_mismatch)?;
         match fs::symlink_metadata(directory) {
-            Ok(_) => validate_directory(directory)?,
+            Ok(_) => validate_directory(directory, Access::Move)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err(path_mismatch()),
         }
@@ -51,15 +51,16 @@ impl Destination {
     pub(super) fn prepare_account(&self, account: &str) -> Result<PathBuf, CliError> {
         let prepared = claude_account::materialize(account)?;
         let prepared = fs::canonicalize(prepared).map_err(|_| path_mismatch())?;
-        if self.account_root != prepared || self.projects != projects_root(&prepared)? {
+        if self.account_root != prepared || self.projects != projects_root(&prepared, Access::Move)?
+        {
             return Err(path_mismatch());
         }
         Ok(prepared)
     }
 
     pub(super) fn ensure_unpublished(&self, thread: &str) -> Result<(), CliError> {
-        validate_directory(&self.account_root)?;
-        let projects = projects_root(&self.account_root)?;
+        validate_directory(&self.account_root, Access::Move)?;
+        let projects = projects_root(&self.account_root, Access::Move)?;
         if projects != self.projects {
             return Err(path_mismatch());
         }
@@ -69,7 +70,7 @@ impl Destination {
 
 #[cfg(test)]
 pub(super) fn project_path(account: &Path, cwd: &Path, thread: &str) -> Result<PathBuf, CliError> {
-    Ok(projects_root(account)?
+    Ok(projects_root(account, Access::Move)?
         .join(project_slug(cwd)?)
         .join(transcript_name(thread)?))
 }
@@ -77,25 +78,35 @@ pub(super) fn project_path(account: &Path, cwd: &Path, thread: &str) -> Result<P
 /// Only a complete name scan under the resolved config directory proves absence.
 /// Parsing transcript contents would miss empty, malformed or unreadable files.
 pub(crate) fn claude_transcript_absent(config: &Path, thread: &str) -> bool {
-    config.is_absolute() && roots_without_transcript(config, thread).is_ok()
+    config.is_absolute() && roots_without_transcript(config, thread, Access::Scan).is_ok()
 }
 
-fn roots_without_transcript(account: &Path, thread: &str) -> Result<(PathBuf, PathBuf), CliError> {
+#[derive(Clone, Copy)]
+enum Access {
+    Scan,
+    Move,
+}
+
+fn roots_without_transcript(
+    account: &Path,
+    thread: &str,
+    access: Access,
+) -> Result<(PathBuf, PathBuf), CliError> {
     let account_root = fs::canonicalize(account).map_err(|_| path_mismatch())?;
-    validate_directory(&account_root)?;
-    let projects = projects_root(&account_root)?;
+    validate_directory(&account_root, access)?;
+    let projects = projects_root(&account_root, access)?;
     check_no_transcript(&projects, thread)?;
     Ok((account_root, projects))
 }
 
-fn projects_root(account: &Path) -> Result<PathBuf, CliError> {
+fn projects_root(account: &Path, access: Access) -> Result<PathBuf, CliError> {
     let projects = account.join("projects");
     match fs::symlink_metadata(&projects) {
         Ok(_) => {
             // The account broker may intentionally configure a shared
             // projects directory. Use only its B-local canonical target.
             let canonical = fs::canonicalize(projects).map_err(|_| path_mismatch())?;
-            validate_directory(&canonical)?;
+            validate_directory(&canonical, access)?;
             Ok(canonical)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(projects),
@@ -128,11 +139,17 @@ fn transcript_name(thread: &str) -> Result<String, CliError> {
     Ok(format!("{thread}.jsonl"))
 }
 
-fn validate_directory(path: &Path) -> Result<(), CliError> {
+fn validate_directory(path: &Path, access: Access) -> Result<(), CliError> {
     let metadata = fs::symlink_metadata(path).map_err(|_| path_mismatch())?;
     // SAFETY: geteuid takes no arguments and cannot fail.
     let uid = unsafe { libc::geteuid() };
-    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o022 != 0 {
+    // Reading names can use a shared group directory. Importing a transcript
+    // requires exclusive control over the destination.
+    let forbidden = match access {
+        Access::Scan => 0o002,
+        Access::Move => 0o022,
+    };
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & forbidden != 0 {
         return Err(path_mismatch());
     }
     Ok(())
@@ -309,7 +326,7 @@ pub(super) fn prepare_transcript<'a>(
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(_) => return Err(path_mismatch()),
         }
-        validate_directory(path)?;
+        validate_directory(path, Access::Move)?;
     }
 
     let input = OpenOptions::new()

@@ -37,8 +37,6 @@ pub struct Cli {
 pub enum Command {
     /// Normalize one provider request, evaluate policy, and render one decision.
     Dispatch(DispatchArgs),
-    /// Evaluate one bounded typed data-policy candidate without provider adaptation.
-    DataPolicy(DataPolicyArgs),
     /// Validate strict config, selected policy, overrides, and digests.
     Validate(FormatArgs),
     /// List public rule metadata and effective modes.
@@ -49,126 +47,8 @@ pub enum Command {
     Setup(SetupArgs),
     /// Create, authorize, inspect, consume, or revoke governed recovery.
     Recovery(RecoveryArgs),
-    /// Persist edit generations, execute declared validations, and enforce the DSH stop boundary.
-    FinishLine(FinishLineArgs),
-    /// Bind canonical workspaces and operate durable cross-process mutation leases.
-    WorkspaceLease(WorkspaceLeaseArgs),
-    /// Inspect a denied dirty checkout and verify a clean managed-worktree handoff.
-    WorkspaceRecovery(WorkspaceRecoveryArgs),
     /// Print a shell completion script.
     Completion(CompletionArgs),
-}
-
-#[derive(Debug, Args)]
-pub struct DataPolicyArgs {
-    #[command(subcommand)]
-    pub command: DataPolicyCommand,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum DataPolicyCommand {
-    /// Classify one pre-call or final-result payload from standard input.
-    Evaluate(DataPolicyFormatArgs),
-}
-
-#[derive(Debug, Args)]
-pub struct DataPolicyFormatArgs {
-    /// Automation-safe output format. Data policy defaults to strict JSON.
-    #[arg(long, value_enum, default_value_t = WorkspaceLeaseOutputFormat::Json)]
-    pub format: WorkspaceLeaseOutputFormat,
-}
-
-#[derive(Debug, Args)]
-pub struct WorkspaceLeaseArgs {
-    #[command(subcommand)]
-    pub command: WorkspaceLeaseCommand,
-}
-
-#[derive(Debug, Args)]
-pub struct WorkspaceRecoveryArgs {
-    #[command(subcommand)]
-    pub command: WorkspaceRecoveryCommand,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum WorkspaceRecoveryCommand {
-    /// Project bounded dirty paths and linked worktrees without repository commands.
-    Inspect(WorkspaceLeaseFormatArgs),
-    /// Verify one different clean managed worktree for an operator handoff.
-    VerifyHandoff(WorkspaceLeaseFormatArgs),
-}
-
-#[derive(Debug, Subcommand)]
-pub enum WorkspaceLeaseCommand {
-    /// Classify one tool call into zero or more canonical repository targets.
-    Resolve(WorkspaceLeaseFormatArgs),
-    /// Resolve canonical workspace identity and acquire one binding generation.
-    Bind(WorkspaceLeaseFormatArgs),
-    /// Classify one tool call and fence it before execution.
-    Begin(WorkspaceLeaseFormatArgs),
-    /// Complete one exact fenced operation.
-    Complete(WorkspaceLeaseFormatArgs),
-    /// Renew one exact binding generation.
-    Renew(WorkspaceLeaseFormatArgs),
-    /// Release one exact binding generation.
-    Release(WorkspaceLeaseFormatArgs),
-}
-
-#[derive(Debug, Args)]
-pub struct WorkspaceLeaseFormatArgs {
-    /// Automation-safe output format. Workspace lease defaults to strict JSON.
-    #[arg(long, value_enum, default_value_t = WorkspaceLeaseOutputFormat::Json)]
-    pub format: WorkspaceLeaseOutputFormat,
-}
-
-#[derive(Clone, Copy, Debug, Default, ValueEnum)]
-pub enum WorkspaceLeaseOutputFormat {
-    /// Human-readable text output.
-    Text,
-    /// Single-record JSON envelope (snake_case).
-    #[default]
-    Json,
-}
-
-impl From<WorkspaceLeaseOutputFormat> for OutputFormat {
-    fn from(value: WorkspaceLeaseOutputFormat) -> Self {
-        match value {
-            WorkspaceLeaseOutputFormat::Text => Self::Text,
-            WorkspaceLeaseOutputFormat::Json => Self::Json,
-        }
-    }
-}
-
-#[derive(Debug, Args)]
-pub struct FinishLineArgs {
-    #[command(subcommand)]
-    pub command: FinishLineCommand,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum FinishLineCommand {
-    /// Mint one private DSH runner capability for this repository session.
-    Open(FinishLineFormatArgs),
-    /// Durably advance the edit generation before an authoritative mutation.
-    Begin(FinishLineFormatArgs),
-    /// Probe or supervise one foreground DSH Bash command and classify exact validation targets.
-    Run(FinishLineFormatArgs),
-    /// Register one immutable named acceptance contract for a DSH session.
-    Register(FinishLineFormatArgs),
-    /// Admit one exact structured mutation or validator before its body runs.
-    Admit(FinishLineFormatArgs),
-    /// Record one authenticated terminal observation for an admitted operation.
-    Observe(FinishLineFormatArgs),
-    /// Return the authoritative verdict and optionally reserve completion.
-    Verdict(FinishLineFormatArgs),
-    /// Decide whether every current validation target is satisfied.
-    Stop(FinishLineFormatArgs),
-    /// Inspect bounded redacted finish-line state.
-    Status(FinishLineFormatArgs),
-    #[command(hide = true)]
-    Quiesce(FinishLineFormatArgs),
-    #[command(hide = true)]
-    Release(FinishLineFormatArgs),
 }
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -217,31 +97,6 @@ pub struct FormatArgs {
 }
 
 #[derive(Debug, Args)]
-pub struct FinishLineFormatArgs {
-    /// Automation-safe output format. Finish-line defaults to its service JSON contract.
-    #[arg(long, value_enum, default_value_t = FinishLineOutputFormat::Json)]
-    pub format: FinishLineOutputFormat,
-}
-
-#[derive(Clone, Copy, Debug, Default, ValueEnum)]
-pub enum FinishLineOutputFormat {
-    /// Human-readable text output.
-    Text,
-    /// Single-record JSON envelope (snake_case).
-    #[default]
-    Json,
-}
-
-impl From<FinishLineOutputFormat> for OutputFormat {
-    fn from(value: FinishLineOutputFormat) -> Self {
-        match value {
-            FinishLineOutputFormat::Text => Self::Text,
-            FinishLineOutputFormat::Json => Self::Json,
-        }
-    }
-}
-
-#[derive(Debug, Args)]
 pub struct DoctorArgs {
     /// Limit provider diagnostics.
     #[arg(long, value_enum, conflicts_with = "all")]
@@ -257,6 +112,9 @@ pub struct DoctorArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(
+    after_help = "After upgrading, review --dry-run and re-apply with --expected-plan-digest to remove obsolete Claude dispatchers (including 60-second PermissionRequest hooks) or a prior selector forwarded by the current Codex notifier. Setup preserves user notifier arguments."
+)]
 pub struct SetupArgs {
     /// Provider whose exact owned ingress is managed.
     #[arg(long, value_enum)]

@@ -111,7 +111,8 @@ impl Sweep {
             };
             if let Ok(bytes) = crate::coordination::read_private_file(&path, MAX_BYTES)
                 && let Ok(receipt) = decode(&bytes, id)
-                && receipt.expires_at_epoch <= now
+                && (receipt.expires_at_epoch <= now
+                    || crate::coordination::deleted_codex::unregistered(context, &receipt))
                 && fs::symlink_metadata(&path).is_ok_and(|after| same_file(&before, &after))
             {
                 let _ = fs::remove_file(path);

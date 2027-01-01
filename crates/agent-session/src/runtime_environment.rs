@@ -53,6 +53,17 @@ pub(super) fn add_runtime_tmux_environment(
             session_config_dir::local_claude::validate(state_dir, record)?;
             session_config_dir::local_claude::link_global_instructions(record)?;
         }
+        if crate::claude_structured::is_ours(record) {
+            for key in [
+                "XDG_RUNTIME_DIR",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "SSH_AUTH_SOCK",
+            ] {
+                let mut assignment = OsString::from(format!("{key}="));
+                assignment.push(env::var_os(key).unwrap_or_default());
+                command.arg("-e").arg(assignment);
+            }
+        }
         claude_environment::prepare(command, state_dir, record);
     }
     for (key, value) in launch_env::from_record(record)? {

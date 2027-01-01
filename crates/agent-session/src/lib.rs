@@ -23,6 +23,7 @@ mod auth_incident;
 pub mod auto_resume;
 mod board;
 mod claude_account;
+mod claude_structured;
 #[doc(hidden)]
 pub mod cli;
 #[doc(hidden)]
@@ -95,7 +96,7 @@ mod session_record;
 mod session_views;
 pub(crate) use resumability::is_resumable;
 use resume_session::{resume_session_by_id, resume_session_locked};
-use session_views::visit_session_views;
+use session_views::{launching, visit_session_views};
 mod tmux_inventory;
 use tmux_inventory::{TmuxSessionSnapshots, tmux_session_snapshots};
 mod host_name;
@@ -1201,6 +1202,9 @@ pub struct SessionView {
     cwd: String,
     tmux_session: String,
     pub status: String,
+    /// The launch still owns the record and has not recorded its pane.
+    #[serde(skip)]
+    launching: bool,
     #[serde(flatten)]
     session_mode: session_mode::View,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3694,13 +3698,10 @@ pub(crate) fn claude_prompt_queue_count(
     send_submit::claude_queue_occurrences(&pane, text)
 }
 
-/// Claude Code exposes no control socket, so its structured prompt submission
-/// is delivered through the live pane rather than a provider RPC. Support is
-/// therefore exactly "this daemon can still address an ordinary tmux runtime for
-/// a Claude session". Delivery alone is never an acknowledgement; the caller
-/// observes the provider's own turn event afterwards.
+/// Terminal Claude submits through the pane and waits for provider evidence.
 pub(crate) fn claude_structured_prompt_supported(record: &SessionRecord) -> bool {
     record.agent == "claude"
+        && !claude_structured::is_ours(record)
         && record
             .runtime
             .as_ref()
@@ -3742,7 +3743,7 @@ fn send_input_serialized_with_title_guard(
     let mut manual_input = ManualInputSection::new(record_lock);
     let mut current = load_session_record(context, &expected.id)?;
     ensure_same_session_identity(expected, &current)?;
-    agy::ensure_terminal_writable(&current)?;
+    structured_runtime::ensure_terminal_writable(&current)?;
     // Title persistence completes before this best-effort Claude prompt-bar
     // projection. A newer title may win while this caller is waiting to regain
     // the session lock, so suppress the stale side effect instead of sending an
@@ -4938,7 +4939,7 @@ fn load_session_view(
     let tmux_bin = tmux_bin
         .map(Path::to_path_buf)
         .unwrap_or_else(|| resolve_tmux_bin(None));
-    let status = session_status(context, &tmux_bin, &record);
+    let status = launching::status(context, &tmux_bin, &record);
     let (reconciled, status) = reconcile_startup_projection(context, record, status, None);
     record = reconciled;
     if status != "running" {
@@ -5773,7 +5774,7 @@ fn session_view(
             &fallback_tmux
         }
     };
-    let status = forced_status.unwrap_or_else(|| session_status(context, tmux_bin, record));
+    let status = forced_status.unwrap_or_else(|| launching::status(context, tmux_bin, record));
     let last_terminal_activity_at = last_terminal_activity_at(tmux_bin, record, &status);
     session_view_from_parts(
         context,
@@ -5854,6 +5855,7 @@ fn session_view_from_parts(
         runtime_exit: lifecycle::recovery::projection(context, record, &status),
         boot_recovery: runtime_environment::boot_recovery::projection(context, record, tmux_bin),
         session_mode: session_mode::View::for_record(context, record),
+        launching: false,
         status,
         resumable,
         resume_blocked_reason: None,
@@ -6059,30 +6061,6 @@ fn last_terminal_activity_at(
     // block a path that by design never touches tmux.
 
     tmux_window_activity_at(tmux_bin, &record.tmux_session)
-}
-
-fn session_list_runtime_snapshot(
-    context: &CliContext,
-    tmux_bin: &Path,
-    tmux_snapshots: Option<&TmuxSessionSnapshots>,
-    record: &SessionRecord,
-) -> (String, Option<String>) {
-    let status = if recorded_runtime_is_from_prior_boot(record)
-        || tmux_snapshots.is_some_and(|snapshots| !snapshots.contains_key(&record.tmux_session))
-    {
-        "stopped".to_string()
-    } else if tmux_snapshots.is_some() {
-        "running".to_string()
-    } else {
-        session_status(context, tmux_bin, record)
-    };
-    if status == "stopped" {
-        return lifecycle::stopped_activity_snapshot(context, record);
-    }
-    let activity = tmux_snapshots
-        .and_then(|snapshots| snapshots.last_activity(&record.tmux_session))
-        .map(str::to_owned);
-    (status, activity)
 }
 
 fn tmux_window_activity_at(tmux_bin: &Path, tmux_session: &str) -> Option<String> {
@@ -7719,40 +7697,6 @@ fn valid_linux_boot_id(boot_id: &str) -> bool {
     uuid::Uuid::parse_str(boot_id).is_ok_and(|parsed| parsed.to_string() == boot_id)
 }
 
-#[cfg(target_os = "linux")]
-fn linux_process_control_group_path(
-    pid: libc::pid_t,
-) -> Result<Option<PathBuf>, SessionTerminationFailure> {
-    let text = match fs::read_to_string(format!("/proc/{pid}/cgroup")) {
-        Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(SessionTerminationFailure::VerificationFailed),
-    };
-    let mut unified = text.lines().filter_map(|line| {
-        let (hierarchy, rest) = line.split_once(':')?;
-        let (controllers, path) = rest.split_once(':')?;
-        (hierarchy == "0" && controllers.is_empty()).then_some(path)
-    });
-    let Some(path) = unified.next() else {
-        return Ok(None);
-    };
-    if unified.next().is_some() {
-        return Err(SessionTerminationFailure::VerificationFailed);
-    }
-    let path = PathBuf::from(path);
-    if !path.is_absolute()
-        || path.components().any(|component| {
-            matches!(
-                component,
-                std::path::Component::ParentDir | std::path::Component::CurDir
-            )
-        })
-    {
-        return Err(SessionTerminationFailure::VerificationFailed);
-    }
-    Ok(Some(path))
-}
-
 fn valid_tmux_spawn_control_group_path(path: &Path) -> bool {
     if !path.is_absolute()
         || path.components().any(|component| {
@@ -8502,7 +8446,7 @@ struct LinuxProcessIdentity {
 mod linux_process_identity;
 mod process_observation;
 #[cfg(target_os = "linux")]
-use linux_process_identity::read_linux_process_identity;
+use linux_process_identity::{linux_process_control_group_path, read_linux_process_identity};
 
 #[cfg(target_os = "linux")]
 fn linux_process_session_members(
@@ -9001,13 +8945,11 @@ fn linux_control_group_member_pids(
         else {
             continue;
         };
-        let Some(identity) = read_linux_process_identity(pid)? else {
-            continue;
-        };
-        if identity.zombie
-            || linux_process_control_group_path(pid)?.as_deref()
-                != Some(Path::new(&control_group.path))
+        if linux_process_control_group_path(pid)?.as_deref() != Some(Path::new(&control_group.path))
         {
+            continue;
+        }
+        if read_linux_process_identity(pid)?.is_none_or(|identity| identity.zombie) {
             continue;
         }
         if linux_process_control_group(pid)?.as_ref() != Some(control_group) {
@@ -9241,16 +9183,6 @@ fn thaw_pinned_control_group(control_group: &PinnedLinuxControlGroup) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn kill_pinned_control_group(
-    pinned_runtime: &PinnedProcessRuntime,
-) -> Result<(), SessionTerminationFailure> {
-    let Some(control_group) = pinned_runtime.control_group.as_ref() else {
-        return Err(SessionTerminationFailure::RuntimeIdentityUnavailable);
-    };
-    write_control_group_file(&control_group.kill_fd, b"1")
-}
-
-#[cfg(target_os = "linux")]
 fn freeze_pinned_control_group(
     control_group: &mut PinnedLinuxControlGroup,
     timeout: Duration,
@@ -9292,16 +9224,27 @@ fn refresh_pinned_control_group_freeze_ownership(
 }
 
 #[cfg(target_os = "linux")]
-fn write_control_group_file(fd: &OwnedFd, value: &[u8]) -> Result<(), SessionTerminationFailure> {
+fn write_control_group_file_io(fd: &OwnedFd, value: &[u8]) -> io::Result<()> {
     if unsafe { libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_SET) } < 0 {
-        return Err(SessionTerminationFailure::VerificationFailed);
+        return Err(io::Error::last_os_error());
     }
     let written = unsafe { libc::write(fd.as_raw_fd(), value.as_ptr().cast(), value.len()) };
     if written == value.len() as isize {
         Ok(())
+    } else if written < 0 {
+        Err(io::Error::last_os_error())
     } else {
-        Err(SessionTerminationFailure::VerificationFailed)
+        Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "short write to cgroup control file",
+        ))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn write_control_group_file(fd: &OwnedFd, value: &[u8]) -> Result<(), SessionTerminationFailure> {
+    write_control_group_file_io(fd, value)
+        .map_err(|_| SessionTerminationFailure::VerificationFailed)
 }
 
 #[cfg(target_os = "linux")]

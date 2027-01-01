@@ -5,19 +5,11 @@ mod cli;
 mod completion;
 mod contract;
 mod conversation_receipt;
-mod data_policy;
 mod degradation;
 mod degraded;
 mod effect;
 mod error;
 mod evaluator;
-#[cfg(target_os = "linux")]
-mod finish_line;
-#[cfg(not(target_os = "linux"))]
-#[path = "finish_line_unsupported.rs"]
-mod finish_line;
-mod git_inspection;
-mod git_layout;
 mod governed_commit;
 mod handler_timeout;
 mod liveness;
@@ -38,8 +30,6 @@ pub mod stop_completion;
 mod strict_json;
 pub mod tool_call;
 mod trace;
-mod workspace_lease;
-mod workspace_recovery;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -54,10 +44,7 @@ use nils_common::cli_contract::{
 use serde::Serialize;
 use serde_json::json;
 
-use cli::{
-    Cli, Command, DataPolicyCommand, DispatchFormat, FinishLineCommand, RecoveryCommand,
-    WorkspaceLeaseCommand, WorkspaceRecoveryCommand,
-};
+use cli::{Cli, Command, DispatchFormat, RecoveryCommand};
 use error::HookError;
 use model::{
     Capability, DECISION_VERSION, DecisionAction, DecisionReason, NormalizedDecision,
@@ -77,16 +64,6 @@ where
     T: Into<OsString> + Clone,
 {
     let raw = args.into_iter().map(Into::into).collect::<Vec<_>>();
-    if raw
-        .get(1)
-        .is_some_and(|argument| argument == finish_line::CONTAINED_RUNNER_ARG)
-    {
-        if raw.len() != 2 {
-            eprintln!("agent-hook: finish-line contained runner arguments are invalid");
-            return 203;
-        }
-        finish_line::exec_contained_runner();
-    }
     let json_requested = detect_format_from_args(&raw) == OutputFormat::Json;
     let cli = match Cli::try_parse_from(raw) {
         Ok(cli) => cli,
@@ -168,11 +145,7 @@ fn render_clap_message(error: &clap::Error) -> String {
 fn dispatch(layout: Layout, policy_override: Option<&std::path::Path>, command: Command) -> i32 {
     match command {
         Command::Completion(args) => completion::run(args.shell),
-        Command::FinishLine(args) => run_finish_line(&layout, args.command),
-        Command::WorkspaceLease(args) => run_workspace_lease(&layout, args.command),
-        Command::WorkspaceRecovery(args) => run_workspace_recovery(args.command),
         Command::Dispatch(args) => run_dispatch(&layout, policy_override, args),
-        Command::DataPolicy(args) => run_data_policy(args.command),
         Command::Validate(args) => {
             let loaded = match contract::load(&layout, policy_override) {
                 Ok(loaded) => loaded,
@@ -339,158 +312,6 @@ fn dispatch(layout: Layout, policy_override: Option<&std::path::Path>, command: 
             }
         }
         Command::Recovery(args) => run_recovery(&layout, policy_override, args.command),
-    }
-}
-
-fn run_data_policy(command: DataPolicyCommand) -> i32 {
-    match command {
-        DataPolicyCommand::Evaluate(args) => {
-            let name = "agent-hook data-policy evaluate";
-            let format = OutputFormat::from(args.format);
-            let raw = match adapter::read_stdin() {
-                Ok(raw) => raw,
-                Err(error) => return emit_error(name, &error, format == OutputFormat::Json),
-            };
-            match data_policy::evaluate(&raw) {
-                Ok(result) => emit_success(name, format, &result, || {
-                    format!(
-                        "agent-hook data-policy: {} ({})\n",
-                        result.action, result.code
-                    )
-                }),
-                Err(error) => emit_error(name, &error, format == OutputFormat::Json),
-            }
-        }
-    }
-}
-
-fn run_workspace_lease(layout: &Layout, command: WorkspaceLeaseCommand) -> i32 {
-    let (name, format, operation) = match command {
-        WorkspaceLeaseCommand::Resolve(args) => (
-            "agent-hook workspace-lease resolve",
-            args.format,
-            workspace_lease::Operation::Resolve,
-        ),
-        WorkspaceLeaseCommand::Bind(args) => (
-            "agent-hook workspace-lease bind",
-            args.format,
-            workspace_lease::Operation::Bind,
-        ),
-        WorkspaceLeaseCommand::Begin(args) => (
-            "agent-hook workspace-lease begin",
-            args.format,
-            workspace_lease::Operation::Begin,
-        ),
-        WorkspaceLeaseCommand::Complete(args) => (
-            "agent-hook workspace-lease complete",
-            args.format,
-            workspace_lease::Operation::Complete,
-        ),
-        WorkspaceLeaseCommand::Renew(args) => (
-            "agent-hook workspace-lease renew",
-            args.format,
-            workspace_lease::Operation::Renew,
-        ),
-        WorkspaceLeaseCommand::Release(args) => (
-            "agent-hook workspace-lease release",
-            args.format,
-            workspace_lease::Operation::Release,
-        ),
-    };
-    let format = OutputFormat::from(format);
-    match workspace_lease::run(&layout.state_root, operation) {
-        Ok(outcome) => emit_success(name, format, &outcome.data, || outcome.text),
-        Err(error) => emit_error(name, &error, format == OutputFormat::Json),
-    }
-}
-
-fn run_workspace_recovery(command: WorkspaceRecoveryCommand) -> i32 {
-    let (name, format, operation) = match command {
-        WorkspaceRecoveryCommand::Inspect(args) => (
-            "agent-hook workspace-recovery inspect",
-            args.format,
-            workspace_recovery::Operation::Inspect,
-        ),
-        WorkspaceRecoveryCommand::VerifyHandoff(args) => (
-            "agent-hook workspace-recovery verify-handoff",
-            args.format,
-            workspace_recovery::Operation::VerifyHandoff,
-        ),
-    };
-    let format = OutputFormat::from(format);
-    match workspace_recovery::run(operation) {
-        Ok(outcome) => emit_success(name, format, &outcome.data, || outcome.text),
-        Err(error) => emit_error(name, &error, format == OutputFormat::Json),
-    }
-}
-
-fn run_finish_line(layout: &Layout, command: FinishLineCommand) -> i32 {
-    let (name, format, operation) = match command {
-        FinishLineCommand::Open(args) => (
-            "agent-hook finish-line open",
-            args.format,
-            finish_line::Operation::Open,
-        ),
-        FinishLineCommand::Begin(args) => (
-            "agent-hook finish-line begin",
-            args.format,
-            finish_line::Operation::Begin,
-        ),
-        FinishLineCommand::Run(args) => (
-            "agent-hook finish-line run",
-            args.format,
-            finish_line::Operation::Run,
-        ),
-        FinishLineCommand::Register(args) => (
-            "agent-hook finish-line register",
-            args.format,
-            finish_line::Operation::Register,
-        ),
-        FinishLineCommand::Admit(args) => (
-            "agent-hook finish-line admit",
-            args.format,
-            finish_line::Operation::Admit,
-        ),
-        FinishLineCommand::Observe(args) => (
-            "agent-hook finish-line observe",
-            args.format,
-            finish_line::Operation::Observe,
-        ),
-        FinishLineCommand::Verdict(args) => (
-            "agent-hook finish-line verdict",
-            args.format,
-            finish_line::Operation::Verdict,
-        ),
-        FinishLineCommand::Stop(args) => (
-            "agent-hook finish-line stop",
-            args.format,
-            finish_line::Operation::Stop,
-        ),
-        FinishLineCommand::Status(args) => (
-            "agent-hook finish-line status",
-            args.format,
-            finish_line::Operation::Status,
-        ),
-        FinishLineCommand::Quiesce(args) => (
-            "agent-hook finish-line quiesce",
-            args.format,
-            finish_line::Operation::Quiesce,
-        ),
-        FinishLineCommand::Release(args) => (
-            "agent-hook finish-line release",
-            args.format,
-            finish_line::Operation::Release,
-        ),
-    };
-    let format = OutputFormat::from(format);
-    match finish_line::run(&layout.state_root, operation) {
-        Ok(outcome) => {
-            let exit_code = outcome.exit_code;
-            let emitted = emit_success(name, format, &outcome.data, || outcome.text);
-            debug_assert_eq!(emitted, 0);
-            exit_code
-        }
-        Err(error) => emit_error(name, &error, format == OutputFormat::Json),
     }
 }
 

@@ -30,12 +30,17 @@ pub fn run_all(format: OutputFormat) -> i32 {
     let files = dir.as_deref().map(store::profile_files).unwrap_or_default();
     let names: Vec<String> = files.iter().map(|file| profile_name(file)).collect();
     let live = store::read_live().ok().flatten();
-    let current = match (&dir, &live, files.is_empty()) {
-        (Some(dir), Some(live), false) => crate::account::profile_name_for(dir, live),
-        _ => None,
+    let current = dir
+        .as_deref()
+        .zip(live.as_ref())
+        .and_then(|(dir, live)| crate::account::display_match(dir, live))
+        .map(|(key, _, _)| key);
+    let active = match current.as_deref() {
+        Some(key) if key.ends_with(PROFILE_SUFFIX) => None,
+        Some(name) => Some(name.to_string()),
+        None if live.is_some() || files.is_empty() => Some(active_name(&names)),
+        None => None,
     };
-    let active =
-        (current.is_none() && (live.is_some() || files.is_empty())).then(|| active_name(&names));
 
     let mut targets: Vec<PathBuf> = files
         .iter()
@@ -113,7 +118,7 @@ fn read_target(
     } else {
         key.to_string()
     };
-    let is_current = !is_active && current == Some(name.as_str());
+    let is_current = current == Some(key);
     let usage = if is_active || is_current {
         crate::usage_with(None, deadline)
     } else {

@@ -262,7 +262,7 @@ pub(crate) fn tick(
     tmux: &Path,
     now: i64,
 ) -> Result<(), CliError> {
-    if expected.agent != "claude" {
+    if expected.agent != "claude" || crate::claude_structured::is_ours(expected) {
         return Ok(());
     }
     // A second daemon can observe the same incident, but cannot own its effects.

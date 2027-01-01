@@ -47,7 +47,7 @@ mod send;
 pub(crate) mod send_tests;
 mod settings;
 pub(crate) mod shell;
-mod startup_settle;
+use crate::structured_runtime::startup_settle;
 #[cfg(test)]
 mod startup_settle_tests;
 #[cfg(test)]
@@ -682,6 +682,7 @@ async fn bridge(context: &CliContext, id: &str) -> Result<(), CliError> {
         let view = std::sync::Arc::new(std::sync::Mutex::new(turn::View::Idle));
         let (commands, command_receiver) = tokio::sync::mpsc::channel(1);
         let control = control::Control {
+            spec: &runtime::BRIDGE,
             view: view.clone(),
             commands,
             conversation: conversation.clone(),

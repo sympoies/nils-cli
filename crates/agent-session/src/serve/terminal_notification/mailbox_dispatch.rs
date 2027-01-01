@@ -46,7 +46,9 @@ pub(in crate::serve) async fn dispatch_coordination_notification(
         .await;
         return;
     }
-    if coordination_notification_provider_unsupported(&record) {
+    if crate::claude_structured::is_ours(&record)
+        || coordination_notification_provider_unsupported(&record)
+    {
         update_notification_undeliverable(&state, &candidate, "provider-unsupported").await;
         return;
     }

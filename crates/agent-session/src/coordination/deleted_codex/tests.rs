@@ -80,6 +80,7 @@ impl Fixture {
                 runtime_identity_digest: evidence.identity_digest,
                 lost_since_epoch: None,
                 binary_version: None,
+                resume_evidence: None,
             },
         );
         locked.save().unwrap();
@@ -387,5 +388,37 @@ fn unsettled_source_operations_refuse() {
     let f = Fixture::new();
     let record = crate::codex_account::record_with_binding_value(Value::Null);
     auth_effects::test_support::seed(&f.context, &record);
+    f.refused();
+}
+
+#[test]
+fn cleanup_waits_for_publication_and_reclaims_consumed_receipts() {
+    let f = Fixture::new();
+    let guard =
+        crate::start_resume::conversation_lock(&f.context, crate::AgentKind::Codex, CONVERSATION)
+            .unwrap();
+    f.edit(|registry| registry.deleted_codex.clear());
+    let mut sweep = storage::Sweep::default();
+    sweep.cleanup(&f.context, f.moment.now);
+    assert!(f.path.exists());
+    drop(guard);
+    sweep.cleanup(&f.context, f.moment.now);
+    assert!(!f.path.exists());
+}
+
+#[test]
+fn provisioning_another_source_invalidates_the_previous_conversation_entry() {
+    let f = Fixture::new();
+    let mut record = crate::codex_account::record_with_binding_value(Value::Null);
+    record.id = "newer".into();
+    record.provider_resume = Some(crate::codex_provider_resume(&record, CONVERSATION));
+    fs::create_dir_all(f.context.state_dir.join("sessions/newer")).unwrap();
+    provision(&f.context, &record).unwrap();
+    assert!(
+        registry_read::snapshot(&f.context)
+            .unwrap()
+            .deleted_codex
+            .is_empty()
+    );
     f.refused();
 }

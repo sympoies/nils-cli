@@ -9,7 +9,9 @@ use std::path::Path;
 
 use serde_json::json;
 
+use super::delivery::Proof;
 use crate::coordination::NotificationCandidate;
+use crate::send_guard::key::Evidence;
 use crate::{CliContext, CliError, SessionRecord, SpecialKey, cli, send_guard};
 
 /// The refusal a claimed wake raises when the bridge refuses before a write.
@@ -63,6 +65,32 @@ pub(crate) fn begin(
     Ok(())
 }
 
+/// Each generation of an incarnation has one claim.
+fn key(candidate: &NotificationCandidate) -> String {
+    format!(
+        "mailbox-{}-{}",
+        candidate.target_incarnation, candidate.generation
+    )
+}
+
+/// What the bridge proved about the wake of `candidate`, also after the
+/// attempt stopped waiting or its process ended.
+pub(crate) fn proof(context: &CliContext, candidate: &NotificationCandidate) -> Option<Proof> {
+    let record = crate::load_session_record(context, &candidate.target_session_id).ok()?;
+    super::for_record(&record)?;
+    if record.runtime.as_ref()?.launch_id != candidate.target_incarnation {
+        return None;
+    }
+    match send_guard::key::load(context, &record, &key(candidate))
+        .ok()??
+        .evidence
+    {
+        Evidence::Submitted => Some(Proof::ProviderWork),
+        Evidence::BridgePending { token } => super::delivery::read(context, &record, &token),
+        _ => None,
+    }
+}
+
 /// Sends the wake for `candidate` and settles its receipt. Blocking.
 pub(crate) fn attempt(
     context: &CliContext,
@@ -101,10 +129,7 @@ pub(crate) fn attempt(
             .provider_resume
             .as_ref()
             .map(|provider| provider.session_id.clone()),
-        idempotency_key: Some(format!(
-            "mailbox-{}-{}",
-            wake.target_incarnation, wake.generation
-        )),
+        idempotency_key: Some(key(&wake)),
         ..Default::default()
     };
     let error = match crate::send::send_mailbox_notice(context, args, &wake) {

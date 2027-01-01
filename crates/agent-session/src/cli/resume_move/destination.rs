@@ -1,9 +1,9 @@
 //! Destination move reservations and the exclusive admission/abort transition.
 
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Seek};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Read, Seek};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -528,8 +528,16 @@ pub(crate) fn writer_guard(
         AgentKind::Agy | AgentKind::Dsh => return Ok(None),
     };
     let control = lock(context)?;
-    deny_reserved(&read_moves(context)?, provider, thread)?;
+    ensure_unreserved(context, provider, thread)?;
     Ok(Some(control))
+}
+
+pub(crate) fn ensure_unreserved(
+    context: &CliContext,
+    provider: Provider,
+    thread: &str,
+) -> Result<(), CliError> {
+    deny_reserved(&read_moves(context)?, provider, thread)
 }
 
 fn deny_reserved(moves: &Moves, provider: Provider, thread: &str) -> Result<(), CliError> {
@@ -804,11 +812,7 @@ fn read_history(
         return Err(unsupported());
     }
     validate_history_directories(home, &path)?;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(&path)
-        .map_err(|_| missing())?;
+    let mut file = source::open_history(&path).map_err(|_| missing())?;
     let before = file.metadata().map_err(|_| missing())?;
     // SAFETY: geteuid takes no arguments and cannot fail.
     let uid = unsafe { libc::geteuid() };
@@ -828,7 +832,9 @@ fn read_history(
             )?;
             checkout_sha256.to_owned()
         }
-        Provider::Codex => codex_cwd_digest(&mut file, binding)?,
+        Provider::Codex => {
+            super::codex::validate(&mut file, &binding.provider_session_id)?.checkout
+        }
     };
     file.rewind().map_err(|_| stale())?;
     let mut body = file.take(expected.bytes.saturating_add(1));
@@ -864,30 +870,6 @@ fn read_history(
                 .collect(),
         },
         recorded_cwd,
-    ))
-}
-
-fn codex_cwd_digest(file: &mut File, binding: &Binding) -> Result<String, CliError> {
-    let unsupported = || cli_refusal(Refusal::HistoryUnsupported);
-    let mut metadata = Vec::new();
-    BufReader::new((&mut *file).take(64 * 1024 + 1))
-        .read_until(b'\n', &mut metadata)
-        .map_err(|_| unsupported())?;
-    if metadata.len() > 64 * 1024 {
-        return Err(unsupported());
-    }
-    let value: Value = serde_json::from_slice(&metadata).map_err(|_| unsupported())?;
-    let row = &value["payload"];
-    if value["type"] != "session_meta"
-        || row.get("history_mode").is_some_and(|mode| mode != "legacy")
-    {
-        return Err(unsupported());
-    }
-    if row["id"] != binding.provider_session_id {
-        return Err(cli_refusal(Refusal::SessionMismatch));
-    }
-    Ok(sha256(
-        row["cwd"].as_str().ok_or_else(unsupported)?.as_bytes(),
     ))
 }
 

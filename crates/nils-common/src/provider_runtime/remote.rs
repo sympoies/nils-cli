@@ -1,7 +1,7 @@
 //! Provider-neutral access-only remote auth transport.
 //!
 //! A token authority host keeps each provider's refresh-capable credentials.
-//! Replicas run `ssh <authority> <provider-cli> auth remote export ...`, and
+//! Replicas run `<provider-cli> auth remote export ...` over SSH, and
 //! this module owns the shared part of that exchange: argument validation, the
 //! SSH invocation, the optional refresh-then-fallback retry, JSON parsing, and
 //! the access-only enforcement. Each provider supplies an
@@ -135,6 +135,7 @@ fn run_export(
 ) -> Result<Output, RemotePullFailure> {
     let mut command = Command::new("ssh");
     command
+        .args(["-o", "ControlPath=none"])
         .arg(ssh_host)
         .args(adapter.export_command(selector, refresh));
     command.output().map_err(|err| RemotePullFailure {
@@ -266,9 +267,9 @@ mod tests {
         }
     }
 
-    /// A fake `ssh` on PATH that drops the host and runs the remote command.
+    /// A fake SSH client that checks the options and host before running the export.
     struct FakeSsh {
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         _path: nils_test_support::EnvGuard,
         script: String,
     }
@@ -277,7 +278,19 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::TempDir::new().expect("tempdir");
         let ssh = dir.path().join("ssh");
-        std::fs::write(&ssh, "#!/bin/sh\nshift\nexec \"$@\"\n").expect("ssh");
+        std::fs::write(
+            &ssh,
+            r#"#!/bin/sh
+if [ "$1" != -o ] || [ "$2" != ControlPath=none ] || [ "$3" != authority ]; then
+    echo 'missing -o ControlPath=none before host' >> "$0.calls"
+    exit 64
+fi
+shift 3
+printf '%s %s\n' "$2" "$3" >> "$0.calls"
+exec "$@"
+"#,
+        )
+        .expect("ssh");
         let remote = dir.path().join("remote-export");
         std::fs::write(&remote, format!("#!/bin/sh\n{remote_body}\n")).expect("remote");
         for path in [&ssh, &remote] {
@@ -291,8 +304,34 @@ mod tests {
         let path = nils_test_support::EnvGuard::set(lock, "PATH", &path_value);
         FakeSsh {
             script: remote.display().to_string(),
-            _dir: dir,
+            dir,
             _path: path,
+        }
+    }
+
+    #[test]
+    fn remote_fetch_disables_ssh_sharing_for_each_export_and_retry() {
+        let lock = nils_test_support::GlobalStateLock::new();
+        let ssh = fake_ssh(
+            &lock,
+            r#"[ "$2" = true ] && exit 7; printf '{"access":"synthetic"}'"#,
+        );
+        let adapter = FakeAdapter { script: ssh.script };
+
+        let results = [
+            RemoteSelector::Current,
+            RemoteSelector::Name("team".to_string()),
+            RemoteSelector::All,
+        ]
+        .map(|selector| fetch_access_only(&adapter, "authority", &selector, true));
+
+        let calls = std::fs::read_to_string(ssh.dir.path().join("ssh.calls")).expect("calls");
+        assert_eq!(
+            calls,
+            "current true\ncurrent false\nteam true\nteam false\nall true\nall false\n"
+        );
+        for result in results {
+            assert!(result.expect("fallback").refresh_fallback);
         }
     }
 

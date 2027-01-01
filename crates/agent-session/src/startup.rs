@@ -127,7 +127,9 @@ pub(super) fn start_interactive_tmux(
         }
         // Codex 0.180.0 rejects --no-daemon with the proxy's --remote.
         command.args(agent_args.iter().filter(|arg| *arg != "--no-daemon"));
-        return run_tmux_new_session(command, &[], record);
+        return resume_session::evidence::launch(state_dir, record, || {
+            run_tmux_new_session(command, &[], record)
+        });
     }
 
     let runtime = structured_runtime::for_record(record);
@@ -162,8 +164,15 @@ pub(super) fn start_interactive_tmux(
             command.args(provider_launch_args);
         }
     }
+    if crate::claude_structured::is_ours(record) {
+        return resume_session::evidence::launch(state_dir, record, || {
+            run_tmux_new_session(command, &[], record)
+        });
+    }
     let launch = claude_settings::launch_args(record, agent_args, None)?;
-    run_tmux_new_session(command, &launch, record)
+    resume_session::evidence::launch(state_dir, record, || {
+        run_tmux_new_session(command, &launch, record)
+    })
 }
 
 pub(super) fn start_resume_tmux(
@@ -198,7 +207,9 @@ pub(super) fn start_resume_tmux(
         command.arg("--plugin-dir").arg(module);
     }
     let launch = claude_settings::launch_args(record, &record.agent_args, None)?;
-    run_tmux_new_session(command, &launch, record)
+    resume_session::evidence::launch(state_dir, record, || {
+        run_tmux_new_session(command, &launch, record)
+    })
 }
 
 /// Read the process group of a freshly launched tmux pane once it is final.

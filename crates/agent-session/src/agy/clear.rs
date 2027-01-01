@@ -31,7 +31,7 @@ pub(crate) const CAPABILITY: &str = "agy_clear_v1";
 pub(crate) struct Conversation(Arc<Mutex<String>>);
 
 impl Conversation {
-    pub(super) fn new(id: &str) -> Self {
+    pub(crate) fn new(id: &str) -> Self {
         Self(Arc::new(Mutex::new(id.to_string())))
     }
 

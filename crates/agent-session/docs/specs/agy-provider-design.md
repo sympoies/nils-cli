@@ -508,6 +508,44 @@ work already confirmed submission. An error-only turn reports
 even when the bridge then continues the turn with a newer login, so inspect
 the recipient before sending the task again.
 
+#### Late settlement
+
+agy can start work after the sender stopped waiting. The bridge then settles
+the recorded attempt. It never sends the prompt again.
+
+1. Before a keyed send, the sender stores a fresh random token in the durable
+   claim. The claim already binds the session, its creation, the launch and the
+   conversation. For the serve route, the token is in the dispatch record of the
+   claim, which has the same binding. The token travels in the same control
+   request as the prompt.
+2. Before it writes the prompt, the bridge creates the private file
+   `send-delivery-<token>.json` in the session directory. The file names the
+   launch and the conversation that the bridge serves. If the bridge cannot
+   create the file, or a clear replaced the conversation, it refuses and writes
+   no prompt.
+3. The bridge keeps the file with the active request, independent of the
+   sender's connection. The first provider work seals it as `provider_work`. A
+   matching terminal response without work seals it as `no_provider_work` or
+   `quota_exhausted` with the reset time. The first seal is final. The bridge
+   writes it before the sender gets its answer. A continuation or a clear never
+   inherits the file.
+
+Readers start from the claim and compare the launch and the conversation in
+the file with it. A file that is missing, damaged, unsealed or in conflict
+leaves the attempt unresolved. So does a lost provider or a partial write. The
+file holds no prompt, key or provider text and stays as long as the claim.
+
+Immediate and late answers use one rule for provider work: nonblank assistant
+or thought content, other supported content, a plan, a tool event with an ID,
+or a permission request, also a denied one. ACP updates name no prompt. The
+bridge therefore counts a frame only if its first byte arrived during the
+active request, and a permission request only if it names the served
+conversation. Any other such frame closes admission and proves nothing.
+
+Each launch publishes the capability `agy_delivery_v1`, because a bridge that
+stays up across an upgrade rejects an unknown request field. A send to such a
+bridge carries no token and settles only from its synchronous answer.
+
 Route wakes from [mailbox dispatch](../../src/serve/terminal_notification/mailbox_dispatch.rs)
 through the same guarded ACP send. Reuse recipient-incarnation checks,
 coalescing, generation and receipt policies, and the
@@ -521,7 +559,10 @@ with a fresh request ID on the same conversation. The bridge remains the
 only writer. The idempotency key `mailbox-<incarnation>-<generation>`
 allows at most one submission per generation. A proven pre-write refusal
 releases the claim for retry. A write without evidence of work keeps the
-claim as `attempt_unknown` and is never replayed.
+claim as `attempt_unknown` and is never replayed. The notification scan reads
+the [late settlement](#late-settlement) of that claim, also after a daemon
+restart. Provider work submits the covered generation. An ending without work
+records its reason once. A newer generation keeps its own wake.
 
 The ACP wake names the trusted executable and recipient in both the
 `message inbox` and `message show` commands. Use the inbox IDs to read

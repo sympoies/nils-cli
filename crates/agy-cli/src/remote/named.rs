@@ -1,6 +1,6 @@
-//! Exact saved nicknames only. Never resolve email aliases or consult the live login.
+//! Named pulls and exact saved nickname operations. Exports never consult the live login.
 use super::{AgyRemote, REFRESH_DEADLINE, remaining_seconds, sanitize, usable};
-use crate::store::{self, Login};
+use crate::store::{self, Login, MatchMode, Profile};
 use nils_common::diag_output;
 use nils_common::provider_runtime::{
     accounts::{self, AccountOutput},
@@ -13,6 +13,55 @@ type Checked<T> = Result<T, &'static str>;
 
 fn valid(name: &str) -> bool {
     accounts::is_valid_account_nickname(name) && !name.ends_with(".json")
+}
+
+fn pull_email(value: &Value) -> Option<&str> {
+    value["id_token_email"]
+        .as_str()
+        .filter(|email| email.contains('@') && !email.contains(char::is_whitespace))
+}
+
+/// Local identity for display only. A switch still requires provider confirmation.
+pub fn retained_email(live: &Login) -> Option<String> {
+    let value: Value = serde_json::from_slice(&live.payload).ok()?;
+    pull_email(&value).map(str::to_owned)
+}
+
+/// Read only the selected login in a named pull. Check every directory
+/// before read_in inspects the session marker and the regular token file.
+fn read_pull(home: &Path) -> Option<Profile> {
+    let directory = nils_common::provider_runtime::agy::directory(home);
+    for path in [home, directory.parent()?, &directory] {
+        if !path.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+    }
+    let login = store::read_in(home).ok()??;
+    let value = parse(&login).ok()?;
+    if remaining_seconds(&value)? <= 0 || value["token"].get("refresh_token").is_some() {
+        return None;
+    }
+    Some(Profile {
+        login,
+        email: pull_email(&value).map(str::to_owned),
+    })
+}
+
+/// Named copies are display hints only. They cannot protect a login during a switch.
+pub fn match_named(dir: &Path, live: &Login) -> Option<(String, MatchMode, Profile)> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| valid(name))
+        .collect();
+    names.sort();
+    let profiles = names.into_iter().filter_map(|name| {
+        let profile = read_pull(&dir.join(&name))?;
+        Some((name, profile))
+    });
+    let value = parse(live).ok()?;
+    store::match_profiles(profiles, live, pull_email(&value))
 }
 
 fn profile_path(name: &str) -> Checked<PathBuf> {

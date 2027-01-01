@@ -69,6 +69,24 @@ def workflow_cache_env(text):
 
 
 class DeliveryTests(unittest.TestCase):
+    def test_junit_uploads_are_advisory_but_tests_and_coverage_block(self):
+        for filename, junit_count, coverage_count in [('ci.yml', 1, 0), ('full-validation.yml', 3, 3)]:
+            steps = re.split(r'(?m)^      - ', workflow(filename))[1:]
+            uploads = [step for step in steps if 'uses: actions/upload-artifact@' in step]
+            junit = [step for step in uploads if 'junit.xml' in step]
+            coverage = [step for step in uploads if 'name: coverage-' in step]
+            self.assertEqual(len(junit), junit_count)
+            self.assertEqual(len(coverage), coverage_count)
+            for step in junit:
+                with self.subTest(workflow=filename, upload=step.splitlines()[0]):
+                    self.assertRegex(step, r'(?m)^        continue-on-error: true$')
+            tests = [step for step in steps if step.startswith((
+                'name: Nils CLI checks', 'name: Nextest partition', 'name: Require agent-session cgroup containment',
+                'name: Test isolation guard'))]
+            self.assertEqual(len(tests), 2 if filename == 'ci.yml' else 4)
+            for step in tests + coverage:
+                self.assertNotIn('continue-on-error:', step, step.splitlines()[0])
+
     def test_release_queue_runs_shared_full_validation_beside_the_required_linux_check(self):
         ci = workflow('ci.yml')
         self.assertNotIn('\n  test_macos:', ci)

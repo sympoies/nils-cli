@@ -1,17 +1,8 @@
 # path	rule	source signature	count	reason
-crates/agent-hook/src/git_inspection.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
-crates/agent-hook/src/workspace_recovery.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/api_contract.rs	git	let git_dir_output = Command::new("git")	1	Existing fixture to migrate under #4172.
-crates/agent-hook/tests/finish_line.rs	git	let bare_probe = Command::new("git")	1	Existing fixture to migrate under #4172.
-crates/agent-hook/tests/finish_line.rs	git	let status = Command::new("git")	3	Existing fixture to migrate under #4172.
-crates/agent-hook/tests/finish_line.rs	git	let status = std::process::Command::new("git")	1	Existing fixture to migrate under #4172.
-crates/agent-hook/tests/finish_line_acceptance.rs	git	let status = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/performance_contract.rs	git	let status = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/security_review.rs	git	let status = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-hook/tests/support/mod.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
-crates/agent-hook/tests/workspace_lease.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
-crates/agent-hook/tests/workspace_lease_v2.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
-crates/agent-hook/tests/workspace_recovery.rs	git	let output = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-runtime/src/render/time.rs	git	let status = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-runtime/tests/integration/doctor_filesystem.rs	git	let status = Command::new("git")	1	Existing fixture to migrate under #4172.
 crates/agent-session/src/cli/permission/transport/tests.rs	unix-socket	let listener = UnixListener::bind(&socket).unwrap();	1	Existing fixture to migrate under #4172.

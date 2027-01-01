@@ -217,13 +217,13 @@ fn auth_remote_export_prints_only_access_fields_for_the_current_profile() {
 fn auth_remote_pull_writes_the_current_default_as_an_access_only_login() {
     let fx = Fixture::new();
     fx.write_active_login("refresh-local", "alpha");
-    // `ssh <host> <command...>` runs the export against a separate authority store.
+    // The fake SSH client runs the export against a separate authority store.
     let authority = fx.root.join("authority");
     std::fs::create_dir_all(&authority).expect("authority");
     fx.script(
         "ssh",
         &format!(
-            "#!/bin/sh\nshift\nCLAUDE_SECRET_DIR='{}' exec \"$@\"\n",
+            "#!/bin/sh\nshift 3\nCLAUDE_SECRET_DIR='{}' exec \"$@\"\n",
             authority.display()
         ),
     );
@@ -556,10 +556,111 @@ fn auth_auto_refresh_honors_the_refresh_margin() {
     );
 }
 
+fn check_login_failure(diagnostic: &str, code: &str, reason: &str) {
+    let fx = Fixture::new();
+    fx.write_profile(
+        "max",
+        "access-old",
+        "synthetic-refresh-token",
+        SOON_MS,
+        "beta",
+    );
+    let calls = fx.root.join("calls");
+    fx.script(
+        "claude",
+        r#"#!/bin/sh
+echo login >> "$CALLS"
+printf '%s\n' "$CLAUDE_CODE_OAUTH_REFRESH_TOKEN" >&2
+case "$DIAGNOSTIC" in
+    '{'*) echo "$DIAGNOSTIC" ;;
+    *) echo "$DIAGNOSTIC" >&2 ;;
+esac
+echo 'fixture@example.invalid'
+exit 7
+"#,
+    );
+    let options = fx
+        .options()
+        .with_env("CALLS", &path_str(&calls))
+        .with_env("DIAGNOSTIC", diagnostic);
+    for (format, expected_calls) in [("json", "login\n"), ("text", "login\nlogin\n")] {
+        let output = run(&["auth", "refresh", "max", "--format", format], &options);
+        assert_exit(&output, 1);
+        assert_eq!(
+            std::fs::read_to_string(&calls).expect("calls"),
+            expected_calls
+        );
+        for stream in [stdout(&output), stderr(&output)] {
+            assert!(!stream.contains("synthetic-refresh-token"));
+            assert!(!stream.contains("fixture@example.invalid"));
+            assert!(!stream.contains(diagnostic));
+        }
+        if format == "json" {
+            assert_eq!(
+                output.stdout_json()["result"]["failed"],
+                json!([{
+                    "profile": "max",
+                    "code": code,
+                    "message": format!("claude auth login exited 7 ({reason})"),
+                }])
+            );
+        } else {
+            assert!(stdout(&output).contains(code));
+            assert!(stderr(&output).contains(&format!("claude auth login exited 7 ({reason})")));
+        }
+    }
+}
+
+#[test]
+fn auth_refresh_recognizes_an_explicit_token_refusal() {
+    check_login_failure(
+        "Login from refresh token failed: invalid_grant",
+        "refresh-rejected",
+        "token refused",
+    );
+    check_login_failure(
+        "OAuth refresh token is no longer valid; run /login to re-authenticate",
+        "refresh-rejected",
+        "token refused",
+    );
+    check_login_failure(
+        r#"{"error":"invalid_grant","error_description":"fixture@example.invalid"}"#,
+        "refresh-rejected",
+        "token refused",
+    );
+}
+
+#[test]
+fn auth_refresh_reports_a_network_failure() {
+    check_login_failure(
+        "Login from refresh token failed: getaddrinfo ENOTFOUND example.invalid",
+        "refresh-failed",
+        "network error",
+    );
+}
+
+#[test]
+fn auth_refresh_reports_a_client_startup_failure() {
+    check_login_failure(
+        "CLAUDE_CODE_OAUTH_SCOPES is required when using CLAUDE_CODE_OAUTH_REFRESH_TOKEN.",
+        "refresh-failed",
+        "client startup error",
+    );
+}
+
+#[test]
+fn auth_refresh_does_not_treat_an_incidental_grant_mention_as_refusal() {
+    check_login_failure(
+        "Login from refresh token failed: HTTP 400 (check for invalid_grant)",
+        "refresh-failed",
+        "unknown",
+    );
+}
+
 #[test]
 fn auth_refresh_failures_leave_the_profile_and_active_login_untouched() {
     for (case, body, code) in [
-        ("nonzero", "#!/bin/sh\nexit 3\n".to_string(), "refresh-rejected"),
+        ("nonzero", "#!/bin/sh\nexit 3\n".to_string(), "refresh-failed"),
         (
             "no-access-token",
             "#!/bin/sh\nprintf '%s' '{\"claudeAiOauth\":{\"refreshToken\":\"r\"}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n".to_string(),
@@ -583,6 +684,12 @@ fn auth_refresh_failures_leave_the_profile_and_active_login_untouched() {
 
         assert_exit(&output, 1);
         assert_eq!(output.stdout_json()["result"]["failed"][0]["code"], code, "{case}");
+        if case == "nonzero" {
+            assert_eq!(
+                output.stdout_json()["result"]["failed"][0]["message"],
+                "claude auth login exited 3 (unknown)"
+            );
+        }
         assert_eq!(
             std::fs::read(fx.secret_dir().join("max.json")).expect("profile"),
             profile_before,
@@ -626,7 +733,7 @@ fn auth_refresh_saves_a_rotated_login_when_claude_auth_login_fails() {
     // The original failure is still reported, but the rotated login is kept.
     assert_exit(&output, 1);
     let failed = &output.stdout_json()["result"]["failed"][0];
-    assert_eq!(failed["code"], "refresh-rejected");
+    assert_eq!(failed["code"], "refresh-failed");
     assert!(
         failed["message"]
             .as_str()
@@ -661,7 +768,7 @@ fn auth_refresh_quarantines_an_unverified_rotated_login_after_a_failure() {
         assert_exit(&output, 1);
         assert_eq!(
             output.stdout_json()["result"]["failed"][0]["code"],
-            "refresh-rejected",
+            "refresh-failed",
             "{case}"
         );
         // A login not proven to be this profile's account never replaces it.

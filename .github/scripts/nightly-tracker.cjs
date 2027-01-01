@@ -9,6 +9,10 @@ const path = require('node:path');
 // Lane budgets in minutes at the current 2 test threads (docs/plans/ci-time-growth-analysis.md).
 const BUDGET_MINUTES = { Linux: 25, macOS: 40 };
 const SLOW_SECONDS = 1;
+const JUNIT_ARTIFACTS = {
+  Linux: ['junit-nextest'],
+  macOS: ['junit-nextest-macos-1', 'junit-nextest-macos-2'],
+};
 
 function parseJunit(xml) {
   const root = /<testsuites\b[^>]*>/.exec(xml)?.[0] || '';
@@ -30,24 +34,26 @@ function stepSeconds(job, startsWith) {
 // Reads nightly JUnit artifacts (junit-nextest*/junit.xml under junitDir) and job
 // step timings; returns Markdown with per-platform figures and any budget breach.
 async function timingReport({ github, context, junitDir }) {
-  const reports = { Linux: [], macOS: [] };
-  for (const entry of fs.readdirSync(junitDir, { withFileTypes: true })) {
-    const file = path.join(junitDir, entry.name, 'junit.xml');
-    if (!entry.isDirectory() || !entry.name.startsWith('junit-nextest') || !fs.existsSync(file)) continue;
-    reports[entry.name.startsWith('junit-nextest-macos') ? 'macOS' : 'Linux']
-      .push(parseJunit(fs.readFileSync(file, 'utf8')));
-  }
-  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun,
-    { ...context.repo, run_id: context.runId, per_page: 100 });
+  const jobs = junitDir ? await github.paginate(github.rest.actions.listJobsForWorkflowRun,
+    { ...context.repo, run_id: context.runId, per_page: 100 }) : [];
   const gate = {
     Linux: jobs.filter(j => /(^|\/ )test$/.test(j.name)).map(j => stepSeconds(j, 'Nils CLI checks')),
     macOS: jobs.filter(j => /test_macos_partition/.test(j.name)).map(j => stepSeconds(j, 'Nextest partition')),
   };
   const rows = [];
   const breaches = [];
-  for (const lane of ['Linux', 'macOS']) {
-    const parts = reports[lane];
-    if (!parts.length) { rows.push(`| ${lane} | n/a | n/a | n/a | n/a |`); continue; }
+  const missing = [];
+  for (const [lane, names] of Object.entries(JUNIT_ARTIFACTS)) {
+    const parts = [];
+    for (const name of names) {
+      const file = junitDir && path.join(junitDir, name, 'junit.xml');
+      if (file && fs.existsSync(file)) parts.push(parseJunit(fs.readFileSync(file, 'utf8')));
+      else missing.push(`- Missing JUnit artifact: ${name}`);
+    }
+    if (parts.length !== names.length) {
+      rows.push(`| ${lane} | n/a | n/a | n/a | n/a |`);
+      continue;
+    }
     // macOS partitions run in parallel: the lane takes as long as its slowest partition.
     const wall = Math.max(...parts.map(p => p.wall));
     const gates = gate[lane].filter(Number.isFinite);
@@ -60,7 +66,7 @@ async function timingReport({ github, context, junitDir }) {
   }
   return ['### Lane timing (advisory)', '',
     `| Lane | Tests | Nextest wall | Build and other gate time | Tests of ${SLOW_SECONDS} s or more |`,
-    '| --- | ---: | ---: | ---: | ---: |', ...rows, '', ...breaches].join('\n');
+    '| --- | ---: | ---: | ---: | ---: |', ...rows, '', ...missing, ...breaches].join('\n');
 }
 
 async function trackNightly({ github, context, core, result, junitDir }) {
@@ -82,12 +88,10 @@ async function trackNightly({ github, context, core, result, junitDir }) {
   }
   // The timing report is advisory: a bad artifact or API error must not block tracking.
   let timing = '';
-  if (junitDir) {
-    try {
-      timing = await timingReport({ github, context, junitDir });
-    } catch (error) {
-      core.warning(`Lane timing report skipped: ${error.message}`);
-    }
+  try {
+    timing = await timingReport({ github, context, junitDir });
+  } catch (error) {
+    core.warning(`Lane timing report skipped: ${error.message}`);
   }
   if (result === 'success' && (!issue || issue.state === 'closed')) {
     if (timing) await core.summary.addRaw(timing).write();

@@ -42,7 +42,7 @@ while IFS= read -r line; do
         done < question
         continue
       fi
-      printf '%s\n' '{"jsonrpc":"2.0","method":"session/request_permission","id":31,"params":{"options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/request_permission","id":31,"params":{"sessionId":"'$SID'","options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]}}'
       IFS= read -r reply || exit 32
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk"}}}'
       if [ -f open-tool ]; then
@@ -76,12 +76,12 @@ pub(crate) struct Harness {
     // Harness::drop stops the launched sessions before the fields drop: the
     // tmux server stop, then the scoped tempdir they write into is removed.
     pub(crate) tmux: Tmux,
-    pub(super) sessions: Mutex<Vec<String>>,
+    pub(crate) sessions: Mutex<Vec<String>>,
     pub(crate) lock: GlobalStateLock,
     _env: Vec<EnvGuard>,
     _dir: nils_test_support::tempdir::ScopedTempDir,
     pub(crate) root: std::path::PathBuf,
-    provider: std::path::PathBuf,
+    pub(crate) provider: std::path::PathBuf,
     pub(crate) context: CliContext,
 }
 
@@ -832,7 +832,13 @@ fn launch_runs_an_unattended_command_and_worktree_write() {
         r#"{"toolPermission":"always-proceed","useG1Credits":true}"#,
     )
     .unwrap();
-    let denied = super::send::dispatch(&h.context, &record, "next prompt", Duration::from_secs(1));
+    let denied = super::send::dispatch(
+        &h.context,
+        &record,
+        "next prompt",
+        Duration::from_secs(1),
+        None,
+    );
     assert!(
         denied.is_err(),
         "credits-enabled agy must not receive a prompt"

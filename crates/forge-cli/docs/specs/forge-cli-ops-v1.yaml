@@ -290,6 +290,17 @@ review_state_contract:
 # ---------------------------------------------------------------------------
 operations:
 
+  - id: config.check
+    schema_version: cli.forge-cli.config.check.v1
+    summary: Check the current checkout's .forge-cli.toml offline and print every parser warning.
+    inputs: []
+    validations: []
+    backends: {}
+    output:
+      data:
+        found: bool
+    notes: "Missing files and unknown keys alone succeed. Any invalid-config-value warning fails with invalid_config_value (65), including read and TOML errors."
+
   - id: identity.explain
     schema_version: cli.forge-cli.identity.explain.v1
     summary: Explain principal, matched rule, profile and target without credentials or network.

@@ -228,6 +228,7 @@ fn claude_switch_locked(
 ) -> Result<Step, CliError> {
     let _record_lock = crate::acquire_session_record_lock(context, id)?;
     let mut record = load_session_record(context, id)?;
+    crate::claude_structured::refuse(&record)?;
     let launch_id = launch_id(&record);
     if launch_id.as_deref() != Some(expected_session_incarnation) {
         return Err(CliError::data(

@@ -2,6 +2,9 @@ use super::*;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
+#[path = "attempt_late_tests.rs"]
+mod late_evidence;
+
 #[test]
 fn recovery_deadline_uses_terminal_budget_without_elapsed_waits() {
     let record: SessionRecord = serde_json::from_value(json!({

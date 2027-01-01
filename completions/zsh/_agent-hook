@@ -48,38 +48,6 @@ json\:"Versioned service JSON envelope"))' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
-(data-policy)
-_arguments "${_arguments_options[@]}" : \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help]' \
-'--help[Print help]' \
-":: :_agent-hook__subcmd__data-policy_commands" \
-"*::: :->data-policy" \
-&& ret=0
-
-    case $state in
-    (data-policy)
-        words=($line[1] "${words[@]}")
-        (( CURRENT += 1 ))
-        curcontext="${curcontext%:*:*}:agent-hook-data-policy-command-$line[1]:"
-        case $line[1] in
-            (evaluate)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Data policy defaults to strict JSON]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-        esac
-    ;;
-esac
-;;
 (validate)
 _arguments "${_arguments_options[@]}" : \
 '--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
@@ -228,256 +196,6 @@ json\:"Single-record JSON envelope (snake_case)"))' \
     ;;
 esac
 ;;
-(finish-line)
-_arguments "${_arguments_options[@]}" : \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help]' \
-'--help[Print help]' \
-":: :_agent-hook__subcmd__finish-line_commands" \
-"*::: :->finish-line" \
-&& ret=0
-
-    case $state in
-    (finish-line)
-        words=($line[1] "${words[@]}")
-        (( CURRENT += 1 ))
-        curcontext="${curcontext%:*:*}:agent-hook-finish-line-command-$line[1]:"
-        case $line[1] in
-            (open)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Finish-line defaults to its service JSON contract]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(begin)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Finish-line defaults to its service JSON contract]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(run)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Finish-line defaults to its service JSON contract]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(register)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Finish-line defaults to its service JSON contract]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(admit)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Finish-line defaults to its service JSON contract]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(observe)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Finish-line defaults to its service JSON contract]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(verdict)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Finish-line defaults to its service JSON contract]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(stop)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Finish-line defaults to its service JSON contract]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(status)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Finish-line defaults to its service JSON contract]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-        esac
-    ;;
-esac
-;;
-(workspace-lease)
-_arguments "${_arguments_options[@]}" : \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help]' \
-'--help[Print help]' \
-":: :_agent-hook__subcmd__workspace-lease_commands" \
-"*::: :->workspace-lease" \
-&& ret=0
-
-    case $state in
-    (workspace-lease)
-        words=($line[1] "${words[@]}")
-        (( CURRENT += 1 ))
-        curcontext="${curcontext%:*:*}:agent-hook-workspace-lease-command-$line[1]:"
-        case $line[1] in
-            (resolve)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Workspace lease defaults to strict JSON]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(bind)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Workspace lease defaults to strict JSON]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(begin)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Workspace lease defaults to strict JSON]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(complete)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Workspace lease defaults to strict JSON]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(renew)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Workspace lease defaults to strict JSON]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(release)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Workspace lease defaults to strict JSON]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-        esac
-    ;;
-esac
-;;
-(workspace-recovery)
-_arguments "${_arguments_options[@]}" : \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help]' \
-'--help[Print help]' \
-":: :_agent-hook__subcmd__workspace-recovery_commands" \
-"*::: :->workspace-recovery" \
-&& ret=0
-
-    case $state in
-    (workspace-recovery)
-        words=($line[1] "${words[@]}")
-        (( CURRENT += 1 ))
-        curcontext="${curcontext%:*:*}:agent-hook-workspace-recovery-command-$line[1]:"
-        case $line[1] in
-            (inspect)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Workspace lease defaults to strict JSON]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-(verify-handoff)
-_arguments "${_arguments_options[@]}" : \
-'--format=[Automation-safe output format. Workspace lease defaults to strict JSON]:FORMAT:((text\:"Human-readable text output"
-json\:"Single-record JSON envelope (snake_case)"))' \
-'--config=[Override the strict user config path]:PATH:_files' \
-'--policy=[Override the selected versioned policy bundle path]:PATH:_files' \
-'--state-dir=[Override the private state root]:PATH:_files -/' \
-'-h[Print help (see more with '\''--help'\'')]' \
-'--help[Print help (see more with '\''--help'\'')]' \
-&& ret=0
-;;
-        esac
-    ;;
-esac
-;;
 (completion)
 _arguments "${_arguments_options[@]}" : \
 '--config=[Override the strict user config path]:PATH:_files' \
@@ -497,15 +215,11 @@ esac
 _agent-hook_commands() {
     local commands; commands=(
 'dispatch:Normalize one provider request, evaluate policy, and render one decision' \
-'data-policy:Evaluate one bounded typed data-policy candidate without provider adaptation' \
 'validate:Validate strict config, selected policy, overrides, and digests' \
 'inventory:List public rule metadata and effective modes' \
 'doctor:Inspect policy, provider registrations, compatibility residue, and recovery state' \
 'setup:Preview, apply, repair, or remove exact owned provider ingress' \
 'recovery:Create, authorize, inspect, consume, or revoke governed recovery' \
-'finish-line:Persist edit generations, execute declared validations, and enforce the DSH stop boundary' \
-'workspace-lease:Bind canonical workspaces and operate durable cross-process mutation leases' \
-'workspace-recovery:Inspect a denied dirty checkout and verify a clean managed-worktree handoff' \
 'completion:Print a shell completion script' \
     )
     _describe -t commands 'agent-hook commands' commands "$@"
@@ -514,18 +228,6 @@ _agent-hook_commands() {
 _agent-hook__subcmd__completion_commands() {
     local commands; commands=()
     _describe -t commands 'agent-hook completion commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__data-policy_commands] )) ||
-_agent-hook__subcmd__data-policy_commands() {
-    local commands; commands=(
-'evaluate:Classify one pre-call or final-result payload from standard input' \
-    )
-    _describe -t commands 'agent-hook data-policy commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__data-policy__subcmd__evaluate_commands] )) ||
-_agent-hook__subcmd__data-policy__subcmd__evaluate_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook data-policy evaluate commands' commands "$@"
 }
 (( $+functions[_agent-hook__subcmd__dispatch_commands] )) ||
 _agent-hook__subcmd__dispatch_commands() {
@@ -536,66 +238,6 @@ _agent-hook__subcmd__dispatch_commands() {
 _agent-hook__subcmd__doctor_commands() {
     local commands; commands=()
     _describe -t commands 'agent-hook doctor commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__finish-line_commands] )) ||
-_agent-hook__subcmd__finish-line_commands() {
-    local commands; commands=(
-'open:Mint one private DSH runner capability for this repository session' \
-'begin:Durably advance the edit generation before an authoritative mutation' \
-'run:Probe or supervise one foreground DSH Bash command and classify exact validation targets' \
-'register:Register one immutable named acceptance contract for a DSH session' \
-'admit:Admit one exact structured mutation or validator before its body runs' \
-'observe:Record one authenticated terminal observation for an admitted operation' \
-'verdict:Return the authoritative verdict and optionally reserve completion' \
-'stop:Decide whether every current validation target is satisfied' \
-'status:Inspect bounded redacted finish-line state' \
-    )
-    _describe -t commands 'agent-hook finish-line commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__finish-line__subcmd__admit_commands] )) ||
-_agent-hook__subcmd__finish-line__subcmd__admit_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook finish-line admit commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__finish-line__subcmd__begin_commands] )) ||
-_agent-hook__subcmd__finish-line__subcmd__begin_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook finish-line begin commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__finish-line__subcmd__observe_commands] )) ||
-_agent-hook__subcmd__finish-line__subcmd__observe_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook finish-line observe commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__finish-line__subcmd__open_commands] )) ||
-_agent-hook__subcmd__finish-line__subcmd__open_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook finish-line open commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__finish-line__subcmd__register_commands] )) ||
-_agent-hook__subcmd__finish-line__subcmd__register_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook finish-line register commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__finish-line__subcmd__run_commands] )) ||
-_agent-hook__subcmd__finish-line__subcmd__run_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook finish-line run commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__finish-line__subcmd__status_commands] )) ||
-_agent-hook__subcmd__finish-line__subcmd__status_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook finish-line status commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__finish-line__subcmd__stop_commands] )) ||
-_agent-hook__subcmd__finish-line__subcmd__stop_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook finish-line stop commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__finish-line__subcmd__verdict_commands] )) ||
-_agent-hook__subcmd__finish-line__subcmd__verdict_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook finish-line verdict commands' commands "$@"
 }
 (( $+functions[_agent-hook__subcmd__inventory_commands] )) ||
 _agent-hook__subcmd__inventory_commands() {
@@ -647,66 +289,6 @@ _agent-hook__subcmd__setup_commands() {
 _agent-hook__subcmd__validate_commands() {
     local commands; commands=()
     _describe -t commands 'agent-hook validate commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__workspace-lease_commands] )) ||
-_agent-hook__subcmd__workspace-lease_commands() {
-    local commands; commands=(
-'resolve:Classify one tool call into zero or more canonical repository targets' \
-'bind:Resolve canonical workspace identity and acquire one binding generation' \
-'begin:Classify one tool call and fence it before execution' \
-'complete:Complete one exact fenced operation' \
-'renew:Renew one exact binding generation' \
-'release:Release one exact binding generation' \
-    )
-    _describe -t commands 'agent-hook workspace-lease commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__workspace-lease__subcmd__begin_commands] )) ||
-_agent-hook__subcmd__workspace-lease__subcmd__begin_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook workspace-lease begin commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__workspace-lease__subcmd__bind_commands] )) ||
-_agent-hook__subcmd__workspace-lease__subcmd__bind_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook workspace-lease bind commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__workspace-lease__subcmd__complete_commands] )) ||
-_agent-hook__subcmd__workspace-lease__subcmd__complete_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook workspace-lease complete commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__workspace-lease__subcmd__release_commands] )) ||
-_agent-hook__subcmd__workspace-lease__subcmd__release_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook workspace-lease release commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__workspace-lease__subcmd__renew_commands] )) ||
-_agent-hook__subcmd__workspace-lease__subcmd__renew_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook workspace-lease renew commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__workspace-lease__subcmd__resolve_commands] )) ||
-_agent-hook__subcmd__workspace-lease__subcmd__resolve_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook workspace-lease resolve commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__workspace-recovery_commands] )) ||
-_agent-hook__subcmd__workspace-recovery_commands() {
-    local commands; commands=(
-'inspect:Project bounded dirty paths and linked worktrees without repository commands' \
-'verify-handoff:Verify one different clean managed worktree for an operator handoff' \
-    )
-    _describe -t commands 'agent-hook workspace-recovery commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__workspace-recovery__subcmd__inspect_commands] )) ||
-_agent-hook__subcmd__workspace-recovery__subcmd__inspect_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook workspace-recovery inspect commands' commands "$@"
-}
-(( $+functions[_agent-hook__subcmd__workspace-recovery__subcmd__verify-handoff_commands] )) ||
-_agent-hook__subcmd__workspace-recovery__subcmd__verify-handoff_commands() {
-    local commands; commands=()
-    _describe -t commands 'agent-hook workspace-recovery verify-handoff commands' commands "$@"
 }
 
 if [ "$funcstack[1]" = "_agent-hook" ]; then
