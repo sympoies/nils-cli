@@ -151,3 +151,88 @@ fn unnumbered_permission_rechecks_before_the_next_key() {
     );
     assert_eq!(writes(&f), ["Down"]);
 }
+
+#[test]
+fn unnumbered_permission_report_footer_admits_all_four_keys() {
+    const OLD_FOOTER: &str = "tab to amend · esc to cancel";
+    const REPORT_FOOTER: &str = "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel";
+    let with_report = DIALOG.replace(OLD_FOOTER, REPORT_FOOTER);
+    let yes = with_report.replace("❯ No\n   Yes", "  No\n ❯ Yes");
+    let mut failures = Vec::new();
+    for (selected, screen) in [("No", with_report.as_str()), ("Yes", yes.as_str())] {
+        for key in ["Enter", "Escape", "Up", "Down"] {
+            let f = pending(screen);
+            let out = send(&f, &["--key", &key.to_lowercase()]);
+            if out.code != 0 {
+                failures.push((selected, key, out.stdout_json()["error"]["code"].clone()));
+                continue;
+            }
+            assert_eq!(writes(&f), [key]);
+        }
+    }
+    assert_eq!(failures, Vec::new());
+}
+
+#[test]
+fn unnumbered_permission_report_footer_variants_and_wrapping() {
+    const OLD_FOOTER: &str = "tab to amend · esc to cancel";
+    for footer in [
+        "ctrl+x r to report unwanted prompt · esc to cancel",
+        "tab to amend · ctrl+x r to report\nunwanted prompt · esc to cancel",
+        "tab to amend ·\nctrl+x r to report unwanted prompt ·\nesc to cancel",
+        "tab to amend · ctrl+x r to report unwanted prompt\n· esc to cancel",
+        "ctrl+x r to report unwanted prompt\n· esc to cancel",
+    ] {
+        let f = pending(&DIALOG.replace(OLD_FOOTER, footer));
+        let out = send(&f, &["--key", "enter"]);
+        assert_eq!(out.code, 0, "footer={footer:?} out={}", out.stdout_text());
+        assert_eq!(writes(&f), ["Enter"]);
+    }
+}
+
+#[test]
+fn unnumbered_permission_refuses_invalid_report_footers_and_scrollback() {
+    const OLD_FOOTER: &str = "tab to amend · esc to cancel";
+    const REPORT_FOOTER: &str = "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel";
+    let with_report = DIALOG.replace(OLD_FOOTER, REPORT_FOOTER);
+    let f = pending(&with_report);
+    for screen in [
+        DIALOG.replace(
+            OLD_FOOTER,
+            "tab to amend · ctrl+x z to inspect · esc to cancel",
+        ),
+        DIALOG.replace(OLD_FOOTER, "ctrl+x z to inspect · esc to cancel"),
+        DIALOG.replace(
+            OLD_FOOTER,
+            "ctrl+x r to report unwanted prompt · tab to amend · esc to cancel",
+        ),
+        DIALOG.replace(OLD_FOOTER, "tab to amend · tab to amend · esc to cancel"),
+        DIALOG.replace(
+            OLD_FOOTER,
+            "note: tab to amend · ctrl+x r to report unwanted prompt · esc to cancel",
+        ),
+        DIALOG.replace(
+            OLD_FOOTER,
+            "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel now",
+        ),
+        DIALOG.replace(OLD_FOOTER, "tab to amend\nesc to cancel"),
+        DIALOG.replace(OLD_FOOTER, "tab to amend ·\nunknown hint ·\nesc to cancel"),
+        format!("{with_report}────────────\n❯ draft\n────────────\n"),
+    ] {
+        fence::pane(&f, &screen);
+        f.refused(
+            &send(&f, &["--key", "enter"]),
+            "permission-dialog-unobservable",
+        );
+    }
+    f.no_delivery();
+
+    fence::pane(&f, &with_report);
+    for input in [
+        &["--text", "yes", "--allow-blocked"][..],
+        &["--key", "down", "--key", "enter"],
+    ] {
+        f.refused(&send(&f, input), "permission-terminal-input-unsupported");
+    }
+    f.no_delivery();
+}

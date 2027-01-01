@@ -10,6 +10,12 @@ const DIALOG: &str = "Bash command\n  fixture-operation\n\nDo you want to procee
 /// hint, so the cancel phrase is no longer the leading text of the row.
 const FOOTER_2_1_354: &str = "tab to amend · esc to cancel";
 
+/// Captured from a Claude Code 2.1.354 MCP permission dialog on an 80-column
+/// pane (session title replaced with a synthetic label).
+const REPORT_FOOTER_2_1_354: &str =
+    "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel";
+const REPORT_ONLY_FOOTER_2_1_354: &str = "ctrl+x r to report unwanted prompt · esc to cancel";
+
 fn pending_with_footer(version: &str, footer: &str, titled: bool) -> Fixture {
     let mut screen = format!(
         "Bash command\n  fixture-operation\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n\n{footer}\n"
@@ -331,4 +337,96 @@ fn titled_main_composer_below_an_old_fork_admits_permission() {
         &format!("{FORK}─── main title ─\n❯ \n────────────────\n{DIALOG}{TITLE}"),
     );
     admitted(&f);
+}
+
+#[test]
+fn claude_permission_report_footer_admits_all_four_keys() {
+    // Captured 80-column two-choice Claude Code 2.1.354 MCP permission pane
+    // (session title replaced with a synthetic label).
+    let captured = format!(
+        " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n {REPORT_FOOTER_2_1_354}\n─────────────────────────────────────────────────────── Session title ─\n"
+    );
+    let mut failures = Vec::new();
+    for key in ["Enter", "Escape", "Up", "Down"] {
+        let f = pending("2.1.354");
+        pane(&f, &captured);
+        let out = send(&f, &["--key", &key.to_lowercase()]);
+        if out.code != 0 {
+            failures.push((key, out.stdout_json()["error"]["code"].clone()));
+            continue;
+        }
+        let sent: Vec<String> = f
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c[0].as_str(), "send-keys" | "paste-buffer"))
+            .map(|c| c.last().unwrap().clone())
+            .collect();
+        assert_eq!(sent, [key]);
+    }
+    assert_eq!(failures, Vec::new());
+}
+
+#[test]
+fn claude_permission_report_footer_without_amend_and_wrapped_admits_key() {
+    // Captured 80-column three-choice pane with "Yes, and ..." selected:
+    // the amend hint is hidden while the report hint remains.
+    let captured_no_amend = format!(
+        " Do you want to proceed?\n   1. Yes\n ❯ 2. Yes, and don't ask again for sample — Check sample commands in ~\n   3. No\n {REPORT_ONLY_FOOTER_2_1_354}\n─────────────────────────────────────────────────────── Session title ─\n"
+    );
+    let f = pending("2.1.354");
+    pane(&f, &captured_no_amend);
+    admitted(&f);
+
+    // Constructed wrapped footers for narrow panes.
+    for footer in [
+        "tab to amend · ctrl+x r to report\nunwanted prompt · esc to cancel",
+        "tab to amend ·\nctrl+x r to report unwanted prompt ·\nesc to cancel",
+        "tab to amend · ctrl+x r to report unwanted prompt\n· esc to cancel",
+        "ctrl+x r to report unwanted prompt\n· esc to cancel",
+    ] {
+        for titled in [false, true] {
+            admitted(&pending_with_footer("2.1.354", footer, titled));
+        }
+    }
+}
+
+#[test]
+fn claude_permission_report_footer_refuses_invalid_variants_scrollback_and_batches() {
+    for footer in [
+        "tab to amend · ctrl+x z to inspect · esc to cancel",
+        "ctrl+x z to inspect · esc to cancel",
+        "ctrl+x r to report unwanted prompt · tab to amend · esc to cancel",
+        "esc to cancel · tab to amend",
+        "tab to amend · tab to amend · esc to cancel",
+        "note: tab to amend · ctrl+x r to report unwanted prompt · esc to cancel",
+        "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel now",
+        "tab to amend\nesc to cancel",
+        "unknown hint ·\nesc to cancel",
+        "note: tab to amend ·\nesc to cancel",
+    ] {
+        let f = pending_with_footer("2.1.354", footer, false);
+        f.refused(&approve(&f), "permission-dialog-unobservable");
+        f.no_delivery();
+    }
+
+    // Dialog with report footer in scrollback above a live composer.
+    let f = pending("2.1.354");
+    pane(
+        &f,
+        &format!(
+            "historical dialog\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n{REPORT_FOOTER_2_1_354}\n────────────────────────────\n❯ draft\n────────────────────────────\n"
+        ),
+    );
+    f.refused(&approve(&f), "permission-dialog-unobservable");
+    f.no_delivery();
+
+    // Text and batched keys remain refused on the new footer.
+    let f = pending_with_footer("2.1.354", REPORT_FOOTER_2_1_354, true);
+    for input in [
+        &["--text", "yes", "--allow-blocked"][..],
+        &["--key", "down", "--key", "enter"],
+    ] {
+        f.refused(&send(&f, input), "permission-terminal-input-unsupported");
+    }
+    f.no_delivery();
 }
