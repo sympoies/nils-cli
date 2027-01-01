@@ -189,6 +189,12 @@ pub enum Command {
     /// Internal metadata-only bridge for a managed Codex remote TUI.
     #[command(name = "codex-app-server-proxy", hide = true)]
     CodexAppServerProxy(CodexAppServerProxyArgs),
+    /// Internal stream bridge for a managed Claude launch.
+    #[command(hide = true)]
+    ClaudeStructuredBridge {
+        #[arg(long)]
+        id: String,
+    },
     /// Internal ACP bridge bound to a managed agy launch.
     #[command(hide = true)]
     AgyAcpBridge {

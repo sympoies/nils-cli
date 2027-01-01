@@ -136,6 +136,7 @@ fn check<T>(
 fn check_list_version(context: &CliContext, id: &str, tmux: &Path) -> Result<(), CliError> {
     let _record_lock = crate::acquire_session_record_lock(context, id)?;
     let record = crate::load_session_record(context, id)?;
+    crate::claude_structured::refuse(&record)?;
     let Err(error) = super::version::check(&record) else {
         return Ok(());
     };
@@ -190,7 +191,7 @@ pub(super) fn answer(
     id: &str,
     request: AnswerRequest,
 ) -> Result<Value, CliError> {
-    crate::load_session_record(context, id)?;
+    crate::claude_structured::refuse(&crate::load_session_record(context, id)?)?;
     let uuid = uuid::Uuid::parse_str(&request.request_id)
         .map_err(|_| refusal("permission-request-gone"))?;
     if uuid.to_string() != request.request_id {
@@ -243,6 +244,9 @@ pub(super) fn wait(context: &CliContext, args: Wait) -> Result<(), CliError> {
     let (pending, _lease, _socket_dir, listener, _registration) = {
         let _record_lock = crate::acquire_session_record_lock(context, &args.id)?;
         let record = current(context, &args.id, &args.runtime_id)?;
+        if crate::claude_structured::is_ours(&record) {
+            return Ok(());
+        }
         super::version::check(&record)?;
         with_permission_call(context, &record, &args.attention_id, |call| {
             fs::create_dir_all(&directory).map_err(|_| refusal("permission-hook-unavailable"))?;

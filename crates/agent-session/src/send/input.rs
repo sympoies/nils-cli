@@ -70,6 +70,7 @@ fn deliver_input_unlocked(
     mut manual_input: Option<&mut ManualInputSection>,
     (paste_mode, origin): (PasteMode, Option<&super::input_origin::Origin>),
 ) -> Result<(), CliError> {
+    structured_runtime::ensure_terminal_writable(record)?;
     let mut pasted_literal_text = false;
     if let Some(text) = text {
         if text_is_bare_newline(text) {

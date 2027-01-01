@@ -56,7 +56,7 @@ pub(crate) fn tick(
     expected: &SessionRecord,
     now: i64,
 ) -> Result<(), CliError> {
-    if expected.agent != "claude" {
+    if expected.agent != "claude" || crate::claude_structured::is_ours(expected) {
         return Ok(());
     }
     let _lock = crate::acquire_session_record_lock_timed(

@@ -160,7 +160,8 @@ fn supported(record: &SessionRecord) -> bool {
     // signal. Codex is supported only when this exact runtime was launched
     // through the app-server v2 protocol; the standalone TUI notification
     // surface remains fail-closed because it has no structured failure reason.
-    crate::session_profile_auto_resume_supported(record)
+    !crate::claude_structured::is_ours(record)
+        && crate::session_profile_auto_resume_supported(record)
         && (record.agent == "claude" || crate::codex_app_server::runtime_is_supported(record))
 }
 

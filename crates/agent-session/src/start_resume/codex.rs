@@ -1,4 +1,4 @@
-//! Codex uses its retained broker binding and canonical local rollout history.
+//! Retained Codex sources and private, local-only guarded deletion evidence.
 use super::*;
 
 pub(super) fn admit(
@@ -6,15 +6,21 @@ pub(super) fn admit(
     request: &Request,
     tmux: &Path,
     agent_bin: Option<&Path>,
+    origin: Origin,
 ) -> Result<Admission, CliError> {
     let (records, sources) = matching_sources(context, AgentKind::Codex, &request.resume, None)?;
-    if records.is_empty() {
-        resolve_history(AgentKind::Codex, &request.resume, None)?;
-        // Shared host history and an execution-account pin do not prove the
-        // original broker account after every managed source was deleted.
-        return Err(refusal("resume-source-unknown"));
-    }
-    let mut original = None;
+    let deleted = if records.is_empty() {
+        if origin == Origin::Daemon {
+            resolve_history(AgentKind::Codex, &request.resume, None)?;
+            return Err(deleted_codex::unknown());
+        }
+        Some(Box::new(deleted_source(context, request, tmux)?))
+    } else {
+        None
+    };
+    let mut original = deleted
+        .as_ref()
+        .map(|r| (r.account.clone(), r.provider_root.clone()));
     for record in &records {
         if !matches!(
             codex_account::next_transition_state(record),
@@ -56,14 +62,31 @@ pub(super) fn admit(
             return Err(refusal("resume-unsupported"));
         }
     }
-    let (account, config_dir) = original.expect("retained Codex source");
+    let (account, config_dir) = original.expect("verified Codex source");
     codex_account::validate_account(&account).map_err(|_| refusal("resume-source-unknown"))?;
-    let accounts = codex_account::list_accounts().map_err(|_| refusal("resume-unsupported"))?;
+    let accounts = codex_account::list_accounts().map_err(|_| {
+        if deleted.is_some() {
+            deleted_codex::unknown()
+        } else {
+            refusal("resume-unsupported")
+        }
+    })?;
     if !accounts.iter().any(|entry| entry.account == account) {
         return Err(refusal("resume-account-mismatch"));
     }
-    let source = resolve_history(AgentKind::Codex, &request.resume, Some(&config_dir))?;
-    let cwd = resolve_cwd(Some(&source.cwd)).map_err(|_| refusal("resume-unsupported"))?;
+    let recorded_cwd = if let Some(receipt) = &deleted {
+        // Preserve the provider's spelling for the ordinary import. Discovery
+        // has already compared its canonical identity to the receipt.
+        receipt.rollout_cwd().or_else(|error| {
+            // Only confirmed absence gets the history hint. A best-effort
+            // match never overrides failed uniqueness or digest checks.
+            resolve_history(AgentKind::Codex, &request.resume, Some(&config_dir))?;
+            Err(error)
+        })?
+    } else {
+        resolve_history(AgentKind::Codex, &request.resume, Some(&config_dir))?.cwd
+    };
+    let cwd = resolve_cwd(Some(&recorded_cwd)).map_err(|_| refusal("resume-unsupported"))?;
     if let Some(requested) = request.cwd.as_deref()
         && resolve_cwd(Some(requested)).map_err(|_| refusal("resume-unsupported"))? != cwd
     {
@@ -77,6 +100,7 @@ pub(super) fn admit(
         return Err(refusal("resume-unsupported"));
     }
     Ok(Admission {
+        deleted,
         stop_gaps,
         account,
         config_dir,
@@ -85,6 +109,59 @@ pub(super) fn admit(
         abandoned_sources: Vec::new(),
         _sources: sources,
     })
+}
+
+fn deleted_source(
+    context: &CliContext,
+    request: &Request,
+    tmux: &Path,
+) -> Result<deleted_codex::Receipt, CliError> {
+    use deleted_codex::{Moment, unknown};
+
+    let receipt = coordination::deleted_codex::verify(context, &request.resume, &Moment::current())
+        .or_else(|error| {
+            // Preserve the missing-history diagnostic. History can never
+            // substitute for a missing or invalid registry entry.
+            resolve_history(AgentKind::Codex, &request.resume, None)?;
+            Err(error)
+        })?;
+    cli::resume_move::destination::ensure_unreserved(
+        context,
+        cli::resume_move::Provider::Codex,
+        &request.resume,
+    )
+    .map_err(|_| unknown())?;
+    // No record matched. Taking the vanished ID's lock here would reverse
+    // capped creation's admission -> new record order for a reused ID.
+    receipt.ensure_source_absent(context)?;
+    if request
+        .account
+        .as_ref()
+        .is_some_and(|account| account != &receipt.account)
+    {
+        return Err(refusal("resume-account-mismatch"));
+    }
+    if !runtime_environment::provider_facts::codex_account_applicable(&request.agent_args) {
+        return Err(refusal("resume-unsupported"));
+    }
+    // Even if a boundary predates this boot, its tmux name can be in use.
+    match verified_tmux_status_with_timeout(
+        tmux,
+        &exact_tmux_target(&receipt.tmux_session),
+        DELETE_TERMINATION_PROBE_TIMEOUT,
+    )
+    .as_str()
+    {
+        "stopped" => {}
+        "running" => return Err(refusal("resume-source-live")),
+        _ => return Err(unknown()),
+    }
+    if receipt.current.process_group_id.is_none() && !runtime_is_from_prior_boot(&receipt.current) {
+        return Err(unknown());
+    }
+    verify_stopped_process_runtime(&receipt.current, Duration::ZERO).map_err(|_| unknown())?;
+    source_evidence::check_prior(&receipt.prior)?;
+    Ok(receipt)
 }
 
 /// Start may prepare the ordinary private socket root. Checks never call this.

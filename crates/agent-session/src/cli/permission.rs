@@ -81,6 +81,9 @@ pub(crate) fn refuse_terminal(
     text: Option<&str>,
     keys: &[crate::SpecialKey],
 ) -> Result<(), CliError> {
+    if crate::claude_structured::is_ours(record) {
+        return Ok(());
+    }
     let _ingress = terminal_admission(context, record)?;
     if record.agent == "claude" && activity::claude_attention::has_permission(context, record)? {
         terminal::input_key(text, keys)?;

@@ -556,10 +556,11 @@ fn queued_and_assistant_rows_state_their_own_session() {
     assert_eq!(summary(&parsed.rows), vec![pair("human", "question")]);
     assert_eq!(parsed.unattributed, 2);
 
-    let other = parse_claude(&[
-        user_row("s1", "p1", "question"),
-        assistant_row(Some("s2"), Some("a1"), "answer"),
-    ]);
+    // The answer must prove itself when the preceding row is from another session.
+    let mut answer: serde_json::Value =
+        serde_json::from_str(&assistant_row(Some("s2"), Some("a1"), "answer")).unwrap();
+    answer["session_id"] = "s2".into();
+    let other = parse_claude(&[user_row("s1", "p1", "question"), answer.to_string()]);
     assert_eq!(other.rows[1].id, key("claude", "s2", "p1", "final"));
 }
 

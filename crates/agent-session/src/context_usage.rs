@@ -76,7 +76,7 @@ struct Cache {
 
 pub(crate) fn projection(context: &CliContext, record: &SessionRecord) -> Option<ContextUsage> {
     let resume = record.provider_resume.as_ref()?;
-    if resume.provider != record.agent {
+    if resume.provider != record.agent || crate::claude_structured::is_ours(record) {
         return None;
     }
     if record.agent == "agy" {

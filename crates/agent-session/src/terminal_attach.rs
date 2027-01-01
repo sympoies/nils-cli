@@ -3,7 +3,9 @@ use super::*;
 pub(super) fn run_attach(context: &CliContext, args: cli::AttachArgs) -> i32 {
     match load_session_record(context, &args.id) {
         Ok(record) => {
-            if let Err(error) = agy::check_attach(context, &record) {
+            if let Err(error) =
+                claude_structured::refuse(&record).and_then(|_| agy::check_attach(context, &record))
+            {
                 return render_error("attach", OutputFormat::Text, error);
             }
             let tmux_bin = resolve_tmux_bin(args.tmux_bin.as_deref());

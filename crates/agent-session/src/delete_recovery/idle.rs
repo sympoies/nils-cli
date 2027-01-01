@@ -36,8 +36,9 @@ pub(super) fn delete_if_idle(
 
     let tmux = resolve_tmux_bin(args.tmux_bin.as_deref());
     require_running(context, &record, &tmux)?;
-    let claude =
-        record.agent == "claude" && record.runtime.as_ref().is_some_and(|r| r.kind == "tmux");
+    let claude = record.agent == "claude"
+        && !crate::claude_structured::is_ours(&record)
+        && record.runtime.as_ref().is_some_and(|r| r.kind == "tmux");
     let agy = crate::agy::retire::supported(&record);
     if record.mode != "interactive"
         || !(claude || agy || codex_app_server::retirement::supported(context, &record))

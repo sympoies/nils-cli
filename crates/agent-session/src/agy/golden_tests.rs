@@ -146,3 +146,24 @@ fn golden_projected_event_ids() {
         "agy:f9bff36a-8b35-4a34-8be3-706623580c78:100:2"
     );
 }
+
+#[test]
+fn golden_control_refusals_and_conversation_identity() {
+    assert_eq!(
+        [
+            control::invalid_binding().code(),
+            control::invalid_peer().code(),
+            control::unavailable().code()
+        ],
+        [
+            "agy-runtime-binding-invalid",
+            "agy-bridge-peer-unverified",
+            "agy-bridge-unavailable"
+        ]
+    );
+    assert!(protocol::valid_conversation_id(RESUME_ID));
+    assert!(!protocol::valid_conversation_id(&RESUME_ID.to_uppercase()));
+    assert!(!protocol::valid_conversation_id(
+        &uuid::Uuid::nil().to_string()
+    ));
+}

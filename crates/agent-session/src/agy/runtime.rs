@@ -18,7 +18,44 @@ pub(super) const TURN_CAPABILITIES: crate::structured_runtime::turn::TurnCapabil
         provider_started_turns: false,
     };
 
+pub(crate) static BRIDGE: control::Spec = control::Spec {
+    prefix: "ag",
+    process_key: PROCESS_KEY,
+    socket: |_, record| runtime_socket(record),
+    valid_conversation: protocol::valid_conversation_id,
+    extensions: &[shell::CAPABILITY, clear::CAPABILITY, retire::CAPABILITY],
+    unavailable: "agy-bridge-unavailable",
+    no_work: "agy-no-provider-work",
+};
+
 impl StructuredRuntime for Agy {
+    fn bridge(&self) -> &'static control::Spec {
+        &BRIDGE
+    }
+    fn interrupt_error(&self, refusal: Refusal) -> (&'static str, &'static str) {
+        match refusal {
+            Refusal::Unsupported => (
+                "agy-interrupt-unsupported",
+                "this agy runtime has no verified ACP cancellation support",
+            ),
+            Refusal::Busy => (
+                "agy-interrupt-busy",
+                "another interrupt already holds the agy turn fence",
+            ),
+            Refusal::TargetChanged => (
+                "agy-interrupt-target-changed",
+                "the managed agy runtime or active turn changed before interruption",
+            ),
+            Refusal::Unavailable => (
+                "agy-interrupt-unavailable",
+                "agy bridge control or current turn state is unavailable",
+            ),
+            Refusal::OutcomeUnknown => (
+                "agy-interrupt-outcome-unknown",
+                "agy did not confirm the targeted turn's terminal outcome",
+            ),
+        }
+    }
     fn transport(&self) -> &'static str {
         "agy_acp"
     }
@@ -106,9 +143,15 @@ impl StructuredRuntime for Agy {
         text: &str,
         wait: Duration,
     ) -> Result<Confirmation, SendRefusal> {
+        if !is_ours(record) {
+            return Err(SendRefusal::TargetChanged);
+        }
         dispatch_prompt(context, record, text, wait)
     }
     fn interrupt(&self, context: &CliContext, record: &SessionRecord) -> Result<Outcome, Refusal> {
+        if !is_ours(record) {
+            return Err(Refusal::TargetChanged);
+        }
         interrupt(context, record)
     }
     fn unsupported_resume(&self) -> CliError {
@@ -151,4 +194,24 @@ impl StructuredRuntime for Agy {
     fn cleanup(&self, context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
         cleanup_runtime_socket(context, record)
     }
+}
+
+pub(crate) fn invalid_binding() -> CliError {
+    CliError::data(
+        "agy-runtime-binding-invalid",
+        "agy bridge does not match the managed runtime",
+        None,
+    )
+}
+
+pub(crate) fn invalid_peer() -> CliError {
+    CliError::data(
+        "agy-bridge-peer-unverified",
+        "agy bridge peer could not be verified",
+        None,
+    )
+}
+
+pub(crate) fn unavailable() -> CliError {
+    CliError::runtime("agy-bridge-unavailable", "agy bridge is unavailable", None)
 }

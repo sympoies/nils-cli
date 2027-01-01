@@ -28,7 +28,7 @@ impl AgyBaseline {
             return None;
         }
         let record = load_session_record(context, &receipt.session_id).ok()?;
-        crate::structured_runtime::for_record(&record)?;
+        crate::agy::runtime::for_record(&record)?;
         let (conversation, matches_before) =
             crate::provider_history::agy::matching_user_turns(&record, |text| {
                 [true, false]
