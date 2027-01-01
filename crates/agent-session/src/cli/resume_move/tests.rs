@@ -401,3 +401,42 @@ fn console_resume_move_freshness_uses_the_native_time_boundary() {
     fixture.proof.expires_at += 1;
     assert_eq!(project(&fixture, expiry + 2), ("unverified", None));
 }
+
+fn paginated_rollout(thread: &str, cwd: &Path) -> String {
+    let time = "2026-01-01T00:00:00Z";
+    let mut rows = vec![json!({"type":"session_meta","payload":{
+        "id":thread,"session_id":thread,"cwd":cwd,"source":"cli","timestamp":time,
+        "originator":"codex_cli_rs","cli_version":"0.180.0","history_mode":"paginated"
+    }})];
+    for (turn, text) in [("first", "early"), ("second", "late")] {
+        let event = |payload| json!({"type":"event_msg","payload":payload});
+        rows.push(event(json!({"type":"task_started","turn_id":turn})));
+        for (role, kind, content) in [
+            ("user", "input_text", text),
+            ("assistant", "output_text", "ack"),
+        ] {
+            rows.push(
+                json!({"type":"response_item","payload":{"type":"message","role":role,
+                "content":[{"type":kind,"text":content}]}}),
+            );
+            let item = if role == "user" {
+                json!({"type":"UserMessage","id":format!("user-{turn}"),"content":[{"type":"text","text":text}]})
+            } else {
+                json!({"type":"AgentMessage","id":format!("reply-{turn}"),"phase":"final_answer",
+                    "content":[{"type":"Text","text":content}]})
+            };
+            rows.push(event(
+                json!({"type":"item_completed","thread_id":thread,"turn_id":turn,"item":item}),
+            ));
+        }
+        rows.push(event(json!({"type":"task_complete","turn_id":turn})));
+    }
+    rows.into_iter()
+        .enumerate()
+        .map(|(ordinal, mut row)| {
+            row["ordinal"] = json!(ordinal);
+            row["timestamp"] = json!(time);
+            format!("{row}\n")
+        })
+        .collect()
+}

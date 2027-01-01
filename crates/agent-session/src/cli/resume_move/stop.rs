@@ -141,12 +141,14 @@ pub(super) fn stop(
         }
         crate::auth_incident::recovery::ensure_input_allowed(context, &current)
             .map_err(|_| unknown("auth-recovery"))?;
-        source::find_history(
-            expected_source.provider,
-            &expected_source.provider_root,
-            &expected_source.provider_session_id,
-        )
-        .map_err(|_| unknown("provider-history"))?;
+        if expected_source.provider == Provider::Claude {
+            source::find_history(
+                Provider::Claude,
+                &expected_source.provider_root,
+                &expected_source.provider_session_id,
+            )
+            .map_err(|_| unknown("provider-history"))?;
+        }
 
         let recovery = crate::auto_resume::notice::try_attempt(context, id)
             .map_err(|_| unknown("recovery-lock"))?
@@ -316,6 +318,13 @@ fn admit_and_exit(
                 _ => unknown("input-fence"),
             }
         })?;
+    if expected.provider == Provider::Codex {
+        source::check_codex_stop(
+            &expected.provider_root,
+            &expected.provider_session_id,
+            &record.cwd,
+        )?;
+    }
     restart::send_provider_exit(context, record, tmux, Some(&saved))
         .map_err(|_| unknown("exit-submission"))?;
     Ok(fence)

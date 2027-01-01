@@ -106,7 +106,7 @@ fn staged_codex_move_launches_in_the_per_move_home_keeps_lineage_and_replays_one
             "ok": true, "data":{
                 "source_host":"host-a","destination_host":"host-b","source_session_id":"source",
                 "source_incarnation":"00000000-0000-4000-8000-000000000030",
-                "source_generation":1,"provider":"codex","provider_session_id":THREAD,
+                "history_mode":super::SINGLE_FILE_MODE,"source_generation":1,"provider":"codex","provider_session_id":THREAD,
                 "account":"fixture-account","account_binding_revision":1,
                 "source_checkout_sha256":source_checkout,
                 "history":{"role":"codex_rollout","relative_path":relative_path,
@@ -223,6 +223,13 @@ fn staged_codex_move_launches_in_the_per_move_home_keeps_lineage_and_replays_one
             "0",
         ])
     };
+    write_private(&staged, &rollout.as_bytes()[1..]);
+    assert_eq!(
+        start().stdout_json()["error"]["code"],
+        "resume-move-history-stale"
+    );
+    assert!(!state.join("sessions/moved").exists());
+    write_private(&staged, rollout.as_bytes());
     // The source decides the parent, opener and role; a start cannot override them.
     let refused = run(&[
         "start",

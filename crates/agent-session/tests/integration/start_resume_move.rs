@@ -1,6 +1,8 @@
 use nils_test_support::cmd::{CmdOptions, run_resolved};
 use pretty_assertions::assert_eq;
 
+use crate::start_resume::codex::SINGLE_FILE_MODE;
+
 #[test]
 fn move_requests_require_local_trust_and_direct_transport() {
     let fixture = tempfile::tempdir().unwrap();
@@ -139,24 +141,27 @@ esac
     )
     .unwrap();
     fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
-    let check = |target: &std::path::Path| {
+    let prepare = |target: &std::path::Path, check: bool| {
+        let mut args = vec![
+            "--state-dir",
+            state.to_str().unwrap(),
+            "resume-move",
+            "prepare",
+            "--move-id",
+            MOVE_ID,
+            "--plan-file",
+            plan_file.to_str().unwrap(),
+            "--cwd",
+            target.to_str().unwrap(),
+            "--format",
+            "json",
+        ];
+        if check {
+            args.push("--check");
+        }
         run_resolved(
             "agent-session",
-            &[
-                "--state-dir",
-                state.to_str().unwrap(),
-                "resume-move",
-                "prepare",
-                "--check",
-                "--move-id",
-                MOVE_ID,
-                "--plan-file",
-                plan_file.to_str().unwrap(),
-                "--cwd",
-                target.to_str().unwrap(),
-                "--format",
-                "json",
-            ],
+            &args,
             &CmdOptions::new()
                 .with_env_remove_prefix("AGENT_SESSION_")
                 .with_env("AGENT_SESSION_RESUME_MOVE_HOST", "host-b")
@@ -169,6 +174,39 @@ esac
         )
     };
 
+    let check = |target: &std::path::Path| prepare(target, true);
+    let mut plan = plan;
+    for mode in [
+        None,
+        Some(json!("paginated")),
+        Some(json!("unknown")),
+        Some(json!(false)),
+        Some(json!({(SINGLE_FILE_MODE): null})),
+        Some(json!(null)),
+    ] {
+        if let Some(mode) = mode {
+            plan["data"]["history_mode"] = mode;
+        }
+        fs::write(&plan_file, plan.to_string()).unwrap();
+        for read_only in [true, false] {
+            let refused = prepare(&cwd, read_only);
+            assert_eq!(
+                refused.stdout_json()["error"]["code"],
+                "resume-move-history-unsupported"
+            );
+            assert_ne!(refused.code, 0);
+            assert!(!state.exists());
+        }
+    }
+    plan["data"]["history_mode"] = json!(SINGLE_FILE_MODE);
+    plan["data"]["unrecognized"] = json!(true);
+    fs::write(&plan_file, plan.to_string()).unwrap();
+    assert_eq!(
+        check(&cwd).stdout_json()["error"]["code"],
+        "resume-move-proof-invalid"
+    );
+    plan["data"].as_object_mut().unwrap().remove("unrecognized");
+    fs::write(&plan_file, plan.to_string()).unwrap();
     let admitted = check(&cwd);
     assert_eq!(admitted.code, 0, "{}", admitted.stderr_text());
     let admitted_json = admitted.stdout_json();
