@@ -384,6 +384,9 @@ Before opening a version-bump PR, the release owner must:
    both macOS partitions and the full-validation gate succeeded for that commit.
 3. Recheck `main` before opening the PR. If it advanced, repeat the validation
    for the new base. Investigate a failed run before preparing the release.
+4. Check whether the release bumps a lineage, protocol or wire-schema version.
+   If it does, complete the [schema/protocol bump
+   gate](#schemaprotocol-bump-gate) before opening the PR.
 
 The additional full run costs about 55 hosted macOS runner minutes per release
 based on scheduled run 41835167531, with a 120-minute maximum from the two job
@@ -461,6 +464,35 @@ before any crate is published, while dry runs skip the audit.
 
 After a release, upgrade hosts that run reviewers to the new forge-cli version
 before starting new reviews.
+
+### Schema/protocol bump gate
+
+A release that bumps a lineage, protocol or wire-schema version must complete
+this gate before the release is cut. The lineage v2 rollout in v1.47.11
+(#4999) is the reference incident: host-by-host upgrading left mixed-version
+hosts refusing each other's cross-host dispatch with `lineage-invalid`, and
+the migration step cut live sessions' broker coordination (#4996). Record the
+completed plans in the release notes' `## Upgrade notes` section, or in a
+design document the release notes link. All three items are required:
+
+1. **Migration plan.** Name what converts (stored records, create bodies,
+   configuration), the conversion command, the order of steps across daemons,
+   live managed sessions and their per-session sidecars, the rollback path,
+   and how an operator tells the migration is complete on every host.
+2. **Cross-version plan.** Choose one and state it explicitly:
+   - Adjacent-version wire compatibility for a stated window. Follow the
+     bounded rollback window rule in [DEVELOPMENT.md](../../DEVELOPMENT.md):
+     name the exact adjacent release pair, the cross-host justification, the
+     concrete first-disallowed release and the hard calendar expiry.
+   - An explicit fleet cut-over: every managed host upgrades in one window,
+     and no cross-host dispatch runs until all hosts are done.
+3. **Live-session guard.** The conversion path must not silently stop or
+   strand live sessions. Either the migration command refuses while a live
+   session or sidecar would be affected, like the `lineage migrate`
+   `lineage-migrate-live-sessions` refusal (#4996), or it documents the
+   supported continuity path. Name the required restart step in the rollout
+   order, as [session-lineage-work-v2.md](../../crates/agent-session/docs/specs/session-lineage-work-v2.md)
+   does.
 
 ### Devlog fold review admission and recovery
 
