@@ -24,14 +24,14 @@ fn transfer(parent: &ReviewStateRecord) -> ReviewStateRecord {
 fn with_candidate(
     rows: &[ReviewStateRecord],
     candidate: &ReviewStateRecord,
-    author: &str,
+    author: Option<&str>,
 ) -> StubEnv {
     let report = bound_publication(7, "2026-07-20T12:00:02Z", "pass", &rows[0].record_digest);
     let stub = setup(rows, vec![report]);
     let gh = stub.tempdir.path().join("gh");
     let provider = fs::read_to_string(&gh).unwrap();
     let node = json!({
-        "author": {"login": author}, "authorAssociation": "NONE",
+        "author": author.map(|login| json!({"login": login})), "authorAssociation": "NONE",
         "createdAt": "2026-07-20T12:00:03Z", "fullDatabaseId": 900,
         "lastEditedAt": null, "body": candidate.marker().unwrap()
     });
@@ -46,7 +46,7 @@ fn with_candidate(
 }
 
 fn assert_unrelated_marker_ignored(rows: &[ReviewStateRecord], candidate: &ReviewStateRecord) {
-    let stub = with_candidate(rows, candidate, "outsider");
+    let stub = with_candidate(rows, candidate, Some("outsider"));
     for out in [check(&stub, HEAD), inspect_handoff(&stub)] {
         assert!(
             out.code == 0,
@@ -55,6 +55,10 @@ fn assert_unrelated_marker_ignored(rows: &[ReviewStateRecord], candidate: &Revie
         let view = data(out);
         assert_eq!(view["handoff_digest"], rows[0].record_digest);
         assert_eq!(view["state_tip_digest"], rows[1].record_digest);
+        assert_eq!(
+            view["handoff"]["coordinator_digest"],
+            sha256_digest(A.as_bytes())
+        );
         assert!(view["approval"].is_object());
     }
     data(observe(&stub, HEAD));
@@ -70,6 +74,40 @@ fn unrelated_transfer_marker_preserves_review_and_recovery() {
     candidate.previous_digest = Some("junk".into());
     candidate.record_digest = "junk".into();
     assert_unrelated_marker_ignored(&rows, &candidate);
+}
+
+#[test]
+fn valid_links_do_not_make_an_unrelated_author_a_publisher() {
+    let rows = seed(true);
+    assert_unrelated_marker_ignored(&rows, &transfer(&rows[1]));
+    let ReviewStatePayload::ReviewHandoff { mut handoff } = rows[0].payload.clone() else {
+        unreachable!()
+    };
+    handoff.surrendered = true;
+    let surrender = ReviewStateRecord::new(
+        "acme/widgets",
+        7,
+        HEAD,
+        2,
+        Some(rows[1].record_digest.clone()),
+        ReviewStatePayload::ReviewHandoff { handoff },
+    )
+    .unwrap();
+    assert_unrelated_marker_ignored(&rows, &surrender);
+}
+
+#[test]
+fn missing_transfer_author_cannot_restore_the_outgoing_coordinator() {
+    let rows = seed(true);
+    let stub = with_candidate(&rows, &transfer(&rows[1]), None);
+    for out in [
+        inspect_handoff(&stub),
+        check(&stub, HEAD),
+        recover(&stub, A, &rows[1].record_digest),
+    ] {
+        assert_refusal(&out, 69, "review_publisher_unavailable");
+    }
+    assert_eq!(bodies(&stub).len(), 2);
 }
 
 #[test]

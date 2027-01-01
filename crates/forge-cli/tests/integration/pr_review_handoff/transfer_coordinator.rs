@@ -554,10 +554,15 @@ fn unverified_transfer_publisher_cannot_silently_restore_old_authority() {
     let provider = fs::read_to_string(&gh).unwrap();
     fs::write(
         gh,
-        provider.replace(
-            "'review-app[bot]'}, 'authorAssociation': 'OWNER'",
-            "'unknown' if i >= seed_count else 'review-app[bot]'}, 'authorAssociation': 'NONE'",
-        ),
+        provider
+            .replace(
+                "'viewer': {'login': 'review-app[bot]'}",
+                "'viewer': {'login': 'reader'}",
+            )
+            .replace(
+                "'authorAssociation': 'OWNER'",
+                "'authorAssociation': 'NONE' if i >= seed_count else 'OWNER'",
+            ),
     )
     .unwrap();
     for out in [
