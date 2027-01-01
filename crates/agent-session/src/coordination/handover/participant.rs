@@ -21,9 +21,10 @@ pub(crate) fn interrupt_publication(published: bool) {
 mod checks;
 use checks::sample;
 
-const FILE: &str = "handover.json";
-const MAX_BYTES: u64 = 1024 * 1024;
-const SCHEMA: &str = "agent-session.handover-participant.v1";
+mod storage;
+use storage::Index;
+#[cfg(test)]
+pub(crate) use storage::{admission_space, available_for_test};
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -126,6 +127,8 @@ struct Effect {
 struct Store {
     schema_version: String,
     effects: Vec<Effect>,
+    rollback: Vec<Effect>,
+    released: bool,
 }
 
 fn same_session(a: &Identity, b: &Identity) -> bool {
@@ -160,59 +163,6 @@ fn unavailable() -> CliError {
 }
 
 impl Store {
-    fn read(root: &Path) -> Result<Self, CliError> {
-        let bytes = match coordination::read_private_file(&root.join(FILE), MAX_BYTES) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self {
-                    schema_version: SCHEMA.into(),
-                    effects: vec![],
-                });
-            }
-            Err(_) => return Err(reconcile()),
-        };
-        let store: Self = serde_json::from_slice(&bytes).map_err(|_| reconcile())?;
-        if store.schema_version != SCHEMA
-            || store.effects.iter().any(|e| {
-                e.state == State::Absent
-                    || e.machine.is_empty()
-                    || e.operation.handover_id.is_empty()
-                    || e.prepared_at.is_some() != e.lifecycle_enforced.is_some()
-                    || (e.state == State::Prepared) != e.decided_at.is_none()
-                    || (e.state != State::Aborted
-                        && (e.prepared_at.is_none()
-                            || e.operation
-                                .local(&e.machine)
-                                .ne(e.runtimes.iter().map(|r| &r.identity))
-                            || e.runtimes.is_empty()))
-            })
-        {
-            return Err(reconcile());
-        }
-        Ok(store)
-    }
-
-    fn save(&self, root: &Path) -> Result<(), CliError> {
-        let bytes = serde_json::to_vec(self).map_err(|_| unavailable())?;
-        // Leave space for every pending decision (null to an i64 and
-        // prepared to committed), even if another request fills the store.
-        let pending = self
-            .effects
-            .iter()
-            .filter(|e| e.state == State::Prepared)
-            .count();
-        if (bytes.len() + pending * 17) as u64 > MAX_BYTES {
-            return Err(unavailable());
-        }
-        #[cfg(test)]
-        if INTERRUPT.get() == Some(false) {
-            INTERRUPT.set(None);
-            return Err(unavailable());
-        }
-        write_atomic(&root.join(FILE), &bytes, SECRET_FILE_MODE).map_err(|_| unavailable())?;
-        Self::sync(root)
-    }
-
     // A previous reply can be lost between rename and directory sync.
     // Seeing the new inode is insufficient to acknowledge its durability.
     fn sync(root: &Path) -> Result<(), CliError> {
@@ -221,9 +171,7 @@ impl Store {
             INTERRUPT.set(None);
             return Err(reconcile());
         }
-        File::open(root)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|_| reconcile())
+        storage::sync_decision(root)
     }
 
     fn lookup(&self, op: &Operation, machine: &str) -> Result<Option<usize>, CliError> {
@@ -249,6 +197,9 @@ impl Store {
     }
 
     fn check_pair(&self, op: &Operation, machine: &str) -> Result<(), CliError> {
+        if self.released {
+            return Err(conflict());
+        }
         for e in self.effects.iter().filter(|e| e.state != State::Aborted) {
             let old = &e.operation;
             if old.handover_id == op.handover_id {
@@ -282,22 +233,7 @@ impl Store {
 /// Readers already hold the native record lock. Prepare holds that same
 /// lock until the entire participant document has been published.
 pub(crate) fn binding(root: &Path, id: &str) -> Result<Option<String>, CliError> {
-    let mut binding = None;
-    for e in Store::read(root)?.effects {
-        let op = &e.operation;
-        if e.state == State::Prepared && op.local(&e.machine).any(|v| v.session_id == id) {
-            return Err(reconcile());
-        }
-        if e.state == State::Committed
-            && op
-                .endpoints()
-                .iter()
-                .any(|i| i.machine == e.machine && i.session_id == id)
-        {
-            binding = Some(op.handover_id.clone());
-        }
-    }
-    Ok(binding)
+    Index::read(root)?.binding(root, id)
 }
 
 pub(crate) fn unreserved(context: &CliContext, id: &str) -> Result<(), CliError> {
@@ -449,7 +385,7 @@ impl<'a> Participant<'a> {
         }
         // starting::check briefly takes the registry lock. Pin the final
         // registry snapshot again through the local reservation write.
-        let existing = Store::read(&self.context.state_dir)?;
+        let existing = Store::read(&self.context.state_dir, &op.handover_id)?;
         let bound = existing
             .effects
             .iter()
@@ -464,9 +400,10 @@ impl<'a> Participant<'a> {
             return Err(unavailable());
         }
         let _store = coordination::lock_private_store(self.context, "handover.lock")?;
-        let store = Store::read(&self.context.state_dir)?;
+        let store = Store::for_request(&self.context.state_dir, op)?;
         store.lookup(op, &self.machine)?;
         store.check_pair(op, &self.machine)?;
+        Index::read(&self.context.state_dir)?.check_other_pairs(op, &self.machine)?;
         let mut endpoints = samples.iter();
         let mut history = |i: &Identity| -> Result<Option<Vec<Step>>, CliError> {
             if i.machine != self.machine {
@@ -514,7 +451,9 @@ impl<'a> Participant<'a> {
     }
 
     pub(crate) fn inspect(&self, op: &Operation) -> Result<State, CliError> {
-        let store = Store::read(&self.context.state_dir)?;
+        let _lock = coordination::lock_private_store(self.context, "handover.lock")?;
+        let store = Store::for_request(&self.context.state_dir, op)?;
+        Store::sync(&self.context.state_dir)?;
         Ok(store
             .lookup(op, &self.machine)?
             .map_or(State::Absent, |i| store.effects[i].state))
@@ -527,7 +466,7 @@ impl<'a> Participant<'a> {
             return Err(conflict());
         }
         let _lock = coordination::lock_private_store(self.context, "handover.lock")?;
-        let mut store = Store::read(&self.context.state_dir)?;
+        let mut store = Store::for_request(&self.context.state_dir, op)?;
         let now = coordination::now_epoch();
         if let Some(i) = store.lookup(op, &self.machine)? {
             let effect = &mut store.effects[i];
@@ -590,38 +529,18 @@ impl Row {
 /// can at most defer cleanup until the next lock acquisition.
 #[derive(Clone, Debug, Default)]
 pub(in crate::coordination) struct Retention {
+    pub(in crate::coordination) unknown: bool,
     pub(in crate::coordination) rows: std::collections::BTreeSet<String>,
     pub(in crate::coordination) brokers: std::collections::BTreeSet<String>,
 }
 
-pub(in crate::coordination) fn retention(root: &Path) -> Result<Retention, CliError> {
-    let mut keep = Retention::default();
-    for e in Store::read(root)?.effects {
-        if e.state == State::Aborted {
-            continue;
-        }
-        for i in e
-            .operation
-            .endpoints()
-            .into_iter()
-            .filter(|i| i.machine == e.machine)
-        {
-            keep.brokers.insert(i.session_id.clone());
-        }
-        if e.state == State::Prepared
-            && e.operation.source.machine == e.machine
-            && let Some(row) = e.operation.row
-        {
-            keep.rows.insert(row.source_message_id);
-        }
-    }
-    Ok(keep)
-}
-
-// A missing proof still refuses handover. Only allow an unrelated save
-// when the locked, committed registry already had exactly that gap.
-fn committed(path: &Path) -> Result<std::sync::Arc<coordination::Registry>, CliError> {
-    coordination::registry_read::load(path)?.ok_or_else(reconcile)
+pub(in crate::coordination) fn retention(root: &Path) -> Retention {
+    Index::read(root)
+        .map(|i| i.retention())
+        .unwrap_or_else(|_| Retention {
+            unknown: true,
+            ..Default::default()
+        })
 }
 
 fn same_entry<T: Serialize>(before: Option<&T>, after: Option<&T>) -> Result<bool, CliError> {
@@ -638,40 +557,68 @@ pub(in crate::coordination) fn registry_write(
     let Some(root) = path.parent().and_then(Path::parent) else {
         return Ok(());
     };
-    for effect in Store::read(root)?.effects {
-        if effect.state == State::Aborted {
-            continue;
-        }
-        let op = &effect.operation;
-        if effect.state == State::Prepared
-            && op.source.machine == effect.machine
-            && let Some(row) = &op.row
-            && !row.matches(registry, &op.source, None)
-        {
-            let previous = committed(path)?;
-            if !same_entry(row.entry(&previous), row.entry(registry))? {
+    let keep = retention(root);
+    if !keep.unknown && keep.rows.is_empty() && keep.brokers.is_empty() {
+        return Ok(());
+    }
+    let previous = coordination::registry_read::load(path)?;
+    let empty = coordination::Registry::default();
+    let previous = previous.as_deref().unwrap_or(&empty);
+    // A missing registry is not proof of release. Preserve the gap and
+    // forbid installation of a replacement over an unresolved participant.
+    if keep.unknown {
+        for row in previous.messages.iter().filter(|m| m.state == "unread") {
+            if !same_entry(
+                Some(row),
+                registry
+                    .messages
+                    .iter()
+                    .find(|m| m.message_id == row.message_id),
+            )? {
                 return Err(reconcile());
             }
         }
-        for endpoint in op
-            .endpoints()
-            .iter()
-            .filter(|i| i.machine == effect.machine)
-        {
-            let next = registry.brokers.get(&endpoint.session_id);
-            let intact = next.is_some_and(|broker| {
-                broker.resume_evidence.is_some()
-                    && (effect.state != State::Prepared
-                        || (broker.incarnation == endpoint.session_incarnation
-                            && effect.runtimes.iter().any(|r| {
-                                &r.identity == *endpoint
-                                    && r.runtime_generation == broker.generation
-                            })))
-            });
-            if !intact && !same_entry(committed(path)?.brokers.get(&endpoint.session_id), next)? {
+        for id in previous.brokers.keys().chain(registry.brokers.keys()) {
+            if broker_changed(previous, registry, id)? {
                 return Err(reconcile());
             }
+        }
+        return Ok(());
+    }
+    for id in &keep.rows {
+        let before = previous.messages.iter().find(|m| &m.message_id == id);
+        let next = registry.messages.iter().find(|m| &m.message_id == id);
+        if !same_entry(before, next)? && !Index::read(root)?.retains_row(root, id, registry)? {
+            return Err(reconcile());
+        }
+    }
+    for id in &keep.brokers {
+        if broker_changed(previous, registry, id)?
+            && (binding(root, id)?.is_none()
+                || registry
+                    .brokers
+                    .get(id)
+                    .is_none_or(|b| b.resume_evidence.is_none()))
+        {
+            return Err(reconcile());
         }
     }
     Ok(())
+}
+
+fn broker_changed(
+    previous: &coordination::Registry,
+    next: &coordination::Registry,
+    id: &str,
+) -> Result<bool, CliError> {
+    let before = previous.brokers.get(id);
+    let after = next.brokers.get(id);
+    Ok(
+        before.map(|b| (&b.session_id, &b.incarnation, b.generation))
+            != after.map(|b| (&b.session_id, &b.incarnation, b.generation))
+            || !same_entry(
+                before.and_then(|b| b.resume_evidence.as_ref()),
+                after.and_then(|b| b.resume_evidence.as_ref()),
+            )?,
+    )
 }

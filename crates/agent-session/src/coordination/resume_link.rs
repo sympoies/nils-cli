@@ -118,7 +118,7 @@ pub(super) fn record_move(
 pub(super) fn drop_links(registry: &mut Registry) -> bool {
     let mut dropped = false;
     for (id, broker) in &mut registry.brokers {
-        if !registry.handover.brokers.contains(id) {
+        if !registry.handover.unknown && !registry.handover.brokers.contains(id) {
             dropped |= broker.resume_evidence.take().is_some();
         }
     }

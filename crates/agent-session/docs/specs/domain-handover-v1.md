@@ -414,6 +414,48 @@ responsible host (the authority for aggregate overflow). Apply the
 For an oversized or lost response after a possible mutation, recover by
 K as for a lost reply. Never infer non-delivery or send a partial payload.
 
+### Local participant storage
+
+Keep one owner-only decision document per H in `handover-pairs`. A
+private `handover-index.json` binds each H to the exact document digest
+and length and records its native fences. Registry maintenance reads
+the bounded index and inventories partition names without reading the
+decision histories. Serialize publication under the participant lock.
+Sync a complete replacement in `handover-next.json`, then atomically
+replace and sync the index before moving the staged document into its
+final location. Sync both directories. The index is the commit point.
+Recover only a copy matching the indexed digest. An uncommitted stage
+grants no rights. Sync before acknowledging an inspection or replay.
+
+An absent or unreadable pair document never cancels its indexed fences.
+Refuse evidence for that pair. If ownership cannot be established,
+including a damaged index, unexpected partition or a legacy
+`handover.json`, refuse conflicting native writes and skip expiry,
+broker pruning and carry-link compaction. Still allow registry locks
+and unrelated mail. A lost registry cannot establish a release.
+
+Admit at most 16 unreleased pairs per host and retain at most 256 pairs
+including released ones. Before first binding, check both limits and
+available filesystem space for the new pair, outstanding reservations
+and one atomic replacement. No reservation is made on failure.
+For each direction reserve 1,281 effects (1,024 children, 256 mail rows
+and one control). Repeated aborts and late batches consume the same
+direction's allowance. Never borrow from rollback.
+
+Budget 144 KiB per effect, including its final decision. This covers two copies of a 64 KiB
+client object and a 6 KiB decoded binding, plus 4 KiB for fixed fields,
+four bounded roles and JSON syntax. Allow one separator per effect and
+1 KiB for the envelope, at most 377,785,858 bytes per pair. Limit the
+index to 8 MiB. These are local storage limits. The protocol limits above
+still apply to every individual call and scan.
+
+Refuse further preparation beyond a limit with
+`handover-evidence-unavailable` and `limit-exceeded`. A full direction
+still permits deciding a prepared effect. Retain all replay records,
+including abort tombstones. Only verified P deletion or completed
+rollback releases a committed pair. Neither transition is enabled by
+the participant storage implementation.
+
 ### Mutation and recovery
 
 Prepare under native gates. Record a durable reservation keyed by effect,

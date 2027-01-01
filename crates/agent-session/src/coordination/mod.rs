@@ -1195,7 +1195,8 @@ fn prune_stale_stopped_brokers(context: &CliContext, registry: &mut Registry, no
     } = registry;
     let before = brokers.len();
     brokers.retain(|session_id, broker| {
-        let prunable = !registry.handover.brokers.contains(session_id)
+        let prunable = !registry.handover.unknown
+            && !registry.handover.brokers.contains(session_id)
             && broker.state == "stopped"
             && broker.capability_digest.is_empty()
             && broker.heartbeat_epoch <= cutoff
@@ -1250,7 +1251,7 @@ fn lock_registry_within(
     let path = root.join(REGISTRY_FILE);
     let now = now_epoch();
     let mut registry = registry_read::locked(&path, now)?;
-    registry.handover = handover::participant::retention(&context.state_dir)?;
+    registry.handover = handover::participant::retention(&context.state_dir);
     wake_deferral::overlay(&root, &mut registry);
     let mut renewed = if maintenance == RegistryMaintenance::Full {
         notification::normalize_registry(&mut registry, now)

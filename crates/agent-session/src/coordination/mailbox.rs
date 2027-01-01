@@ -1742,6 +1742,7 @@ pub(super) fn maintain_retention(registry: &mut Registry, now: i64) -> bool {
     for message in &mut registry.messages {
         if !is_terminal(&message.state)
             && message.expires_at_epoch <= now
+            && !registry.handover.unknown
             && !registry.handover.rows.contains(&message.message_id)
         {
             message.state = "expired".to_string();
