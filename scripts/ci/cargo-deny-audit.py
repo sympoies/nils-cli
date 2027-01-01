@@ -59,8 +59,18 @@ def report(findings, output):
         return []
     # Audit-compatible output also lists informational and ignored advisories.
     # Only use it to enrich IDs actually denied by policy.
-    data = json.loads(output)
-    affected = data['vulnerabilities'] + data['warnings'].get('unsound', [])
+    # cargo-deny 0.22.3 emits cumulative JSON lines, repeating earlier entries.
+    affected = []
+    for number, line in enumerate(output.splitlines(), 1):
+        try:
+            data = json.loads(line)
+            vulnerabilities = data['vulnerabilities']
+            unsound = data['warnings'].get('unsound', [])
+            if not isinstance(vulnerabilities, list) or not isinstance(unsound, list):
+                raise ValueError('expected advisory lists')
+            affected.extend(vulnerabilities + unsound)
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            sys.exit(f'error: invalid cargo-deny report on line {number}: {error}')
     metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--format-version', '1']))
     members = set(metadata['workspace_members'])
     packages = metadata['packages']
@@ -72,6 +82,8 @@ def report(findings, output):
     issues = []
     for identifier, advisory in {a['id']: a for a in findings}.items():
         matches = [v for v in affected if v['advisory']['id'] == identifier]
+        if not matches:
+            sys.exit(f'error: denied advisory {identifier} missing from cargo-deny report')
         versions = {v['package']['version'] for v in matches}
         used = {p['id'] for p in packages if p['name'] == advisory['package'] and p['version'] in versions}
         pending = list(used)
