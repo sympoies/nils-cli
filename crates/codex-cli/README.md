@@ -176,6 +176,8 @@ Agent flag notes:
   over SSH and write it to `CODEX_AUTH_FILE`. The local file never receives `refresh_token`; the remote authority remains the only
   refresh-token writer. `--refresh` explicitly asks the remote authority to refresh the named secret before export; without it, pull only
   exports the authority's current access/id/account fields. SSH finishes before pull locks and rereads the local login.
+  Each export, including a fallback after a failed refresh, passes `-o ControlPath=none` to SSH to open its own connection.
+  SSH still uses the configured host alias, keys and port.
   **Save an unsaved active login first** with `codex-cli auth save <name>`. An explicit pull replaces the active login
   even when no stored copy exists, which can remove the only local refresh token.
 - `remote export --name <secret> --access-only [--refresh]`: Print a stored secret's access-only payload for the SSH transport. This is the

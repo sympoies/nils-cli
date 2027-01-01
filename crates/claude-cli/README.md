@@ -245,6 +245,10 @@ as `codex-cli auth remote`, and both use the shared
   `<accounts-dir>/<profile>/`, for use as `CLAUDE_CONFIG_DIR`. The default
   login is not touched. See [Per-account config directories](#per-account-config-directories).
 
+For every selector, `auth remote pull` passes `-o ControlPath=none` to SSH.
+Each export opens its own connection and still uses the configured host alias,
+keys and port.
+
 `save`, `use`, `remove`, and `refresh` hold an exclusive lock on
 `CLAUDE_SECRET_DIR/.lock`, so profile and active-login writes never interleave.
 A confirmation prompt is answered before the lock is taken, and the checks run

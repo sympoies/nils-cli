@@ -31,12 +31,12 @@ impl Fixture {
             bin,
         };
         std::fs::create_dir_all(fx.authority()).expect("authority");
-        // `ssh <host> <command...>` logs the call and runs the export against
+        // The fake SSH client logs the call and runs the export against
         // a separate authority store.
         fx.script(
             "ssh",
             &format!(
-                "#!/bin/sh\necho \"$*\" >> '{log}'\nshift\nCLAUDE_SECRET_DIR='{authority}' exec \"$@\"\n",
+                "#!/bin/sh\necho \"$*\" >> '{log}'\nshift 3\nCLAUDE_SECRET_DIR='{authority}' exec \"$@\"\n",
                 log = fx.ssh_log().display(),
                 authority = fx.authority().display()
             ),
@@ -215,7 +215,7 @@ fn auth_remote_pull_all_projects_every_profile_into_its_own_config_dir() {
     let calls = std::fs::read_to_string(fx.ssh_log()).expect("ssh log");
     assert_eq!(
         calls.lines().collect::<Vec<_>>(),
-        ["authority claude-cli auth remote export --all --access-only"]
+        ["-o ControlPath=none authority claude-cli auth remote export --all --access-only"]
     );
     let result = &output.stdout_json()["result"];
     assert_eq!(result["current"], "max");

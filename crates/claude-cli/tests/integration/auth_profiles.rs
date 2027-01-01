@@ -217,13 +217,13 @@ fn auth_remote_export_prints_only_access_fields_for_the_current_profile() {
 fn auth_remote_pull_writes_the_current_default_as_an_access_only_login() {
     let fx = Fixture::new();
     fx.write_active_login("refresh-local", "alpha");
-    // `ssh <host> <command...>` runs the export against a separate authority store.
+    // The fake SSH client runs the export against a separate authority store.
     let authority = fx.root.join("authority");
     std::fs::create_dir_all(&authority).expect("authority");
     fx.script(
         "ssh",
         &format!(
-            "#!/bin/sh\nshift\nCLAUDE_SECRET_DIR='{}' exec \"$@\"\n",
+            "#!/bin/sh\nshift 3\nCLAUDE_SECRET_DIR='{}' exec \"$@\"\n",
             authority.display()
         ),
     );
