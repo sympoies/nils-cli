@@ -3,8 +3,8 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `7ef651185fc4d2df1bbbbd8ba2682fa366d3ad69f483dec1d2e5dcc63f5eb8ab`
-- Third-party crates (`source != null`): 460
+- Cargo.lock SHA256: `0c3e19c92c7c136bc3a457c5c420765b10cdbb2c454e14980ae9a37810e00d76`
+- Third-party crates (`source != null`): 456
 
 ## Notice Extraction Policy
 
@@ -951,15 +951,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### git2 0.22.0
-
-- License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
 ### graphql-tools 0.5.15
 
 - License: `MIT`
@@ -1542,15 +1533,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
   - `LICENSE-APACHE`
   - `LICENSE-MIT`
 
-### libgit2-sys 0.19.0+2.0.0
-
-- License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
-
 ### libm 0.2.16
 
 - License: `MIT`
@@ -1558,15 +1540,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - Notice files: No explicit NOTICE file discovered.
 - License file references:
   - `LICENSE.txt`
-
-### libz-sys 1.1.33
-
-- License: `MIT OR Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
 
 ### linux-raw-sys 0.12.1
 
@@ -3416,15 +3389,6 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - Source: `crates.io`
 - Notice files: No explicit NOTICE file discovered.
 - License file reference: none declared
-
-### vcpkg 0.2.15
-
-- License: `MIT/Apache-2.0`
-- Source: `crates.io`
-- Notice files: No explicit NOTICE file discovered.
-- License file references:
-  - `LICENSE-APACHE`
-  - `LICENSE-MIT`
 
 ### version_check 0.9.5
 

@@ -1,8 +1,6 @@
 path	runs_over_limit	longest_run
 crates/agent-hook/docs/specs/agent-hook-v1.md	1	13
-crates/agent-hook/docs/specs/dsh-finish-line-v1.md	1	13
 crates/agent-hook/docs/specs/evaluation-and-degradation-v1.md	1	13
-crates/agent-hook/docs/specs/finish-line-acceptance-v1.md	3	23
 crates/agent-hook/docs/specs/provider-setup-recovery-v1.md	1	13
 crates/agent-session/docs/provider-turn-signal-evidence.md	4	54
 crates/agent-session/docs/runbooks/serve-daemon.md	2	14
@@ -25,5 +23,4 @@ crates/forge-cli/docs/specs/forge-review-publication-v1.md	7	31
 crates/forge-cli/docs/specs/forge-review-state-v1.md	9	37
 crates/git-cli/README.md	1	15
 crates/nils-common/docs/specs/forge-identity-policy-v1.md	4	24
-docs/runbooks/workspace-maintenance-reference.md	1	28
 docs/specs/test-temp-directory-policy.md	1	15
