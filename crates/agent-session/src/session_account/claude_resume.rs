@@ -50,18 +50,24 @@ pub(super) fn verify(
     let remaining = || deadline.saturating_duration_since(Instant::now());
     let mut seen_live = false;
     let mut lost_pane = false;
-    let mut exited = false;
+    let mut session_missing = false;
+    let mut provider_exited = false;
     while !remaining().is_zero() {
         let status = crate::live_status_with_timeout(tmux, &record.tmux_session, remaining());
         if status == "stopped" {
             // A missing tmux session alone does not prove process cleanup.
-            exited = true;
+            session_missing = true;
             if crate::process_observation::runtime(&identity).0
                 == crate::ProcessGroupStatus::Stopped
             {
                 return Err(exit_failure(true));
             }
         } else if status != "running" {
+            // A later cleanup probe cannot undo a recorded provider exit
+            // or prove that the replacement process group stopped.
+            if provider_exited {
+                return Err(exit_failure(false));
+            }
             return Err(Failure {
                 cause: CliError::runtime(
                     "session-status-unknown",
@@ -72,20 +78,20 @@ pub(super) fn verify(
             });
         } else if lost_pane {
             return Err(unverified());
-        } else if !exited {
+        } else if !session_missing && !provider_exited {
             // A pane may disappear between has-session and display-message.
             // Recheck absence before classifying that as uncertain cleanup.
             lost_pane =
                 remaining().is_zero() || !live_pane_matches(tmux, record, &identity, remaining());
-            exited = crate::startup::provider_exit_code(context, record).is_some();
-            if !lost_pane && !exited && seen_live && !remaining().is_zero() {
+            provider_exited = crate::startup::provider_exit_code(context, record).is_some();
+            if !lost_pane && !provider_exited && seen_live && !remaining().is_zero() {
                 return Ok(());
             }
             seen_live = true;
         }
         std::thread::sleep(Duration::from_millis(100).min(remaining()));
     }
-    Err(if exited {
+    Err(if session_missing || provider_exited {
         exit_failure(false)
     } else {
         unverified()
