@@ -349,15 +349,16 @@ choices, joined with spaces when wrapped across narrow rows, must form a
 closed, ordered list of ` · `-separated hints ending with `esc to cancel`,
 preceded optionally by `tab to amend` and/or
 `ctrl+x r to report unwanted prompt` in that order (numbered dialogs also
-accept legacy single-row `Esc to cancel...` footers). Numbered dialogs require
-Yes/No choices, a selected numbered choice and that footer. For Claude Code
-2.1.354's unnumbered tool dialog, the only rows after the question are `No`,
-then `Yes` (exactly one prefixed with `❯` and a space), then that footer. Blank
-lines are ignored. Only one optional title row may follow the footer. It must
-start
-with at least three `─` characters and end with exactly one `─`, with a single
-space on each side of the title, as in `─── Session title ─`. The title must
-be nonempty and contain no `─` or control characters.
+accept legacy single-row `Esc to cancel...` footers).
+
+Numbered dialogs require Yes/No choices, a selected numbered choice and that
+footer. For Claude Code 2.1.354's unnumbered tool dialog, the only rows after
+the question are `No`, then `Yes` (exactly one prefixed with `❯` and a space),
+then that footer. Blank lines are ignored. Only one optional title row may
+follow the footer. It must start with at least three `─` characters and end
+with exactly one `─`, with a single space on each side of the title, as in
+`─── Session title ─`. The title must be nonempty and contain no `─` or control
+characters.
 
 For `ExitPlanMode` with current approval attention outside the reviewed range,
 `send` and authenticated `/send` admit **one Escape only**. The Claude Code
