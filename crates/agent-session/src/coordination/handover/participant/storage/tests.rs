@@ -185,11 +185,13 @@ fn expired_request_cannot_publish_a_staged_document() {
     let root = tmp.path();
     let mut doc = Store::empty();
     doc.effects.push(effect(0));
-    let result = doc.publish(root, || {
+    let published = Cell::new(false);
+    let result = doc.publish(root, &published, || {
         assert!(root.join(STAGE).is_file());
         Err(reconcile())
     });
     assert_eq!(result.unwrap_err().code(), "handover-reconcile-required");
+    assert!(!published.get());
     assert!(!root.join(INDEX).exists());
     assert!(Store::read(root, &id(0)).unwrap().effects.is_empty());
     doc.save(root).unwrap();

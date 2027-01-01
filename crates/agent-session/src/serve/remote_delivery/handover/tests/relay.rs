@@ -48,7 +48,7 @@ struct Relay {
     effect: String,
 }
 
-fn internal(request: &Value, effect: &str, step: &str, machine: &str) -> Value {
+pub(super) fn internal(request: &Value, effect: &str, step: &str, machine: &str) -> Value {
     let mut body = json!({"request":request,"step":step,"effect_id":effect});
     if matches!(step, "observe" | "prepare") {
         if request["source"]["machine"] == machine {

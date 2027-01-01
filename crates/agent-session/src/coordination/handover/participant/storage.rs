@@ -445,12 +445,13 @@ impl Store {
 
     #[cfg(test)]
     pub(super) fn save(&self, root: &Path) -> Result<(), CliError> {
-        self.publish(root, || Ok(()))
+        self.publish(root, &Cell::new(false), || Ok(()))
     }
 
     pub(super) fn publish(
         &self,
         root: &Path,
+        published: &Cell<bool>,
         current: impl Fn() -> Result<(), CliError>,
     ) -> Result<(), CliError> {
         let h = &self
@@ -511,6 +512,7 @@ impl Store {
         // sampled before serialization or the first directory sync.
         current()?;
         write_atomic(&root.join(INDEX), &summary, SECRET_FILE_MODE).map_err(|_| unavailable())?;
+        published.set(true);
         Self::sync(root)?;
         index.finish(root)
     }

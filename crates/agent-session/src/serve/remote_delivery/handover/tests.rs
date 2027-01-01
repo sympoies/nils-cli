@@ -307,6 +307,7 @@ async fn handover_parent_and_scan_require_a_complete_current_child() {
         response["data"]["children"],
         json!([{"child":child,"runtime_generation":1,"if_revision":revision}])
     );
+    let first_nonce = response["data"]["nonce"].clone();
     let mut parent = request.clone();
     parent.as_object_mut().unwrap().remove("apply");
     parent.as_object_mut().unwrap().remove("final");
@@ -337,6 +338,18 @@ async fn handover_parent_and_scan_require_a_complete_current_child() {
         }
     }
     assert!(!ctx.state_dir.join("handover-index.json").exists());
+    record.lineage = None;
+    crate::write_session_record(&ctx, &record).unwrap();
+    let (status, last) = http.call(&caller, &scan).await;
+    assert_eq!(status, 200);
+    assert_eq!(last["data"]["children"], json!([]));
+    let log = retention::entries(&http, &request);
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["nonce"], first_nonce);
+    assert_eq!(log[0]["complete_scan_children"], 1);
+    assert_eq!(log[0]["repeats"][0]["children"], 0);
+    assert_eq!(log[0]["repeats"][0]["nonce"], last["data"]["nonce"]);
+    assert_ne!(log[0]["repeats"][0]["evidence"], log[0]["evidence"]);
     fs::create_dir(ctx.state_dir.join("sessions/unreadable")).unwrap();
     let (status, response) = http.call(&caller, &scan).await;
     assert_eq!(status, 503);
@@ -368,6 +381,7 @@ async fn handover_expiry_after_ingress_cannot_publish_a_late_decision() {
 }
 
 mod relay;
+mod retention;
 
 #[tokio::test]
 async fn handover_audit_denials_have_no_unverified_identity_or_raw_diagnostic() {

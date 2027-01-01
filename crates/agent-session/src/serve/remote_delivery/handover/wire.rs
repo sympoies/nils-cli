@@ -132,6 +132,7 @@ pub(super) struct Request {
     pub op: Operation,
     pub step: Step,
     pub scan: bool,
+    pub apply: bool,
     pub predecessor_base: Option<Identity>,
     pub successor_base: Option<Identity>,
 }
@@ -273,6 +274,7 @@ pub(super) fn internal(bytes: &[u8], binding: &Binding) -> Result<Request, Failu
         op,
         step: body.step,
         scan,
+        apply,
         predecessor_base: body.predecessor_base,
         successor_base: body.successor_base,
     })

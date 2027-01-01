@@ -5,6 +5,7 @@ use crate::coordination::handover::participant::{AUDIT_BYTES, AUDIT_ENTRY, AUDIT
 use nils_common::fs::{SECRET_FILE_MODE, write_atomic};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io,
     os::unix::fs::{DirBuilderExt, MetadataExt},
@@ -18,6 +19,7 @@ const PAIRS: &str = "handover-audits";
 const MAX_NONCES: usize = 8192;
 const LOG_BYTES: u64 = 4 * 1024 * 1024;
 const LOG_COUNT: usize = 64;
+const SCAN_REPEATS: usize = 16;
 
 fn failed() -> Failure {
     Failure::evidence("missing-evidence")
@@ -63,6 +65,15 @@ pub(super) fn consume(context: &CliContext, b: &Binding) -> Result<(), Failure> 
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ScanResult {
+    at: i64,
+    nonce: String,
+    evidence: String,
+    children: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Entry {
     at: i64,
     machine: String,
@@ -75,6 +86,7 @@ struct Entry {
     cause: Option<String>,
     evidence: Option<String>,
     complete_scan_children: Option<usize>,
+    repeats: Vec<ScanResult>,
 }
 
 impl Entry {
@@ -91,6 +103,7 @@ impl Entry {
             cause: None,
             evidence: None,
             complete_scan_children: None,
+            repeats: Vec::new(),
         }
     }
 
@@ -171,6 +184,7 @@ pub(super) fn denied(receiver: &Receiver, route: &str, code: &str) -> Result<(),
             cause: None,
             evidence: None,
             complete_scan_children: None,
+            repeats: Vec::new(),
         },
     )
 }
@@ -204,6 +218,12 @@ fn change(
     if !update(&mut entries)? {
         return Ok(());
     }
+    if entries.is_empty() {
+        fs::remove_file(path).map_err(|_| failed())?;
+        return File::open(dir)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| failed());
+    }
     if new && fs::read_dir(&dir).map_err(|_| failed())?.take(256).count() >= 256 {
         return Err(limit());
     }
@@ -213,26 +233,65 @@ fn change(
 pub(super) fn intent(receiver: &Receiver, b: &Binding, r: &wire::Request) -> Result<(), Failure> {
     change(receiver, r, |entries| {
         let entry = Entry::intent(receiver, b, r);
-        if entries
-            .iter()
-            .any(|e| e.same_effect(r) && e.step == entry.step)
-        {
-            return Ok(false);
+        // A prepare and its eventual decision share an effect ID. Count
+        // their union so even an in-flight abort cannot take a prepared
+        // effect's decision slot. A scan has its own allowance.
+        let mut effects = BTreeSet::new();
+        for old in entries.iter().filter(|e| e.step != "scan") {
+            let id = &old.operation.as_ref().ok_or_else(failed)?.effect_id;
+            effects.insert(id);
+            if id != &r.op.effect_id {
+                continue;
+            }
+            if !old.same_effect(r) {
+                return Err(Failure::new(409, "handover-binding-conflict"));
+            }
+            if old.step == entry.step {
+                return Ok(false);
+            }
+            if old.step != "prepare" && entry.step != "prepare" {
+                return Err(Failure::new(
+                    409,
+                    if old.result.is_some() {
+                        "handover-binding-conflict"
+                    } else {
+                        "handover-reconcile-required"
+                    },
+                ));
+            }
         }
-        let prepare = matches!(r.step, Step::Prepare);
-        let used = entries
-            .iter()
-            .filter(|e| e.step != "scan" && (e.step == "prepare") == prepare)
-            .count();
-        // The prepare bank and the decision bank are independent. Reserve
-        // terminal fields and the separator even for the very last intent.
-        if used >= AUDIT_SLOTS
-            || serde_json::to_vec(&entry).map_err(|_| failed())?.len() as u64 + 256 > AUDIT_ENTRY
-        {
+        effects.insert(&r.op.effect_id);
+        if effects.len() > AUDIT_SLOTS {
             return Err(limit());
         }
+        // Reserve terminal fields and a separator for the final intent.
+        check_size(&entry, 256)?;
         entries.push(entry);
         Ok(true)
+    })
+}
+
+fn check_size(entry: &Entry, reserve: u64) -> Result<(), Failure> {
+    if serde_json::to_vec(entry).map_err(|_| failed())?.len() as u64 + reserve > AUDIT_ENTRY {
+        return Err(limit());
+    }
+    Ok(())
+}
+
+pub(super) fn check_scan(receiver: &Receiver, r: &wire::Request) -> Result<(), Failure> {
+    change(receiver, r, |entries| {
+        let scans = entries.iter().filter(|e| e.step == "scan");
+        if let Some(scan) = scans.clone().find(|e| e.same_effect(r)) {
+            if scan.repeats.len() >= SCAN_REPEATS {
+                return Err(Failure {
+                    message: "Scan repeat limit reached. Use a new effect ID.",
+                    ..limit()
+                });
+            }
+        } else if scans.count() >= AUDIT_SLOTS {
+            return Err(limit());
+        }
+        Ok(false)
     })
 }
 
@@ -274,45 +333,57 @@ pub(super) fn finish(
         }
     };
     attempt.result = Some(state.clone());
-    if !matches!(r.step, Step::Observe) || r.scan {
+    if r.scan && r.apply && result.is_ok() {
         change(receiver, r, |entries| {
-            if r.scan {
-                if result.is_err() || entries.iter().any(|e| e.step == "scan" && e.same_effect(r)) {
-                    return Ok(false);
-                }
-                if entries.iter().filter(|e| e.step == "scan").count() >= AUDIT_SLOTS {
-                    return Err(limit());
-                }
+            if let Some(scan) = entries
+                .iter_mut()
+                .find(|e| e.step == "scan" && e.same_effect(r))
+            {
+                scan.repeats.push(ScanResult {
+                    at: attempt.at,
+                    nonce: b.nonce.clone(),
+                    evidence: attempt.evidence.clone().ok_or_else(failed)?,
+                    children: attempt.complete_scan_children.ok_or_else(failed)?,
+                });
+                check_size(scan, 1)?;
+            } else {
                 let mut scan = Entry::intent(receiver, b, r);
                 scan.evidence = attempt.evidence.clone();
                 scan.complete_scan_children = attempt.complete_scan_children;
                 scan.result = Some(state.clone());
+                check_size(&scan, 1)?;
                 entries.push(scan);
-                return Ok(true);
             }
+            Ok(true)
+        })?;
+    } else if !matches!(r.step, Step::Observe) {
+        change(receiver, r, |entries| {
             let before = entries.len();
             let mut changed = false;
             entries.retain_mut(|entry| {
                 if !entry.same_effect(r) || entry.result.is_some() {
                     return true;
                 }
-                let own = entry.nonce.as_deref() == Some(&b.nonce);
-                if result.is_err() && own {
-                    // An I/O failure may follow publication. Leave its intent
-                    // for authenticated readback, including after a restart.
-                    return matches!(
-                        state.as_str(),
-                        "handover-reconcile-required" | "handover-evidence-unavailable"
-                    );
+                let own = entry.step == r.step.name() && entry.nonce.as_deref() == Some(&b.nonce);
+                if let Err(error) = result {
+                    // Only discard this call's intent on proof that the
+                    // index was never replaced. Inspect resolves lost replies.
+                    return !(own && error.unpublished);
                 }
-                if result.is_ok()
-                    && (own
-                        || matches!(
-                            (entry.step.as_str(), state.as_str()),
-                            ("prepare", "prepared" | "aborted" | "committed")
-                                | ("commit", "committed")
-                                | ("abort", "aborted")
-                        ))
+                // With no writer in flight, a synced readback can also
+                // prove that an interrupted intent never took effect.
+                if matches!(r.step, Step::Inspect)
+                    && (state == "absent" || state == "prepared" && entry.step != "prepare")
+                {
+                    return false;
+                }
+                if own
+                    || matches!(
+                        (entry.step.as_str(), state.as_str()),
+                        ("prepare", "prepared" | "aborted" | "committed")
+                            | ("commit", "committed")
+                            | ("abort", "aborted")
+                    )
                 {
                     changed = true;
                     entry.result = Some(state.clone());

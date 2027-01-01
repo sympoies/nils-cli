@@ -61,6 +61,7 @@ struct Failure {
     cause: Option<&'static str>,
     revision: Option<u64>,
     audited: bool,
+    unpublished: bool,
 }
 
 impl Failure {
@@ -72,6 +73,7 @@ impl Failure {
             cause: None,
             revision: None,
             audited: false,
+            unpublished: false,
         }
     }
     fn invalid(status: u16) -> Self {
@@ -295,6 +297,19 @@ impl Receiver {
     fn dispatch(&self, b: Binding, bytes: &[u8], start: Instant) -> Result<Vec<u8>, Failure> {
         let request = wire::internal(bytes, &b)?;
         audit::consume(&self.context, &b)?;
+        // Serialize readback with intent through finish. Otherwise inspect
+        // could mistake a live writer's staged decision for a lost one.
+        // Applied scans independently serialize admission through finish.
+        // The audit file lock is never held while taking native locks.
+        let gate = match request.step {
+            Step::Observe if request.scan && request.apply => Some("handover-scan.lock"),
+            Step::Observe => None,
+            _ => Some("handover-mutation.lock"),
+        };
+        let _guard = gate
+            .map(|name| coordination::lock_private_store(&self.context, name))
+            .transpose()
+            .map_err(|e| Failure::local(e, &request.op, &self.machine))?;
         let result = self.handle_bound(&b, &request, start);
         audit::finish(self, &b, &request, &result)?;
         if !b.fresh() || start.elapsed() >= Duration::from_secs(15) {
@@ -327,7 +342,10 @@ impl Receiver {
             Participant::relay(&self.context, &self.tmux, self.machine.clone(), &current);
         #[cfg(test)]
         let participant = participant.with_boot_disabled();
-        let local = |e| Failure::local(e, op, &self.machine);
+        let local = |e| Failure {
+            unpublished: !participant.published(),
+            ..Failure::local(e, op, &self.machine)
+        };
         let mut data = json!({"effect_id":op.effect_id,"nonce":b.nonce});
         if !checking {
             if !matches!(r.step, Step::Inspect) {
@@ -354,6 +372,9 @@ impl Receiver {
         data["children"] = json!([]);
         data["runtimes"] = json!([]);
         if r.scan {
+            if r.apply {
+                audit::check_scan(self, r)?;
+            }
             data["children"] = json!(scan::children(self, op)?);
             data["scan_complete"] = json!(true);
             if !op.owns(&self.machine) {

@@ -4,7 +4,7 @@ use super::{Identity, lock_registry_observational, origin};
 use crate::{CliContext, CliError, LockedSessionAuthority, SessionRecord, coordination};
 use nils_common::fs::{SECRET_FILE_MODE, write_atomic};
 use serde::{Deserialize, Serialize};
-use std::{fs::File, io, path::Path};
+use std::{cell::Cell, fs::File, io, path::Path};
 
 use crate::resume_session::evidence::history::{self, Step};
 
@@ -16,6 +16,21 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn interrupt_publication(published: bool) {
     INTERRUPT.set(Some(published));
+}
+
+// Seed the route fixture in one publication instead of rewriting the
+// growing pair and its index for every abort up to the real limit.
+#[cfg(test)]
+pub(crate) fn seed_aborts(root: &Path, h: &str, ids: &[String]) {
+    let mut store = Store::read(root, h).unwrap();
+    let template = serde_json::to_value(store.effects.last().unwrap()).unwrap();
+    assert_eq!(template["state"], "aborted");
+    for id in ids {
+        let mut effect: Effect = serde_json::from_value(template.clone()).unwrap();
+        effect.operation.effect_id.clone_from(id);
+        store.effects.push(effect);
+    }
+    store.save(root).unwrap();
 }
 
 mod checks;
@@ -272,6 +287,9 @@ pub(crate) struct Participant<'a> {
     boot_excluded: Vec<String>,
     boot_disabled: bool,
     current: Option<&'a dyn Fn() -> bool>,
+    // A refusal code alone cannot distinguish an admission failure from
+    // a failure to sync an already replaced index.
+    published: Cell<bool>,
 }
 
 impl<'a> Participant<'a> {
@@ -294,6 +312,7 @@ impl<'a> Participant<'a> {
             boot_excluded,
             boot_disabled,
             current: Some(current),
+            published: Cell::new(false),
         }
     }
 
@@ -301,6 +320,10 @@ impl<'a> Participant<'a> {
     pub(crate) fn with_boot_disabled(mut self) -> Self {
         self.boot_disabled = true;
         self
+    }
+
+    pub(crate) fn published(&self) -> bool {
+        self.published.get()
     }
 
     fn require_current(&self) -> Result<(), CliError> {
@@ -348,6 +371,7 @@ impl<'a> Participant<'a> {
             boot_excluded: vec![],
             boot_disabled: true,
             current: None,
+            published: Cell::new(false),
         }
     }
 
@@ -365,6 +389,7 @@ impl<'a> Participant<'a> {
         prior: &Observation,
         token: Option<&str>,
     ) -> Result<State, CliError> {
+        self.published.set(false);
         self.checked(op, token, |mut current, mut store| {
             // A transfer observation is for the batch. The relay selects
             // one row for prepare and the locked registry rechecks it.
@@ -401,7 +426,9 @@ impl<'a> Participant<'a> {
                 decided_at: None,
             });
             self.require_current()?;
-            store.publish(&self.context.state_dir, || self.require_current())?;
+            store.publish(&self.context.state_dir, &self.published, || {
+                self.require_current()
+            })?;
             Ok(State::Prepared)
         })
     }
@@ -535,6 +562,7 @@ impl<'a> Participant<'a> {
     /// One atomic publication is both the decision and the change of
     /// fence lifetime. An absent prepare can race a relay abort.
     pub(crate) fn decide(&self, op: &Operation, decision: State) -> Result<State, CliError> {
+        self.published.set(false);
         if !matches!(decision, State::Committed | State::Aborted) {
             return Err(conflict());
         }
@@ -579,7 +607,9 @@ impl<'a> Participant<'a> {
             return Err(reconcile());
         }
         self.require_current()?;
-        store.publish(&self.context.state_dir, || self.require_current())?;
+        store.publish(&self.context.state_dir, &self.published, || {
+            self.require_current()
+        })?;
         Ok(decision)
     }
 }
