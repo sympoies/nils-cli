@@ -131,7 +131,7 @@ pub(super) enum OwnershipKind {
 
 pub(super) struct OwnershipMarker {
     pub(super) digest: String,
-    pub(super) verified_previous_digest: Option<String>,
+    pub(super) valid_digest: bool,
     pub(super) author: Option<String>,
     pub(super) kind: OwnershipKind,
     pub(super) replay_candidate: bool,
@@ -159,18 +159,13 @@ impl ReviewStateComment {
             review_state::ReviewStatePayload::ReviewHandoff { .. } => OwnershipKind::Handoff,
             _ => return None,
         };
-        let verified_previous_digest = if record.schema == review_state::REVIEW_STATE_SCHEMA
+        let valid_digest = record.schema == review_state::REVIEW_STATE_SCHEMA
             && record
                 .compute_digest()
-                .is_ok_and(|digest| digest == record.record_digest)
-        {
-            record.previous_digest
-        } else {
-            None
-        };
+                .is_ok_and(|digest| digest == record.record_digest);
         Some(OwnershipMarker {
             digest: record.record_digest,
-            verified_previous_digest,
+            valid_digest,
             author: self.author.clone(),
             kind,
             replay_candidate: self.replay_candidate(),

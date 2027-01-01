@@ -67,6 +67,7 @@ struct Admission<'a> {
     unreadable: Option<&'a str>,
     lose_test_at_recheck: bool,
     truncate_original: bool,
+    excluded_assignment: bool,
 }
 
 impl Default for Admission<'_> {
@@ -86,6 +87,7 @@ impl Default for Admission<'_> {
             unreadable: None,
             lose_test_at_recheck: false,
             truncate_original: false,
+            excluded_assignment: false,
         }
     }
 }
@@ -94,7 +96,7 @@ impl Admission<'_> {
     fn check(&self, writer: &StubEnv, refusal: Option<&str>) {
         let records = read_records(writer);
         let head = &records.last().unwrap().expected_head;
-        let nodes = records
+        let mut nodes = records
             .iter()
             .enumerate()
             .map(|(i, r)| {
@@ -112,6 +114,25 @@ impl Admission<'_> {
                 })
             })
             .collect::<Vec<_>>();
+        if self.excluded_assignment {
+            use forge_cli::ops::review_state::{ReviewStatePayload, ReviewStateRecord};
+            let mut handoff = pr_review_handoff::handoff(None);
+            handoff.assigned_head = head.clone();
+            handoff.base_sha = BASE.into();
+            let assignment = ReviewStateRecord::new(
+                "acme/widgets",
+                7,
+                head,
+                1,
+                Some(records[0].record_digest.clone()),
+                ReviewStatePayload::ReviewHandoff { handoff },
+            )
+            .unwrap();
+            nodes.push(json!({
+                "author":{"login":"other"}, "authorAssociation":"NONE", "fullDatabaseId":21,
+                "body":assignment.marker().unwrap(), "createdAt":AFTER, "lastEditedAt":null
+            }));
+        }
         let tmp = make_github_repo(Some("[review_convergence]\nrequire = true\n"));
         let repo = tmp.path().join("repo");
         let stub = StubEnv::new();
@@ -433,6 +454,14 @@ JSON
         );
         let envelope = parse_envelope(&out.stdout);
         let detail = format!("{} {}", out.stdout, out.stderr);
+        if self.excluded_assignment {
+            assert_eq!(
+                (out.code, merged.exists(), enqueued.exists()),
+                (69, false, false),
+                "assertion failed: filtered assignment reached merge: {detail}"
+            );
+            assert!(!history.exists());
+        }
         if let Some(code) = refusal {
             assert_eq!(envelope["error"]["code"], code, "{detail}");
             if self.history == History::Unreadable {
@@ -446,7 +475,10 @@ JSON
                 (self.queue, !self.queue)
             );
         }
-        if self.history != History::MissingReview && refusal != Some("review_state_conflict") {
+        if !self.excluded_assignment
+            && self.history != History::MissingReview
+            && refusal != Some("review_state_conflict")
+        {
             assert_eq!(history.exists(), self.enabled);
         }
     }
@@ -841,3 +873,15 @@ fn queue_refuses_missing_reverse_check() {
 
 #[path = "depth.rs"]
 mod depth;
+
+#[test]
+fn ownership_provenance_precedes_low_tier_merge() {
+    let policy = "docs = ['docs/**']";
+    let writer = written(policy, Some(ENABLED), &[REPAIR]);
+    Admission {
+        policy,
+        excluded_assignment: true,
+        ..Default::default()
+    }
+    .check(&writer, Some("review_publisher_unavailable"));
+}

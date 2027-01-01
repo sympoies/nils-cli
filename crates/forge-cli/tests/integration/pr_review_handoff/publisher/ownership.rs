@@ -200,6 +200,10 @@ fn outsider_or_unlinked_marker_preserves_review_under_policy() {
             };
             let stub = second_publisher(&marker, true, evidence);
             for out in [inspect_handoff(&stub), check(&stub, HEAD)] {
+                if case == "unlinked" {
+                    assert_refusal(&out, 69, "review_publisher_unavailable");
+                    continue;
+                }
                 assert_eq!(out.code, 0, "{case}: {}", out.stdout);
                 let view = &parse_envelope(&out.stdout)["data"];
                 assert_eq!(view["state_tip_digest"], rows[1].record_digest);
@@ -387,3 +391,6 @@ fn an_edited_marker_without_a_rest_actor_cannot_be_classified_as_unrelated() {
 
 #[path = "readers.rs"]
 mod readers;
+
+#[path = "provenance.rs"]
+mod provenance;

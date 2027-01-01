@@ -6,8 +6,8 @@
 - The recorded coordinator can transfer one active assignment to a verified
   live successor. Inspection and recovery use the effective owner.
 - One table governs excluded ownership markers. A transfer alone cannot
-  start a ledger. Inspection refuses a filtered assignment even when no
-  records remain. Edits can identify an outsider but cannot enter replay.
+  start a ledger. Inspection and merge enrollment check whether an assignment
+  remains after replay. Edits can identify an outsider but cannot enter replay.
 - When a transfer races an observation, PR comments preserve both writes.
 
 ### Why / context
@@ -22,7 +22,8 @@
 
 - Synthetic replay and provider tests cover rotation, retained PASS, authority,
   concurrent writes and unverified acknowledgements. The base reader rejected
-  the new record kind. A generated table checks 6,144 combinations.
+  the new record kind. A generated table checks 20,736 combinations.
+  Short ledgers compare ownership after evidence loss or outsider removal.
   Command fixtures cover initial assignment, both inspection modes, checks,
   recovery, observation and both merge previews on empty and populated ledgers.
 

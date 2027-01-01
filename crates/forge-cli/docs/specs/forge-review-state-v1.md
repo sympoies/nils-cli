@@ -134,42 +134,53 @@ Find the contract by task:
 
 #### Excluded ownership markers
 
-Apply the first matching row to each otherwise untrusted `review-handoff`
-or `review-coordinator-transfer` marker for this PR after replay. Ignore
-leaves the chain unchanged. Refuse returns `review_publisher_unavailable`
-(exit 69). Empty means no retained records. A provenance read includes both
-inspection modes and the transfer command's initial ownership check.
+Apply the first matching row after replay to each excluded `review-handoff`
+or `review-coordinator-transfer` for this PR. Ignore leaves the chain unchanged.
+Refuse returns `review_publisher_unavailable` (exit 69). Empty means no retained
+records. An observation alone leaves the ledger without an assignment.
+
+Both inspection modes and the initial transfer check request provenance.
+The merge gate also requests it when `[review_loop]` is enabled and
+`no_review::required_tip` verifies enrollment history. This includes low-tier
+merges even with native review convergence disabled.
 
 | Marker and evidence | Ordinary read | Provenance read |
 | --- | --- | --- |
 | Digest already retained or discarded as stale | Ignore | Ignore |
 | Transfer with no author login | Refuse | Refuse |
-| Empty, handoff, bound policy, unedited with an ID and missing REST row or denied read | Refuse | Refuse |
+| Empty, handoff, bound policy, unedited with an ID and no identified outsider | Refuse | Refuse |
 | Empty, any other handoff | Ignore | Refuse |
-| Empty, transfer, no binding or verified outsider identity | Ignore | Ignore |
+| Empty, transfer, no binding or identified outsider | Ignore | Ignore |
 | Empty, any other transfer | Refuse | Refuse |
-| Populated, handoff with no author login, REST identifies an outsider | Ignore | Refuse |
-| Populated, REST identifies an outsider | Ignore | Ignore |
-| Populated, bound policy, valid digest and retained predecessor | Refuse | Refuse |
-| Populated, uncertain author, handoff without a binding | Ignore | Refuse |
-| Populated, any other uncertain author | Refuse | Refuse |
+| Handoff with no author login, REST identifies an outsider | Ignore | Refuse |
+| REST identifies an outsider | Ignore | Ignore |
+| Bound policy, valid digest or uncertain author | Refuse | Refuse |
+| Handoff without a retained assignment | Ignore | Refuse |
+| Handoff with a retained assignment, no binding, uncertain author | Ignore | Refuse |
+| Transfer without a binding, uncertain author | Refuse | Refuse |
 | All remaining markers | Ignore | Ignore |
 
-A binding requires a matching repository node ID. Both `require` settings
-use this table. An outsider has a usable REST identity outside the bound
-policy. A missing, malformed or duplicate row, a denied read or an
-unidentified actor cannot establish that identity. A parsed row without
-a usable actor differs from a missing row. An edited candidate can be
-identified by ID but cannot enter replay or supply publisher evidence.
+Both `require` settings use this table. A binding requires the repository
+node ID to match. An outsider has a usable REST identity whose actor ID
+appears in neither the App pairs nor the user list. A listed actor with
+a mismatched or absent App, or a listed user acting through an unlisted
+App, remains unverified. Missing, malformed or duplicate rows, denied
+reads and unidentified actors cannot establish outsider identity.
+For an unedited non-ownership candidate with an ID, a bound policy
+requires either verified attribution or an identified outsider before
+replay. A listed identity with mismatched text or timestamps is unverified.
 
-An uncertain author has no login, matches a first retained author's login,
-or has no retained login to compare against. Login equality grants no
-authority. A deleted account may have a placeholder REST identity, so
-readers refuse transfers without a login and provenance reads also refuse
-handoffs without a login. Inspection must distinguish a filtered assignment
-from an unassigned PR even if an observation preceded the assignment.
-A transfer alone cannot start a ledger. Required verification of retained
-records still applies independently.
+A verified record can conflict with replay even when its predecessor is
+excluded, absent or unspecified. A valid digest therefore needs the same
+publisher check regardless of its predecessor. An edit can identify an
+outsider but cannot admit a record or prove publication.
+
+An author is uncertain when the login is absent, matches the first retained
+comment for any digest, or no retained login is available for comparison.
+Login equality grants no authority. A deleted account can have a placeholder
+REST identity. With a retained assignment and no binding, a handoff from a
+different known login leaves the review intact on both reads. Required
+verification of retained records still applies independently.
 
 #### Pending-review snapshots and recovery
 
