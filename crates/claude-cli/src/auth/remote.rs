@@ -117,8 +117,10 @@ fn sanitize(value: Value) -> Value {
         return Value::Object(Map::new());
     };
     let mut sanitized = Map::new();
-    if let Some(attempt) = object.remove("publication_attempt_id") {
-        sanitized.insert("publication_attempt_id".to_string(), attempt);
+    for field in ["publication_attempt_id", "writer_receipt_schema"] {
+        if let Some(value) = object.remove(field) {
+            sanitized.insert(field.to_string(), value);
+        }
     }
     if let Some(generation) = generation {
         sanitized.insert(
@@ -362,7 +364,8 @@ struct AccountResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     writer_receipt: Option<super::writer_receipt::Receipt>,
     name: String,
-    config_dir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    config_dir: Option<String>,
     written: bool,
     keychain: &'static str,
     expires_at: Option<i64>,
@@ -380,7 +383,8 @@ struct AccountError {
 #[derive(Serialize)]
 struct PullAllResult {
     ssh: String,
-    into: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    into: Option<String>,
     current: Option<String>,
     profiles: Vec<AccountResult>,
     pruned: Vec<String>,
@@ -390,6 +394,7 @@ struct PullAllResult {
 /// `into`, and prune the owned dirs of profiles that no longer exist.
 fn pull_all(options: &PullOptions<'_>) -> i32 {
     let command = "auth remote pull";
+    let mut redact_paths = false;
     let result = (|| -> AuthResult<PullAllResult> {
         if !remote::is_valid_ssh_host(options.ssh) {
             return Err(AuthError::usage("invalid-ssh-host", "invalid ssh host"));
@@ -435,6 +440,9 @@ fn pull_all(options: &PullOptions<'_>) -> i32 {
             let credential_generation =
                 generation::context(&entry).map_err(|()| invalid_generation())?;
             let receipt_context = super::writer_receipt::Context::from_payload(&entry)?;
+            redact_paths |= receipt_context
+                .as_ref()
+                .is_some_and(|ctx| ctx.records_keychain());
             let Value::Object(mut entry) = entry else {
                 continue;
             };
@@ -477,7 +485,7 @@ fn pull_all(options: &PullOptions<'_>) -> i32 {
                 )
             };
             let written = written.map_err(|error| {
-                if receipt_context.is_some() {
+                if redact_paths || receipt_context.is_some() {
                     super::writer_receipt::redact_error(error)
                 } else {
                     error
@@ -497,7 +505,7 @@ fn pull_all(options: &PullOptions<'_>) -> i32 {
             profiles.push(AccountResult {
                 credential_generation,
                 writer_receipt,
-                config_dir: into.join(&name).display().to_string(),
+                config_dir: (!redact_paths).then(|| into.join(&name).display().to_string()),
                 name,
                 written: error.is_none(),
                 keychain,
@@ -513,7 +521,7 @@ fn pull_all(options: &PullOptions<'_>) -> i32 {
         )?;
         Ok(PullAllResult {
             ssh: options.ssh.to_string(),
-            into: into.display().to_string(),
+            into: (!redact_paths).then(|| into.display().to_string()),
             current,
             profiles,
             pruned,
@@ -533,7 +541,7 @@ fn pull_all(options: &PullOptions<'_>) -> i32 {
                         None => println!(
                             "claude-remote-pull: {} -> {} (keychain {}){}",
                             profile.name,
-                            profile.config_dir,
+                            profile.config_dir.as_deref().unwrap_or("[redacted]"),
                             profile.keychain,
                             if result.current.as_deref() == Some(profile.name.as_str()) {
                                 " [current]"
@@ -553,6 +561,11 @@ fn pull_all(options: &PullOptions<'_>) -> i32 {
             }
             if failed { exit::RUNTIME } else { exit::SUCCESS }
         }
+        Err(err) if redact_paths => emit_error(
+            command,
+            options.output_json,
+            super::writer_receipt::redact_error(err),
+        ),
         Err(err) => emit_error(command, options.output_json, err),
     }
 }
