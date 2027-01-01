@@ -1,5 +1,5 @@
 //! Bounded, private identity probes. Probe failures never carry child output.
-use super::{Error, Result};
+use super::{Error, Result, provider_calls::Api};
 use std::cell::Cell;
 use std::io::Read;
 use std::process::{Command, Output, Stdio};
@@ -47,16 +47,20 @@ pub fn sleep_within_deadline(delay: Duration) -> bool {
 }
 
 pub fn run(command: &mut Command) -> Result<Output> {
-    run_with_input(command, None)
+    run_with_input(command, None, None)
 }
 
 /// Like [`run`], but feeds `input` to the child's stdin and then closes it. A
 /// secret passed this way never appears in the child's arguments or environment.
-pub fn run_with_stdin(command: &mut Command, input: &[u8]) -> Result<Output> {
-    run_with_input(command, Some(input.to_vec()))
+pub fn run_provider(command: &mut Command, api: Api, input: Option<&[u8]>) -> Result<Output> {
+    run_with_input(command, input.map(<[u8]>::to_vec), Some(api))
 }
 
-fn run_with_input(command: &mut Command, input: Option<Vec<u8>>) -> Result<Output> {
+fn run_with_input(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    api: Option<Api>,
+) -> Result<Output> {
     let deadline = DEADLINE
         .with(|d| d.get())
         .unwrap_or_else(|| now() + STANDALONE_TIMEOUT);
@@ -75,6 +79,9 @@ fn run_with_input(command: &mut Command, input: Option<Vec<u8>>) -> Result<Outpu
     let mut child = command
         .spawn()
         .map_err(|_| Error::new("identity_probe_unavailable"))?;
+    if let Some(api) = api {
+        api.record();
+    }
     let pid = child.id();
     let writer = input.zip(child.stdin.take()).map(|(input, mut stdin)| {
         std::thread::spawn(move || {

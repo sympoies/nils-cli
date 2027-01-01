@@ -2551,11 +2551,15 @@ fn inspect_long_reply_history_preserves_reads_and_bounded_overlap() {
         fixture_with_unbound_native_and_comments(HEAD, &seeded, reviews.clone(), None, None);
     let expected = inspect_handoff(&baseline);
     assert_eq!(expected.code, 0, "{} {}", expected.stdout, expected.stderr);
+    inspection::assert_counts(
+        &parse_envelope(&expected.stdout),
+        &fs::read_to_string(baseline.tempdir.path().join("calls.log")).unwrap(),
+    );
     // Pin the inspection envelope while comparing sequential and concurrent reads.
     assert_eq!(
         expected.stdout,
         concat!(
-            r#"{"schema_version":"cli.forge-cli.pr.review-handoff.v1","ok":true,"data":{"provider":"github","number":7,"url":"https://github.com/acme/widgets/pull/7","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","handoff_digest":"sha256:6115bbf5791d7a5a2859060000d2e19fe33ea138f409133828b1a4780fa38135","handoff_created_at":"2026-07-20T12:00:00Z","state_tip_digest":"sha256:84bad1f9afd25ec2d46e035784ae301a376bd8ddd5223be3db15fba5e6693577","handoff":{"coordinator_digest":"sha256:c7a3ea68d5d5a78cd24d82f6d5fe5d327dc07659f3182bfa6189905a381c86ad","reviewer_digest":"sha256:8cc0ee22564f8406dd3e91959eaba19ff01318d76b73185abb37ce78a15987d8","review_author":"review-app[bot]","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","assigned_head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","returned_reason":null,"assignment_generation":1,"surrendered":false,"base_ref":"main"},"publisher_provenance":{"schema_version":"forge-cli.review-handoff-publisher.v1","repository":"github.com/acme/widgets","repository_id":null,"records":[{"record_digest":"sha256:6115bbf5791d7a5a2859060000d2e19fe33ea138f409133828b1a4780fa38135","comment_id":null,"installation_id":null,"installation_status":"unavailable","publisher":"unavailable"},{"record_digest":"sha256:84bad1f9afd25ec2d46e035784ae301a376bd8ddd5223be3db15fba5e6693577","comment_id":null,"installation_id":null,"installation_status":"unavailable","publisher":"unavailable"}]},"status":"awaiting-designated-review","approval_policy":"source-pass"}}"#,
+            r#"{"schema_version":"cli.forge-cli.pr.review-handoff.v1","ok":true,"data":{"provider":"github","number":7,"url":"https://github.com/acme/widgets/pull/7","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","handoff_digest":"sha256:6115bbf5791d7a5a2859060000d2e19fe33ea138f409133828b1a4780fa38135","handoff_created_at":"2026-07-20T12:00:00Z","state_tip_digest":"sha256:84bad1f9afd25ec2d46e035784ae301a376bd8ddd5223be3db15fba5e6693577","handoff":{"coordinator_digest":"sha256:c7a3ea68d5d5a78cd24d82f6d5fe5d327dc07659f3182bfa6189905a381c86ad","reviewer_digest":"sha256:8cc0ee22564f8406dd3e91959eaba19ff01318d76b73185abb37ce78a15987d8","review_author":"review-app[bot]","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","assigned_head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","returned_reason":null,"assignment_generation":1,"surrendered":false,"base_ref":"main"},"publisher_provenance":{"schema_version":"forge-cli.review-handoff-publisher.v1","repository":"github.com/acme/widgets","repository_id":null,"records":[{"record_digest":"sha256:6115bbf5791d7a5a2859060000d2e19fe33ea138f409133828b1a4780fa38135","comment_id":null,"installation_id":null,"installation_status":"unavailable","publisher":"unavailable"},{"record_digest":"sha256:84bad1f9afd25ec2d46e035784ae301a376bd8ddd5223be3db15fba5e6693577","comment_id":null,"installation_id":null,"installation_status":"unavailable","publisher":"unavailable"}]},"status":"awaiting-designated-review","approval_policy":"source-pass"},"provider_calls":{"rest":42,"graphql":3,"not_modified":0}}"#,
             "\n"
         )
     );
@@ -2655,7 +2659,10 @@ fn inspect_discards_error_after_decisive_review() {
     fs::write(path, script).unwrap();
     let actual = inspect_handoff(&stub);
     assert_eq!(actual.code, expected.code);
-    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(
+        inspection::without_counts(&stub, &actual.stdout),
+        inspection::without_counts(&baseline, &expected.stdout)
+    );
     assert_eq!(actual.stderr, expected.stderr);
     assert!(
         fs::read_to_string(stub.tempdir.path().join("calls.log"))

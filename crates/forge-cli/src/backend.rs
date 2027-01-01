@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
+use nils_common::forge_identity::provider_calls::Api;
 use serde::Serialize;
 
 use crate::cli::BINARY;
@@ -361,7 +362,14 @@ impl BackendRunner for ProcessRunner {
                 None,
             ));
         }
-        let mut output = match output_with_timeout(&mut cmd, remaining) {
+        let api = (call.program == BackendProgram::Gh).then(|| {
+            if crate::rate_limit::is_graphql_backed(call) {
+                Api::Graphql
+            } else {
+                Api::Rest
+            }
+        });
+        let mut output = match run_process(&mut cmd, remaining, BACKEND_CAPTURE_LIMIT_BYTES, api) {
             Ok(out) => out,
             Err(ProcessOutputError::Io(err)) => {
                 let kind = err.kind();
@@ -491,20 +499,26 @@ impl BackendRunner for ProcessRunner {
     }
 }
 
-fn output_with_timeout(
-    cmd: &mut Command,
-    timeout: Option<Duration>,
-) -> Result<std::process::Output, ProcessOutputError> {
-    output_with_limits(cmd, timeout, BACKEND_CAPTURE_LIMIT_BYTES)
-}
-
 pub(crate) fn output_with_limits(
     cmd: &mut Command,
     timeout: Option<Duration>,
     capture_limit: usize,
 ) -> Result<std::process::Output, ProcessOutputError> {
+    run_process(cmd, timeout, capture_limit, None)
+}
+
+fn run_process(
+    cmd: &mut Command,
+    timeout: Option<Duration>,
+    capture_limit: usize,
+    api: Option<Api>,
+) -> Result<std::process::Output, ProcessOutputError> {
     let Some(timeout) = timeout.filter(|duration| !duration.is_zero()) else {
-        return cmd.output().map_err(ProcessOutputError::Io);
+        let output = cmd.output().map_err(ProcessOutputError::Io)?;
+        if let Some(api) = api {
+            api.record();
+        }
+        return Ok(output);
     };
 
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -513,6 +527,9 @@ pub(crate) fn output_with_limits(
     // A signal between spawn and registration can leave this child untracked.
     #[cfg(unix)]
     let _group = crate::child_signals::register(child.id() as i32);
+    if let Some(api) = api {
+        api.record();
+    }
     let stdout = child
         .stdout
         .take()

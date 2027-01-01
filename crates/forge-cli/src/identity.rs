@@ -29,6 +29,26 @@ pub(crate) fn current_scope() -> Option<(Target, Operation)> {
 pub(crate) fn enter_scope(scope: Option<(Target, Operation)>) -> Scope {
     Scope(SCOPE.with(|s| s.replace(scope)))
 }
+/// Carry both the authorization context and invocation counters into scoped workers.
+#[derive(Clone)]
+pub(crate) struct WorkerScope {
+    identity: Option<(Target, Operation)>,
+    calls: identity::provider_calls::Invocation,
+}
+
+impl WorkerScope {
+    pub(crate) fn capture() -> Self {
+        Self {
+            identity: current_scope(),
+            calls: identity::provider_calls::Invocation::current(),
+        }
+    }
+
+    pub(crate) fn enter(self) -> (Scope, identity::provider_calls::Scope) {
+        (enter_scope(self.identity), self.calls.enter())
+    }
+}
+
 /// Temporarily resolve explicit upstream API calls as reads of that repository.
 pub(crate) fn api_read_scope(host: &str, repo: &str) -> Result<Scope, ForgeError> {
     let target = Target::new(host, repo).map_err(error)?;

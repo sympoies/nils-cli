@@ -13,6 +13,9 @@ maintenance). Two backends ship together: GitHub (wraps `gh`) and GitLab
 - Workspace envelope contract:
   [`/docs/specs/cli-output-contract-v1.md`](../../docs/specs/cli-output-contract-v1.md)
 
+JSON envelopes include [GitHub call counts](docs/specs/forge-cli-spec-v1.md#github-call-counts)
+in `provider_calls`. Text output omits them.
+
 ## Quick start
 
 ```sh

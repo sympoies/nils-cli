@@ -124,6 +124,21 @@ contract in v1. Each remaining out-of-scope item would either widen the parity
 gap (GitLab has no equivalent today) or remove the "lock down behaviour" value
 (REST passthrough = same as `gh api` + rename).
 
+## GitHub call counts
+
+Every JSON envelope includes a top-level `provider_calls` object. Its integer
+fields `rest` and `graphql` count GitHub provider attempts during this invocation.
+`not_modified` counts the subset of REST calls that returned HTTP 304. All three
+start at zero, including on parse errors and offline commands. Text is unchanged.
+
+Counts include identity and installation requests, rate-limit probes, retries
+and speculative reads even when their results are discarded. Local cache hits
+and refusals before dispatch contribute zero. Each explicit page request counts
+separately. For opaque `gh` commands such as `pr view`, the CLI counts one
+dispatch in its rate-limit category. Extra requests internal to `gh` are
+invisible unless individual responses are exposed, as in installation checks.
+These counts measure provider activity, not billed quota.
+
 ## Provider parity model
 
 `forge-cli` is a *router + wrapper*, not a client.

@@ -34,7 +34,7 @@ pub fn run(argv: Vec<OsString>, format: OutputFormat) -> i32 {
     }) {
         Ok(descriptor) => descriptor,
         Err(error) => {
-            return nils_common::cli_contract::emit_parse_error(
+            return crate::envelope::emit_parse_error(
                 "forge-cli",
                 format,
                 "operation-effect-binding-failed",
@@ -510,7 +510,7 @@ fn emit(format: OutputFormat, descriptor: OperationEffectDescriptor) -> i32 {
             schema_version_for("forge-cli", "operation-effect", 1),
             descriptor,
         );
-        match serde_json::to_string(&envelope) {
+        match crate::envelope::to_json(&envelope) {
             Ok(json) => println!("{json}"),
             Err(_) => return exit::SOFTWARE,
         }

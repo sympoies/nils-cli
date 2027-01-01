@@ -106,7 +106,12 @@ fn request(
         "--config",
         "-",
     ]);
-    let output = probe::run_with_stdin(&mut command, config.as_bytes()).map_err(|error| {
+    let output = probe::run_provider(
+        &mut command,
+        super::super::provider_calls::Api::Rest,
+        Some(config.as_bytes()),
+    )
+    .map_err(|error| {
         if error.code == "identity_probe_unavailable" {
             unavailable("curl_unavailable", None, false)
         } else {

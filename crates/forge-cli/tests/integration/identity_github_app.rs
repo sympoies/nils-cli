@@ -157,6 +157,11 @@ fn read_only_app_auth_status_uses_the_selected_host() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let envelope: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(envelope["data"]["user"], "fixture-app[bot]");
+    // Installation exchange, app, repository coverage and auth status, plus viewer.
+    assert_eq!(
+        envelope["provider_calls"],
+        serde_json::json!({"rest":4,"graphql":1,"not_modified":0})
+    );
     assert!(!text(&out).contains(TOKEN));
     assert!(f.audit().contains("\"api_read\""));
 }
@@ -200,6 +205,11 @@ fn pr_view_and_checks_use_the_installation_token_and_a_write_is_refused() {
         text(&out)
     );
     assert_eq!((f.read("curl-log"), f.read("gh-log")), calls);
+    let refused: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        refused["provider_calls"],
+        serde_json::json!({"rest":0,"graphql":0,"not_modified":0})
+    );
 
     let audit = f.audit();
     assert!(audit.contains("fixture-app[bot]"), "{audit}");

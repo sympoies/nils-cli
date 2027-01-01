@@ -73,7 +73,7 @@ pub(super) fn emit(mut payload: PrChecksPayload, strict: bool, format: OutputFor
                 }),
             };
             match format {
-                OutputFormat::Json => match serde_json::to_string(&envelope) {
+                OutputFormat::Json => match crate::envelope::to_json(&envelope) {
                     Ok(json) => println!("{json}"),
                     Err(_) => return exit::SOFTWARE,
                 },

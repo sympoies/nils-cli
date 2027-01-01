@@ -300,6 +300,10 @@ fn pr_review_threads_missing_subcommand_preserves_json_error_envelope() {
     assert_eq!(envelope["schema_version"], "cli.forge-cli.error.v1");
     assert_eq!(envelope["ok"], false);
     assert_eq!(envelope["error"]["code"], "parse-error");
+    assert_eq!(
+        envelope["provider_calls"],
+        serde_json::json!({"rest":0,"graphql":0,"not_modified":0})
+    );
     assert!(
         envelope["error"]["message"]
             .as_str()
