@@ -58,6 +58,7 @@ pub(crate) use broker::run_broker;
 pub(crate) use notification::NotificationCandidate;
 pub(crate) use notification::expire_attempt as expire_notification_attempt;
 pub(crate) use notification::reconcile_submitted as reconcile_notification_submitted;
+pub(crate) use notification::reconcile_without_work as reconcile_notification_without_work;
 pub(crate) use notification::unresolved_attempts as unresolved_notification_attempts;
 pub(crate) use notification::{NotificationOutcome, notification_outcome};
 use private_file::{open_private_file, read_opened_private_file};

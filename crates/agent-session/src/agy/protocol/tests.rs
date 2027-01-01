@@ -1,6 +1,8 @@
 use super::*;
+use crate::agy::send::{Confirmation, SendRefusal};
 use crate::agy::turn::FIRST_PROMPT_REQUEST;
 use pretty_assertions::assert_eq;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
@@ -194,6 +196,7 @@ async fn idle_permission_queue_is_refused_queue_before_a_prompt() {
                     text: "fixture".into(),
                     reply,
                     finished: oneshot::channel().1,
+                    delivery: None,
                 })
                 .unwrap();
         }
@@ -891,4 +894,141 @@ async fn silent_late_closes_bound_reply_state_and_preserve_prompts() {
         }
     }
     assert!(state.stale_request_ids.is_empty());
+}
+
+/// Send one prompt while `idle` has already arrived from the provider, which
+/// writes `after` once it has read the prompt.
+async fn send_between(idle: &str, after: &str) -> Result<Confirmation, SendRefusal> {
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let (mut provider, output) = tokio::io::duplex(4096);
+    let (mut input, prompts) = tokio::io::duplex(4096);
+    provider.write_all(idle.as_bytes()).await.unwrap();
+    let (commands, receive) = mpsc::channel(1);
+    let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
+    let tracker = crate::agy::turn::Tracker::new(Conversation::new("served"), view);
+    let mut turns = Turns::new(tracker, receive, Box::new(|_| true));
+    let (reply, result) = oneshot::channel();
+    commands
+        .try_send(crate::agy::turn::Command::Send {
+            text: "fixture".into(),
+            reply,
+            finished: oneshot::channel().1,
+            delivery: None,
+        })
+        .unwrap();
+    let mut frames = FrameReader::new(BufReader::new(output));
+    let policy = Policy::deny_all();
+    let capture = Capture::new(&context, "fixture");
+    let conversation = Conversation::new("served");
+    let bridge = drain(
+        &context,
+        &mut input,
+        &mut frames,
+        &conversation,
+        "/example/workspace",
+        None,
+        "default",
+        &mut turns,
+        None,
+        &policy,
+        &capture,
+        None,
+        |_| unreachable!("no login recovery"),
+    );
+    let peer = async {
+        let mut prompt = String::new();
+        // Kept open: the bridge also answers permission requests here.
+        let mut prompts = BufReader::new(prompts);
+        prompts.read_line(&mut prompt).await.unwrap();
+        assert!(prompt.contains("session/prompt"));
+        provider.write_all(after.as_bytes()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), result)
+            .await
+            .expect("the send settles")
+            .unwrap()
+    };
+    tokio::select! {
+        result = peer => result,
+        ended = bridge => panic!("the bridge ended: {:?}", ended.err().map(|e| e.code().to_string())),
+    }
+}
+
+fn working(conversation: &str) -> String {
+    let frame = json!({"jsonrpc":"2.0","method":"session/update","params":{
+        "sessionId":conversation,"update":{"sessionUpdate":"agent_message_chunk",
+        "content":{"type":"text","text":"working"}}}});
+    format!("{frame}\n")
+}
+
+#[tokio::test]
+async fn work_that_started_arriving_while_idle_does_not_confirm_the_next_prompt() {
+    let frame = working("served");
+    let (first, rest) = frame.split_at(24);
+    assert_eq!(
+        send_between(first, rest).await,
+        Err(SendRefusal::Unconfirmed)
+    );
+    assert_eq!(
+        send_between("", &frame).await,
+        Ok(Confirmation::ProviderWork)
+    );
+}
+
+#[tokio::test]
+async fn a_permission_of_another_conversation_does_not_confirm_the_prompt() {
+    let request = |conversation: &str| {
+        let frame = json!({"jsonrpc":"2.0","method":"session/request_permission","id":31,
+            "params":{"sessionId":conversation,
+            "toolCall":{"toolCallId":"t1","kind":"execute","rawInput":{"CommandLine":"pwd"}},
+            "options":[{"kind":"reject_once","optionId":"reject"}]}});
+        format!("{frame}\n")
+    };
+    assert_eq!(
+        send_between("", &request("other")).await,
+        Err(SendRefusal::Unconfirmed)
+    );
+    // A denial for the served conversation is work of its prompt.
+    assert_eq!(
+        send_between("", &request("served")).await,
+        Ok(Confirmation::ProviderWork)
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_without_a_proof_file_is_not_written() {
+    use crate::structured_runtime::delivery::{Delivery, new_token};
+    let directory = nils_test_support::tempdir::ScopedTempDir::new();
+    let context = CliContext {
+        state_dir: directory.path().join("state"),
+        host: None,
+    };
+    let (_commands, receive) = mpsc::channel(1);
+    let view = std::sync::Arc::new(std::sync::Mutex::new(crate::agy::turn::View::Idle));
+    let tracker = crate::agy::turn::Tracker::new(Conversation::new("served"), view);
+    let mut turns = Turns::new(tracker, receive, Box::new(|_| true));
+    let mut input = Vec::new();
+    // The session directory does not exist, so the file cannot be created.
+    let delivery = Delivery::new(&context, "fixture", &new_token(), "launch", "served");
+    assert!(delivery.is_some());
+    let (reply, mut result) = oneshot::channel();
+    let finished = oneshot::channel().1;
+    turns
+        .send(&mut input, "served", "first", reply, finished, delivery)
+        .await
+        .unwrap();
+    assert_eq!(result.try_recv().unwrap(), Err(SendRefusal::Unavailable));
+    assert!(input.is_empty());
+    // Nothing reached the provider, so the next prompt is admitted.
+    assert!(turns.idle());
+    let (reply, _result) = oneshot::channel();
+    let finished = oneshot::channel().1;
+    turns
+        .send(&mut input, "served", "second", reply, finished, None)
+        .await
+        .unwrap();
+    assert!(String::from_utf8(input).unwrap().contains("second"));
 }

@@ -6405,36 +6405,7 @@ async fn drain_coordination_notifications(state: Arc<ServeState>) {
 
 async fn reconcile_coordination_notifications(state: Arc<ServeState>) {
     let context = state.context.clone();
-    let candidates = match tokio::task::spawn_blocking(move || {
-        terminal_notification::unresolved_attempts(&context)
-    })
-    .await
-    {
-        Ok(Ok(candidates)) => candidates,
-        _ => return,
-    };
-    for (candidate, attempting) in candidates {
-        let context = state.context.clone();
-        let observed_candidate = candidate.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            crate::coordination::notification_outcome(&context, &observed_candidate, attempting)
-        })
-        .await
-        .ok()
-        .flatten();
-        let Some(outcome) = outcome else {
-            continue;
-        };
-        let context = state.context.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            if outcome == crate::coordination::NotificationOutcome::Observed {
-                crate::coordination::reconcile_notification_submitted(&context, &candidate)
-            } else {
-                crate::coordination::expire_notification_attempt(&context, &candidate)
-            }
-        })
-        .await;
-    }
+    let _ = tokio::task::spawn_blocking(move || terminal_notification::reconcile(&context)).await;
 }
 
 /// A recipient with no delivery path: a retained record whose agent this build
@@ -9272,3 +9243,5 @@ async fn remote_peers_handler(
 pub(crate) mod tests;
 
 pub(crate) use terminal_notification::begin_mailbox_notice;
+#[cfg(test)]
+pub(crate) use terminal_notification::reconcile as reconcile_notifications;

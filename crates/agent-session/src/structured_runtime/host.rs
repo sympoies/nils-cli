@@ -82,6 +82,7 @@ pub(crate) trait StructuredRuntime: Sync {
         record: &SessionRecord,
         text: &str,
         wait: Duration,
+        delivery: Option<&str>,
     ) -> Result<Confirmation, SendRefusal>;
     fn interrupt(&self, context: &CliContext, record: &SessionRecord) -> Result<Outcome, Refusal>;
     fn unsupported_resume(&self) -> CliError;

@@ -99,7 +99,8 @@ fn golden_runtime_keys_socket_and_bridge_command() {
             resume::LOAD_KEY,
             shell::CAPABILITY,
             clear::CAPABILITY,
-            retire::CAPABILITY
+            retire::CAPABILITY,
+            crate::structured_runtime::delivery::CAPABILITY
         ],
         [
             "agy_acp_socket",
@@ -113,7 +114,8 @@ fn golden_runtime_keys_socket_and_bridge_command() {
             "agy_acp_load",
             "agy_shell_v1",
             "agy_clear_v1",
-            "agy_retire_v1"
+            "agy_retire_v1",
+            "agy_delivery_v1"
         ]
     );
 }

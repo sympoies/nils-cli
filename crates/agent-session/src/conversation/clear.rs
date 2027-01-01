@@ -331,7 +331,7 @@ impl Attempt {
             // reached the provider; the production hold budget covers the
             // bridge's login refresh and the dispatch's own evidence wait.
             let wait = crate::send::guarded_hold_budget(record, false);
-            match crate::agy::dispatch_prompt(context, record, prompt, wait) {
+            match crate::agy::dispatch_prompt(context, record, prompt, wait, None) {
                 Ok(_) | Err(crate::agy::SendRefusal::NoProviderWork) => Ok(()),
                 // The prompt reached agy, but its turn had only the quota error.
                 Err(crate::agy::SendRefusal::QuotaExhausted { resets_at }) => {

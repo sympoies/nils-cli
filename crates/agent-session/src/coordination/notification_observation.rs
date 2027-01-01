@@ -2,15 +2,21 @@
 use super::{NotificationCandidate, matches_observed_attempt, receipt_key};
 use crate::coordination::now_epoch;
 use crate::provider_prompt::{ProviderPromptTail, notice_observed_after};
+use crate::structured_runtime::delivery::Proof;
 use crate::{CliContext, load_session_record};
 
 /// Give submission and transcript observation time to settle before releasing
 /// a lifecycle fence. An expired attempt remains consumed.
 const ATTEMPT_DEADLINE_SECONDS: i64 = 120;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum NotificationOutcome {
     Observed,
+    /// The turn of the wake ended without provider work.
+    WithoutWork {
+        reason: &'static str,
+        detail: Option<String>,
+    },
     Expired,
 }
 
@@ -19,7 +25,15 @@ pub(crate) fn notification_outcome(
     candidate: &NotificationCandidate,
     attempting: bool,
 ) -> Option<NotificationOutcome> {
-    if observe_attempt(context, candidate).is_some() {
+    // A structured wake is plain text, so its proof comes from the bridge.
+    let proof = crate::structured_runtime::wake::proof(context, candidate);
+    if let Some((proof, reason)) = proof.and_then(|proof| Some((proof, proof.code()?))) {
+        return Some(NotificationOutcome::WithoutWork {
+            reason,
+            detail: proof.resets_at(),
+        });
+    }
+    if proof == Some(Proof::ProviderWork) || observe_attempt(context, candidate).is_some() {
         Some(NotificationOutcome::Observed)
     } else if attempting
         && now_epoch().saturating_sub(candidate.attempted_at_epoch) >= ATTEMPT_DEADLINE_SECONDS

@@ -77,6 +77,7 @@ pub(super) fn deliver(
         .saturating_duration_since(Instant::now())
         .min(evidence_budget)
         + preparation.evidence_budget;
+    let token = delivery.prepare_bridge(&record)?;
     // An interrupted send must leave Unknown. Only an explicit pre-write
     // refusal can restore the negative evidence when the attempt drops.
     delivery.dispatch();
@@ -84,7 +85,7 @@ pub(super) fn deliver(
         delivery.composer(send_guard::key::Composer::Absent);
         Err(refused(&record, code, "claimed", false))
     };
-    match runtime.send(context, &record, &text, wait) {
+    match runtime.send(context, &record, &text, wait, token.as_deref()) {
         Ok(confirmation) => {
             delivery.submitted();
             Ok(SendResult {
@@ -129,7 +130,17 @@ pub(super) fn deliver(
         }
         // The prompt may be in the provider; the consumed claim stays.
         Err(SendRefusal::Unconfirmed) => {
-            Err(refused(&record, "send-native-unconfirmed", "submit", true))
+            let mut error = refused(&record, "send-native-unconfirmed", "submit", true);
+            if let Some((_, key)) = token.zip(args.guards.idempotency_key.as_deref()) {
+                let launch = record.runtime.as_ref().map_or("", |rt| &rt.launch_id);
+                error.0.hint = Some(format!(
+                    "Delivery may still be confirmed. Do not resend. Check `agent-session attempt status {} --expect-runtime {} --idempotency-key {} --format json`.",
+                    shell_words::quote(&record.id),
+                    shell_words::quote(launch),
+                    shell_words::quote(key),
+                ));
+            }
+            Err(error)
         }
     }
 }

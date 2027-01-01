@@ -87,18 +87,19 @@ pub(crate) fn unreachable(error: Unreachable) -> SendRefusal {
 }
 
 /// Dispatch one prompt through the bridge, waiting up to `wait` for provider
-/// evidence of it.
+/// evidence of it. The bridge keeps durable proof under the token `delivery`.
 pub(crate) fn dispatch(
     context: &CliContext,
     record: &SessionRecord,
     text: &str,
     wait: Duration,
+    delivery: Option<&str>,
 ) -> Result<Confirmation, SendRefusal> {
     if !text_fits(text) {
         return Err(SendRefusal::Unavailable);
     }
     let wait = wait.min(SEND_WAIT_LIMIT);
-    runtime()?.block_on(dispatch_async(context, record, text, wait))
+    runtime()?.block_on(dispatch_async(context, record, text, wait, delivery))
 }
 
 async fn dispatch_async(
@@ -106,6 +107,7 @@ async fn dispatch_async(
     record: &SessionRecord,
     text: &str,
     wait: Duration,
+    delivery: Option<&str>,
 ) -> Result<Confirmation, SendRefusal> {
     let Connection {
         mut stream,
@@ -117,6 +119,7 @@ async fn dispatch_async(
         conversation_id,
         text: text.to_string(),
         wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+        delivery: delivery.map(String::from),
     };
     // write_frame ends with the newline required by read_frame. A partial
     // request cannot be dispatched. After the newline, require a send reply.

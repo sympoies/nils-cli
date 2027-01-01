@@ -471,9 +471,17 @@ outcomes.
 
 | Outcome | Required evidence | Caller action |
 | --- | --- | --- |
-| `submitted` | A bound native acceptance, or a unique matching Codex client message and its matching input on the same provider thread and runtime. | Do not send again. Compaction acknowledgement proves start only. |
+| `submitted` | A bound native acceptance, a unique matching Codex client message and its matching input on the same provider thread and runtime, or agy provider work on the exact prompt, also after the send stopped waiting. | Do not send again. Compaction acknowledgement proves start only. |
 | `not_submitted` | The claimed attempt ended before it could submit, or the bound native notice module attested a drop. | Check `composer` before any new attempt. |
 | `unknown` | The evidence is missing, unfinished, ambiguous, or belongs to another runtime. | Do not retry. |
+
+For agy, `unknown` includes `code` when the turn of the prompt ended without
+provider work: `agy-no-provider-work`, or `agy-quota-exhausted` with
+`resets_at` (RFC 3339, or null when agy names no reset). The prompt reached
+agy, so this is not `not_submitted`, and the key stays consumed. An `unknown`
+without `code` can still become one of these results or `submitted` while the
+same bridge runs. See
+[late settlement](agy-provider-design.md#late-settlement).
 
 `not_submitted` includes `composer: "exact" | "wrapped_match" | "occupied" | "absent" | "unknown"`.
 The JSON field `unsubmitted_attempt` is true for `exact`, `wrapped_match` or
@@ -691,7 +699,7 @@ worktree menu), so an `unverified` outcome names the dialog that is open.
 | `agy-worker-unsettled` | The worker whose login expired is not proved to have ended with its commands. The refusal precedes the claim (`safe_to_retry: true`): no prompt was written and the key stays free. The state clears when the old worker has exited and its commands have ended; the next send checks this. If it persists, stop and resume the session. |
 | `agy-no-provider-work` | The ACP turn ended without agent work, including an executor login error alone. The key stays consumed. Inspect the recipient before requesting another turn. |
 | `agy-quota-exhausted` | The ACP turn had only a quota error. `details.resets_at` is the RFC 3339 reset time, or null when agy names none. The key stays consumed and nothing is sent again automatically. |
-| `send-native-unconfirmed` | Native dispatch or subsequent exact-input confirmation is uncertain; the key is retained. |
+| `send-native-unconfirmed` | Native dispatch or subsequent exact-input confirmation is uncertain; the key is retained. For a keyed agy send that can still settle, `hint` names the `attempt status` command that reads the later result. |
 | `send-submit-stuck` | Text remains after at most two guarded Enter presses; the claim is retained. |
 | `send-submit-unconfirmed` | Pane observations cannot prove submission; the claim is retained. |
 

@@ -23,7 +23,12 @@ pub(crate) static BRIDGE: control::Spec = control::Spec {
     process_key: PROCESS_KEY,
     socket: |_, record| runtime_socket(record),
     valid_conversation: protocol::valid_conversation_id,
-    extensions: &[shell::CAPABILITY, clear::CAPABILITY, retire::CAPABILITY],
+    extensions: &[
+        shell::CAPABILITY,
+        clear::CAPABILITY,
+        retire::CAPABILITY,
+        crate::structured_runtime::delivery::CAPABILITY,
+    ],
     unavailable: "agy-bridge-unavailable",
     no_work: "agy-no-provider-work",
 };
@@ -142,11 +147,12 @@ impl StructuredRuntime for Agy {
         record: &SessionRecord,
         text: &str,
         wait: Duration,
+        delivery: Option<&str>,
     ) -> Result<Confirmation, SendRefusal> {
         if !is_ours(record) {
             return Err(SendRefusal::TargetChanged);
         }
-        dispatch_prompt(context, record, text, wait)
+        dispatch_prompt(context, record, text, wait, delivery)
     }
     fn interrupt(&self, context: &CliContext, record: &SessionRecord) -> Result<Outcome, Refusal> {
         if !is_ours(record) {

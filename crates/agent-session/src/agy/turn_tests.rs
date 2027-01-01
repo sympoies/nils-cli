@@ -36,7 +36,7 @@ while IFS= read -r line; do
       printf '%s' "$line" | grep -q '"sessionId":"'$SID'"' || exit 30
       printf '%s' "$line" | grep -q 'synthetic prompt' || exit 31
       touch prompt-seen
-      printf '%s\n' '{"jsonrpc":"2.0","method":"session/request_permission","id":31,"params":{"options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/request_permission","id":31,"params":{"sessionId":"'$SID'","options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]}}'
       IFS= read -r reply || exit 32
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk"}}}'
       if [ -f open-tool ]; then
@@ -715,7 +715,13 @@ fn launch_runs_an_unattended_command_and_worktree_write() {
         r#"{"toolPermission":"always-proceed","useG1Credits":true}"#,
     )
     .unwrap();
-    let denied = super::send::dispatch(&h.context, &record, "next prompt", Duration::from_secs(1));
+    let denied = super::send::dispatch(
+        &h.context,
+        &record,
+        "next prompt",
+        Duration::from_secs(1),
+        None,
+    );
     assert!(
         denied.is_err(),
         "credits-enabled agy must not receive a prompt"
