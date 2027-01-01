@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod activity_archive_tests;
 mod adapter;
 mod blocked_activity;
 pub mod claude_failure;

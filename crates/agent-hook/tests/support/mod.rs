@@ -8,6 +8,21 @@ use std::process::{Command, Stdio};
 use nils_test_support::cmd::{CmdOptions, CmdOutput, run_resolved};
 use sha2::{Digest, Sha256};
 
+pub const ACTIVITY_POLICY: &str = r#"schema_version = "agent-hook.policy.v1"
+bundle_id = "runtime-kit"
+version = "2026.07.20.1"
+
+[[rules]]
+id = "session.activity"
+products = ["codex", "claude"]
+events = ["UserPromptSubmit", "PreToolUse"]
+priority = 10
+mode = "enforce"
+failure_posture = "closed"
+override_class = "locked"
+capability = { id = "agent-session.activity.v1", reason_code = "activity-recorded" }
+"#;
+
 pub struct Fixture {
     _temp: tempfile::TempDir,
     pub root: PathBuf,

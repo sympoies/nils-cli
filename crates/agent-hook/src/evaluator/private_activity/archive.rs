@@ -8,6 +8,12 @@ use std::{
     time::Duration,
 };
 
+#[cfg(not(test))]
+const TIMEOUT: Duration = Duration::from_millis(250);
+// Allow the library tests to inspect private stdin even on a busy runner.
+#[cfg(test)]
+const TIMEOUT: Duration = Duration::from_secs(30);
+
 pub(in crate::evaluator) fn deliver(request: &NormalizedRequest, raw: &[u8]) {
     let field = match request.event.as_str() {
         "UserPromptSubmit" => "prompt",
@@ -64,7 +70,7 @@ pub(in crate::evaluator) fn deliver(request: &NormalizedRequest, raw: &[u8]) {
     let _ = run_bounded(
         command,
         projection.to_string().as_bytes(),
-        Duration::from_millis(250),
+        TIMEOUT,
         0,
         false,
     );

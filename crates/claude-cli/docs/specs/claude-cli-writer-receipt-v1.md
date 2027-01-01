@@ -6,6 +6,8 @@ It shares the account writer with `auth remote pull --all`. It does not contact
 an authority/provider, refresh, change authority profiles, select a default,
 write `.current`, prune other accounts, or advertise a consumer capability.
 
+For per-account Keychain evidence, request [writer receipts v2](claude-cli-writer-receipt-v2.md).
+
 ## Input and admission
 
 The snapshot is a single JSON profile payload with `profile`, `claudeAiOauth`,

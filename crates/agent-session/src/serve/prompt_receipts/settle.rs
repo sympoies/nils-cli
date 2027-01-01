@@ -159,7 +159,7 @@ fn decide(state: &ServeState, checked: ResultRecord) -> Result<Option<Decision>,
     let Some(original) = store::lookup(context, receipt)? else {
         return Ok(None);
     };
-    if original.receipt.outcome != Outcome::Unknown {
+    if original.receipt.outcome != Outcome::Unknown || original.receipt.provider_failure.is_some() {
         return Ok(Some(Decision::Return(Box::new(original))));
     }
     let receipt = &original.receipt;

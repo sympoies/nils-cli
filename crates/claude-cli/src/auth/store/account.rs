@@ -1,5 +1,7 @@
 use super::*;
-use crate::auth::writer_receipt::{Context, Receipt, Store, invalidate, store_step, verify};
+use crate::auth::writer_receipt::{
+    Context, Receipt, Store, invalidate, project_keychain, store_step, verify,
+};
 
 pub fn write_account_access_only(
     accounts_dir: &Path,
@@ -102,11 +104,7 @@ pub(crate) fn write_account_publication(
             write_config_account(&config_dir.join(".claude.json"), account, seed)?;
             verify(&config_dir, Store::Config, account)
         })?;
-        let keychain = keychain::project_for_config_dir(
-            &config_dir.to_string_lossy(),
-            &access,
-            keychain_mode,
-        )?;
+        let keychain = project_keychain(&config_dir, &mut receipt, &access, keychain_mode)?;
         // Re-read after projection as well: an external writer cannot turn a
         // changed store into successful evidence during this publication.
         if receipt.is_some() {
@@ -120,7 +118,7 @@ pub(crate) fn write_account_publication(
         Ok(keychain)
     })()?;
     if let Some(receipt) = receipt.as_mut() {
-        receipt.complete(&config_dir)?;
+        receipt.complete(&config_dir, keychain_mode)?;
     }
     Ok(AccountWrite {
         config_dir,

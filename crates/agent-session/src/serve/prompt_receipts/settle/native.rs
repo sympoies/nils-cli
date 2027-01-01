@@ -14,7 +14,10 @@ pub(super) fn not_delivered(
     let Some(dispatched_at) = dispatch.dispatch_time(context, &original.receipt) else {
         return false;
     };
-    if original.native_confirmation.is_some() || !continuously_idle(context, record, dispatched_at)
+    // The bridge may have written this prompt. Only its proof settles that.
+    if dispatch.delivery.is_some()
+        || original.native_confirmation.is_some()
+        || !continuously_idle(context, record, dispatched_at)
     {
         return false;
     }

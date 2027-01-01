@@ -1,5 +1,6 @@
 //! Token-free, completion-last evidence. Consumers must publish and read back
 //! afresh under the accounts lock; a saved receipt is never a capability claim.
+use super::keychain::{self, Mode, Projection};
 use super::remote::generation;
 use super::store::{self, AuthError, AuthResult};
 use nils_common::fs;
@@ -9,19 +10,38 @@ use std::path::Path;
 
 pub(crate) const FILE: &str = ".claude-cli-writer-receipt.json";
 
+const V1: &str = "nils.claude-writer-receipt.v1";
+const V2: &str = "nils.claude-writer-receipt.v2";
+
 pub(crate) struct Context {
+    schema: &'static str,
     generation: Value,
     attempt: String,
 }
 
 impl Context {
+    pub(crate) fn records_keychain(&self) -> bool {
+        self.schema == V2
+    }
+
     pub(crate) fn from_payload(payload: &Value) -> AuthResult<Option<Self>> {
         let generation = generation::context(payload).map_err(|()| invalid())?;
+        let schema = payload.get("writer_receipt_schema");
         let Some(attempt) = payload.get("publication_attempt_id") else {
-            return Ok(None);
+            return if schema.is_some() {
+                Err(invalid())
+            } else {
+                Ok(None)
+            };
+        };
+        let schema = match schema {
+            None => V1,
+            Some(value) if value.as_str() == Some(V2) => V2,
+            Some(_) => return Err(invalid()),
         };
         let generation = generation.ok_or_else(invalid)?;
         Ok(Some(Self {
+            schema,
             generation: serde_json::to_value(generation).map_err(|_| invalid())?,
             attempt: attempt.as_str().ok_or_else(invalid)?.to_string(),
         }))
@@ -41,6 +61,9 @@ enum State {
     Pending,
     Verified,
     Failed,
+    Skipped,
+    NotRequired,
+    Unavailable,
 }
 
 #[derive(Debug, Serialize)]
@@ -52,6 +75,8 @@ struct Outcome {
 struct Stores {
     account_credentials: Outcome,
     account_config: Outcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keychain: Option<Outcome>,
 }
 
 #[derive(Clone, Copy)]
@@ -85,11 +110,14 @@ fn sync_dir(dir: &Path) -> AuthResult<()> {
 impl Receipt {
     pub(crate) fn begin(dir: &Path, context: &Context) -> AuthResult<Self> {
         let receipt = Self {
-            schema_version: "nils.claude-writer-receipt.v1",
+            schema_version: context.schema,
             credential_generation: context.generation.clone(),
             publication_attempt_id: context.attempt.clone(),
             state: "in_progress",
             stores: Stores {
+                keychain: context.records_keychain().then_some(Outcome {
+                    state: State::Pending,
+                }),
                 account_credentials: Outcome {
                     state: State::Pending,
                 },
@@ -115,9 +143,13 @@ impl Receipt {
         }
     }
 
-    pub(crate) fn complete(&mut self, dir: &Path) -> AuthResult<()> {
+    pub(crate) fn complete(&mut self, dir: &Path, mode: Mode) -> AuthResult<()> {
         if !matches!(self.stores.account_credentials.state, State::Verified)
             || !matches!(self.stores.account_config.state, State::Verified)
+            || self.stores.keychain.as_ref().is_some_and(|outcome| {
+                matches!(outcome.state, State::Pending)
+                    || (mode == Mode::Required && !matches!(outcome.state, State::Verified))
+            })
         {
             return Err(failure());
         }
@@ -130,6 +162,37 @@ impl Receipt {
             return Err(err);
         }
         Ok(())
+    }
+}
+
+pub(crate) fn project_keychain(
+    dir: &Path,
+    receipt: &mut Option<Receipt>,
+    access: &Map<String, Value>,
+    mode: Mode,
+) -> AuthResult<&'static str> {
+    let Some(receipt) = receipt.as_mut().filter(|r| r.stores.keychain.is_some()) else {
+        return keychain::project_for_config_dir(&dir.to_string_lossy(), access, mode);
+    };
+    let result = keychain::project_verified(dir, access, mode);
+    let state = match &result {
+        Ok(Projection::Verified) => State::Verified,
+        Ok(Projection::Skipped) => State::Skipped,
+        Ok(Projection::NotRequired) => State::NotRequired,
+        Err(err) if err.code == "keychain-unavailable" => State::Unavailable,
+        Err(_) => State::Failed,
+    };
+    receipt.stores.keychain = Some(Outcome { state });
+    receipt.persist(dir)?;
+    match result {
+        Ok(Projection::Verified) => Ok("written"),
+        Ok(_) if mode == Mode::Required => Err(AuthError::runtime(
+            "keychain-unavailable",
+            "--keychain required needs a Keychain host",
+        )),
+        Ok(_) => Ok("off"),
+        Err(err) if mode == Mode::Required || err.code == "keychain-readback-failed" => Err(err),
+        Err(_) => Ok("unavailable"),
     }
 }
 

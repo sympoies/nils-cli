@@ -69,15 +69,22 @@ pub(super) fn deliver(
             args.origin.as_ref()
         },
     )?;
-    if let Some(key) = &args.guards.receipt_request_id {
-        crate::serve::prompt_receipts::evidence::capture_native(context, &record, key, None)?;
-    }
+    // A serve claim keeps the token in its own dispatch record.
+    let receipt_token = match &args.guards.receipt_request_id {
+        Some(key) => {
+            crate::serve::prompt_receipts::evidence::capture_native(context, &record, key, None)?
+        }
+        None => None,
+    };
     let wait = admission
         .deadline
         .saturating_duration_since(Instant::now())
         .min(evidence_budget)
         + preparation.evidence_budget;
-    let token = delivery.prepare_bridge(&record)?;
+    let token = match receipt_token {
+        Some(token) => Some(token),
+        None => delivery.prepare_bridge(&record)?,
+    };
     // An interrupted send must leave Unknown. Only an explicit pre-write
     // refusal can restore the negative evidence when the attempt drops.
     delivery.dispatch();

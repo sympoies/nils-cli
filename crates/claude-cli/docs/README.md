@@ -13,3 +13,4 @@ This crate owns Claude-specific CLI helpers that have moved out of zsh-kit shell
 - Workspace standards: `docs/runbooks/new-cli-crate-development-standard.md`
   and `docs/runbooks/cli-completion-development-standard.md`.
 - [Credential writer receipts v1](specs/claude-cli-writer-receipt-v1.md)
+- [Credential writer receipts v2 with Keychain readback](specs/claude-cli-writer-receipt-v2.md)
