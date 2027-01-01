@@ -17,7 +17,9 @@
 # Environment:
 #   ENV_GUARD_CARGO_ARGS  extra arguments for `cargo nextest run` (for example --offline)
 #   ENV_GUARD_SELECTION   newline-separated package|target|filter entries replacing the default
-#   ENV_GUARD_KEEP=1      keep the sentinel root after the run for inspection
+#   ENV_GUARD_KEEP=1      keep the sentinel root and the guard-created runtime
+#                         directory after the run for inspection; a directory
+#                         the caller supplied is never kept or removed here
 #   NEXTEST_TEST_THREADS  test thread limit, defaulting to NILS_CLI_RUNNER_MAX when set
 set -euo pipefail
 
@@ -57,13 +59,43 @@ root="$(mktemp -d "${TMPDIR:-/tmp}/nils-env-guard.XXXXXX")"
 # The tests' TMPDIR lives under this root. Production code refuses state paths
 # that contain a symlink, so resolve any symlink in the caller's TMPDIR here.
 root="$(cd -P -- "$root" && pwd -P)"
-if [[ "${ENV_GUARD_KEEP:-0}" != 1 ]]; then
-  trap 'rm -rf -- "$root"' EXIT
+
+# A private app-server socket sits at <XDG_RUNTIME_DIR>/agent-session/cx-<hex>,
+# 38 bytes past the runtime directory, and a host whose temp path is already
+# long leaves no room for it beside a directory nested under that path. So the
+# guard makes its own short runtime directory under /tmp rather than nesting one
+# under the caller's TMPDIR. Production code refuses a runtime directory that is
+# a symlink or reachable by group or other, so resolve the symlink in /tmp and
+# keep the mode at 0700. A caller-supplied XDG_RUNTIME_DIR is used unchanged;
+# `guard_runtime` stays empty for it so cleanup leaves the caller's directory.
+guard_runtime=""
+if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+  test_runtime_dir="$XDG_RUNTIME_DIR"
+else
+  test_runtime_dir="$(mktemp -d /tmp/nils-env-guard.XXXXXX)"
+  test_runtime_dir="$(cd -P -- "$test_runtime_dir" && pwd -P)"
+  chmod 700 "$test_runtime_dir"
+  guard_runtime="$test_runtime_dir"
 fi
+
+# An interrupted run tears its directories down like any other exit, and still
+# reports failure: the signal traps exit non-zero, which runs this one.
+cleanup() {
+  trap - EXIT INT TERM
+  if [[ "${ENV_GUARD_KEEP:-0}" != 1 ]]; then
+    if [[ -n "$guard_runtime" ]]; then
+      rm -rf -- "$guard_runtime"
+    fi
+    rm -rf -- "$root"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 sentinels="$root/sentinels"
 scratch="$root/scratch"
-mkdir -p "$sentinels" "$scratch/tmp" "$scratch/runtime" "$root/bin"
-chmod 700 "$scratch/runtime"
+mkdir -p "$sentinels" "$scratch/tmp" "$root/bin"
 
 sentinel_dirs=(home agent-home codex-home claude-home xdg-config xdg-state xdg-data xdg-cache secret-dir)
 for dir in "${sentinel_dirs[@]}"; do
@@ -113,7 +145,7 @@ poisoned_env() {
     LANG=C.UTF-8 \
     TERM=dumb \
     TMPDIR="$scratch/tmp" \
-    XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$scratch/runtime}" \
+    XDG_RUNTIME_DIR="$test_runtime_dir" \
     CARGO_HOME="$real_cargo_home" \
     RUSTUP_HOME="$real_rustup_home" \
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo_root/target}" \

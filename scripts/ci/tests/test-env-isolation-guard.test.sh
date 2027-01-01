@@ -158,4 +158,153 @@ exit 0'
 expect_pass "configured sccache cache writes stay outside poisoned XDG"
 unset ENV_GUARD_SELECTION
 
+# The runtime directory the guard hands the tests has to be able to host the
+# private app-server socket. The two codex_account resume_preparation tests
+# allocate exactly that socket, at
+#
+#   <XDG_RUNTIME_DIR>/agent-session/cx-<namespace>.sock
+#
+# "/agent-session/cx-" is 17 bytes, the namespace renders as
+# RUNTIME_NAMESPACE_BYTES * 2 = 16 hex digits, and ".sock" is 5, so the socket
+# adds 38 bytes to the runtime directory. The directory must fit in whichever
+# of the two applicable limits is smaller: the 103 path bytes macOS leaves in a
+# 104-byte sun_path after the terminating NUL, and the workspace's own budget.
+socket_suffix_bytes=$((17 + 16 + 5))
+macos_socket_path_bytes=$((104 - 1))
+workspace_socket_budget_bytes=100
+socket_path_budget=$macos_socket_path_bytes
+if [[ "$workspace_socket_budget_bytes" -lt "$socket_path_budget" ]]; then
+  socket_path_budget=$workspace_socket_budget_bytes
+fi
+max_runtime_dir_bytes=$((socket_path_budget - socket_suffix_bytes))
+
+# The guard clears the environment, so a fake can only report what it saw
+# through literal paths the harness reads back after the run. It records the
+# resolved path and the mode as well: the guard removes its own runtime
+# directory before the harness can inspect it, and both properties matter.
+observe_runtime_dir() {
+  write_fake_cargo "dir=\${XDG_RUNTIME_DIR-}
+printf '%s\n' \"\$dir\" >'$work/observed'
+printf '%s\n' \"\$(realpath \"\$dir\")\" >'$work/observed-resolved'
+ls -ld \"\$dir\" | cut -c 2-10 >'$work/observed-mode'"
+}
+
+expect_usable_runtime_dir() {
+  local name="$1" dir
+  dir="$(cat "$work/observed")"
+  if [[ "$dir" != /* ]]; then
+    echo "FAIL: $name: the tests saw no absolute runtime directory" >&2
+    exit 1
+  fi
+  if [[ ${#dir} -gt "$max_runtime_dir_bytes" ]]; then
+    echo "FAIL: $name: the runtime directory is ${#dir} bytes; the socket needs it within $max_runtime_dir_bytes" >&2
+    exit 1
+  fi
+  # Production code refuses a runtime directory that contains a symlink.
+  if [[ "$(cat "$work/observed-resolved")" != "$dir" ]]; then
+    echo "FAIL: $name: the runtime directory contains a symlink" >&2
+    exit 1
+  fi
+  # Production code refuses one that is not private to its owner.
+  if [[ "$(cat "$work/observed-mode")" != "rwx------" ]]; then
+    echo "FAIL: $name: the runtime directory is not mode 0700" >&2
+    exit 1
+  fi
+  echo "ok: $name"
+}
+
+expect_runtime_dir_removed() {
+  local name="$1" dir
+  dir="$(cat "$work/observed")"
+  if [[ -z "$dir" ]]; then
+    echo "FAIL: $name: the guard did not report a runtime directory" >&2
+    exit 1
+  fi
+  if [[ -e "$dir" ]]; then
+    echo "FAIL: $name: the runtime directory outlived the run" >&2
+    exit 1
+  fi
+  echo "ok: $name"
+}
+
+# A caller temp directory can be long enough that the socket name no longer
+# fits beside it, so the guard must not nest its runtime directory under it.
+long_component="$(printf 'x%.0s' {1..120})"
+long_tmp="$work/$long_component/$long_component"
+mkdir -p "$long_tmp"
+export ENV_GUARD_SELECTION='nils-agent-session|lib|'
+observe_runtime_dir
+TMPDIR="$long_tmp" expect_pass "a long caller temp directory still runs the guard"
+expect_usable_runtime_dir "the runtime directory leaves room for the socket beside a long caller temp directory"
+expect_runtime_dir_removed "a passing run removes the runtime directory"
+
+# An empty value is not a usable directory either; it must fall back the same
+# way an unset one does.
+observe_runtime_dir
+XDG_RUNTIME_DIR= expect_pass "an empty caller runtime directory still runs the guard"
+expect_usable_runtime_dir "an empty caller runtime directory falls back to a usable one"
+
+# A directory the caller supplied is the caller's: it is used as given and the
+# guard leaves it alone.
+caller_runtime="$work/caller-runtime"
+mkdir -p "$caller_runtime"
+observe_runtime_dir
+XDG_RUNTIME_DIR="$caller_runtime" expect_pass "a caller-supplied runtime directory still runs the guard"
+observed="$(cat "$work/observed")"
+if [[ "$observed" != "$caller_runtime" ]]; then
+  echo "FAIL: the guard replaced the caller's runtime directory with '$observed'" >&2
+  exit 1
+fi
+if [[ ! -d "$caller_runtime" ]]; then
+  echo "FAIL: the guard removed the caller's runtime directory" >&2
+  exit 1
+fi
+echo "ok: a caller-supplied runtime directory is used unchanged and kept"
+
+# A failing run tears the run's directories down as well.
+write_fake_cargo "printf '%s\n' \"\${XDG_RUNTIME_DIR-}\" >'$work/observed'
+exit 7"
+expect_fail "a failing run fails the guard" "exited 7"
+expect_runtime_dir_removed "a failing run removes the runtime directory"
+
+# Bash defers a trapped signal until the foreground command returns, so the
+# fake holds the run open until the harness releases it after the interruption.
+# The fake is /bin/sh, so its wait stays POSIX.
+write_fake_cargo "printf '%s\n' \"\${XDG_RUNTIME_DIR-}\" >'$work/observed'
+printf x >'$work/started'
+waited=0
+while [ \"\$waited\" -lt 100 ]; do
+  test -e '$work/released' && break
+  sleep 0.1
+  waited=\$((waited + 1))
+done
+exit 0"
+bash "$guard" >"$work/out" 2>"$work/err" &
+guard_pid=$!
+reached=0
+for _ in {1..100}; do
+  [[ -e "$work/started" ]] && reached=1 && break
+  sleep 0.1
+done
+if [[ "$reached" != 1 ]]; then
+  echo "FAIL: the interrupted run never reached the tests" >&2
+  cat "$work/err" >&2
+  kill -TERM "$guard_pid" 2>/dev/null
+  printf x >"$work/released"
+  wait "$guard_pid" 2>/dev/null || true
+  exit 1
+fi
+kill -TERM "$guard_pid"
+printf x >"$work/released"
+set +e
+wait "$guard_pid"
+interrupted=$?
+set -e
+if [[ "$interrupted" -eq 0 ]]; then
+  echo "FAIL: an interrupted run reported success" >&2
+  exit 1
+fi
+expect_runtime_dir_removed "an interrupted run removes the runtime directory and still fails"
+unset ENV_GUARD_SELECTION
+
 echo "ok: test environment isolation guard"
