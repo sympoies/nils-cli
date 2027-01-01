@@ -2376,8 +2376,34 @@ operations:
         host: string
         repo: string
         ruleset: object
+        bypass_actors_visible: bool
         digest: string
     notes: "Missing bypass_actors means visibility is incomplete."
+
+  - id: repo.ruleset.replace
+    schema_version: cli.forge-cli.repo.ruleset.replace.v1
+    summary: Replace one existing repository-owned GitHub ruleset.
+    inputs:
+      - { name: "<id>", type: integer, required: true }
+      - { name: "--file", type: string, required: true }
+      - { name: "--expected-digest", type: string, required: false }
+    backends:
+      github: { program: gh, argv: [[api, "repos/{repo}/rulesets/{id}"], [api, "repos/{repo}/rulesets/{id}", --method, PUT, --input, "{payload}"], [api, "repos/{repo}/rulesets/{id}"]], env: { GH_HOST: "{resolved_authority}" } }
+      gitlab: provider_unsupported
+    output:
+      data:
+        provider: enum<github>
+        host: string
+        repo: string
+        id: integer
+        digest: string
+        desired_digest: string
+        observed_digest: optional<string>
+        before: object
+        after: object
+        changed: bool
+        dry_run: bool
+    notes: "Expected digest required for application. Read-only preview and identical plans send no mutation."
 
   - id: repo.settings.view
     schema_version: cli.forge-cli.repo.settings.view.v1

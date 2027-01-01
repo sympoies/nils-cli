@@ -161,12 +161,20 @@ pub(crate) fn classify(cli: &Cli) -> (&'static str, Effect, ProviderEffect, Vec<
         ),
         Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Ruleset(cmd)),
-        })) => (
-            cmd.operation(),
-            read,
-            network,
-            vec!["provider", "identity_policy"],
-        ),
+        })) => {
+            let (effect, provider) =
+                if matches!(cmd, crate::cli::RulesetCommand::Replace { .. }) && !cli.dry_run {
+                    (mutation, ProviderEffect::NetworkWrite)
+                } else {
+                    (read, network)
+                };
+            (
+                cmd.operation(),
+                effect,
+                provider,
+                vec!["provider", "identity_policy"],
+            )
+        }
         Some(Command::Repo(RepoArgs {
             command: Some(RepoCommand::Settings(RepoSettingsArgs { command })),
         })) => match command {

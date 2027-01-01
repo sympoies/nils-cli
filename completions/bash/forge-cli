@@ -568,6 +568,9 @@ _forge__cli() {
             forge__cli__help__repo__ruleset,list)
                 cmd="forge__cli__help__repo__ruleset__list"
                 ;;
+            forge__cli__help__repo__ruleset,replace)
+                cmd="forge__cli__help__repo__ruleset__replace"
+                ;;
             forge__cli__help__repo__settings,apply)
                 cmd="forge__cli__help__repo__settings__apply"
                 ;;
@@ -1477,6 +1480,9 @@ _forge__cli() {
             forge__cli__repo__help__ruleset,list)
                 cmd="forge__cli__repo__help__ruleset__list"
                 ;;
+            forge__cli__repo__help__ruleset,replace)
+                cmd="forge__cli__repo__help__ruleset__replace"
+                ;;
             forge__cli__repo__help__settings,apply)
                 cmd="forge__cli__repo__help__settings__apply"
                 ;;
@@ -1531,6 +1537,9 @@ _forge__cli() {
             forge__cli__repo__ruleset,list)
                 cmd="forge__cli__repo__ruleset__list"
                 ;;
+            forge__cli__repo__ruleset,replace)
+                cmd="forge__cli__repo__ruleset__replace"
+                ;;
             forge__cli__repo__ruleset__help,get)
                 cmd="forge__cli__repo__ruleset__help__get"
                 ;;
@@ -1539,6 +1548,9 @@ _forge__cli() {
                 ;;
             forge__cli__repo__ruleset__help,list)
                 cmd="forge__cli__repo__ruleset__help__list"
+                ;;
+            forge__cli__repo__ruleset__help,replace)
+                cmd="forge__cli__repo__ruleset__help__replace"
                 ;;
             forge__cli__repo__settings,apply)
                 cmd="forge__cli__repo__settings__apply"
@@ -4468,7 +4480,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__repo__ruleset)
-            opts="list get"
+            opts="list get replace"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -4496,6 +4508,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__repo__ruleset__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__help__repo__ruleset__replace)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -12824,7 +12850,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__help__ruleset)
-            opts="list get"
+            opts="list get replace"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -12852,6 +12878,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__help__ruleset__list)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__repo__help__ruleset__replace)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -13448,7 +13488,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__ruleset)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help list get help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help list get replace help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -13532,7 +13572,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__repo__ruleset__help)
-            opts="list get help"
+            opts="list get replace help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -13587,6 +13627,20 @@ _forge__cli() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        forge__cli__repo__ruleset__help__replace)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         forge__cli__repo__ruleset__list)
             opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
@@ -13594,6 +13648,56 @@ _forge__cli() {
                 return 0
             fi
             case "${prev}" in
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --remote)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --provider)
+                    COMPREPLY=($(compgen -W "github gitlab local" -- "${cur}"))
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --repo)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__repo__ruleset__replace)
+            opts="-h --file --expected-digest --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --file)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --expected-digest)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --format)
                     COMPREPLY=($(compgen -W "text json" -- "${cur}"))
                     return 0

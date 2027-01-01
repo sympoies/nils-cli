@@ -55,7 +55,16 @@ case "$2" in
  repos/example/widget/rulesets\?*) cat pages;;
  repos/example/widget/rulesets/7*)
  if test -n "$DENIED"; then echo "gh: (HTTP $DENIED)" >&2; exit 1; fi
- cat current;;
+ case "$*" in
+ *" --method PUT "*)
+    cat "$6" > sent
+    case "$ACK" in
+      lost) exit 1;;
+      throttle) echo 'API rate limit exceeded' >&2; exit 1;;
+    esac
+    cat after;;
+ *) if test -e sent; then cat after; else cat current; fi;;
+ esac;;
  *) exit 98;;
 esac
 "#;
@@ -190,3 +199,6 @@ fn ruleset_refuses_other_providers_and_wrong_targets() {
         assert!(out.stdout.contains("protection_unknown"), "{out:?}");
     }
 }
+
+#[path = "repo_protection/replace.rs"]
+mod replace;

@@ -203,6 +203,7 @@ Parity matrix (v1):
 | `repo archive` / `repo unarchive`                                       | read + `gh api -X PATCH repos/<slug> -f archived=true\|false` + read-back                                                                                                     | read + `glab api POST projects/<id>/archive\|unarchive` + read-back    | exact; an already-matching state is a noop (`changed=false`)                                                                                                             |
 | `repo delete`                                                           | read + `gh api -X DELETE repos/<slug>` + read-back (404 = gone)                                                                                                               | read + `glab api DELETE projects/<id>` + read-back                     | exact; `--confirm` required and must match the target; non-archived refused without `--allow-unarchived`; never prompted                                                 |
 | `repo ruleset` (list, get)                                              | GitHub repository rulesets REST API                                                                                                                                           | `provider_unsupported`                                                 | Selected identity required. Includes inherited policy.                                                                                                                   |
+| `repo ruleset` (replace)                                                | GitHub ruleset PUT                                                                                                                                                            | `provider_unsupported`                                                 | Complete JSON file, digest guard and verified readback.                                                                                                                  |
 | `repo settings` (view, diff, apply)                                     | read + `gh api repos/<slug>`; `apply` PATCHes only the differing keys and reads back; vulnerability alerts, security updates and CodeQL default setup use their own endpoints | `provider_unsupported`                                                 | GitHub-only; the baseline TOML drives drift detection (`diff` exits `10` on drift, `--org` scans non-archived non-fork repos); booleans transmit typed, never as strings |
 | `repo hook`, `org hook` (list, set-url, set-active, batch; org: create) | `gh api repos/<slug>/hooks…` and `gh api orgs/<org>/hooks…` (reads; `PATCH` of only `url` or only `active`; `POST` for create)                                                | `provider_unsupported`                                                 | GitHub-only; the secret is never output, and only `create` sends one (from an environment variable)                                                                      |
 | `inbox list`                                                            | `gh search prs/issues --json …`                                                                                                                                               | `glab api --hostname <host> …`                                         | normalized aggregation                                                                                                                                                   |
@@ -220,9 +221,11 @@ Parity matrix (v1):
 `source_type` and `source` fields distinguish the repository from its organization.
 `repo ruleset get 7 --format json` returns the rule under `data.ruleset` and
 a lowercase SHA-256 digest under `data.digest`. The digest covers the ID and
-visible state in compact JSON with recursively sorted keys. It excludes
-`_links`, `node_id`, `created_at`, `updated_at`, `source` and `source_type`.
-Ownership is checked separately. A missing `bypass_actors` means hidden data.
+visible state as compact JSON `{id, fields}` with sorted keys and unordered
+lists sorted by compact JSON, retaining duplicates. It excludes
+`_links`, `node_id`, `created_at`, `updated_at`, `source`, `source_type` and
+the caller-specific `current_user_can_bypass`.
+Ownership is checked separately. A missing `bypass_actors` sets `bypass_actors_visible=false`.
 
 Both commands require enforced `api_read` and keep one verified principal,
 profile, actor, host and repository. No ambient account or alternate profile
@@ -230,6 +233,62 @@ is used. [GitHub ruleset reads](https://docs.github.com/en/rest/repos/rules#get-
 require Metadata read or Rulesets read for fine-grained tokens. GitHub only
 returns bypass actors to callers with ruleset write access. HTTP 403, 404
 and unreadable responses return `protection_unknown`, never an empty result.
+
+### GitHub ruleset replacement
+
+Preview with `repo ruleset replace 7 --file rules.json --dry-run --format json`.
+Use the returned `digest` as `--expected-digest` when applying. Both preview
+and an identical plan report `changed=false` with the writable `before` and
+`after` states, current `digest` and `desired_digest`. A missing or stale
+digest on apply returns `protection_stale`. Preview needs only `api_read`.
+Apply also needs `api_write` and
+[GitHub Administration write](https://docs.github.com/en/rest/repos/rules#update-a-repository-ruleset).
+GitHub App write restrictions still apply.
+
+Supply the complete replacement object. For example, the following branch
+policy requires one app-bound check and has no bypass actors.
+
+```json
+{
+  "name": "checks",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "bypass_actors": [],
+  "rules": [{
+    "type": "required_status_checks",
+    "parameters": {
+      "strict_required_status_checks_policy": true,
+      "do_not_enforce_on_create": false,
+      "required_status_checks": [{ "context": "unit", "integration_id": 42 }]
+    }
+  }]
+}
+```
+
+All six top-level fields are mandatory. Branch and tag targets support
+`ref_name` with both lists. Each actor requires `actor_type`, `actor_id`
+(null for DeployKey and OrganizationAdmin) and `bypass_mode`. Use explicit
+empty lists to clear values. The supported rules without parameters are
+creation, deletion, required linear history, required signatures and
+non-fast-forward. For update, required deployments and merge queue supply
+all documented parameters. Status checks require both policy booleans and
+an integration ID per context. Pull requests require the five mandatory
+GitHub parameters and `allowed_merge_methods`. Other variants, push rules,
+unbound checks, unknown fields and incomplete input fail with
+`protection_invalid`. Unsupported or hidden current fields return
+`protection_unreadable`. Parent policy returns `ruleset_inherited`.
+
+### Protection write verification
+
+GitHub offers no atomic digest precondition. A concurrent edit between the
+last read and the write can be overwritten. Each changed plan sends one
+request, then reads the same ID independently. Every submitted field must
+match. An uncertain acknowledgement returns `protection_outcome_unknown`,
+a failed verification read returns `protection_readback_unverified` and
+different state returns `protection_readback_mismatch`. Inspect with get
+before acting again. The error includes the current and desired digests,
+plus `observed_digest` when readable. There is no replay, queue or rollback.
 
 "emulated" means the backend's native command differs in shape, but
 `forge-cli` normalises both into the same `cli.forge-cli.pr.checks.v1`
