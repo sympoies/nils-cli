@@ -73,13 +73,14 @@ fn collect(
     observed: Option<(jiff::Timestamp, read_cache::pane::Observation)>,
 ) -> Result<GlanceResult, CliError> {
     let (observed_at, observation) = observed.unzip();
-    let status = if prior_boot {
+    let mut status = if prior_boot {
         "stopped".to_string()
     } else if let Some(observation) = &observation {
         observation.status().to_string()
     } else {
         live_status(tmux_bin, &record.tmux_session)
     };
+    launching::settle(context, &record, &mut status);
     let (reconciled, status) =
         reconcile_startup_projection(context, record, status, observed_at.as_ref());
     record = reconciled;
