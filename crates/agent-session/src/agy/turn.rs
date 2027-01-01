@@ -446,7 +446,7 @@ impl Tracker {
 
     /// Observe a frame that arrived whole during the current turn.
     #[cfg(test)]
-    fn observe(&mut self, message: &Value) -> Option<Observation> {
+    pub(super) fn observe(&mut self, message: &Value) -> Option<Observation> {
         let received = self.turn.active.as_ref().map(|active| active.request);
         self.observe_received(message, received)
     }
