@@ -199,3 +199,19 @@ fn enodev_waits_for_in_flight_scope_unlink_and_fails_closed_otherwise() {
     ));
     assert_eq!(error_attempts, 1);
 }
+
+#[test]
+fn cgroup_kill_enoent_and_enodev_poll_in_flight_removal_while_other_errors_fail_closed() {
+    assert!(super::cgroup_kill_error_may_be_in_flight_removal(
+        &io::Error::from_raw_os_error(libc::ENODEV)
+    ));
+    assert!(super::cgroup_kill_error_may_be_in_flight_removal(
+        &io::Error::from_raw_os_error(libc::ENOENT)
+    ));
+    assert!(!super::cgroup_kill_error_may_be_in_flight_removal(
+        &io::Error::from_raw_os_error(libc::EBADF)
+    ));
+    assert!(!super::cgroup_kill_error_may_be_in_flight_removal(
+        &io::Error::from_raw_os_error(libc::EACCES)
+    ));
+}

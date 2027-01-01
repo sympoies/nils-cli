@@ -107,6 +107,14 @@ pub(super) fn tmux_kill_captured_runtime_with_timeout(
     }
 }
 
+/// Whether a `cgroup.kill` write error indicates the kernel has already marked
+/// the scope dead (`ENOENT` from `cgroup_kn_lock_live`) or deactivated its
+/// kernfs node (`ENODEV`) during an in-flight `rmdir`.
+#[cfg(target_os = "linux")]
+fn cgroup_kill_error_may_be_in_flight_removal(err: &io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(libc::ENODEV | libc::ENOENT))
+}
+
 /// Only a positively observed removal proves the scope's stop: a removal state
 /// that cannot be read must never count as removed.
 #[cfg(target_os = "linux")]
@@ -172,7 +180,7 @@ pub(super) fn terminate_captured_process_runtime(
             // removes the empty scope: its files fail with ENODEV while kernfs
             // drains before unlinking the directory. The pinned directory
             // proves that stop; the checks below still verify it.
-            Err(err) if err.raw_os_error() == Some(libc::ENODEV) => {
+            Err(err) if cgroup_kill_error_may_be_in_flight_removal(&err) => {
                 if !scope_removal_proves_stop_within(verify_timeout, || {
                     pinned_control_group_was_removed(&control_group.directory_fd)
                 }) {
