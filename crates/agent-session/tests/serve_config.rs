@@ -212,7 +212,7 @@ fn check_accepts_the_same_document_as_json() {
 }
 
 #[test]
-fn check_rejects_a_retired_retired_launch_profile_with_actionable_error() {
+fn check_rejects_an_unsupported_launch_profile_with_actionable_error() {
     let fixture = Fixture::new();
     let config = fixture.write(
         "serve.toml",
