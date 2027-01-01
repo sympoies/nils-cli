@@ -1,9 +1,6 @@
 //! Clap command tree and top-level dispatch for forge-cli.
 
-use std::ffi::OsString;
-use std::path::PathBuf;
-use std::str::FromStr;
-use std::time::Duration;
+use std::{ffi::OsString, path::PathBuf, str::FromStr, time::Duration};
 
 use clap::builder::{PossibleValue, TypedValueParser};
 use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand, ValueEnum};
@@ -15,6 +12,8 @@ use crate::error::ForgeError;
 use crate::ops;
 use crate::provider::ProviderHint;
 
+mod config;
+pub use config::ConfigCommand;
 mod parse_errors;
 use parse_errors::{detect_format_from_argv, render_clap_message};
 mod release;
@@ -267,6 +266,9 @@ fn valid_provider_selector(name: &str) -> bool {
 /// Top-level subcommand tree.
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Check the current checkout's .forge-cli.toml offline.
+    #[command(subcommand)]
+    Config(ConfigCommand),
     /// Manage named forge provider records.
     Provider(ProviderArgs),
     /// Pull / merge request lifecycle.
@@ -1623,6 +1625,7 @@ pub(crate) fn dispatch_parsed(cli: Cli) -> i32 {
     }
 
     let result = match cli.command {
+        Some(Command::Config(ConfigCommand::Check)) => config::run(format),
         Some(Command::Release(args)) => ops::release::run(&global, args.command, format),
         Some(Command::Workflow(args)) => ops::workflow::run(&global, args.command, format),
         Some(Command::Run(args)) => ops::run_rerun::run(&global, args.command, format),

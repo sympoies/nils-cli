@@ -6,7 +6,7 @@ mod attestation;
 pub use attestation::SupervisorAttestation;
 
 use super::{diagnostics, fail};
-use crate::config::ForgeConfig;
+use crate::config::{ForgeConfig, INVALID_SUPERVISORS};
 use crate::error::ForgeError;
 use crate::provider::Provider;
 
@@ -18,6 +18,11 @@ fn git_success(toplevel: &std::path::Path, args: &[&str]) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
+pub(super) struct SupervisorPolicy {
+    selectors: Vec<String>,
+    ignored_indexes: Vec<String>,
+}
+
 pub(super) fn trusted_supervisor_policy(
     repository: &str,
     provider: Provider,
@@ -26,7 +31,7 @@ pub(super) fn trusted_supervisor_policy(
     head: &str,
     base_ref: &str,
     remote: &str,
-) -> Result<(Vec<String>, Duration), ForgeError> {
+) -> Result<(SupervisorPolicy, Duration), ForgeError> {
     let workdir = std::env::current_dir().map_err(|_| diagnostics::checkout_unavailable())?;
     let toplevel = crate::ops::pr_create::find_git_toplevel(&workdir)
         .ok_or_else(diagnostics::checkout_unavailable)?;
@@ -96,8 +101,24 @@ pub(super) fn trusted_supervisor_policy(
     {
         return Err(diagnostics::policy_config_invalid());
     }
+    let selectors = config.review_handoff_supervisors.unwrap_or_default();
+    let mut ignored_indexes = Vec::new();
+    for warning in &config.warnings {
+        let Some(suffix) = warning.strip_prefix(INVALID_SUPERVISORS) else {
+            continue;
+        };
+        if selectors.is_empty() {
+            return Err(diagnostics::invalid_supervisors());
+        }
+        if let Some((index, _)) = suffix.strip_prefix('.').and_then(|s| s.split_once(':')) {
+            ignored_indexes.push(index.to_owned());
+        }
+    }
     Ok((
-        config.review_handoff_supervisors.unwrap_or_default(),
+        SupervisorPolicy {
+            selectors,
+            ignored_indexes,
+        },
         config
             .review_handoff_stale_after
             .unwrap_or_else(|| Duration::from_secs(2 * 60 * 60)),
@@ -107,22 +128,36 @@ pub(super) fn trusted_supervisor_policy(
 /// Match a session digest or authenticated attested role at the provider base. An empty
 /// list is named separately so the operator knows to configure one.
 pub(super) fn require_supervisor(
-    supervisors: &[String],
+    policy: &SupervisorPolicy,
     actor: &str,
 ) -> Result<Option<SupervisorAttestation>, ForgeError> {
+    let supervisors = &policy.selectors;
     if supervisors.iter().any(|supervisor| supervisor == actor) {
         return Ok(None);
     }
-    if supervisors.iter().any(|s| s.starts_with("role:")) {
-        return attestation::authenticate(supervisors, actor).map(Some);
-    }
-    Err(fail(
-        "review_writer_conflict",
-        if supervisors.is_empty() {
+    if supervisors.is_empty() {
+        return Err(fail(
+            "review_writer_conflict",
             "no repository-configured handoff supervisor exists at the provider base; add \
-             [review_handoff].supervisors on the base branch before takeover"
-        } else {
-            "only a repository-configured handoff supervisor may take over"
-        },
-    ))
+             [review_handoff].supervisors on the base branch before takeover",
+        ));
+    }
+    let result = if supervisors.iter().any(|s| s.starts_with("role:")) {
+        attestation::authenticate(supervisors, actor).map(Some)
+    } else {
+        Err(fail(
+            "review_writer_conflict",
+            "only a repository-configured handoff supervisor may take over",
+        ))
+    };
+    result.map_err(|mut error| {
+        if !policy.ignored_indexes.is_empty()
+            && let ForgeError::Validation { message, .. } = &mut error
+        {
+            message.push_str(" (ignored malformed entries at indexes ");
+            message.push_str(&policy.ignored_indexes.join(", "));
+            message.push(')');
+        }
+        error
+    })
 }
