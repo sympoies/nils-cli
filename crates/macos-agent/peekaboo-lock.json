@@ -1,24 +1,24 @@
 {
   "schema_version": 2,
   "repository": "https://github.com/openclaw/Peekaboo",
-  "tag": "v4.9.6",
-  "commit": "e08807d08c956471012b595a4d2bddb4dc8031ea",
-  "released_at": "2026-10-20T22:04:05Z",
+  "tag": "v4.11.1",
+  "commit": "587d099aebfad9b5b8764858f3b301d0fe800632",
+  "released_at": "2026-12-23T11:56:53Z",
   "license": {
     "spdx": "MIT",
-    "source": "https://github.com/openclaw/Peekaboo/blob/v4.9.6/LICENSE"
+    "source": "https://github.com/openclaw/Peekaboo/blob/v4.11.1/LICENSE"
   },
   "minimum_macos": "15.0",
   "assets": [
     {
       "kind": "cli",
       "name": "peekaboo-macos-universal.tar.gz",
-      "url": "https://github.com/openclaw/Peekaboo/releases/download/v4.9.6/peekaboo-macos-universal.tar.gz",
-      "sha256": "01bdd139b7b010630378bbf0e31f54f38fde4501a5805b2bf66b64521b7ceca2",
+      "url": "https://github.com/openclaw/Peekaboo/releases/download/v4.11.1/peekaboo-macos-universal.tar.gz",
+      "sha256": "12dcda62c5120eaabef1343e52ce5f0491110c5eaf759b7b58bb88bcb8883517",
       "archive_root": "peekaboo-macos-universal",
       "executable": "peekaboo",
-      "executable_sha256": "8905299aabe23649dc259a30863f11a02ea66d4e90024260a12c5ceb1fdf8e01",
-      "bridge_build": "4.9.6 (4.9.6)",
+      "executable_sha256": "0f398eb4a8be3d907b82be2d4d9b1d6965f550f87e5ca2681e94824eb00f1e7f",
+      "bridge_build": "4.11.1 (4.11.1)",
       "architectures": [
         "arm64",
         "x86_64"
@@ -31,7 +31,7 @@
       "runtime_libraries": [
         {
           "name": "libswiftCompatibilitySpan.dylib",
-          "sha256": "1494ac3b87798ace618b601779624c43a85cc9644fa9f2f35554aa06cd3bdf42",
+          "sha256": "158dcbbd2908621c8639f20136368c367ea38fa316ba979ee5c1903379c97c6b",
           "architectures": [
             "arm64",
             "x86_64"
@@ -41,13 +41,13 @@
     },
     {
       "kind": "app",
-      "name": "Peekaboo-4.9.6.app.zip",
-      "url": "https://github.com/openclaw/Peekaboo/releases/download/v4.9.6/Peekaboo-4.9.6.app.zip",
-      "sha256": "eab12d6ffa348de3b74e4f69ea420a63611ceab198a4aea81e1c166e7089eaed",
+      "name": "Peekaboo-4.11.1.app.zip",
+      "url": "https://github.com/openclaw/Peekaboo/releases/download/v4.11.1/Peekaboo-4.11.1.app.zip",
+      "sha256": "01bb2b6c7ecec784c146a7b832f24549235c6aa05397e1e24205b882add697ee",
       "archive_root": "Peekaboo.app",
       "executable": "Contents/MacOS/Peekaboo",
-      "executable_sha256": "5d22f2f67befcea9b48cd1ce7dbb6bd9aad7addb648a1cb459ddb20b0412c5ae",
-      "bridge_build": "4.9.6 (4090699)",
+      "executable_sha256": "68ccf8d170d6fc0c22eff3fd84a2a754113fccc69592d7b0d51c8f47dd454bb2",
+      "bridge_build": "4.11.1 (4110199)",
       "architectures": [
         "arm64",
         "x86_64"
@@ -234,6 +234,62 @@
           "bridge_build": "4.8.0 (4080099)",
           "architectures": [
             "arm64"
+          ],
+          "bundle_id": "boo.peekaboo.mac",
+          "signing_authority": "Developer ID Application: OpenClaw Foundation (FWJYW4S8P8)",
+          "team_id": "FWJYW4S8P8",
+          "notarization": {
+            "policy": "required"
+          }
+        }
+      ]
+    },
+    {
+      "tag": "v4.9.6",
+      "commit": "e08807d08c956471012b595a4d2bddb4dc8031ea",
+      "minimum_macos": "15.0",
+      "assets": [
+        {
+          "kind": "cli",
+          "name": "peekaboo-macos-universal.tar.gz",
+          "url": "https://github.com/openclaw/Peekaboo/releases/download/v4.9.6/peekaboo-macos-universal.tar.gz",
+          "sha256": "01bdd139b7b010630378bbf0e31f54f38fde4501a5805b2bf66b64521b7ceca2",
+          "archive_root": "peekaboo-macos-universal",
+          "executable": "peekaboo",
+          "executable_sha256": "8905299aabe23649dc259a30863f11a02ea66d4e90024260a12c5ceb1fdf8e01",
+          "bridge_build": "4.9.6 (4.9.6)",
+          "architectures": [
+            "arm64",
+            "x86_64"
+          ],
+          "signing_authority": "Developer ID Application: OpenClaw Foundation (FWJYW4S8P8)",
+          "team_id": "FWJYW4S8P8",
+          "notarization": {
+            "policy": "required"
+          },
+          "runtime_libraries": [
+            {
+              "name": "libswiftCompatibilitySpan.dylib",
+              "sha256": "1494ac3b87798ace618b601779624c43a85cc9644fa9f2f35554aa06cd3bdf42",
+              "architectures": [
+                "arm64",
+                "x86_64"
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "app",
+          "name": "Peekaboo-4.9.6.app.zip",
+          "url": "https://github.com/openclaw/Peekaboo/releases/download/v4.9.6/Peekaboo-4.9.6.app.zip",
+          "sha256": "eab12d6ffa348de3b74e4f69ea420a63611ceab198a4aea81e1c166e7089eaed",
+          "archive_root": "Peekaboo.app",
+          "executable": "Contents/MacOS/Peekaboo",
+          "executable_sha256": "5d22f2f67befcea9b48cd1ce7dbb6bd9aad7addb648a1cb459ddb20b0412c5ae",
+          "bridge_build": "4.9.6 (4090699)",
+          "architectures": [
+            "arm64",
+            "x86_64"
           ],
           "bundle_id": "boo.peekaboo.mac",
           "signing_authority": "Developer ID Application: OpenClaw Foundation (FWJYW4S8P8)",

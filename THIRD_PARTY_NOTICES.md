@@ -3990,9 +3990,9 @@ This file documents third-party notice-file discovery for Rust crates used by th
 
 ## Locked Runtime Backend Notice
 
-### Peekaboo v4.9.6
+### Peekaboo v4.11.1
 
 - License: `MIT`
-- Source: <https://github.com/openclaw/Peekaboo/tree/v4.9.6>
-- License text: <https://github.com/openclaw/Peekaboo/blob/v4.9.6/LICENSE>
+- Source: <https://github.com/openclaw/Peekaboo/tree/v4.11.1>
+- License text: <https://github.com/openclaw/Peekaboo/blob/v4.11.1/LICENSE>
 - Distribution model: official release assets are downloaded on demand, verified against the immutable lock, and are not embedded in nils-cli release artifacts.

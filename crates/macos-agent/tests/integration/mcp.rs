@@ -113,6 +113,67 @@ done
 }
 
 #[test]
+fn the_adapter_cannot_be_made_to_serve_http_mcp() {
+    let harness = common::MacosAgentHarness::new();
+    let cwd = TempDir::new().expect("cwd");
+    let fake = cwd.path().join("peekaboo");
+    let argv_log = cwd.path().join("upstream-argv");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MCP_ARGV_LOG\"\n",
+    )
+    .expect("fake");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let run = |args: &[&str]| {
+        let options = harness
+            .cmd_options(cwd.path())
+            .with_env(
+                "NILS_MACOS_AGENT_PEEKABOO_BIN",
+                fake.to_str().expect("fake"),
+            )
+            .with_env("MCP_ARGV_LOG", argv_log.to_str().expect("argv log"))
+            .with_env("PEEKABOO_MCP_HTTP_TOKEN", "seed-http-token")
+            .with_stdin_str("");
+        harness.run_with_options(cwd.path(), args, options)
+    };
+    let out_dir = cwd.path().join("mcp-journal");
+    let out_dir = out_dir.to_str().expect("out");
+
+    for option in ["--transport", "--port", "--host-address"] {
+        let refused = run(&["mcp", "--out-dir", out_dir, option, "http"]);
+        assert_eq!(refused.code, 64, "{option}: {}", refused.stderr_text());
+    }
+    let exec = run(&[
+        "exec",
+        "--out-dir",
+        cwd.path().join("exec-journal").to_str().expect("out"),
+        "--expected",
+        "no server starts",
+        "--",
+        "mcp",
+        "serve",
+        "--transport",
+        "http",
+    ]);
+    assert_eq!(exec.code, 78, "{}", exec.stderr_text());
+    assert!(!argv_log.exists(), "a refused request reached the backend");
+
+    let served = run(&["mcp", "--out-dir", out_dir]);
+    assert_eq!(served.code, 0, "{}", served.stderr_text());
+    let argv = fs::read_to_string(&argv_log).expect("backend argv");
+    let servers: Vec<&str> = argv
+        .lines()
+        .filter(|line| line.starts_with("mcp "))
+        .collect();
+    assert_eq!(servers.len(), 1, "{argv}");
+    assert!(
+        servers[0].starts_with("mcp serve --transport stdio --"),
+        "{argv}"
+    );
+    assert!(!argv.contains("http"), "{argv}");
+}
+
+#[test]
 fn idless_mutating_tool_call_is_rejected_before_upstream_execution() {
     let harness = common::MacosAgentHarness::new();
     let cwd = TempDir::new().expect("cwd");
