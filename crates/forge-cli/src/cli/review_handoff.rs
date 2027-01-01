@@ -41,6 +41,10 @@ pub enum PrReviewHandoffCommand {
     /// Reviewer-owned surrender of the current assignment generation.
     Surrender(PrReviewHandoffSurrenderArgs),
     /// Explicit coordinator revocation with a required reason and fresh generation.
+    ///
+    /// For coordinator-retired, only valid supervisors at the provider base count.
+    /// Malformed entries are ignored. Run `forge-cli config check` in the base
+    /// checkout to locate invalid entries by index.
     Recover(PrReviewHandoffReturnArgs),
 }
 

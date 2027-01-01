@@ -42,6 +42,8 @@ pub use test_first::TestFirstPolicy;
 /// File name searched upward from CWD.
 pub const CONFIG_FILE_NAME: &str = ".forge-cli.toml";
 
+pub(crate) const INVALID_SUPERVISORS: &str = "invalid-config-value:review_handoff.supervisors";
+
 /// File name of the user-global config under
 /// `${XDG_CONFIG_HOME:-$HOME/.config}/forge-cli/`.
 pub const GLOBAL_CONFIG_FILE_NAME: &str = "config.toml";
@@ -246,6 +248,13 @@ impl ForgeConfig {
         toml::from_str::<Value>(contents).map(|value| parse_value(&value))
     }
 
+    fn parse_or_warn(contents: &str) -> Self {
+        Self::parse_content(contents).unwrap_or_else(|err| Self {
+            warnings: vec![toml_warning("parse_error", &err)],
+            ..Self::default()
+        })
+    }
+
     /// Search upward from `start_dir` (inclusive) for `.forge-cli.toml`,
     /// stopping at `git_toplevel` (inclusive). Both paths must be absolute.
     /// If `git_toplevel` is `None`, the loader walks all the way up to the
@@ -261,6 +270,13 @@ impl ForgeConfig {
         let Some(found) = find_config_file(start_dir, git_toplevel) else {
             return Self::default();
         };
+        if !found.is_file() {
+            return Self {
+                warnings: vec!["invalid-config-value:read_error:expected a readable file".into()],
+                source_path: Some(found),
+                ..Self::default()
+            };
+        }
         let contents = match std::fs::read_to_string(&found) {
             Ok(s) => s,
             Err(err) => {
@@ -271,17 +287,7 @@ impl ForgeConfig {
                 return cfg;
             }
         };
-        let value: Value = match toml::from_str(&contents) {
-            Ok(v) => v,
-            Err(err) => {
-                let mut cfg = Self::default();
-                cfg.warnings
-                    .push(format!("invalid-config-value:parse_error:{err}"));
-                cfg.source_path = Some(found);
-                return cfg;
-            }
-        };
-        let mut cfg = parse_value(&value);
+        let mut cfg = Self::parse_or_warn(&contents);
         cfg.source_path = Some(found);
         cfg
     }
@@ -308,15 +314,7 @@ impl ForgeConfig {
                 .to_string_lossy()
                 .replace('\\', "/");
             if let Some(contents) = git_show(&top, git_ref, &rel_path) {
-                let mut cfg = match toml::from_str::<Value>(&contents) {
-                    Ok(value) => parse_value(&value),
-                    Err(err) => {
-                        let mut cfg = Self::default();
-                        cfg.warnings
-                            .push(format!("invalid-config-value:parse_error:{err}"));
-                        cfg
-                    }
-                };
+                let mut cfg = Self::parse_or_warn(&contents);
                 cfg.source_path = Some(top.join(rel_path));
                 return cfg;
             }
@@ -364,7 +362,7 @@ impl ForgeConfig {
             Err(err) => {
                 invalid
                     .warnings
-                    .push(format!("invalid-config-value:global_parse_error:{err}"));
+                    .push(toml_warning("global_parse_error", &err));
                 invalid
             }
         };
@@ -661,12 +659,23 @@ fn global_config_path() -> Option<PathBuf> {
     Some(base.join("forge-cli").join(GLOBAL_CONFIG_FILE_NAME))
 }
 
+// TOML's Display includes source lines, which can contain supervisor selectors.
+fn toml_warning(kind: &str, error: &toml::de::Error) -> String {
+    let location = error
+        .span()
+        .map(|span| format!(" at byte {}", span.start))
+        .unwrap_or_default();
+    format!("invalid-config-value:{kind}:invalid TOML{location}")
+}
+
 fn find_config_file(start_dir: &Path, git_toplevel: Option<&Path>) -> Option<PathBuf> {
     let toplevel = git_toplevel.map(canonical_or_path);
     let mut cursor = Some(canonical_or_path(start_dir));
     while let Some(dir) = cursor {
         let candidate = dir.join(CONFIG_FILE_NAME);
-        if candidate.is_file() {
+        // Only an absent path permits looking for a parent configuration.
+        if !matches!(candidate.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
             return Some(candidate);
         }
         if let Some(top) = toplevel.as_ref()
@@ -954,20 +963,17 @@ fn parse_review_handoff(table: &toml::map::Map<String, Value>, cfg: &mut ForgeCo
         }
         match key.as_str() {
             "supervisors" => {
+                // An explicit list always replaces lower layers, even if nothing survives.
+                let supervisors = cfg.review_handoff_supervisors.insert(Vec::new());
                 let Some(items) = value.as_array() else {
-                    cfg.warnings.push(
-                        "invalid-config-value:review_handoff.supervisors:not_an_array".into(),
-                    );
+                    cfg.warnings
+                        .push(format!("{INVALID_SUPERVISORS}:not_an_array"));
                     continue;
                 };
-                let mut supervisors = Vec::new();
-                let mut valid = true;
                 for (index, item) in items.iter().enumerate() {
                     let Some(selector) = item.as_str() else {
-                        valid = false;
-                        cfg.warnings.push(format!(
-                            "invalid-config-value:review_handoff.supervisors.{index}"
-                        ));
+                        cfg.warnings
+                            .push(format!("{INVALID_SUPERVISORS}.{index}:not_a_string"));
                         continue;
                     };
                     let hex = selector.strip_prefix("sha256:").unwrap_or_default();
@@ -986,19 +992,20 @@ fn parse_review_handoff(table: &toml::map::Map<String, Value>, cfg: &mut ForgeCo
                                 .bytes()
                                 .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()))
                     {
-                        valid = false;
+                        let prefix = ["role:", "sha256:"]
+                            .into_iter()
+                            .find(|prefix| selector.starts_with(prefix))
+                            .unwrap_or("unknown");
                         cfg.warnings.push(format!(
-                            "invalid-config-value:review_handoff.supervisors.{index}"
+                            "{INVALID_SUPERVISORS}.{index}:prefix={prefix} length={}",
+                            selector.len()
                         ));
                         continue;
                     }
                     supervisors.push(selector.to_string());
                 }
-                if valid {
-                    supervisors.sort();
-                    supervisors.dedup();
-                    cfg.review_handoff_supervisors = Some(supervisors);
-                }
+                supervisors.sort();
+                supervisors.dedup();
             }
             "stale_after" => {
                 let Some(raw) = value.as_str() else {
@@ -1222,6 +1229,24 @@ mod tests {
     }
 
     #[test]
+    fn review_handoff_keeps_valid_supervisors_beside_a_malformed_digest() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let config = ForgeConfig::parse_content(&format!(
+            r#"[review_handoff]
+supervisors = ["role:build-captain", "{digest}", "sha256:not-64-hex"]"#
+        ))
+        .unwrap();
+        assert_eq!(
+            config.review_handoff_supervisors,
+            Some(vec!["role:build-captain".into(), digest])
+        );
+        assert_eq!(
+            config.warnings,
+            ["invalid-config-value:review_handoff.supervisors.2:prefix=sha256: length=17"]
+        );
+    }
+
+    #[test]
     fn review_handoff_supervisor_roles_require_bounded_exact_identifiers() {
         use pretty_assertions::assert_eq;
         let parse = |source: &str| parse_value(&toml::from_str::<Value>(source).unwrap());
@@ -1231,10 +1256,48 @@ mod tests {
             repo.review_handoff_supervisors,
             Some(vec!["role:coordinator".into(), "role:steward".into()])
         );
-        for selector in ["role:", "role:invalid role", "initiator:operator"] {
+        for selector in [
+            "role:",
+            "role:invalid role",
+            "initiator:operator",
+            " role:pilot",
+            "role:pilot ",
+            "Role:pilot",
+            &format!("role:{}", "x".repeat(129)),
+            &format!("sha256:{}", "A".repeat(64)),
+        ] {
             let invalid = parse(&format!("[review_handoff]\nsupervisors = [\"{selector}\"]"));
-            assert!(invalid.review_handoff_supervisors.is_none());
+            assert_eq!(invalid.review_handoff_supervisors, Some(vec![]));
+            assert_eq!(invalid.warnings.len(), 1);
+            assert!(
+                invalid.warnings[0]
+                    .starts_with("invalid-config-value:review_handoff.supervisors.0:")
+            );
         }
+    }
+
+    #[test]
+    fn review_handoff_explicit_lists_replace_lower_layers_and_deduplicate() {
+        let parse =
+            |body: &str| ForgeConfig::parse_content(&format!("[review_handoff]\n{body}")).unwrap();
+        let absent = parse("");
+        assert_eq!(absent.review_handoff_supervisors, None);
+        assert!(absent.warnings.is_empty());
+        for (value, warnings) in [("[]", 0), ("1", 1), ("[false, 'role:bad role']", 2)] {
+            let top = parse(&format!("supervisors = {value}"));
+            assert_eq!(top.warnings.len(), warnings);
+            let merged = parse("supervisors = ['role:lower']").overlaid_by(top);
+            assert_eq!(merged.review_handoff_supervisors, Some(vec![]));
+        }
+        let mixed = parse("supervisors = ['role:Pilot', 42, 'role:Pilot', 'role:pilot']");
+        assert_eq!(
+            mixed.review_handoff_supervisors,
+            Some(vec!["role:Pilot".into(), "role:pilot".into()])
+        );
+        assert_eq!(
+            mixed.warnings,
+            ["invalid-config-value:review_handoff.supervisors.1:not_a_string"]
+        );
     }
 
     #[test]
@@ -1251,7 +1314,7 @@ mod tests {
         );
         let invalid =
             parse("[review_handoff]\nsupervisors = [\"private-id\"]\nstale_after = \"0s\"");
-        assert!(invalid.review_handoff_supervisors.is_none());
+        assert_eq!(invalid.review_handoff_supervisors, Some(vec![]));
         assert!(invalid.review_handoff_stale_after.is_none());
     }
 
