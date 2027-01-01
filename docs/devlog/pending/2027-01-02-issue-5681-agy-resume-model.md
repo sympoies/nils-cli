@@ -29,7 +29,7 @@
 
 ### Evidence
 
-- Six exact-resume cases failed on the pre-edit baseline while 77 pre-existing
+- Five exact-resume cases failed on the pre-edit baseline while 77 pre-existing
   resume cases passed, and the five review cases failed again on the first
   delivered head; both runs are recorded with test-first-evidence. Two further
   cases landed after the first red run: History resume, which shares the exact
