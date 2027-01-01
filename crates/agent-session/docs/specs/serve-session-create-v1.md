@@ -111,9 +111,11 @@ before sending notice metadata; the preceding release ignores those fields.
   The server resolves the profile's executable, provider config root, readiness command, and auto-resume
   capability. Callers cannot submit or override those fields.
 
-  On a fresh Codex create, `--oss`, `model_provider=ollama`, and `model_provider=lmstudio`
-  skip account binding. So does a custom provider defined in `agent_args` under the selected
-  `model_providers.<id>` unless it sets `requires_openai_auth=true`. In these cases the daemon
+  On a fresh Codex create, the daemon skips account binding for `--oss` or a `model_provider`
+  of `ollama`, `lmstudio`, `amazon-bedrock`, `amazon-bedrock-runtime` or `gcp`.
+  It also skips binding when `agent_args` defines the selected custom provider under
+  `model_providers.<id>` without `requires_openai_auth=true`. Both quoted and unquoted
+  fields count, including `-c model_providers.local.name=Local`. In these cases the daemon
   skips the broker default and passes the initial prompt to launch once. An explicit `account`
   or `codex_account` returns HTTP 400 `codex-account-provider-conflict` before any broker call,
   session creation, or launch.

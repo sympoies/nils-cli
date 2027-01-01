@@ -189,6 +189,80 @@ async fn lmstudio_refuses_account() {
     .await;
 }
 
+fn unquoted_provider_args() -> Vec<String> {
+    vec![
+        "-c".into(),
+        "model_provider=local".into(),
+        "-c".into(),
+        "model_providers.local.name=Local".into(),
+        "-c".into(),
+        "model_providers.local.base_url=http://127.0.0.1:1/v1".into(),
+    ]
+}
+
+#[tokio::test]
+async fn unquoted_provider_skips_default() {
+    assert_direct_launch("codex-unquoted", unquoted_provider_args()).await;
+}
+
+#[tokio::test]
+async fn unquoted_provider_refuses_account() {
+    assert_account_conflict(
+        "codex-unquoted-explicit",
+        "account",
+        unquoted_provider_args(),
+    )
+    .await;
+}
+
+fn builtin_args(provider: &str) -> Vec<String> {
+    vec!["-c".into(), format!("model_provider={provider}")]
+}
+
+#[tokio::test]
+async fn amazon_bedrock_skips_default() {
+    assert_direct_launch("codex-amazon-bedrock", builtin_args("amazon-bedrock")).await;
+}
+
+#[tokio::test]
+async fn amazon_bedrock_refuses_account() {
+    assert_account_conflict(
+        "codex-amazon-bedrock-explicit",
+        "account",
+        builtin_args("amazon-bedrock"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn amazon_bedrock_runtime_skips_default() {
+    assert_direct_launch(
+        "codex-amazon-bedrock-runtime",
+        builtin_args("amazon-bedrock-runtime"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn amazon_bedrock_runtime_refuses_account() {
+    assert_account_conflict(
+        "codex-amazon-bedrock-runtime-explicit",
+        "account",
+        builtin_args("amazon-bedrock-runtime"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn gcp_skips_default() {
+    assert_direct_launch("codex-gcp", builtin_args("gcp")).await;
+}
+
+#[tokio::test]
+async fn gcp_refuses_account() {
+    assert_account_conflict("codex-gcp-explicit", "account", builtin_args("gcp")).await;
+}
+
 fn explicit_no_auth_cases() -> [(&'static str, Vec<String>); 6] {
     [
         ("codex-custom-no-auth", non_openai_custom_provider_args()),

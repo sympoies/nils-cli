@@ -174,12 +174,14 @@ Claude custom `ANTHROPIC_BASE_URL` or direct API/auth-token launch overrides
 make accounts inapplicable. For Codex, `--oss` always makes accounts inapplicable.
 Otherwise the selected `model_provider` determines applicability.
 
-- The built-in `ollama` and `lmstudio` providers do not use broker accounts.
+- The built-in providers `ollama`, `lmstudio`, `amazon-bedrock`,
+  `amazon-bedrock-runtime` and `gcp` do not use broker accounts.
 - The reserved `openai` provider uses accounts even if an override sets
   `model_providers.openai.requires_openai_auth=false`.
 - If launch arguments define the selected custom provider under `model_providers.<id>`,
   accounts apply only with `requires_openai_auth=true`. An omitted key defaults to
-  `false`. Naming a custom provider alone leaves accounts applicable because its
+  `false`. Unquoted fields such as `-c model_providers.local.name=Local` also
+  count as a definition. Naming a custom provider alone leaves accounts applicable because its
   definition may be in `config.toml`, which the daemon does not read.
 
 Ordinary broker backends retain `applicable: true` even if current broker or

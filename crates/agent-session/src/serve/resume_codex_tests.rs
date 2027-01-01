@@ -66,6 +66,15 @@ async fn codex_target_preflight_is_read_only_and_create_rechecks_the_pinned_acco
         ],
         vec!["-c", "model_provider=ollama"],
         vec!["-c", "model_provider=lmstudio"],
+        vec![
+            "-c",
+            "model_provider=local",
+            "-c",
+            "model_providers.local.name=Local",
+        ],
+        vec!["-c", "model_provider=amazon-bedrock"],
+        vec!["-c", "model_provider=amazon-bedrock-runtime"],
+        vec!["-c", "model_provider=gcp"],
     ] {
         let (status, refused) = post(
             router(st.clone()),

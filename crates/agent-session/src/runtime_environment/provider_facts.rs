@@ -103,25 +103,19 @@ fn derive(agent: &str, args: &[String], ambient: bool) -> Launch {
                 _ => None,
             };
             if let Some(config) = config.filter(|value| value.len() <= 64 * 1024) {
-                if let Some(("model_provider", raw)) = config
-                    .split_once('=')
-                    .map(|(key, value)| (key.trim(), value.trim()))
-                {
-                    let quoted = format!("value={raw}")
-                        .parse::<toml_edit::DocumentMut>()
-                        .ok()
-                        .and_then(|doc| {
-                            doc.get("value")
-                                .and_then(toml_edit::Item::as_str)
-                                .map(str::to_string)
-                        });
-                    provider = quoted.unwrap_or_else(|| raw.to_string());
-                }
-                let Ok(doc) = config.parse::<toml_edit::DocumentMut>() else {
+                let Some((key, raw)) = config.split_once('=') else {
                     continue;
                 };
-                if let Some(value) = doc.get("model_provider").and_then(toml_edit::Item::as_str) {
-                    provider = value.to_string();
+                // Codex treats a non-TOML override value as a plain string.
+                // Keep the dotted key so unquoted fields still define a provider.
+                let Ok(doc) = config.parse::<toml_edit::DocumentMut>().or_else(|_| {
+                    let value = toml_edit::Value::from(raw.trim());
+                    format!("{key}={value}").parse::<toml_edit::DocumentMut>()
+                }) else {
+                    continue;
+                };
+                if let Some(value) = doc.get("model_provider") {
+                    provider = value.as_str().unwrap_or(raw.trim()).to_string();
                 }
                 if let Some(providers) = doc
                     .get("model_providers")
@@ -160,7 +154,7 @@ fn derive(agent: &str, args: &[String], ambient: bool) -> Launch {
     } else if agent == "codex" {
         facts.account_applicable &= match provider.as_str() {
             "openai" => true,
-            "ollama" | "lmstudio" => false,
+            "ollama" | "lmstudio" | "amazon-bedrock" | "amazon-bedrock-runtime" | "gcp" => false,
             // A name alone may refer to a provider defined in config.toml.
             _ => provider_auth.get(&provider).copied().unwrap_or(true),
         };
