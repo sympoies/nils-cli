@@ -200,8 +200,9 @@ The [agy provider](../specs/agy-provider-design.md#transcript-and-resume)
 loads the original conversation in its recorded workspace and home before
 accepting a follow-up.
 
-For a Codex or Claude conversation with a retained, account-bound managed
-source, or a deleted Claude source with an explicitly selected broker account:
+Use these commands for a retained, account-bound Codex or Claude source.
+They also cover [guarded Codex deletion](#recovery-evidence-for-guarded-codex-deletion)
+on the local CLI and deleted Claude sources with an explicit broker account.
 
 ```bash
 agent-session start --agent codex --resume PROVIDER_SESSION_ID --check-resume --format json
@@ -265,8 +266,8 @@ fallback. A queued or failed Claude switch requires an explicit selection of the
 bound account to cancel it; otherwise admission returns
 `resume-account-transition-pending`. Read-only checks never settle an intent.
 
-Codex requires proof that the broker binding was applied to the retained
-source runtime. When control disconnects, the binding becomes `pending` and
+For a retained Codex source, the broker binding must have been applied to
+the source runtime. When control disconnects, the binding becomes `pending` and
 live input stays blocked until the control rebinds. If the runtime exits
 before reconnecting, resume can use the saved proof only when its launch ID,
 account and binding revision still match and the runtime is proven stopped.
@@ -1242,8 +1243,30 @@ snapshot does not change the earlier stop verdict or authorize signaling.
 For interactive Codex sessions, `--if-stopped` and `--if-idle` report
 `recovery.status` in the JSON result. A value of `published` means the
 private store recorded verified stop evidence for the original account and
-one exact local rollout. Deleted-source resume remains closed. Ordinary
-`delete` and `--leave-processes` never issue this evidence.
+one exact local rollout. Ordinary `delete` and `--leave-processes` never
+issue this evidence. Deleting a newer source cannot revive an older receipt.
+
+Before deletion, record the provider conversation UUID. On the same host,
+use the same private state directory and boot, within 24 hours of deletion.
+Run the check first. If it succeeds, start a new managed session.
+
+```bash
+agent-session start --agent codex --resume PROVIDER_SESSION_ID --check-resume --format json
+agent-session start --agent codex --resume PROVIDER_SESSION_ID --format json
+```
+
+The local CLI recovers the original working directory and applied account.
+An explicit `--account` must match, and the broker must still list it. Keep
+the original provider root and rollout in place. Changed or duplicate history,
+an incomplete scan, uncertain process exit or missing authority blocks recovery.
+An explicit account cannot replace missing evidence. Console and cross-host
+moves cannot use this receipt.
+
+The check neither consumes nor reserves evidence. Start rechecks it and
+spends it before creating the replacement. A failure or lost response after
+that point can leave no reusable receipt. Inspect `agent-session list` and
+the replacement's status before taking any further action. Do not retry
+automatically or copy receipt files to recover a launch.
 
 - An ineligible source can still be deleted. The result reports
   `unavailable` and a `recovery.reason`, such as `binding-unavailable`,

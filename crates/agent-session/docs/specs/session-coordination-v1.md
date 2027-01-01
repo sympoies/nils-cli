@@ -106,8 +106,7 @@ The private evidence format is `agent-session.deleted-codex-resume.v1`.
 Eligible Codex deletions with `--if-stopped` or `--if-idle` take the provider
 conversation lock before the session record lock. The writer rereads the
 source, checks the applied binding and verified exit, and stages a private
-receipt. A staged file alone grants no authority. Deleted-source admission
-remains closed.
+receipt. A staged file alone grants no authority.
 
 The writer holds both locks through revocation, the session directory rename
 and publication. Only after a successful rename and a closed broker check
@@ -134,8 +133,49 @@ evidence. Retrying deletion cannot activate an earlier stage.
   missing boot identity and the exact expiry instant all fail verification.
   Verification never consumes or repairs evidence. Registry maintenance
   expires entries. The hourly service sweep examines at most 64 directory
-  entries per pass and removes only expired, well-formed receipts whose IDs
-  match their filenames, including unpublished stages.
+  entries per pass. It removes expired receipts and reclaims unregistered
+  files, including consumed receipts, only after checking the file identity
+  and schema. For unexpired files it must also acquire the existing
+  conversation lock without waiting and confirm the registry no longer
+  references the receipt. This protects a stage awaiting publication.
+
+### Local admission after guarded Codex deletion
+
+Only local `start --resume` and `--check-resume` can consult this evidence,
+and only after a successful source scan returns zero records. The daemon
+and move protocol retain their existing requirements. A busy, unreadable
+or conflicting source cannot be bypassed. The original source ID must
+remain absent. The CLI checks the exact tmux name, current and prior
+process boundaries, move exclusions, account applicability, broker listing
+and transport. An omitted account resolves from the receipt. An explicit
+account must agree.
+
+Discovery must finish within the provider scan budget and find one matching
+file across the original sessions tree, even when multiple files name the
+same working directory. The CLI checks the relative path, canonical cwd,
+metadata, byte count and SHA-256 on a single opened file. It compares file
+identity and timestamps before and after reading. A read-only check makes
+no claim and creates no socket, prompt, credential or operation.
+
+Start drops the observational source locks before taking the destination
+control lock and then the conversation lock. It releases destination control
+and repeats admission under conversation exclusion. After runtime preparation
+it rescans, requires zero matching records and checks the former ID's directory
+is absent without following links. The replacement must have a different ID.
+There is no matching source guard in this case. Locking a vanished ID could
+deadlock two starts that request each other's former IDs.
+
+Under the registry lock, start verifies
+the exact entry, receipt bytes, time, boot, broker and effects again and
+atomically removes the entry. That lock is released before ordinary creation.
+The conversation lock and any matching record guards remain held through
+persistence and launch. A failed or uncertain claim cannot launch. A committed claim
+stays spent even if launch fails or its result is lost.
+
+Provisioning a broker for the conversation invalidates older authority in
+the same registry commit. Revocation also invalidates it for sessions that
+learned the conversation after provisioning. Guarded deletion can publish
+fresh evidence only after the normal deletion commit.
 
 ## Coordination modes and automatic presence
 
