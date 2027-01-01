@@ -16,6 +16,7 @@ mod queue_audit;
 mod quota_cache;
 mod rate_limit;
 mod replay;
+pub mod responses;
 pub mod session;
 mod unasserted;
 pub mod usage;
@@ -584,17 +585,29 @@ pub fn clean_gh(cmd: &mut Command) {
 }
 impl Authorization {
     pub fn finish(&self, success: bool, object: Option<&str>) -> Result<()> {
-        self.finish_execution(success, object, None)
+        self.finish_execution(
+            if success {
+                "execution_succeeded"
+            } else {
+                "execution_failed"
+            },
+            object,
+            None,
+        )
     }
 
     /// Record a throttled execution without implying a fallback or queued write.
     pub fn finish_rate_limited(&self) -> Result<()> {
-        self.finish_execution(false, None, Some("backend_rate_limited"))
+        self.finish_execution("execution_failed", None, Some("backend_rate_limited"))
+    }
+
+    pub fn finish_not_modified(&self) -> Result<()> {
+        self.finish_execution("not_modified", None, None)
     }
 
     fn finish_execution(
         &self,
-        success: bool,
+        outcome: &str,
         object: Option<&str>,
         reason: Option<&str>,
     ) -> Result<()> {
@@ -604,7 +617,7 @@ impl Authorization {
             "target":self.selection.target,"operation":self.selection.operation,"profile_id":self.selection.profile_id,
             "matched_rule":self.selection.matched_rule,"actor":self.actor,"session_binding":self.selection.session_binding,
             "signer":(self.selection.operation == Operation::Commit).then_some(&self.selection.profile.signing_fingerprint),
-            "outcome":if success {"execution_succeeded"} else {"execution_failed"},"object":object
+            "outcome":outcome,"object":object
         });
         if let Some(reason) = reason {
             record["reason"] = reason.into();

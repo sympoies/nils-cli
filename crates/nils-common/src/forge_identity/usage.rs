@@ -1,7 +1,7 @@
 //! Read-only summary of identity audit records grouped by principal, caller label, and command.
 //!
 //! One `authorized` record is one provider call that identity policy allowed. Any record
-//! that is neither `authorized` nor an `execution_*` follow-up is a refusal. Execution
+//! outside the known authorization, execution and metadata outcomes is a refusal. Execution
 //! follow-ups describe a call already counted, so they are not counted again.
 use super::{Error, Result, audit_log, state_home};
 use jiff::Timestamp;
@@ -79,7 +79,8 @@ fn summarize_dir(dir: &Path, since: Timestamp, until: Timestamp) -> Result<Usage
             match record["outcome"].as_str() {
                 Some("authorized") => counts.0 += 1,
                 Some(
-                    "execution_succeeded"
+                    "not_modified"
+                    | "execution_succeeded"
                     | "execution_failed"
                     | "language_mismatch_bypass"
                     | "private_terms_bypass"
@@ -151,6 +152,12 @@ mod tests {
                 Some("one"),
                 Some("sync"),
                 "execution_succeeded",
+            ),
+            rec(
+                "2026-01-02T00:00:01Z",
+                Some("one"),
+                Some("sync"),
+                "not_modified",
             ),
             // A fallback decision accompanies a counted call; it is neither a call nor a refusal.
             rec(

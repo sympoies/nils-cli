@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 struct Counts {
     rest: AtomicU64,
     graphql: AtomicU64,
+    not_modified: AtomicU64,
 }
 
 #[derive(Clone, Default)]
@@ -43,11 +44,15 @@ pub struct Snapshot {
     pub not_modified: u64,
 }
 
+pub fn record_not_modified() {
+    CURRENT.with_borrow(|calls| calls.0.not_modified.fetch_add(1, Relaxed));
+}
+
 pub fn snapshot() -> Snapshot {
     CURRENT.with_borrow(|calls| Snapshot {
         rest: calls.0.rest.load(Relaxed),
         graphql: calls.0.graphql.load(Relaxed),
-        not_modified: 0,
+        not_modified: calls.0.not_modified.load(Relaxed),
     })
 }
 

@@ -139,6 +139,18 @@ dispatch in its rate-limit category. Extra requests internal to `gh` are
 invisible unless individual responses are exposed, as in installation checks.
 These counts measure provider activity, not billed quota.
 
+### Conditional GitHub reads
+
+With a managed identity, `pr reviews --review-id` revalidates a complete native
+review using its ETag. Every read still authorizes the actor and checks the PR,
+viewer, head and review binding. The GraphQL summary and `gh pr view` remain
+fresh. Write preflights use unconditional reads. A missing or unusable entry
+means a full GET. A 304 with a missing or mismatched ETag requires a full GET
+within the existing budget. Authentication errors and timeouts never use stored data.
+
+The [identity policy](../../../nils-common/docs/specs/forge-identity-policy-v1.md#conditional-response-storage)
+describes storage, expiry and audit outcomes.
+
 ## Provider parity model
 
 `forge-cli` is a *router + wrapper*, not a client.

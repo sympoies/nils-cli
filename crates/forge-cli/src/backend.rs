@@ -18,6 +18,8 @@ use std::os::unix::process::CommandExt;
 use nils_common::forge_identity::provider_calls::Api;
 use serde::Serialize;
 
+pub(crate) mod conditional;
+
 use crate::cli::BINARY;
 use crate::error::ForgeError;
 use crate::provider::Provider;
@@ -86,6 +88,7 @@ pub struct BackendCall {
     pub argv: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
     pub(crate) single_attempt: bool,
+    pub(crate) revalidate: bool,
 }
 
 impl BackendCall {
@@ -101,6 +104,7 @@ impl BackendCall {
             argv,
             env: Vec::new(),
             single_attempt: false,
+            revalidate: false,
         };
         match program {
             BackendProgram::Gh => {
@@ -349,6 +353,9 @@ impl BackendRunner for ProcessRunner {
         }
         let deadline = timeout.and_then(|duration| started.checked_add(duration));
         let identity = crate::identity::prepare_api(call, &mut cmd, deadline)?;
+        let conditional = identity
+            .as_ref()
+            .and_then(|auth| conditional::Request::prepare(call, auth, &mut cmd));
         let remaining = if identity.is_some() {
             timeout.map(|duration| duration.saturating_sub(started.elapsed()))
         } else {
@@ -436,6 +443,11 @@ impl BackendRunner for ProcessRunner {
         if let Some(identity) = &identity {
             identity.redact_output(&mut output);
             identity.observe_output(&output);
+            if let Some(request) = conditional
+                && let Some(replayed) = request.finish(identity, &mut output)?
+            {
+                return Ok(replayed);
+            }
         }
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr_full = String::from_utf8_lossy(&output.stderr).into_owned();
