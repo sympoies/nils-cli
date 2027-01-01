@@ -142,10 +142,34 @@ test('green nightly reports per-platform timing and flags only the lane over bud
   await trackNightly({ ...options, result: 'success', junitDir: dir });
   assert.deepEqual(state.writes, []);
   const [report] = state.summary;
+  assert.doesNotMatch(report, /missing/i);
   assert.match(report, /\| Linux \| 2700 \| 26\.7 min \| 6\.7 min \| 3 \|/);
   assert.match(report, /\| macOS \| 2700 \| 25\.0 min \| 8\.3 min \| 3 \|/);
   assert.match(report, /Budget breach: Linux nextest wall 26\.7 min exceeds 25 min/);
   assert.doesNotMatch(report, /Budget breach: macOS/);
+});
+test('a missing partition cannot turn the other partition into a macOS total', async () => {
+  const { state, options } = fixture();
+  const dir = junitDir({
+    'junit-nextest': { tests: 20, time: 60, slow: 0 },
+    'junit-nextest-macos-1': { tests: 10, time: 30, slow: 1 },
+  });
+  await trackNightly({ ...options, result: 'success', junitDir: dir });
+  const [report] = state.summary;
+  assert.match(report, /Missing JUnit artifact: junit-nextest-macos-2/);
+  assert.match(report, /\| macOS \| n\/a \| n\/a \| n\/a \| n\/a \|/);
+  assert.match(report, /\| Linux \| 20 \|/);
+  assert.deepEqual(state.writes, []);
+});
+test('a failed download with no directory names every missing report in the tracker', async () => {
+  const { state, options } = fixture();
+  await trackNightly(options);
+  const { body } = state.writes[0];
+  for (const name of ['junit-nextest', 'junit-nextest-macos-1', 'junit-nextest-macos-2']) {
+    assert.match(body, new RegExp('Missing JUnit artifact: ' + name + '$', 'm'));
+  }
+  assert.match(body, /\| Linux \| n\/a \|/);
+  assert.match(body, /\| macOS \| n\/a \|/);
 });
 test('failed nightly puts the timing report inside the tracker section', async () => {
   const { state, options } = fixture();

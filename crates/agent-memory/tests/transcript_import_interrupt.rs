@@ -2,12 +2,21 @@
 //! during archive import and reconcile for Claude and Codex transcripts.
 
 use std::fs;
+use std::path::PathBuf;
 
 use agent_memory::transcript_import::{Harness, ImportOptions, LastTurn, Owner, Source, import};
-use agent_memory::{Archive, ArchiveConfig, Cls, Row, SessionContext, capture};
+use agent_memory::{Archive, ArchiveConfig, Cls, Outcome, Row, SessionContext, capture};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+/// The archive directory is a subdirectory of the TempDir: the spool directory
+/// is a sibling of the archive directory (`OsString::push` concatenates
+/// `.spool` without a separator), so a bare TempDir archive directory would
+/// leave `<tempdir>.spool` beside it when the TempDir is dropped.
+fn archive_dir(dir: &TempDir) -> PathBuf {
+    dir.path().join("archive")
+}
 
 fn owner() -> Owner {
     Owner {
@@ -24,7 +33,7 @@ fn import_options(dir: &TempDir, capture_kind: &'static str) -> ImportOptions {
         config: ArchiveConfig::resolve(
             &|_| None,
             Some("[archive]\nroles = [\"builder\"]"),
-            dir.path().into(),
+            archive_dir(dir),
         ),
         host: "host-a".into(),
         since: None,
@@ -41,7 +50,7 @@ fn import_options(dir: &TempDir, capture_kind: &'static str) -> ImportOptions {
 }
 
 fn read_archive_rows(dir: &TempDir) -> Vec<Row> {
-    let path = dir.path().join("builder/2026-12.host-a.jsonl");
+    let path = archive_dir(dir).join("builder/2026-12.host-a.jsonl");
     fs::read_to_string(path)
         .unwrap()
         .lines()
@@ -95,7 +104,7 @@ fn new_marker_id_preserves_completed_turn_without_id() {
         for kind in ["import", "reconcile"] {
             let dir = TempDir::new().unwrap();
             let options = import_options(&dir, kind);
-            let path = dir.path().join("builder/2026-12.host-a.jsonl");
+            let path = archive_dir(&dir).join("builder/2026-12.host-a.jsonl");
             assert_eq!(import(&sources, &options).unwrap().total_written(), 2);
             let before = fs::read(&path).unwrap();
             assert_eq!(import(&sources, &options).unwrap().total_written(), 0);
@@ -479,7 +488,7 @@ fn claude_reconcile_and_import_restore_cancelled_stop_reason_and_are_idempotent(
         );
 
         // Second reconcile adds no row and leaves archive bytes untouched.
-        let path = dir.path().join("builder/2026-12.host-a.jsonl");
+        let path = archive_dir(&dir).join("builder/2026-12.host-a.jsonl");
         let before = fs::read(&path).unwrap();
         let second = import(
             std::slice::from_ref(&source),
@@ -566,7 +575,7 @@ fn codex_reconcile_and_import_restore_cancelled_stop_reason_and_are_idempotent()
         );
 
         // Second reconcile adds no row and leaves archive bytes untouched.
-        let path = dir.path().join("builder/2026-12.host-a.jsonl");
+        let path = archive_dir(&dir).join("builder/2026-12.host-a.jsonl");
         let before = fs::read(&path).unwrap();
         let second = import(
             std::slice::from_ref(&source),
@@ -643,7 +652,7 @@ fn reconcile_does_not_duplicate_or_change_live_captured_interrupt_rows() {
         live_ids.push(rows[0].id.clone());
         archive.append(rows[0].clone());
     }
-    let path = dir.path().join("builder/2026-12.host-a.jsonl");
+    let path = archive_dir(&dir).join("builder/2026-12.host-a.jsonl");
     let live_lines: Vec<String> = fs::read_to_string(&path)
         .unwrap()
         .lines()
@@ -689,4 +698,61 @@ fn reconcile_does_not_duplicate_or_change_live_captured_interrupt_rows() {
         assert_eq!(matching[0].capture, "hook");
         assert_eq!(matching[0].stop_reason.as_deref(), Some("cancelled"));
     }
+}
+
+#[test]
+fn a_forced_spool_fallback_stays_inside_the_archive_tempdir() {
+    let dir = TempDir::new().unwrap();
+    let opts = import_options(&dir, "reconcile");
+    let archive = Archive::new(opts.config.clone());
+    let ctx = SessionContext {
+        role: Some("builder".into()),
+        session_id: "sess-1".into(),
+        host: "host-a".into(),
+        account: Some("acct-1".into()),
+        ..Default::default()
+    };
+    let ts_ms = "2026-12-10T10:05:01.000Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_millisecond();
+    // Hold the month lock so the append cannot store and falls back to the spool.
+    let month_lock = opts.config.dir.join("builder/2026-12.host-a.lock");
+    fs::create_dir_all(month_lock.parent().unwrap()).unwrap();
+    fs::write(&month_lock, "").unwrap();
+    let lock = fs::File::open(&month_lock).unwrap();
+    lock.lock().unwrap();
+    let rows = capture::claude_hook(
+        &ctx,
+        "Interrupt",
+        &json!({
+            "session_id": "prov-claude-int",
+            "prompt_id": "p-text",
+            "last_assistant_message": "partial claude text",
+        }),
+        ts_ms,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(archive.append(rows[0].clone()), Outcome::Spooled);
+    drop(lock);
+    // The spool sits beside the archive directory, so a bare TempDir archive
+    // directory would leave it behind when the TempDir is dropped. Only the
+    // TempDir itself may sit beside it in the process temp root.
+    let prefix = dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let beside: Vec<String> = fs::read_dir(dir.path().parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(prefix.as_str()))
+        .collect();
+    assert_eq!(
+        beside.len(),
+        1,
+        "entries beside the archive TempDir: {beside:?}"
+    );
 }

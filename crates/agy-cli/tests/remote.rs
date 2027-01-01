@@ -30,10 +30,10 @@ impl Env {
         let p = dir.path();
         fs::create_dir_all(p.join("bin")).unwrap();
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_agy-cli"), p.join("bin/agy-cli")).unwrap();
-        // Drops the host and runs the remote command as the authority.
+        // Drops the SSH option and host, then runs the remote command as the authority.
         script(
             &p.join("bin/ssh"),
-            "#!/bin/sh\nshift\n[ -n \"$FAKE_EXPORT\" ] && exec cat \"$FAKE_EXPORT\"\nHOME=\"$AUTHORITY_HOME\" \"$@\"\nrc=$?\n[ -n \"$TOUCH_ON_EXIT\" ] && printf concurrent > \"$TOUCH_ON_EXIT\"\nexit $rc\n",
+            "#!/bin/sh\nshift 3\n[ -n \"$FAKE_EXPORT\" ] && exec cat \"$FAKE_EXPORT\"\nHOME=\"$AUTHORITY_HOME\" \"$@\"\nrc=$?\n[ -n \"$TOUCH_ON_EXIT\" ] && printf concurrent > \"$TOUCH_ON_EXIT\"\nexit $rc\n",
         );
         script(
             &p.join("bin/agy"),

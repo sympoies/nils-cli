@@ -505,4 +505,6 @@ false. Ready exits `0`; unavailable exits `1`.
   them.
 
 Writer receipt production, local admitted-snapshot publication, invalidation,
-and recovery are specified in [writer receipts v1](claude-cli-writer-receipt-v1.md).
+and recovery are specified in [writer receipts v1](claude-cli-writer-receipt-v1.md)
+and [opt-in v2](claude-cli-writer-receipt-v2.md). A remote batch requesting
+v2 omits `into` and each `config_dir` from the result.

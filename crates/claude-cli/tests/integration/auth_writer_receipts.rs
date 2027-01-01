@@ -402,3 +402,6 @@ fn writer_receipt_delegated_logout_invalidates_before_upstream_failure() {
     assert_exit(&run(&["auth", "logout"], &options), 7);
     assert!(!tmp.path().join("accounts/alpha").join(RECEIPT).exists());
 }
+
+#[path = "auth_writer_keychain.rs"]
+mod keychain;

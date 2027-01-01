@@ -8,7 +8,7 @@
 
 mod named;
 use anyhow::Result;
-pub use named::probe;
+pub use named::{match_named, probe, retained_email};
 use nils_common::diag_output;
 use nils_common::provider_runtime::accounts::{self, AccountOutput};
 use nils_common::provider_runtime::remote::{self, AccessOnlyAdapter, RemoteSelector};

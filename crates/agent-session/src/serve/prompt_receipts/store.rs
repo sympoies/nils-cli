@@ -436,10 +436,7 @@ pub(super) fn finish_at(
         .map_err(persist_error)?;
     writer.lock().map_err(persist_error)?;
     if let Some(current) = read_result(&destination, &result.receipt)
-        && matches!(
-            current.receipt.outcome,
-            super::Outcome::Submitted | super::Outcome::CommandDispatched | super::Outcome::Refused
-        )
+        && current.receipt.is_final()
     {
         return Ok(current);
     }
@@ -506,28 +503,15 @@ pub(super) fn publish_confirmed(
     .map(Some)
 }
 
-/// Resolve an unknown agy result whose whole user turn reached its transcript.
-/// Only a result that is still unknown and holds the same baseline resolves.
-pub(super) fn publish_confirmed_by_history(
+/// Record why the turn of a delivered agy prompt ended without work.
+pub(super) fn publish_without_work(
     context: &CliContext,
     result: &ResultRecord,
-) -> Result<Option<ResultRecord>, CliError> {
-    let unresolved = lookup(context, &result.receipt)?.is_some_and(|current| {
-        current.receipt.outcome == super::Outcome::Unknown
-            && current.agy_baseline.is_some()
-            && current.agy_baseline == result.agy_baseline
-    });
-    if !unresolved {
-        return Ok(None);
-    }
-    publish(
-        context,
-        result,
-        None,
-        None,
-        super::DeliveryProof::TranscriptMatch,
-    )
-    .map(Some)
+    failure: super::bridge::ProviderFailure,
+) -> Result<ResultRecord, CliError> {
+    let mut sealed = ResultRecord::unknown(result.receipt.clone().without_work(failure));
+    sealed.status = 409;
+    finish_at(&path(context, &sealed.receipt), &sealed)
 }
 
 /// The exact payload identity recorded by the durable claim for this receipt.

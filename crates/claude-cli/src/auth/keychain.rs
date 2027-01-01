@@ -10,6 +10,7 @@ use nils_common::env as shared_env;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use super::store::{self, AuthError, AuthResult};
@@ -38,10 +39,14 @@ pub enum Mode {
 ///
 /// `CLAUDE_AUTH_KEYCHAIN=on|off` overrides the macOS default.
 pub fn enabled() -> bool {
+    setting().unwrap_or(cfg!(target_os = "macos"))
+}
+
+fn setting() -> Option<bool> {
     match shared_env::env_non_empty(KEYCHAIN_ENV).as_deref() {
-        Some("off") => false,
-        Some("on") => true,
-        _ => cfg!(target_os = "macos"),
+        Some("off") => Some(false),
+        Some("on") => Some(true),
+        _ => None,
     }
 }
 
@@ -181,14 +186,55 @@ fn project_service(
         }
         return Ok("off");
     }
-    let result = read_service_item(service).and_then(|item| {
-        let mut item = item.unwrap_or_default();
-        item.insert("claudeAiOauth".to_string(), Value::Object(access.clone()));
-        write_item(service, &Value::Object(item))
-    });
+    let result = update_service(service, access);
     match (result, mode) {
         (Ok(()), _) => Ok("written"),
         (Err(err), Mode::Required) => Err(err),
         (Err(_), _) => Ok("unavailable"),
     }
+}
+
+fn update_service(service: &str, access: &Map<String, Value>) -> AuthResult<()> {
+    let mut item = read_service_item(service)?.unwrap_or_default();
+    item.insert("claudeAiOauth".to_string(), Value::Object(access.clone()));
+    write_item(service, &Value::Object(item))
+}
+
+/// Only v2 requests this observation. Keep the uncollapsed write error even
+/// in auto mode so the receipt can distinguish failure from unavailability.
+pub(crate) enum Projection {
+    Skipped,
+    NotRequired,
+    Verified,
+}
+
+pub(crate) fn project_verified(
+    dir: &Path,
+    access: &Map<String, Value>,
+    mode: Mode,
+) -> AuthResult<Projection> {
+    let setting = setting();
+    if mode == Mode::Off || setting == Some(false) {
+        return Ok(Projection::Skipped);
+    }
+    if setting.is_none() && !cfg!(target_os = "macos") {
+        return Ok(Projection::NotRequired);
+    }
+    let dir = dir.to_str().ok_or_else(|| {
+        AuthError::data(
+            "account-dir-invalid",
+            "cannot identify the Keychain service",
+        )
+    })?;
+    let service = service_for_config_dir(dir);
+    update_service(&service, access)?;
+    if let Ok(Some(item)) = read_service_item(&service)
+        && item.get("claudeAiOauth").and_then(Value::as_object) == Some(access)
+    {
+        return Ok(Projection::Verified);
+    }
+    Err(AuthError::runtime(
+        "keychain-readback-failed",
+        "the Keychain item could not be verified",
+    ))
 }

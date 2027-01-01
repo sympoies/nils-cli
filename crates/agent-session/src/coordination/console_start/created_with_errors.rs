@@ -10,15 +10,33 @@ use serde_json::{Value, json};
 pub(crate) const EXIT: i32 = 20;
 pub(super) const OUTCOME: &str = "created_with_errors";
 
-/// The created session id an upstream error reports, when it has a safe shape.
-pub(super) fn id(details: &Value) -> Option<&str> {
-    details["created_session_id"].as_str().filter(|id| {
+fn valid_id(value: &Value) -> Option<&str> {
+    value.as_str().filter(|id| {
         !id.is_empty()
             && id.len() <= 128
             && id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     })
+}
+
+/// The created session id an upstream error reports, when it has a safe shape.
+pub(super) fn id(details: &Value) -> Option<&str> {
+    valid_id(&details["created_session_id"])
+}
+
+/// A 502 create-outcome-unknown may also name the session in error.session_id.
+/// If both keys are present, both must contain the same valid ID.
+pub(super) fn upstream_id(error: &Value) -> Option<&str> {
+    let details = &error["details"];
+    if error["code"] != "create-outcome-unknown" {
+        return id(details);
+    }
+    match (details.get("created_session_id"), error.get("session_id")) {
+        (Some(a), Some(b)) if a != b => None,
+        (Some(value), _) | (_, Some(value)) => valid_id(value),
+        (None, None) => None,
+    }
 }
 
 /// The daemon's answer: only the id, never upstream details.
@@ -77,5 +95,66 @@ mod tests {
         // A failure that never named a session keeps the plain not-recorded error.
         let error = super::super::persist_failed(&Err(CliError::runtime("refused", "no", None)));
         assert_eq!(id(error.details().expect("typed details")), None);
+    }
+
+    #[test]
+    fn upstream_id_accepts_session_id_only_for_create_outcome_unknown() {
+        assert_eq!(
+            upstream_id(&json!({
+                "code": "create-outcome-unknown",
+                "session_id": "edge-child-1"
+            })),
+            Some("edge-child-1")
+        );
+        assert_eq!(
+            upstream_id(&json!({
+                "code": "create-outcome-unknown",
+                "session_id": "edge-child-1",
+                "details": {"created_session_id": "edge-child-1"}
+            })),
+            Some("edge-child-1")
+        );
+        assert_eq!(
+            upstream_id(&json!({
+                "code": "create-outcome-unknown",
+                "details": {"created_session_id": "details-child-1"}
+            })),
+            Some("details-child-1")
+        );
+        for rejected in [
+            json!({"code": "create-outcome-unknown"}),
+            json!({"code": "create-outcome-unknown", "session_id": ""}),
+            json!({"code": "create-outcome-unknown", "session_id": "bad/id"}),
+            json!({"code": "create-outcome-unknown", "session_id": 42}),
+            json!({"code": "create-outcome-unknown", "session_id": "a".repeat(129)}),
+            json!({
+                "code": "create-outcome-unknown",
+                "session_id": "edge-child-1",
+                "details": {"created_session_id": "details-child-2"}
+            }),
+            json!({
+                "code": "create-outcome-unknown",
+                "session_id": "edge-child-1",
+                "details": {"created_session_id": "bad id"}
+            }),
+            json!({
+                "code": "create-outcome-unknown",
+                "session_id": "bad id",
+                "details": {"created_session_id": "details-child-2"}
+            }),
+            json!({"message": "bad gateway", "session_id": "ignored-child"}),
+            json!({"code": "console-start-unavailable", "session_id": "ignored-child"}),
+            json!({"code": "agent-profile-unavailable", "session_id": "ignored-child"}),
+        ] {
+            assert_eq!(upstream_id(&rejected), None, "{rejected}");
+        }
+        assert_eq!(
+            upstream_id(&json!({
+                "code": "console-start-unavailable",
+                "session_id": "ignored-child",
+                "details": {"created_session_id": "details-child-1"}
+            })),
+            Some("details-child-1")
+        );
     }
 }

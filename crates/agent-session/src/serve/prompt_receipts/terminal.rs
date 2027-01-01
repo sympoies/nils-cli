@@ -82,7 +82,10 @@ pub(in crate::serve) fn direct_failure(error: CliError) -> Response {
 }
 
 pub(super) fn failure(error: CliError) -> Response {
-    let details = error.details().cloned().unwrap_or(Value::Null);
+    let mut details = error.details().cloned().unwrap_or(Value::Null);
+    if let Some(failure) = bridge::ProviderFailure::of_error(error.code(), &details) {
+        details["provider_failure"] = json!(failure);
+    }
     let code = if refusal(error.code(), &details) {
         error.code()
     } else {

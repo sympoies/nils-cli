@@ -285,7 +285,7 @@ fn read_kind(home: &Path, kind: LoginKind, purpose: ReadPurpose) -> StoreResult<
     })
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -357,6 +357,7 @@ pub fn profile_files(dir: &Path) -> Vec<String> {
         .flatten()
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| name.ends_with(".json") && !name.starts_with('.'))
+        .filter(|name| dir.join(name).is_file())
         .collect();
     files.sort();
     files
@@ -391,11 +392,23 @@ pub fn match_live(
     live: &Login,
     live_email: Option<&str>,
 ) -> Option<(String, MatchMode, Profile)> {
+    match_profiles(saved_profiles(dir), live, live_email)
+}
+
+pub fn saved_profiles(dir: &Path) -> impl Iterator<Item = (String, Profile)> {
+    profile_files(dir).into_iter().filter_map(|file| {
+        let profile = read_profile(&dir.join(&file)).ok()?;
+        Some((file, profile))
+    })
+}
+
+pub fn match_profiles(
+    profiles: impl Iterator<Item = (String, Profile)>,
+    live: &Login,
+    live_email: Option<&str>,
+) -> Option<(String, MatchMode, Profile)> {
     let mut identity = None;
-    for file in profile_files(dir) {
-        let Ok(profile) = read_profile(&dir.join(&file)) else {
-            continue;
-        };
+    for (file, profile) in profiles {
         if profile.login.kind != live.kind {
             continue;
         }

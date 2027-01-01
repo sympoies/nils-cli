@@ -93,8 +93,7 @@ fn payload_hash(login: &Login) -> String {
     let mut hash = Sha256::new();
     hash.update([login.kind as u8]);
     hash.update(&login.payload);
-    let digest = hash.finalize();
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    store::hex(&hash.finalize())
 }
 
 /// The profile name when the live login is byte-identical to a saved profile.
@@ -116,7 +115,7 @@ fn cache_file(login: &Login) -> Option<PathBuf> {
 
 struct Cached {
     entry: CacheEntry,
-    name: Option<String>,
+    identity: Option<String>,
     stale: bool,
 }
 
@@ -132,11 +131,15 @@ fn read_cached(cache_file: &Path, ttl_seconds: u64) -> Option<Cached> {
     )
     .is_display_eligible()
         || entry.is_stale(now, ttl_seconds);
-    let name = content
+    let identity = content
         .lines()
-        .find_map(|line| line.strip_prefix("name="))
+        .find_map(|line| line.strip_prefix("identity="))
         .map(str::to_string);
-    Some(Cached { entry, name, stale })
+    Some(Cached {
+        entry,
+        identity,
+        stale,
+    })
 }
 
 fn resolve_ttl_seconds(cli_ttl: Option<&str>) -> Result<u64, ()> {
@@ -186,18 +189,40 @@ fn render_line(
     (!tokens.is_empty()).then(|| format!("{prefix}{}", tokens.join(" ")))
 }
 
-fn display_name(login: &Login, cached_name: Option<&str>) -> Option<String> {
+// The cache key binds this identity to the live login. Recheck the saved
+// account before displaying it, without storing its email or starting agy.
+fn identity_hash(email: &str) -> String {
+    store::hex(&Sha256::digest(email.to_ascii_lowercase()))
+}
+
+fn display_name(login: &Login, cached_identity: Option<&str>) -> Option<String> {
     let name_source = std::env::var("AGY_PROMPT_SEGMENT_NAME_SOURCE")
         .map(|value| value.to_ascii_lowercase())
         .unwrap_or_else(|_| "secret".into());
-    let name = exact_profile(login).or_else(|| cached_name.map(str::to_string))?;
-    if name_source != "email" {
-        return Some(name);
-    }
     let dir = store::secret_dir()?;
-    let email = store::read_profile(&dir.join(format!("{name}.json")))
-        .ok()?
-        .email?;
+    let email = crate::remote::retained_email(login);
+    let saved = store::match_live(&dir, login, email.as_deref())
+        .map(|(file, _, profile)| (file, profile))
+        .or_else(|| {
+            let identity = cached_identity?;
+            store::saved_profiles(&dir).find(|(_, profile)| {
+                profile.login.kind == login.kind
+                    && profile
+                        .email
+                        .as_deref()
+                        .is_some_and(|e| identity_hash(e) == identity)
+            })
+        });
+    let Some((file, profile)) = saved else {
+        if name_source == "email" {
+            return None;
+        }
+        return crate::remote::match_named(&dir, login).map(|(name, _, _)| name);
+    };
+    if name_source != "email" {
+        return file.strip_suffix(".json").map(str::to_owned);
+    }
+    let email = profile.email?;
     Some(
         if shared_env::env_truthy("AGY_PROMPT_SEGMENT_SHOW_FULL_EMAIL_ENABLED") {
             email
@@ -207,8 +232,8 @@ fn display_name(login: &Login, cached_name: Option<&str>) -> Option<String> {
     )
 }
 
-fn name_prefix(login: &Login, cached_name: Option<&str>) -> String {
-    match display_name(login, cached_name) {
+fn name_prefix(login: &Login, cached_identity: Option<&str>) -> String {
+    match display_name(login, cached_identity) {
         Some(name) if !name.trim().is_empty() => format!("{} ", name.trim()),
         _ => String::new(),
     }
@@ -315,15 +340,21 @@ fn refresh_blocking(login: &Login) -> Option<Cached> {
     let weekly = weekly_values(usage["windows"].as_array()?);
     let fetched_at = now_epoch();
     let mut text = render_cache_entry(fetched_at, &weekly)?;
-    let name = store::secret_dir().and_then(|dir| crate::account::profile_name_for(&dir, login));
-    if let Some(name) = &name {
-        text.push_str(&format!("\nname={name}"));
+    // Exact and retained-email matches can be recomputed locally. Only
+    // provider-confirmed saved identities need a hint on cached reads.
+    let identity = store::secret_dir()
+        .filter(|_| crate::remote::retained_email(login).is_none())
+        .and_then(|dir| crate::account::confirmed_saved_match(&dir, login))
+        .filter(|(_, mode, _)| *mode == store::MatchMode::Identity)
+        .and_then(|(_, _, profile)| profile.email.map(|email| identity_hash(&email)));
+    if let Some(identity) = &identity {
+        text.push_str(&format!("\nidentity={identity}"));
     }
     shared_fs::write_atomic(&cache_file, text.as_bytes(), shared_fs::SECRET_FILE_MODE).ok()?;
     write_last_attempt(&cache_file);
     Some(Cached {
         entry: parse_cache_entry(&text),
-        name,
+        identity,
         stale: false,
     })
 }
@@ -362,7 +393,7 @@ pub fn run(options: &PromptSegmentOptions) -> i32 {
         if let Some(cached) = refresh_blocking(&login) {
             print(render_line(
                 &cached.entry,
-                &name_prefix(&login, cached.name.as_deref()),
+                &name_prefix(&login, cached.identity.as_deref()),
                 show_5h,
                 time_format,
             ));
@@ -377,7 +408,7 @@ pub fn run(options: &PromptSegmentOptions) -> i32 {
     if let Some(cached) = &cached {
         let mut line = render_line(
             &cached.entry,
-            &name_prefix(&login, cached.name.as_deref()),
+            &name_prefix(&login, cached.identity.as_deref()),
             show_5h,
             time_format,
         );
@@ -437,7 +468,7 @@ pub fn status(output_json: bool) -> i32 {
     let would_render = match (&auth.login, &cached) {
         (Some(login), Some(cached)) => render_line(
             &cached.entry,
-            &name_prefix(login, cached.name.as_deref()),
+            &name_prefix(login, cached.identity.as_deref()),
             shared_env::env_truthy_or("AGY_PROMPT_SEGMENT_SHOW_5H_ENABLED", true),
             DEFAULT_TIME_FORMAT,
         )
