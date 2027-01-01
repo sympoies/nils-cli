@@ -17,6 +17,8 @@ pub(crate) struct Record {
     runtime_id: String,
     attempt_id: String,
     pub(crate) input_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) trimmed_shell_sha256: Option<String>,
     pub(crate) record_updated_at: String,
     outcome: Outcome,
 }
@@ -69,6 +71,11 @@ pub(crate) fn begin(
         runtime_id: runtime_id.into(),
         attempt_id: uuid::Uuid::new_v4().to_string(),
         input_sha256: key::input_digest(text),
+        trimmed_shell_sha256: if record.agent == "claude" {
+            crate::provider_prompt::receipt_transcript::trimmed_shell_digest(text)
+        } else {
+            None
+        },
         record_updated_at: record.updated_at.clone(),
         outcome: Outcome::Unknown,
     };

@@ -194,6 +194,61 @@ fn pair() -> String {
     )
 }
 
+async fn exact_sessions(fixture: &Fixture, id: &str, filter: &str) -> Vec<Value> {
+    let uri = format!("/history/sessions?q={id}&limit=50{filter}");
+    let (status, body) = fixture.request(&uri, true).await;
+    assert_eq!(status, StatusCode::OK);
+    body["data"]["sessions"].as_array().unwrap().clone()
+}
+
+async fn assert_first_turn(filter: &str) {
+    let fixture = Fixture::new();
+    assert!(exact_sessions(&fixture, ID, filter).await.is_empty());
+    fixture.write(ID, &pair());
+    let start = std::time::Instant::now();
+    let sessions = exact_sessions(&fixture, ID, filter).await;
+    assert_eq!(sessions.len(), 1, "expected the first bound agy turn");
+    assert_eq!(sessions[0]["provider_session_id"], ID);
+    let history = sessions[0]["id"].as_str().unwrap();
+    let uri = format!("/history/sessions/{history}/messages?direction=latest");
+    let (status, body) = fixture.request(&uri, true).await;
+    assert_eq!(status, StatusCode::OK);
+    let messages = body["data"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["text"], "first question");
+    assert_eq!(messages[1]["text"], "first answer");
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn exact_agy_first_turn() {
+    assert_first_turn("").await;
+}
+
+#[tokio::test]
+async fn exact_agy_first_turn_with_provider_filter() {
+    assert_first_turn("&provider=agy").await;
+}
+
+#[tokio::test]
+async fn exact_agy_requires_a_current_matching_binding() {
+    for id in [UNBOUND, ID] {
+        for filter in ["", "&provider=agy"] {
+            let fixture = Fixture::new();
+            assert!(exact_sessions(&fixture, id, filter).await.is_empty());
+            if id == ID {
+                fixture.bind("managed-agy", OTHER);
+            }
+            fixture.write(id, &pair());
+            assert!(exact_sessions(&fixture, id, filter).await.is_empty());
+            assert_eq!(
+                fixture.messages(id, "direction=latest").await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn history_audio_uses_the_bound_agy_user_request_only() {
     let f = Fixture::new();

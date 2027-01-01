@@ -13,6 +13,7 @@ pub mod context;
 pub(crate) mod delegation;
 pub(crate) mod deleted_codex;
 mod forwarding;
+pub(crate) mod handover;
 mod heartbeat_state;
 mod lock_holder;
 #[cfg(any(test, not(target_os = "linux")))]
@@ -3010,3 +3011,6 @@ mod poll_read_tests;
 
 #[cfg(test)]
 mod registry_busy_host_tests;
+
+#[cfg(test)]
+mod handover_tests;

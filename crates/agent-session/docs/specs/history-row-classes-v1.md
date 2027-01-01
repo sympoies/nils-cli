@@ -224,7 +224,11 @@ although its `text` is empty, because the object is its body.
 [Keyed Claude shell receipts](serve-prompt-v1.md) use the same input recognizer
 on the complete transcript text before display truncation. A new input can
 prove delivery only within the matching claim's conversation, incarnation
-and dispatch window. Output and queue bookkeeping cannot prove shell delivery.
+and dispatch window. Claude Code 2.1.354 can omit the whitespace after `!`
+when it starts a queued command. Receipt matching allows that omission only
+when no leading whitespace remains and the input has one possible owner.
+History preserves the command as recorded. Output and queue bookkeeping
+cannot prove shell delivery.
 
 Known limit: while a session is busy, Claude Code records the typed `!cmd` as a
 `queue-operation` enqueue whose `content` is `cmd`, with no shell marker and no
