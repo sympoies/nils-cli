@@ -118,7 +118,13 @@ fn completion_bash_candidates_remain_context_aware() {
     }
 
     let auth_login_opts = bash_case_opts(&script, "codex__cli__auth__login");
-    for token in ["--format", "--json", "--api-key", "--device-code"] {
+    for token in [
+        "--format",
+        "--json",
+        "--api-key",
+        "--device-code",
+        "--discard-unsaved",
+    ] {
         assert!(
             contains_token(&auth_login_opts, token),
             "missing auth login token: {token}"

@@ -12,6 +12,9 @@ pub struct AuthLoginResult {
     pub method: String,
     pub provider: String,
     pub completed: bool,
+    /// Copies of unsaved logins, written before the upstream launch.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub archived_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -22,6 +25,9 @@ pub struct AuthUseResult {
     pub auth_file: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<AuthSyncRefusal>,
+    /// The copy of the unsaved login that this command replaced.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub archived_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

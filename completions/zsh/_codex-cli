@@ -264,6 +264,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--format)--json[Hidden alias for \`--format json\` (kept for backwards compatibility)]' \
 '--api-key[Use API key login flow]' \
 '--device-code[Use ChatGPT device-code login flow]' \
+'--discard-unsaved[Replace an unsaved login without archiving it first (its refresh token is lost)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -272,6 +273,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--format=[Output format (\`text\` or \`json\`)]:format:(text json)' \
 '(--format)--json[Hidden alias for \`--format json\` (kept for backwards compatibility)]' \
+'--discard-unsaved[Replace an unsaved login without archiving it first (its refresh token is lost)]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':target -- Secret name, name.json, email address, or email local part:_default' \

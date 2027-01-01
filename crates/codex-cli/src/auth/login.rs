@@ -2,6 +2,7 @@ use anyhow::Result;
 use nils_common::process as shared_process;
 use serde_json::json;
 
+use crate::auth::active_guard;
 use crate::auth::output::{self, AuthLoginResult};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -12,10 +13,15 @@ enum LoginMethod {
 }
 
 pub fn run(api_key: bool, device_code: bool) -> Result<i32> {
-    run_with_json(api_key, device_code, false)
+    run_with_json(api_key, device_code, false, false)
 }
 
-pub fn run_with_json(api_key: bool, device_code: bool, output_json: bool) -> Result<i32> {
+pub fn run_with_json(
+    api_key: bool,
+    device_code: bool,
+    discard_unsaved: bool,
+    output_json: bool,
+) -> Result<i32> {
     let method = match resolve_method(api_key, device_code) {
         Ok(method) => method,
         Err((code, message, details)) => {
@@ -25,6 +31,17 @@ pub fn run_with_json(api_key: bool, device_code: bool, output_json: bool) -> Res
                 eprintln!("{message}");
             }
             return Ok(code);
+        }
+    };
+
+    let archived = if discard_unsaved {
+        Vec::new()
+    } else {
+        match active_guard::before_upstream_login() {
+            Ok(archived) => archived,
+            Err(err) => {
+                return active_guard::refuse("auth login", "codex-login", &err, output_json);
+            }
         }
     };
 
@@ -67,6 +84,10 @@ pub fn run_with_json(api_key: bool, device_code: bool, output_json: bool) -> Res
                 method: method.as_str().to_string(),
                 provider: method.provider().to_string(),
                 completed: true,
+                archived_files: archived
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect(),
             },
         )?;
         return Ok(0);
