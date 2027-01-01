@@ -623,7 +623,11 @@ fn relay_create(
         ));
     }
     let error = &body["error"];
-    let created_id = created_with_errors::id(&error["details"]);
+    let created_id = if status.as_u16() == 502 {
+        created_with_errors::upstream_id(error)
+    } else {
+        created_with_errors::id(&error["details"])
+    };
     if error["code"] == UNAVAILABLE_CODE
         || (error["code"] == "create-outcome-unknown" && created_id.is_some())
     {
@@ -645,7 +649,7 @@ fn relay_create(
         return Err(failure);
     }
     let mut failure = forwarded_error(error);
-    if let Some(id) = created_with_errors::id(&error["details"]) {
+    if let Some(id) = created_id {
         *failure.details_mut() = Some(created_with_errors::daemon_details(id));
     }
     Err(failure)

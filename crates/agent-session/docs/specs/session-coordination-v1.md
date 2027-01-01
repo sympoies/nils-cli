@@ -897,11 +897,14 @@ session-scoped call:
 - A missing or unreadable answer is `console-start-unavailable`; it leaves the operation
   `ambiguous`, to be reconciled. An upstream `create-outcome-unknown` without a known created ID
   also remains ambiguous.
-- If an upstream `console-start-unavailable` or `create-outcome-unknown` carries a valid
-  `error.details.created_session_id`, the daemon returns `console-start-unavailable` with that ID
-  and records `created`. The creation outcome is known even though the start answer is unavailable;
-  it never reports `create-outcome-unknown` for that known creation. Only the bounded ID is retained,
-  not arbitrary upstream details. Creation evidence does not attest provider readiness.
+- For upstream `console-start-unavailable` and `create-outcome-unknown` errors, the daemon checks
+  `error.details.created_session_id`. Only HTTP 502 with code `create-outcome-unknown` also accepts
+  `error.session_id`. For that response, either key may be omitted. If both are present, both must
+  contain the same valid ID. Conflicting IDs or a malformed value (including explicit `null`) in
+  either field leave the operation ambiguous.
+- With a known created ID on either error, the daemon returns `console-start-unavailable` with that
+  ID and records `created`. Only the bounded ID is retained. Creation evidence does not attest
+  provider readiness.
 
 ### Receipt and idempotency
 
