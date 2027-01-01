@@ -519,3 +519,6 @@ fn ownership_only_rechecks_ledger_completeness_and_trust_on_every_read() {
     fs::remove_file(path).unwrap();
     super::assert_refusal(&ownership(&stub), 69, "review_ledger_unavailable");
 }
+
+#[path = "publisher/ownership.rs"]
+mod ownership;

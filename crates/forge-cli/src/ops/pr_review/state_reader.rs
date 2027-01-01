@@ -125,6 +125,7 @@ pub(super) struct ReviewStateComment {
 
 pub(super) struct OwnershipMarker {
     pub(super) digest: String,
+    pub(super) verified_previous_digest: Option<String>,
     pub(super) author: Option<String>,
     pub(super) transfer: bool,
     pub(super) comment_id: Option<u64>,
@@ -145,8 +146,18 @@ impl ReviewStateComment {
             review_state::ReviewStatePayload::ReviewHandoff { .. } => false,
             _ => return None,
         };
+        let verified_previous_digest = if record.schema == review_state::REVIEW_STATE_SCHEMA
+            && record
+                .compute_digest()
+                .is_ok_and(|digest| digest == record.record_digest)
+        {
+            record.previous_digest
+        } else {
+            None
+        };
         Some(OwnershipMarker {
             digest: record.record_digest,
+            verified_previous_digest,
             author: self.author.clone(),
             transfer,
             comment_id: self.comment_id.filter(|_| self.unedited),

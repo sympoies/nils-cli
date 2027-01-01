@@ -93,14 +93,22 @@ Find the contract by task:
   for the repository node ID. This applies to inspection, incremental reads and
   the merge gate. For the self-author comparison only, a terminal GitHub App
   `[bot]` suffix on the authenticated viewer is canonicalized to the comment
-  author form; no other login normalization occurs. Marker-shaped comments
-  from unprivileged actors cannot extend or poison the transaction chain.
-  Once the chain identifies its publishers, the reader ignores unverified
-  ownership markers from unrelated authors, even when the digests link
-  correctly. It compares provider logins against the first retained comment
-  for each accepted record. A matching login can block a read but cannot
-  authorize a record. If the author is missing or the entire ledger is
-  filtered, the reader cannot establish that the marker is unrelated.
+  author form. No other login normalization occurs. Unprivileged authors cannot
+  extend the chain by copying public ledger links. The reader ignores
+  unrelated markers, including a correctly linked handoff or transfer
+  when REST evidence identifies an outsider.
+- With a publisher policy bound to the repository, an otherwise untrusted
+  handoff or transfer needs REST evidence if its digest is valid and its
+  predecessor belongs to the retained chain. A missing row or denied read
+  returns `review_publisher_unavailable` (exit 69) even with `require = false`.
+  An unfamiliar login cannot rule out an allowed numeric actor or App ID.
+  Invalid digests and unrelated predecessors do not trigger this check.
+- The reader also compares provider logins against the first retained
+  comment for each accepted record. A matching login can block a read but
+  cannot authorize a record. If the author is missing or the entire ledger
+  is filtered, the reader cannot establish that the marker is unrelated.
+  Without a bound policy, a different login on an otherwise untrusted
+  marker remains unrelated even when the digests link correctly.
 - Every retained review-loop snapshot requires the fields current writers emit:
   `findings` and `extensions`, including empty collections, plus `reopen_count`
   and `threads` on each stored finding. Missing fields return
@@ -524,9 +532,10 @@ the attempted digests. Preserve the fork for review. If work must continue,
 use a replacement PR with a fresh assignment and review. Do not edit the
 records or carry approval across PRs.
 
-A transfer from a known publisher that cannot be verified blocks every
-ledger read with `review_publisher_unavailable`. A missing author, for
-example after account deletion, also blocks the read. This can delay
+Every ledger reader returns `review_publisher_unavailable` for an
+unverifiable transfer from a known publisher or a missing author. With a
+bound publisher policy, this also applies when a transfer has a valid digest,
+links to the retained chain and lacks REST evidence. This can delay
 recovery, but prevents silently restoring the outgoing coordinator.
 
 #### Coordinator takeover

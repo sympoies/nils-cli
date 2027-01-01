@@ -160,7 +160,7 @@ impl<'a> Publishers<'a> {
             result.comments = comments.unwrap_or_default();
             // The reader checks ownership markers against the selected chain.
             if candidates.iter().any(|(_, c)| {
-                c.comment_id.is_none_or(|id| result.missing_comment(id))
+                result.missing_comment(c.comment_id)
                     && c.ownership_marker(repository, number).is_none()
             }) {
                 return Err(unavailable());
@@ -181,8 +181,11 @@ impl<'a> Publishers<'a> {
         Ok(result)
     }
 
-    fn missing_comment(&self, id: u64) -> bool {
-        self.binding().is_some() && !matches!(self.comments.get(&id), Some(Some(_)))
+    fn missing_comment(&self, id: Option<u64>) -> bool {
+        self.binding().is_some()
+            && id
+                .and_then(|id| self.comments.get(&id))
+                .is_none_or(Option::is_none)
     }
 
     fn binding(&self) -> Option<(&RepositoryScope, &ReviewHandoffPublishers)> {
@@ -210,11 +213,7 @@ pub(super) fn verify_publishers(
         .is_some_and(|policy| policy.require);
     // Transfer uncertainty affects every read, including coordinator writes.
     candidates.retain(|marker| {
-        marker.transfer
-            || include_provenance
-            || marker
-                .comment_id
-                .is_some_and(|id| publishers.missing_comment(id))
+        marker.transfer || include_provenance || publishers.missing_comment(marker.comment_id)
     });
     let need_provenance = (include_provenance || require)
         && chain
@@ -245,10 +244,18 @@ pub(super) fn verify_publishers(
         // A login can require verification, never authorize a record. A deleted
         // author or a wholly filtered ledger cannot establish an unrelated author.
         for marker in candidates {
-            if !retained.contains(&marker.digest)
-                && !ignored.contains(&marker.digest)
-                && (authors.is_empty()
-                    || marker.author.as_ref().is_none_or(|a| authors.contains(a)))
+            if retained.contains(&marker.digest) || ignored.contains(&marker.digest) {
+                continue;
+            }
+            // A new login cannot rule out an allowed numeric actor or App.
+            let missing_linked_publisher = publishers.missing_comment(marker.comment_id)
+                && marker
+                    .verified_previous_digest
+                    .as_ref()
+                    .is_some_and(|parent| retained.contains(parent));
+            if missing_linked_publisher
+                || authors.is_empty()
+                || marker.author.as_ref().is_none_or(|a| authors.contains(a))
             {
                 return Err(unavailable());
             }

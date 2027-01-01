@@ -5,16 +5,17 @@
 
 - The recorded coordinator can transfer one active assignment to a verified
   live successor. Inspection and recovery use the effective owner.
-- Readers ignore unverified markers from unrelated authors. When a transfer
-  races an observation, PR comments preserve evidence of both writes.
+- Readers ignore unrelated markers. With a bound publisher policy, a valid
+  handoff or transfer linked to the retained chain needs REST evidence.
+  When a transfer races an observation, PR comments preserve both writes.
 
 ### Why / context
 
 - A separate ledger event preserves the publication interval and assignment
   generation. Local proof comes from the installed broker and board to exclude
   caller-selected identity tools.
-- Public ledger links cannot prove authorship. A missing author leaves
-  ownership uncertain, so the reader stops before restoring the prior owner.
+- Public links cannot prove authorship. A new login may belong to an allowed
+  publisher. Readers stop when missing evidence leaves ownership uncertain.
 
 ### Evidence
 
