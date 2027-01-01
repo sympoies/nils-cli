@@ -695,7 +695,9 @@ separate 4 KiB entry limit.
 A digest binds each representation to the authorized principal, profile,
 credential identifier, actor, policy, host with port, method, URL with query
 and output projection. The key contains no token. Reuse requires a fresh
-matching HTTP 304 after authorization. The age bound limits retention only.
+matching HTTP 304 after authorization. Expiry prevents reuse immediately.
+The next read of an expired entry or a subsequent write removes the file.
+An idle store has no background cleanup.
 The audit records `not_modified` for each 304 execution. Neither headers carrying
 credentials nor response bodies are added to audit rows.
 

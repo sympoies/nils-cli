@@ -68,7 +68,7 @@ impl Request {
             if expected_exit
                 && response.body.is_empty()
                 && let Some(entry) = self.previous
-                && response.etag == Some(entry.etag())
+                && response.etag.map(opaque_tag) == Some(opaque_tag(entry.etag()))
             {
                 return Ok(Some(BackendOutput {
                     stdout: entry.into_body(),
@@ -99,6 +99,12 @@ impl Request {
         output.stdout = response.body.as_bytes().to_vec();
         Ok(None)
     }
+}
+
+// If-None-Match compares opaque tags weakly. GitHub can omit the weak
+// prefix on the 304 even when the original response included it.
+fn opaque_tag(tag: &str) -> &str {
+    tag.strip_prefix("W/").unwrap_or(tag)
 }
 
 fn miss() -> ForgeError {

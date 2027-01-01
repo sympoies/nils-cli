@@ -59,14 +59,18 @@ case "$1 $2" in
   'api graphql') cat "$FIXTURE_ROOT/snapshot.json" ;;
   'api repos/acme/widgets/pulls/42/reviews/102')
     case "$*" in
-      *'If-None-Match: "review-1"'*)
+      *'If-None-Match: "review-1"'*|*'If-None-Match: W/"review-1"'*)
         case "$FIXTURE_RESPONSE" in
           changed) printf 'HTTP/2 200 OK\r\nETag: "review-2"\r\n\r\n' ;;
           refused) printf 'HTTP/2 403 Forbidden\r\n\r\n{}'; exit 1 ;;
           ambiguous) printf 'HTTP/2 304 Not Modified\r\nETag: "other"\r\n\r\n'; exit 0 ;;
           unchanged) printf 'HTTP/2 304 Not Modified\nEtag: "review-1"\r\n\r\n'; echo 'gh: HTTP 304' >&2; exit 1 ;;
         esac ;;
-      *--include*) printf 'HTTP/2 200 OK\r\nETag: "review-1"\r\n\r\n' ;;
+      *--include*)
+        case "$FIXTURE_RESPONSE" in
+          weak) printf 'HTTP/2 200 OK\r\nETag: W/"review-1"\r\n\r\n' ;;
+          *) printf 'HTTP/2 200 OK\r\nETag: "review-1"\r\n\r\n' ;;
+        esac ;;
     esac
     cat "$FIXTURE_ROOT/review.json" ;;
   *) echo unexpected-provider-call >&2; exit 99 ;;
@@ -203,6 +207,31 @@ fn managed_review_revalidates_only_the_native_get_and_audits_each_attempt() {
             .count(),
         5
     );
+}
+
+#[test]
+fn weak_etag_revalidates_against_the_same_strong_tag() {
+    let mut fixture = managed_review();
+    fixture.response = "weak";
+    let (code, first, _) = fixture.run(true, false);
+    assert_eq!(code, 0, "{first}");
+    fixture.response = "unchanged";
+    let started = jiff::Timestamp::now();
+    let (code, second, calls) = fixture.run(true, false);
+    assert_eq!(code, 0, "{second}");
+    assert!(calls.contains("If-None-Match: W/\"review-1\""));
+    std::assert_eq!(second["provider_calls"]["rest"], 1);
+    assert_eq!(second["provider_calls"]["not_modified"], 1);
+    // A new observation must carry its own timestamp even on a 304.
+    let observed = second["data"]["observed_at"]
+        .as_str()
+        .unwrap()
+        .parse::<jiff::Timestamp>()
+        .unwrap();
+    assert!((started..=jiff::Timestamp::now()).contains(&observed));
+    let mut expected = first["data"].clone();
+    expected["observed_at"] = json!(observed.to_string());
+    assert_eq!(second["data"], expected);
 }
 
 #[test]

@@ -145,8 +145,10 @@ With a managed identity, `pr reviews --review-id` revalidates a complete native
 review using its ETag. Every read still authorizes the actor and checks the PR,
 viewer, head and review binding. The GraphQL summary and `gh pr view` remain
 fresh. Write preflights use unconditional reads. A missing or unusable entry
-means a full GET. A 304 with a missing or mismatched ETag requires a full GET
-within the existing budget. Authentication errors and timeouts never use stored data.
+means a full GET. Send the original ETag in `If-None-Match`. Ignore the optional
+`W/` prefix on either side when comparing the quoted tags. A missing, malformed
+or different tag on a 304 requires a full GET within the existing budget.
+Authentication errors and timeouts never use stored data.
 
 The [identity policy](../../../nils-common/docs/specs/forge-identity-policy-v1.md#conditional-response-storage)
 describes storage, expiry and audit outcomes.
