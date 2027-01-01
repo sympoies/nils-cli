@@ -306,7 +306,7 @@ fn describe_history(
         ),
     };
     if provider == Provider::Codex {
-        role.validate_path(provider, thread, &relative_path)
+        role.validate_path(provider, thread, relative_path)
             .map_err(cli_refusal)?;
     }
     let metadata = fs::symlink_metadata(&path_on_disk).map_err(|_| history_missing(provider))?;
