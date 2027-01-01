@@ -6,6 +6,7 @@
 //! stdout is refused unless the operator asks for it explicitly.
 
 use crate::support::*;
+use nils_common::provider_runtime::remote::TTY_REFUSAL;
 use nils_test_support::cmd::CmdOptions;
 use pretty_assertions::{assert_eq, assert_ne};
 use serde_json::{Value, json};
@@ -100,42 +101,57 @@ fn run_on_terminal(args: &[&str], options: &CmdOptions) -> TerminalRun {
     run
 }
 
+// Only report known hints. Even stderr could carry credentials on a regression.
+fn terminal_summary(run: &TerminalRun) -> String {
+    let hint = if run.stderr.contains(TTY_REFUSAL) {
+        TTY_REFUSAL
+    } else if run.stderr.contains("--allow-tty") {
+        "--allow-tty"
+    } else {
+        "absent"
+    };
+    format!(
+        "exit {}, stdout {} bytes, stderr {} bytes, refusal hint: {hint}",
+        run.code,
+        run.terminal.len(),
+        run.stderr.len()
+    )
+}
+
 /// The refusal is the guard, not some other failure: exit `64` is the usage
 /// exit this command returns for it, and stderr has to name the escape hatch so
 /// an operator who means the terminal knows what to pass.
 fn assert_refusal(run: &TerminalRun) {
-    assert_eq!(run.code, 64, "stderr: {}", run.stderr);
+    assert_eq!(run.code, 64, "{}", terminal_summary(run));
     assert!(
         run.stderr.contains("claude-remote-export:"),
         "stderr does not name the command: {}",
-        run.stderr
+        terminal_summary(run)
     );
     assert!(
         run.stderr.contains("--allow-tty"),
         "stderr does not name the escape hatch: {}",
-        run.stderr
+        terminal_summary(run)
     );
 }
 
 /// Neither stream may carry the payload, in any of its shapes.
 fn assert_no_payload(run: &TerminalRun, secrets: &[&str]) {
-    for stream in [
+    for (stream, text) in [
         ("stdout", run.terminal.as_str()),
         ("stderr", run.stderr.as_str()),
     ] {
-        for secret in secrets {
+        for (index, secret) in secrets.iter().enumerate() {
             assert!(
-                !stream.1.contains(secret),
-                "{} holds {secret}: {}",
-                stream.0,
-                stream.1
+                !text.contains(secret),
+                "{stream} holds secret #{index}, captured {} bytes",
+                text.len()
             );
         }
         assert!(
-            !stream.1.contains("claudeAiOauth"),
-            "{} holds the payload: {}",
-            stream.0,
-            stream.1
+            !text.contains("claudeAiOauth"),
+            "{stream} holds the payload key, captured {} bytes",
+            text.len()
         );
     }
 }
@@ -153,7 +169,7 @@ fn auth_remote_export_all_refuses_a_terminal_stdout() {
         &fx.options(),
     );
 
-    assert_ne!(run.code, 0, "stdout: {}", run.terminal);
+    assert_ne!(run.code, 0, "{}", terminal_summary(&run));
     assert_refusal(&run);
     assert_no_payload(&run, &[ACCESS, REFRESH]);
 }
@@ -169,7 +185,7 @@ fn auth_remote_export_current_and_named_refuse_a_terminal_stdout() {
         vec!["auth", "remote", "export", "--name", "max", "--access-only"],
     ] {
         let run = run_on_terminal(&args, &fx.options());
-        assert_ne!(run.code, 0, "{args:?} stdout: {}", run.terminal);
+        assert_ne!(run.code, 0, "{args:?} {}", terminal_summary(&run));
         assert_refusal(&run);
         assert_no_payload(&run, &[ACCESS, REFRESH]);
     }
@@ -193,9 +209,17 @@ fn auth_remote_export_allow_tty_prints_the_payload_to_a_terminal() {
         &fx.options(),
     );
 
-    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
-    assert!(run.terminal.contains(ACCESS));
-    assert!(!run.terminal.contains(REFRESH));
+    assert_eq!(run.code, 0, "{}", terminal_summary(&run));
+    assert!(
+        run.terminal.contains(ACCESS),
+        "missing access token: {}",
+        terminal_summary(&run)
+    );
+    assert!(
+        !run.terminal.contains(REFRESH),
+        "unexpected refresh token: {}",
+        terminal_summary(&run)
+    );
 }
 
 #[test]
@@ -207,10 +231,32 @@ fn auth_remote_export_piped_and_file_stdout_are_unchanged() {
         &["auth", "remote", "export", "--name", "max", "--access-only"],
         &fx.options(),
     );
-    assert_exit(&piped, 0);
-    let payload: Value = serde_json::from_str(&stdout(&piped)).expect("json");
-    assert_eq!(payload["profile"], "max");
-    assert_eq!(payload["claudeAiOauth"]["accessToken"], ACCESS);
+    assert_eq!(
+        piped.code,
+        0,
+        "piped stdout {} bytes, stderr {} bytes",
+        piped.stdout.len(),
+        piped.stderr.len()
+    );
+    let stdout = stdout(&piped);
+    let payload: Value = serde_json::from_str(&stdout).unwrap_or_else(|err| {
+        panic!(
+            "invalid JSON on piped stdout ({} bytes) at line {}, column {}",
+            stdout.len(),
+            err.line(),
+            err.column()
+        )
+    });
+    assert!(
+        payload["profile"] == "max",
+        "wrong profile on piped stdout ({} bytes)",
+        stdout.len()
+    );
+    assert!(
+        payload["claudeAiOauth"]["accessToken"] == ACCESS,
+        "wrong access token on piped stdout ({} bytes)",
+        stdout.len()
+    );
 
     let target = fx.root.join("payload.json");
     let home = nils_test_support::hermetic::HermeticHome::new();
@@ -224,8 +270,11 @@ fn auth_remote_export_piped_and_file_stdout_are_unchanged() {
     ));
     let redirected = redirected.output().expect("run redirect");
     assert_eq!(redirected.status.code(), Some(0));
-    assert_eq!(
-        std::fs::read_to_string(&target).expect("read payload file"),
-        stdout(&piped)
+    let file = std::fs::read_to_string(&target).expect("read payload file");
+    assert!(
+        file == stdout,
+        "redirected file ({} bytes) differs from piped stdout ({} bytes)",
+        file.len(),
+        stdout.len()
     );
 }
