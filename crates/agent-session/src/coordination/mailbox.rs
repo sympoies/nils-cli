@@ -1740,7 +1740,10 @@ pub(super) fn maintain_retention(registry: &mut Registry, now: i64) -> bool {
     let notification_count = registry.notifications.len();
     let receipt_count = registry.receipts.len();
     for message in &mut registry.messages {
-        if !is_terminal(&message.state) && message.expires_at_epoch <= now {
+        if !is_terminal(&message.state)
+            && message.expires_at_epoch <= now
+            && !registry.handover.rows.contains(&message.message_id)
+        {
             message.state = "expired".to_string();
             message.revision = message.revision.saturating_add(1);
             message.terminal_at_epoch = Some(now);

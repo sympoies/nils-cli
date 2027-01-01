@@ -12,6 +12,34 @@ pub(super) fn snapshot(context: &CliContext) -> Result<Arc<Registry>, CliError> 
     load(&path)?.ok_or_else(store_unavailable)
 }
 
+/// Clone the committed value only after taking the registry lock. A
+/// reservation belongs to that lock acquisition, never the cached inode.
+pub(super) fn locked(path: &Path, now: i64) -> Result<Registry, CliError> {
+    let registry = if let Some(snapshot) = load(path)? {
+        let mut registry = (*snapshot).clone();
+        registry.exclusion_coverage.get_or_insert_with(|| {
+            // Until a current writer saves coverage, use the last legacy write
+            // as the cutover. Observational requests must not extend it.
+            let last_write = path
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+                .unwrap_or(now);
+            remote_exclusion::Coverage::legacy(last_write)
+        });
+        registry
+    } else {
+        Registry {
+            schema_version: REGISTRY_VERSION.to_string(),
+            exclusion_coverage: Some(remote_exclusion::Coverage::default()),
+            ..Registry::default()
+        }
+    };
+    Ok(registry)
+}
+
 pub(super) fn load(path: &Path) -> Result<Option<Arc<Registry>>, CliError> {
     // Share one parse when a new generation is first seen by concurrent polls.
     // Every reader still opens and validates the private file it was asked for.

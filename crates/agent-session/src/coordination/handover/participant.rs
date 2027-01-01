@@ -210,6 +210,12 @@ impl Store {
             return Err(unavailable());
         }
         write_atomic(&root.join(FILE), &bytes, SECRET_FILE_MODE).map_err(|_| unavailable())?;
+        Self::sync(root)
+    }
+
+    // A previous reply can be lost between rename and directory sync.
+    // Seeing the new inode is insufficient to acknowledge its durability.
+    fn sync(root: &Path) -> Result<(), CliError> {
         #[cfg(test)]
         if INTERRUPT.get() == Some(true) {
             INTERRUPT.set(None);
@@ -375,6 +381,7 @@ impl<'a> Participant<'a> {
                 {
                     return Err(reconcile());
                 }
+                Store::sync(&self.context.state_dir)?;
                 return Ok(e.state);
             }
             store.effects.push(Effect {
@@ -525,6 +532,7 @@ impl<'a> Participant<'a> {
         if let Some(i) = store.lookup(op, &self.machine)? {
             let effect = &mut store.effects[i];
             if effect.state == decision {
+                Store::sync(&self.context.state_dir)?;
                 return Ok(decision);
             }
             if effect.state != State::Prepared {
@@ -551,21 +559,74 @@ impl<'a> Participant<'a> {
 }
 
 impl Row {
+    fn entry<'a>(
+        &self,
+        registry: &'a coordination::Registry,
+    ) -> Option<&'a coordination::mailbox::StoredMessage> {
+        registry
+            .messages
+            .iter()
+            .find(|m| m.message_id == self.source_message_id)
+    }
+
     fn matches(
         &self,
         registry: &coordination::Registry,
         source: &Identity,
         now: Option<i64>,
     ) -> bool {
-        registry.messages.iter().any(|m| {
-            m.message_id == self.source_message_id
-                && m.revision == self.source_revision
+        self.entry(registry).is_some_and(|m| {
+            m.revision == self.source_revision
                 && m.recipient_session_id == source.session_id
                 && m.recipient_incarnation == source.session_incarnation
                 && m.state == "unread"
                 && now.is_none_or(|time| m.expires_at_epoch > time)
         })
     }
+}
+
+/// A short-lived view for maintenance. Prepare cannot acquire a new
+/// reservation until the registry guard is released. A concurrent decision
+/// can at most defer cleanup until the next lock acquisition.
+#[derive(Clone, Debug, Default)]
+pub(in crate::coordination) struct Retention {
+    pub(in crate::coordination) rows: std::collections::BTreeSet<String>,
+    pub(in crate::coordination) brokers: std::collections::BTreeSet<String>,
+}
+
+pub(in crate::coordination) fn retention(root: &Path) -> Result<Retention, CliError> {
+    let mut keep = Retention::default();
+    for e in Store::read(root)?.effects {
+        if e.state == State::Aborted {
+            continue;
+        }
+        for i in e
+            .operation
+            .endpoints()
+            .into_iter()
+            .filter(|i| i.machine == e.machine)
+        {
+            keep.brokers.insert(i.session_id.clone());
+        }
+        if e.state == State::Prepared
+            && e.operation.source.machine == e.machine
+            && let Some(row) = e.operation.row
+        {
+            keep.rows.insert(row.source_message_id);
+        }
+    }
+    Ok(keep)
+}
+
+// A missing proof still refuses handover. Only allow an unrelated save
+// when the locked, committed registry already had exactly that gap.
+fn committed(path: &Path) -> Result<std::sync::Arc<coordination::Registry>, CliError> {
+    coordination::registry_read::load(path)?.ok_or_else(reconcile)
+}
+
+fn same_entry<T: Serialize>(before: Option<&T>, after: Option<&T>) -> Result<bool, CliError> {
+    Ok(serde_json::to_value(before).map_err(|_| reconcile())?
+        == serde_json::to_value(after).map_err(|_| reconcile())?)
 }
 
 /// Every registry publisher holds the registry lock, including maintenance
@@ -587,24 +648,27 @@ pub(in crate::coordination) fn registry_write(
             && let Some(row) = &op.row
             && !row.matches(registry, &op.source, None)
         {
-            return Err(reconcile());
+            let previous = committed(path)?;
+            if !same_entry(row.entry(&previous), row.entry(registry))? {
+                return Err(reconcile());
+            }
         }
         for endpoint in op
             .endpoints()
             .iter()
             .filter(|i| i.machine == effect.machine)
         {
-            let broker = registry
-                .brokers
-                .get(&endpoint.session_id)
-                .ok_or_else(reconcile)?;
-            if broker.resume_evidence.is_none()
-                || effect.state == State::Prepared
-                    && (broker.incarnation != endpoint.session_incarnation
-                        || !effect.runtimes.iter().any(|r| {
-                            &r.identity == *endpoint && r.runtime_generation == broker.generation
-                        }))
-            {
+            let next = registry.brokers.get(&endpoint.session_id);
+            let intact = next.is_some_and(|broker| {
+                broker.resume_evidence.is_some()
+                    && (effect.state != State::Prepared
+                        || (broker.incarnation == endpoint.session_incarnation
+                            && effect.runtimes.iter().any(|r| {
+                                &r.identity == *endpoint
+                                    && r.runtime_generation == broker.generation
+                            })))
+            });
+            if !intact && !same_entry(committed(path)?.brokers.get(&endpoint.session_id), next)? {
                 return Err(reconcile());
             }
         }

@@ -5,6 +5,8 @@
 
 - Added local participant reservations and decisions, endpoint checks and
   native writer fences. Managed access remains disabled.
+- Registry maintenance preserves reserved rows and brokers while unrelated
+  writes and authentication alerts proceed. Replay repeats the directory sync.
 
 ### Why / context
 
