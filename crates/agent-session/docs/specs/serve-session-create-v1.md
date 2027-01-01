@@ -109,11 +109,21 @@ before sending notice metadata; the preceding release ignores those fields.
   Other listing failures retain `agy-model-unverified`. Neither error includes provider output.
 
   The server resolves the profile's executable, provider config root, readiness command, and auto-resume
-  capability; callers cannot submit or override those fields. A fresh Codex create may additionally
-  provide `codex_account`; like `claude_account`, an explicit account must be a valid nickname the broker
-  lists (`invalid-codex-account` / `codex-account-unknown`, both HTTP 400; `409
-  codex-account-unsupported` without a broker) before anything launches, and when a prompt is also
-  present, the daemon completes account binding before submitting that prompt.
+  capability. Callers cannot submit or override those fields.
+
+  On a fresh Codex create, `--oss`, `model_provider=ollama`, and `model_provider=lmstudio`
+  skip account binding. So does a custom provider defined in `agent_args` under the selected
+  `model_providers.<id>` unless it sets `requires_openai_auth=true`. In these cases the daemon
+  skips the broker default and passes the initial prompt to launch once. An explicit `account`
+  or `codex_account` returns HTTP 400 `codex-account-provider-conflict` before any broker call,
+  session creation, or launch.
+
+  The reserved `openai` provider ignores `requires_openai_auth=false`. Naming another custom
+  provider without defining it keeps account binding applicable because the daemon does not
+  read `config.toml`. For [applicable providers](serve-accounts-v1.md#account-brokers), an
+  explicit account must be a valid nickname the broker lists (`invalid-codex-account` or
+  `codex-account-unknown`, both HTTP 400, or HTTP 409 `codex-account-unsupported` without a
+  broker). The daemon completes any selected account binding before submitting the first prompt.
 
   Codex prompt submission also waits for the control worker to finish loaded-thread persistence,
   reconnect/resume, and its initial usage wakeup before taking the session-record lock. Control

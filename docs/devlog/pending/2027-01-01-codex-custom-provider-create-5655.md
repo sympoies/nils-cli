@@ -3,34 +3,28 @@
 
 ### Result
 
-- Added provider_facts::codex_account_applicable reusing derive() so serve
-  create and codex_account::view_for_record share one parser.
-- Updated serve/create.rs to skip resolve_initial_codex_account when Codex
-  accounts are inapplicable (e.g. requires_openai_auth=false or --oss),
-  returning 200 OK and submitting the initial prompt once.
-- Refused explicit account or codex_account with an inapplicable Codex provider
-  before launch with HTTP 400 codex-account-provider-conflict and no session,
-  tmux, or broker side effects.
-- Verified resume_start::resolve_codex_account does not select a broker default
-  and already refuses inapplicable agent_args with resume-unsupported via
-  start_resume::codex::admit.
+- Fresh Codex creates skip the broker default and submit the prompt once for
+  `--oss`, `ollama`, `lmstudio` and custom providers defined in launch arguments
+  with `requires_openai_auth` omitted or false. An explicit `account` or
+  `codex_account` returns HTTP 400 `codex-account-provider-conflict` before
+  launch, session creation or broker access.
+- The same rule marks account views inapplicable and refuses incompatible
+  resume arguments with `resume-unsupported` when the source binding is known.
 
 ### Why / context
 
-- Creating a Codex session through serve with a custom provider that does not
-  use OpenAI auth selected the broker current_default, deferred the prompt, and
-  then failed with 502 codex-account-binding-failed while leaving the session
-  running without its prompt (Refs #5655).
+- Selecting a broker account that the provider cannot use left a running
+  session without its initial prompt after HTTP 502 `codex-account-binding-failed`.
+- Codex defaults the auth flag to false for custom definitions. A provider
+  name alone may refer to an unseen definition in `config.toml`, so it keeps
+  the normal binding path. The reserved `openai` provider ignores a false override.
 
 ### Evidence
 
-- Pre-fix red recorded via test-first-evidence on
-  codex_custom_provider_create_skips_broker_default_and_submits_prompt_once
-  (502 codex-account-binding-failed vs 200 OK).
-- Post-fix focused nextest suite: 12 passed, 0 failed across
-  codex_custom_provider, provider_facts, and
-  default_codex_launch_resolves_and_records_the_current_account.
-- bash scripts/ci/file-size-audit.sh --strict passed with 0 regressions.
+- Before the repair, the three newly covered providers reported applicable
+  accounts and accepted explicit accounts. The reserved provider skipped binding.
+- All 19 focused tests passed after the repair, including fixture creates,
+  provider facts, default binding and read-only resume preflight.
 
 ### Links
 

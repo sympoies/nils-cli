@@ -128,11 +128,17 @@ fn derive(agent: &str, args: &[String], ambient: bool) -> Launch {
                     .and_then(toml_edit::Item::as_table_like)
                 {
                     for (name, config) in providers.iter() {
-                        if let Some(auth) = config
+                        let Some(config) = config.as_table_like() else {
+                            continue;
+                        };
+                        // Codex defaults a defined provider to false. A later
+                        // field such as base_url must preserve an explicit value.
+                        let auth = provider_auth.entry(name.to_string()).or_insert(false);
+                        if let Some(value) = config
                             .get("requires_openai_auth")
                             .and_then(toml_edit::Item::as_bool)
                         {
-                            provider_auth.insert(name.to_string(), auth);
+                            *auth = value;
                         }
                     }
                 }
@@ -151,8 +157,13 @@ fn derive(agent: &str, args: &[String], ambient: bool) -> Launch {
             && CLAUDE_KEYS[2..]
                 .iter()
                 .all(|key| env.get(*key).is_none_or(|value| value.trim().is_empty()));
-    } else if agent == "codex" && provider_auth.get(&provider) == Some(&false) {
-        facts.account_applicable = false;
+    } else if agent == "codex" {
+        facts.account_applicable &= match provider.as_str() {
+            "openai" => true,
+            "ollama" | "lmstudio" => false,
+            // A name alone may refer to a provider defined in config.toml.
+            _ => provider_auth.get(&provider).copied().unwrap_or(true),
+        };
     }
     Launch {
         facts,
