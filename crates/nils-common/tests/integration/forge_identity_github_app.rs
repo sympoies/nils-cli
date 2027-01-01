@@ -1143,7 +1143,8 @@ mod relative_key_path {
         place(&dir);
         fs::write(
             dir.join("identity.toml"),
-            policy_text(Path::new(configured), "", ""),
+            policy_text(Path::new(configured), "", "")
+                .replace("[principals.background]", &super::plain_principal()),
         )
         .unwrap();
         let lock = GlobalStateLock::new();
@@ -1160,6 +1161,101 @@ mod relative_key_path {
             .resolve("background", &target, None, Operation::ApiRead)
             .err()
             .map(|e| e.code)
+    }
+
+    fn assert_invalid_unused_key(value: &str) {
+        let text = policy_text(Path::new("app.pem"), "", "")
+            + &super::credential_block(Path::new(value), "")
+                .replace("credentials.bg", "credentials.unused");
+        let error = super::Policy::parse(&text).err();
+        assert!(error.is_some());
+        let error = error.unwrap();
+        assert_eq!(error.code, "identity_policy_invalid");
+        assert!(
+            error
+                .to_string()
+                .contains("credentials.unused.private_key_file")
+        );
+    }
+
+    #[test]
+    fn empty_key_is_invalid_at_validation() {
+        assert_invalid_unused_key("");
+    }
+
+    #[test]
+    fn dot_key_is_invalid_at_validation() {
+        assert_invalid_unused_key(".");
+    }
+
+    fn assert_plain_works(loaded: &LoadedPolicy) {
+        let other = Target::new("github.com", "sandbox/plain").unwrap();
+        assert_eq!(
+            loaded
+                .policy
+                .resolve("plain", &other, None, Operation::ApiRead)
+                .unwrap()
+                .profile_id,
+            "plain"
+        );
+    }
+
+    #[test]
+    fn outside_directory_link_refuses_only_the_selected_app() {
+        let (_home, loaded) = load_with("linked/app-key.pem", |dir| {
+            let outside = dir.with_file_name("forge-cli-sibling");
+            fs::create_dir(&outside).unwrap();
+            super::write_key(&outside, 0o600);
+            symlink(outside, dir.join("linked")).unwrap();
+        });
+        let loaded = loaded.unwrap().unwrap();
+        assert_plain_works(&loaded);
+        let target = Target::new("github.com", "sandbox/widget").unwrap();
+        let error = loaded
+            .policy
+            .resolve("background", &target, None, Operation::ApiRead)
+            .err();
+        assert!(error.is_some());
+        let error = error.unwrap();
+        assert_eq!(error.code, "identity_policy_invalid");
+        assert_eq!(error.to_string(), "identity_policy_invalid");
+    }
+
+    #[test]
+    fn linked_policy_and_in_tree_key_directories_allow_signing() {
+        let harness = super::Harness::with_policy(|key| {
+            let home = key.parent().unwrap();
+            let policy = home.join("policy");
+            fs::rename(home.join("forge-cli"), &policy).unwrap();
+            symlink(&policy, home.join("forge-cli")).unwrap();
+            fs::create_dir(policy.join("keys")).unwrap();
+            fs::rename(key, policy.join("keys/app-key.pem")).unwrap();
+            symlink("keys", policy.join("linked")).unwrap();
+            policy_text(Path::new("linked/app-key.pem"), "", "")
+        });
+        harness.authorize().unwrap();
+        assert_eq!(harness.curl_calls(), 1);
+    }
+
+    #[test]
+    fn absolute_key_through_a_directory_link_outside_the_policy_still_signs() {
+        let harness = super::Harness::with_policy(|key| {
+            let link = key.parent().unwrap().join("forge-cli/linked");
+            symlink(key.parent().unwrap(), &link).unwrap();
+            policy_text(&link.join("app-key.pem"), "", "")
+        });
+        harness.authorize().unwrap();
+        assert_eq!(harness.curl_calls(), 1);
+    }
+
+    #[test]
+    fn missing_relative_key_or_directory_only_refuses_the_app() {
+        for path in [REL, "missing/bg.pem"] {
+            let (_home, loaded) = load_with(path, |_| {});
+            let loaded = loaded.unwrap().unwrap();
+            assert_eq!(selected_code(&loaded), Some("identity_app_key_unusable"));
+            assert_plain_works(&loaded);
+        }
     }
 
     #[test]
