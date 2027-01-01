@@ -371,3 +371,11 @@ fn handover_origin_cannot_disclose_the_local_designation() {
     drop(authority);
     assert_eq!(f.check(TOKEN), Err("coordinator-record-invalid".into()));
 }
+
+#[test]
+fn handover_registry_contention_is_temporary() {
+    let f = Fixture::new();
+    f.replace(f.document().to_string().as_bytes());
+    let _held = lock_registry(&f.context).unwrap();
+    assert_eq!(f.check(TOKEN), Err("coordination-lock-timeout".into()));
+}

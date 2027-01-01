@@ -963,6 +963,7 @@ pub(crate) fn begin_switch_binding(
 ) -> Result<u64, CliError> {
     validate_account(account)?;
     let _lock = acquire_session_record_lock(context, id)?;
+    crate::coordination::handover::participant::unreserved(context, id)?;
     let _account_gate = crate::codex_app_server::acquire_account_mutation_gate(context, id)?;
     let mut record = load_session_record(context, id)?;
     publish_switch_binding_locked(context, &mut record, expected_launch_id, account)
@@ -997,6 +998,7 @@ pub(crate) fn begin_queued_switch_repair(
     expected_launch_id: &str,
 ) -> Result<Option<(String, u64)>, CliError> {
     let _lock = acquire_session_record_lock(context, id)?;
+    crate::coordination::handover::participant::unreserved(context, id)?;
     let _account_gate = crate::codex_app_server::acquire_account_mutation_gate(context, id)?;
     let mut record = load_session_record(context, id)?;
     let Some(account) = queued_switch_repair(&record) else {
@@ -1228,6 +1230,7 @@ fn queue_failover_locked(
     intent_id: Option<&str>,
 ) -> Result<(), CliError> {
     validate_account(account)?;
+    crate::coordination::handover::participant::unreserved(context, &record.id)?;
     let current = match decode_binding(record) {
         DecodedBinding::Valid(binding)
             if binding.state == "bound"
@@ -1332,6 +1335,7 @@ fn queue_next_account_inner(
 ) -> Result<CodexAccountView, CliError> {
     validate_account(account)?;
     let _lock = acquire_session_record_lock(context, id)?;
+    crate::coordination::handover::participant::unreserved(context, id)?;
     let _account_gate = crate::codex_app_server::acquire_account_mutation_gate(context, id)?;
     let mut record = load_session_record(context, id)?;
     ensure_runtime(&record, expected_launch_id).map_err(|_| {
@@ -1533,6 +1537,7 @@ fn begin_next_apply_inner(
     expected: Option<&NextAccountIdentity>,
 ) -> Result<Option<NextAccountIdentity>, CliError> {
     let _lock = acquire_session_record_lock(context, id)?;
+    crate::coordination::handover::participant::unreserved(context, id)?;
     let _account_gate = crate::codex_app_server::acquire_account_mutation_gate(context, id)?;
     let mut record = load_session_record(context, id)?;
     ensure_runtime(&record, expected_launch_id)?;

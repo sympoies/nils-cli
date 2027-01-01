@@ -26,12 +26,13 @@ stay fenced and even manual reactivation is unavailable.
 
 ## Current coordinator
 
-There is one authority per installation. In a federation it is the configured
-relay, even for two local endpoints. On an isolated installation it is the
-single daemon. A federated daemon never consults a local designation, even
-during a relay outage. Select the authority at operator installation time.
-Changing that topology requires quiescing requests and moving the durable
-handover records before enabling the new authority.
+The configured relay is the only authority, even when all sessions
+share a host. A daemon never consults a local designation. Without a
+configured relay, refuse managed previews and writes before binding with
+`handover-evidence-unavailable` and empty details. Create no state.
+An outage, restart or configuration removal leaves existing fences in
+place. Quiesce requests and move the complete durable records before
+changing the authority.
 
 The host operator installs `current-coordinator.json` on the authority host
 in `/etc/agent-session` (physical `/private/etc/agent-session` on macOS).
@@ -227,9 +228,8 @@ after the common fields are removed.
 The operator declares `handover_participants` in the authority's protected
 per-owner configuration. It is a nonempty set of distinct, registered
 machine keys. Include C, P, S and every machine that holds or can acquire a
-direct child of P, even if stopped or offline. On a standalone installation
-the set contains only the local daemon. Neither C nor a request can select
-the set. The authority records the set and its configuration revision
+direct child of P, even if stopped or offline. Neither C nor a request can
+select the set. The authority records the set and its configuration revision
 with H. Keep every member through rollback or guarded deletion, including
 after coordinator rotation. To expand, revoke, reconcile and reactivate
 with the superset. Never drop an unavailable member to finish.
@@ -353,8 +353,8 @@ or parent effect. It checks the exact incarnation, termination state,
 current and prior runtime identities and associated processes. A status
 string, broker retirement or missing process alone cannot prove exit.
 The destination daemon separately proves its exact current live runtime
-and fresh ready broker. The origin revalidates C's runtime. On one host
-the same proofs and journal rules apply without network credentials.
+and fresh ready broker. The origin revalidates C's runtime. Even on one host
+the relay and both authenticated hops are required.
 
 For the remote parent the child daemon requires the destination daemon's
 prepared runtime evidence through the relay. The relay includes the exact
@@ -439,9 +439,10 @@ mutation with `handover-reconcile-required` (CLI exit 75, HTTP 409 where
 applicable). This holds during authority outages and after revocation.
 Restore the original authority and its complete durable journal, verify
 continuity through the last decision and reconcile each effect before
-retrying. A stale backup or missing journal cannot establish that an
-operation was undecided. If the decision history cannot be proved, keep
-the reservation. There is no timeout, local override or forced release.
+retrying. Before any abort the relay proves continuity through the last decision
+using evidence outside the snapshot being restored. A stale backup or
+missing journal cannot establish that an operation was undecided. If the decision
+history cannot be proved, keep the reservation. There is no timeout, local override or forced release.
 
 For a parent change the child daemon owns the write. Check direct parent
 by `(session_id, session_created_at)` against A, independently of runtime

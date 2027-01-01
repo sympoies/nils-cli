@@ -17,6 +17,7 @@ pub(crate) enum NotProved {
     IdentityMismatch,
     /// The registry could not be read under its lock.
     RegistryUnavailable,
+    RegistryBusy,
     /// The committed broker is missing or names another launch.
     BrokerMismatch,
     /// No readable evidence covers this record and broker.
@@ -36,13 +37,6 @@ pub(crate) struct Endpoint {
 
 /// Reads only. The caller holds the session record lock through `authority`,
 /// and the registry lock is taken after it, in the usual order.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the handover admission that calls this is not in this release"
-    )
-)]
 pub(crate) fn check(
     context: &CliContext,
     authority: &LockedSessionAuthority,
@@ -59,8 +53,13 @@ pub(crate) fn check(
     {
         return Err(NotProved::IdentityMismatch);
     }
-    let locked = coordination::lock_registry_observational(context)
-        .map_err(|_| NotProved::RegistryUnavailable)?;
+    let locked = coordination::lock_registry_observational(context).map_err(|e| {
+        if e.code() == "coordination-lock-timeout" {
+            NotProved::RegistryBusy
+        } else {
+            NotProved::RegistryUnavailable
+        }
+    })?;
     let broker = Committed::of(&locked.registry)
         .broker(record)
         .filter(|broker| broker.position == position)

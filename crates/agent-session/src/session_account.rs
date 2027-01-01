@@ -227,6 +227,7 @@ fn claude_switch_locked(
     restarting: bool,
 ) -> Result<Step, CliError> {
     let _record_lock = crate::acquire_session_record_lock(context, id)?;
+    crate::coordination::handover::participant::unreserved(context, id)?;
     let mut record = load_session_record(context, id)?;
     crate::claude_structured::refuse(&record)?;
     let launch_id = launch_id(&record);

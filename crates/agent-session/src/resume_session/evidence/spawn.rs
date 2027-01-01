@@ -27,14 +27,24 @@ pub(crate) fn launch(
 }
 
 fn consume(state_dir: &Path, record: &SessionRecord) -> Result<(), CliError> {
+    let binding = crate::coordination::handover::participant::binding(state_dir, &record.id)?;
+    let required = binding.is_some();
     let (mut ledger, launch_id) = match recorded(state_dir, record) {
         Ok(Some(saved)) => saved,
+        _ if required => return Err(unavailable(&record.id)),
         Ok(None) => return Ok(()),
         Err(_) => return store::invalidate(state_dir, &record.id),
     };
     let Some(attempt) = ledger.attempt_mut(&launch_id) else {
-        return Ok(());
+        return if required {
+            Err(unavailable(&record.id))
+        } else {
+            Ok(())
+        };
     };
+    if attempt.handover_id != binding || Position::of(record).as_ref() != Some(&attempt.to) {
+        return Err(unavailable(&record.id));
+    }
     if attempt.launch != Launch::NotSpawned || attempt.settlement.is_some() {
         return Err(CliError::runtime(
             "resume-evidence-conflict",
@@ -45,6 +55,9 @@ fn consume(state_dir: &Path, record: &SessionRecord) -> Result<(), CliError> {
     attempt.launch = Launch::Consumed;
     // An unconsumed marker must not survive the launch it denies.
     if store::save(state_dir, &mut ledger).is_err() {
+        if required {
+            return Err(unavailable(&record.id));
+        }
         store::invalidate(state_dir, &record.id)?;
     }
     Ok(())

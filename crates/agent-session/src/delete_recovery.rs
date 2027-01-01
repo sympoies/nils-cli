@@ -549,6 +549,7 @@ fn delete_recovering_split_cgroup(
     let record = read_session_record(&resolved.record_path)?;
     ensure_same_session_identity(&observed, &record)?;
     validate_record_id(&record, &resolved.expected_id, &resolved.record_path)?;
+    crate::coordination::handover::participant::unreserved(context, &record.id)?;
     ensure_session_deletion_supported(&record)?;
     ensure_session_lifecycle_mutation_allowed(context, &record)?;
     if !cfg!(target_os = "linux") {
@@ -583,6 +584,7 @@ fn delete_if_stopped(
     ensure_same_session_identity(&observed, &record)?;
     let resolved = resolve_session_record_path(context, &record.id)?;
 
+    crate::coordination::handover::participant::unreserved(context, &record.id)?;
     let stopped = stopped::observe_stopped_runtime(
         context,
         &record,
@@ -651,6 +653,7 @@ fn delete_leaving_processes(
     let record = read_session_record(&resolved.record_path)?;
     ensure_same_session_identity(&observed, &record)?;
     validate_record_id(&record, &resolved.expected_id, &resolved.record_path)?;
+    crate::coordination::handover::participant::unreserved(context, &record.id)?;
     ensure_session_deletion_supported(&record)?;
     ensure_session_lifecycle_mutation_allowed(context, &record)?;
     if let Some(runtime) = crate::structured_runtime::for_record(&record) {
@@ -752,6 +755,7 @@ pub(super) fn finish_session_delete(
     registry_fence: SessionRegistryFence,
     close_reason: board::CloseReason,
 ) -> Result<DeleteResult, CliError> {
+    crate::coordination::handover::participant::unreserved(context, &record.id)?;
     ensure_session_deletion_supported(&record)?;
     let scan = receipt_scan(&record, Some(context));
     finish_session_delete_with_scan(
@@ -802,6 +806,7 @@ fn commit_session_delete(
     close_reason: board::CloseReason,
     process_inventory: ProcessInventory,
 ) -> Result<DeleteResult, CliError> {
+    crate::coordination::handover::participant::unreserved(context, &record.id)?;
     ensure_session_deletion_supported(&record)?;
     ensure_session_lifecycle_mutation_allowed(context, &record)
         .map_err(|error| contention::close_error(error, close_reason))?;

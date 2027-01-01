@@ -192,6 +192,11 @@ fn change(
         if parent.is_some() {
             require_root_for_role(record.role.as_deref())?;
         }
+        if parent.is_some() || !matches!(caller, Caller::Operator) {
+            crate::coordination::handover::participant::unreserved(context, &record.id)?;
+        } else {
+            crate::coordination::handover::participant::binding(&context.state_dir, &record.id)?;
+        }
         let Some(lineage) = record.lineage.as_mut() else {
             return Err(super::lineage_invalid(
                 "the session has no lineage; it was started before lineage existed",

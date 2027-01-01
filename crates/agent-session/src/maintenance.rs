@@ -794,6 +794,7 @@ fn execute_inner(
     let mut record = load_session_record(context, &canonical_id)?;
     ensure_same_session_identity(&observed, &record)?;
     if request.action.destructive() {
+        crate::coordination::handover::participant::unreserved(context, &record.id)?;
         ensure_session_deletion_supported(&record)?;
     }
     let prepared = preview_locked(context, &record, tmux_bin, request.operation, contract)?;

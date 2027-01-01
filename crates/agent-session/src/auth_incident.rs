@@ -437,6 +437,20 @@ pub(crate) fn observe_activity(
     }
 }
 
+pub(crate) fn handover_idle(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<bool, CliError> {
+    Ok(!read(context, record)?.incidents.iter().any(|i| {
+        i.same_account_recovery
+            .as_ref()
+            .is_some_and(recovery::active)
+            || i.failover
+                .as_ref()
+                .is_some_and(failover::Receipt::in_flight)
+    }))
+}
+
 pub(crate) fn recovery_pending(context: &CliContext, record: &SessionRecord) -> bool {
     read(context, record).is_ok_and(|store| {
         store.incidents.last().is_some_and(|incident| {

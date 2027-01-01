@@ -14,6 +14,7 @@ use super::*;
 use crate::coordination::resume_link::{BrokerLink, Committed, CommittedBroker, Position};
 
 mod boundary;
+pub(crate) mod history;
 mod settle;
 mod spawn;
 pub(crate) mod starting;
@@ -349,6 +350,17 @@ impl<'a> Recorder<'a> {
 
     /// Save the attempt. Call before any writer can publish `record`.
     pub(super) fn begin(&mut self, record: &SessionRecord) -> Result<(), CliError> {
+        let handover_id = crate::coordination::handover::participant::binding(
+            &self.context.state_dir,
+            &self.session_id,
+        )?;
+        if handover_id.is_some()
+            && (self.ledger.as_ref().is_none_or(|ledger| {
+                ledger.gap || ledger.pending() != 0 || ledger.broker.is_none()
+            }) || Position::of(record).is_none())
+        {
+            return Err(unavailable(&self.session_id));
+        }
         let (Some(mut ledger), Some(to)) = (self.ledger.take(), Position::of(record)) else {
             return self.leave_unrecorded();
         };
@@ -362,7 +374,7 @@ impl<'a> Recorder<'a> {
         }
         let launch = to.session_incarnation.clone();
         ledger.attempts.push(Attempt {
-            handover_id: None,
+            handover_id,
             from_record: ledger.record.clone(),
             from_broker: ledger.broker.clone(),
             to,
@@ -374,6 +386,13 @@ impl<'a> Recorder<'a> {
             settlement: None,
         });
         if store::save(&self.context.state_dir, &mut ledger).is_err() {
+            if ledger
+                .attempts
+                .last()
+                .is_some_and(|a| a.handover_id.is_some())
+            {
+                return Err(unavailable(&self.session_id));
+            }
             return self.leave_unrecorded();
         }
         self.launch = Some(launch);

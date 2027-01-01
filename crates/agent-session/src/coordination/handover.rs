@@ -1,10 +1,19 @@
 //! Domain handover v1 caller proof. No command or route admits handover yet.
 //! A caller identity describes one observation. It grants no subsequent access.
-use super::{
-    delegation, lock_registry_observational, read_opened_private_file, verify_capability_token,
-};
-use crate::{CliContext, CliError, CoordinationRuntimeStatus, serve::strict_json::Unique};
-use serde::Deserialize;
+use super::{delegation, lock_registry_observational, verify_capability_token};
+use crate::{CliContext, CliError, CoordinationRuntimeStatus};
+use serde::{Deserialize, Serialize};
+
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "relay ingress is not yet connected")
+)]
+pub(crate) mod participant;
+#[cfg(test)]
+use super::read_opened_private_file;
+#[cfg(test)]
+use crate::serve::strict_json::Unique;
+#[cfg(test)]
 use std::{
     ffi::CStr,
     fs::{File, Metadata},
@@ -15,16 +24,18 @@ use std::{
     },
 };
 
+#[cfg(test)]
 const LIMIT: u64 = 4096;
+#[cfg(test)]
 const SCHEMA: &str = "agent-session.current-coordinator.v1";
 
-#[derive(Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Identity {
-    machine: String,
-    session_id: String,
-    session_created_at: String,
-    session_incarnation: String,
+    pub(crate) machine: String,
+    pub(crate) session_id: String,
+    pub(crate) session_created_at: String,
+    pub(crate) session_incarnation: String,
 }
 
 impl Identity {
@@ -109,12 +120,9 @@ pub(crate) fn origin(
     caller.valid().then_some(caller).ok_or_else(unauthorized)
 }
 
-/// Standalone authority only. Repeat the entire check for each observation,
-/// retry, disclosure and effect. Never use this as a relay outage fallback.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "managed handover is not activated")
-)]
+/// B1 designation checks are isolated fixtures. No released daemon can
+/// read a local designation, even when its relay is unavailable.
+#[cfg(test)]
 pub(crate) fn standalone(
     context: &CliContext,
     machine: &str,
@@ -124,7 +132,7 @@ pub(crate) fn standalone(
     let authority = crate::lock_exact_session_authority(context, session_id)
         .map_err(|_| unauthorized())?
         .ok_or_else(unauthorized)?;
-    let locked = lock_registry_observational(context).map_err(|_| unauthorized())?;
+    let locked = lock_registry_observational(context)?;
     let caller = origin(context, machine, &authority, &locked, token)?;
     if designation(context)? != caller {
         return Err(CliError::data(
@@ -136,6 +144,7 @@ pub(crate) fn standalone(
     Ok(caller)
 }
 
+#[cfg(test)]
 fn invalid() -> CliError {
     CliError::unavailable(
         "coordinator-record-invalid",
@@ -144,6 +153,7 @@ fn invalid() -> CliError {
     )
 }
 
+#[cfg(test)]
 fn opened(error: io::Error) -> CliError {
     if error.kind() == io::ErrorKind::NotFound {
         CliError::unavailable(
@@ -159,12 +169,16 @@ fn opened(error: io::Error) -> CliError {
 // Each component is a single fixed name, relative to the pinned parent.
 // Directory descriptors need only search permission on the service account.
 #[cfg(target_os = "linux")]
+#[cfg(test)]
 const DIRECTORY: i32 = libc::O_DIRECTORY | libc::O_PATH;
 #[cfg(target_os = "macos")]
+#[cfg(test)]
 const DIRECTORY: i32 = libc::O_SEARCH;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 const DIRECTORY: i32 = libc::O_DIRECTORY | libc::O_RDONLY;
 
+#[cfg(test)]
 fn open_at(parent: i32, name: &CStr, flags: i32) -> Result<File, CliError> {
     // SAFETY: name is NUL-terminated and no call creates a file.
     let fd = unsafe {
@@ -181,6 +195,7 @@ fn open_at(parent: i32, name: &CStr, flags: i32) -> Result<File, CliError> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+#[cfg(test)]
 fn trusted(meta: &Metadata, owner: u32) -> bool {
     meta.uid() == owner
         && meta.mode() & 0o022 == 0
@@ -191,14 +206,8 @@ fn trusted(meta: &Metadata, owner: u32) -> bool {
         }
 }
 
+#[cfg(test)]
 fn designation(_context: &CliContext) -> Result<Identity, CliError> {
-    #[cfg(not(test))]
-    let (mut directory, owner) = (open_at(libc::AT_FDCWD, c"/", DIRECTORY)?, 0);
-    #[cfg(all(not(test), target_os = "macos"))]
-    let components = [c"private", c"etc", c"agent-session"];
-    #[cfg(all(not(test), not(target_os = "macos")))]
-    let components = [c"etc", c"agent-session"];
-    #[cfg(test)]
     let (mut directory, owner, components) = (
         File::open(&_context.state_dir).map_err(opened)?,
         // SAFETY: geteuid takes no arguments and cannot fail.

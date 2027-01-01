@@ -116,6 +116,7 @@ pub(crate) fn apply_queued_at(
     let _operation =
         crate::coordination::lock_private_store(context, &format!("auth-recovery-{id}.lock"))?;
     let _lock = crate::acquire_session_record_lock(context, id)?;
+    crate::coordination::handover::participant::unreserved(context, id)?;
     let mut record = load_session_record(context, id)?;
     if record.agent != "claude"
         || crate::claude_structured::is_ours(&record)

@@ -103,6 +103,7 @@ pub(super) fn resume_runtime<T>(
     kind: provider_continuity::Kind,
     finish: impl FnOnce(SessionRecord, Option<codex_app_server::CreateBootstrapGuard>, bool) -> T,
 ) -> Result<T, CliError> {
+    crate::coordination::handover::participant::manual_resume(context, &record)?;
     let runtime = structured_runtime::for_record(&record);
     if let Some(runtime) = runtime
         && !matches!(kind, provider_continuity::Kind::Resume)

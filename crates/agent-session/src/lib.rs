@@ -5559,6 +5559,7 @@ where
 }
 
 pub fn write_session_record(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
+    crate::coordination::handover::participant::publishing(context, record)?;
     let bytes = render_session_document_for_write(record)?;
     #[cfg(test)]
     SESSION_RESUME_WRITE_COUNT.with(|count| count.set(count.get() + 1));
@@ -5570,6 +5571,7 @@ pub(crate) fn write_session_document(
     context: &CliContext,
     record: &SessionRecord,
 ) -> Result<(), CliError> {
+    crate::coordination::handover::participant::publishing(context, record)?;
     let bytes = render_session_document_for_write(record)?;
     write_rendered_session_document(context, record, &bytes)
 }
@@ -6404,10 +6406,8 @@ fn delete_session_locked_with_timeouts_and_prepare<T, F>(
 where
     F: FnOnce(&SessionRecord) -> Result<T, CliError>,
 {
-    let kill_timeout = options.kill_timeout;
-    let verify_timeout = options.verify_timeout;
     let close_reason = options.close_reason;
-    let recover_split_cgroup = options.recover_split_cgroup;
+    crate::coordination::handover::participant::unreserved(context, &record.id)?;
     ensure_session_deletion_supported(&record)?;
     ensure_session_lifecycle_mutation_allowed(context, &record)
         .map_err(|error| contention::close_error(error, close_reason))?;
@@ -6418,15 +6418,15 @@ where
     // The pane can exit before its process group empties. Stop orphans proved
     // by the current runtime's environment first, while close holds the record
     // lock and can report any attributed survivors against that runtime.
-    delete_recovery::prepare_session_close(context, &mut record, tmux_bin, verify_timeout)?;
-    let terminate = if recover_split_cgroup {
+    delete_recovery::prepare_session_close(context, &mut record, tmux_bin, options.verify_timeout)?;
+    let terminate = if options.recover_split_cgroup {
         terminate_tmux_session_with_split_scope_recovery(
             context,
             &mut record,
             tmux_bin,
             None,
-            kill_timeout,
-            verify_timeout,
+            options.kill_timeout,
+            options.verify_timeout,
             true,
         )
     } else {
@@ -6435,8 +6435,8 @@ where
             &mut record,
             tmux_bin,
             None,
-            kill_timeout,
-            verify_timeout,
+            options.kill_timeout,
+            options.verify_timeout,
             true,
         )
     };

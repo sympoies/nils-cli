@@ -87,6 +87,7 @@ pub(crate) fn update(
     let mut authority = lock_exact_session_authority(context, id)?
         .ok_or_else(|| CliError::data("session-not-found", "session does not exist", None))?;
     let record = &mut authority.record;
+    crate::coordination::handover::participant::unreserved(context, &record.id)?;
     if record.created_at != request.expected_session_created_at
         || revision(record) != request.expected_revision
     {
