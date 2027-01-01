@@ -239,7 +239,9 @@ pub(super) fn identifier(s: &str) -> bool {
 impl Policy {
     /// Warning coverage spans principals. A provider declaration alone grants no scope.
     pub(super) fn declares_host(&self, host: &str) -> bool {
-        let host = crate::git::canonical_git_host(host);
+        // Policy keys declare hostnames. Keep the port on the actual request.
+        let hostname = host.split_once(':').map_or(host, |(name, _)| name);
+        let host = crate::git::canonical_git_host(hostname);
         let matches = |key: &str| key.split_once('/').is_some_and(|(name, _)| name == host);
         self.rules.iter().any(|rule| {
             rule.repo.as_deref().is_some_and(matches)

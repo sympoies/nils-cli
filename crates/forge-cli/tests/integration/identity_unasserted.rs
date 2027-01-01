@@ -360,3 +360,46 @@ fn unasserted_deny_still_refuses_an_unmatched_gitlab_host() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("identity_unasserted_noninteractive"));
     assert!(f.audit().contains("unasserted_noninteractive_denied"));
 }
+
+#[test]
+fn unasserted_covered_hostname_warns_on_a_nondefault_port() {
+    let f = Fixture::new("");
+    let policy = f.home.path().join("forge-cli/identity.toml");
+    let text = fs::read_to_string(&policy).unwrap();
+    fs::write(
+        policy,
+        text.replace("github.com/sandbox\"", "code.example.invalid/sandbox\""),
+    )
+    .unwrap();
+    let glab = f.home.path().join("glab");
+    fs::write(&glab,r#"#!/bin/sh
+test "$GITLAB_HOST" = code.example.invalid:8443 || exit 2
+echo '{"iid":1,"web_url":"https://code.example.invalid:8443/sandbox/widget/-/issues/1","state":"opened","title":"Example","description":"","labels":[],"assignees":[]}'
+"#).unwrap();
+    fs::set_permissions(&glab, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = f
+        .base()
+        .args([
+            "--provider",
+            "gitlab",
+            "--host",
+            "code.example.invalid:8443",
+        ])
+        .env("FORGE_CLI_GLAB_BIN", glab)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{} {}",
+        stderr(&out),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(stderr(&out).matches("no principal asserted").count(), 1);
+    assert_eq!(
+        f.audit()
+            .matches("unasserted_noninteractive_warned")
+            .count(),
+        1
+    );
+}
