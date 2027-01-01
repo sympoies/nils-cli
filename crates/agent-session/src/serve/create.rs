@@ -331,6 +331,15 @@ pub(super) async fn create_handler_inner(
         .resume_account_explicit
         .or_else(|| resuming.then_some(body.account.is_some()));
     let explicit_account = body.codex_account;
+    let codex_account_applicable = agent != AgentKind::Codex
+        || crate::runtime_environment::provider_facts::codex_account_applicable(&body.agent_args);
+    if !resuming && !codex_account_applicable && explicit_account.is_some() {
+        return envelope_err(CliError::usage(
+            "codex-account-provider-conflict",
+            "codex account selection is not applicable for this provider configuration",
+            None,
+        ));
+    }
     let (selected_account, selection_source) = if resuming {
         match super::resume_start::resolve_codex_account(
             &state,
@@ -348,6 +357,8 @@ pub(super) async fn create_handler_inner(
             Ok(selection) => selection,
             Err(error) => return envelope_err(error),
         }
+    } else if !codex_account_applicable {
+        (None, None)
     } else {
         match tokio::task::spawn_blocking(move || {
             let _journal_owner = crate::lifecycle::ServeGuard::enter("create");
