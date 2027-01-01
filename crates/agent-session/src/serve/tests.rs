@@ -4737,8 +4737,8 @@ async fn activity_broker_root_loss_rearm_failure_degrades_and_stops_stream() {
     let broker = ActivityBroker::for_test(MACHINE);
     let mut subscription = broker.subscribe(None).expect("ready subscription");
     let initial = subscription.next_event().await.expect("initial snapshot");
-    // The root stays absent: a root-lost event for an existing root is stale.
     let sessions_root = tmp.path().join("sessions");
+    std::fs::create_dir_all(&sessions_root).unwrap();
     let (change_tx, change_rx) = mpsc::channel(1);
     let change_task = tokio::spawn(activity_change_loop_inner(
         broker.log.clone(),

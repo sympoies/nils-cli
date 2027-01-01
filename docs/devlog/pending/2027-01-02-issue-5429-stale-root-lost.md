@@ -1,27 +1,34 @@
-## 2027-01-02 - Stale root-lost watcher events no longer degrade the activity stream
+## 2027-01-02 - Superseded watchers no longer degrade the activity stream
 <!-- devlog-id: 2027-01-02-issue-5429-stale-root-lost -->
 
 ### Result
 
-- A root-lost filesystem notification is only honored while the sessions root
-  is actually missing. When a superseded watcher generation delivers a removal
-  after the rearm already recreated the root, the event now falls through to
-  the coalescing refresh path instead of degrading a healthy broker.
+- Every activity watcher now belongs to a generation, and a rearm supersedes
+  the earlier ones. Events from a superseded watcher are dropped, so its late
+  sessions-root removal can neither queue a root loss nor degrade the broker.
+- A root removal from the current watcher still rearms the watch, even when the
+  root already exists again. If it cannot be queued, the broker still degrades.
 
 ### Why / context
 
-- Degradation is terminal until restart, so a stale event from the pre-rearm
-  watcher generation killed a working stream under host load. This explained
-  the intermittent sessions-root recreate test failure: the broker degraded
-  after the test had committed to the transition branch, and the subscription
-  then returned a degraded reset instead of the expected snapshot.
+- Degradation is terminal until restart. A removal that arrives after the rearm
+  while the capacity-one change queue is full would end a working stream. This
+  matches the assertion and warning kept from the intermittent sessions-root
+  recreate test failure.
+- Whether the root exists at callback time is not a usable signal. A root that
+  was recreated before the current watcher's callback ran looks healthy, but
+  that watcher is still attached to the deleted directory, so the stream would
+  fall back to the 15-second shadow refresh.
 
 ### Evidence
 
-- A pre-fix boundary test reproduced the degrade on a recreated root with a
-  full change queue and the same warning as the recorded failure. After the
-  fix, the stale and genuine root-lost boundary tests and the root-loss
-  rearm-failure regression all pass in the agent-session library test run.
+- Boundary tests failed first for both halves: a superseded removal degraded
+  the broker under the old rule, and a current removal with the root present
+  did not rearm under an existence check.
+- The full race was not reproduced. In 130 traced runs of the recreate test on
+  Linux, 100 of them under CPU load, the inotify backend delivered exactly one
+  root removal per run. The FSEvents backend can report one root deletion more
+  than once, but this was only read in its source, not observed.
 
 ### Links
 

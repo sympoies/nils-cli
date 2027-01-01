@@ -10,7 +10,7 @@ crates/agent-session/src/provider_history.rs	impl	2086
 crates/agent-session/src/retitle.rs	impl	3271
 crates/agent-session/src/retitle_v3.rs	impl	3500
 crates/agent-session/src/retitle_v3.rs	test	3595
-crates/agent-session/src/serve.rs	impl	9173
+crates/agent-session/src/serve.rs	impl	9180
 crates/agent-session/src/serve/tests.rs	test	21308
 crates/agent-session/tests/integration/cli.rs	test	11330
 crates/agent-session/tests/integration/coordination.rs	test	4916

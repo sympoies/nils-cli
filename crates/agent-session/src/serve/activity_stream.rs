@@ -96,22 +96,41 @@ pub(super) fn activity_notify_event_relevant(event: &NotifyEvent) -> bool {
         )
 }
 
-/// Reports a removal or rename of the watched sessions root itself, and only
-/// while that root is actually missing.
-///
-/// A superseded watcher generation can deliver its queued root removal after
-/// the rearm already recreated the directory (sympoies/nils-cli#5429). Such a
-/// stale notification describes a past loss that no longer exists; treating it
-/// as a current loss would degrade a healthy broker, and degradation is
-/// terminal until restart. Falling through to the generic notification path
-/// keeps the coalescing refresh as the only consequence.
 pub(super) fn activity_notify_event_root_lost(event: &NotifyEvent, sessions_root: &Path) -> bool {
-    !sessions_root.is_dir()
-        && matches!(
-            event.kind,
-            EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
-        )
-        && event.paths.iter().any(|path| path == sessions_root)
+    matches!(
+        event.kind,
+        EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
+    ) && event.paths.iter().any(|path| path == sessions_root)
+}
+
+/// Builds the event handler for a new watcher and supersedes every handler
+/// built before it on the same `generation`.
+///
+/// A superseded watcher can still deliver a removal of the root that the rearm
+/// has already replaced (sympoies/nils-cli#5429). Whether the directory exists
+/// cannot tell that apart from a loss the current watcher has just reported, so
+/// the generation decides. Dropping every superseded event is safe: the rearm
+/// attaches its watcher first and the change loop then takes a full snapshot.
+pub(super) fn activity_watch_handler(
+    generation: &Arc<StdMutex<u64>>,
+    change_tx: mpsc::Sender<ActivityChange>,
+    lifecycle: watch::Sender<ActivityBrokerLifecycle>,
+    sessions_root: PathBuf,
+) -> impl FnMut(notify::Result<NotifyEvent>) + Send + 'static {
+    let current = generation.clone();
+    let own = {
+        let mut current = current.lock().expect("activity watch generation lock");
+        *current += 1;
+        *current
+    };
+    move |result| {
+        // Held while the event is handled, so a rearm cannot supersede this
+        // watcher between the check and a degrade.
+        let current = current.lock().expect("activity watch generation lock");
+        if *current == own {
+            activity_watch_callback(result, &change_tx, &lifecycle, &sessions_root);
+        }
+    }
 }
 
 pub(super) fn shadow_refresh_interval() -> tokio::time::Interval {

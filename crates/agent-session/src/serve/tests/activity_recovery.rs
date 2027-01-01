@@ -243,46 +243,84 @@ fn root_lost_event(sessions_root: &std::path::Path) -> notify::Result<NotifyEven
     )
 }
 
-// A superseded watcher generation can deliver its queued removal after the
-// rearm already recreated the root. That stale notification must not degrade
-// a healthy broker even when the capacity-one change queue is full
+// Both removals arrive with the root present and the capacity-one queue full,
+// so only the generation separates the ignored one from the fail-safe degrade
 // (sympoies/nils-cli#5429).
 #[test]
-fn stale_root_lost_notification_does_not_degrade_a_recreated_root() {
+fn full_queue_root_removal_degrades_only_for_the_current_watch_generation() {
     let tmp = tempfile::TempDir::new().unwrap();
     let sessions_root = tmp.path().join("sessions");
     std::fs::create_dir_all(&sessions_root).unwrap();
     let (lifecycle, _lifecycle_rx) = watch::channel(ActivityBrokerLifecycle::Ready);
-    let (tx, _rx) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(1);
+    let generation = Arc::default();
+    let handler = || {
+        activity_stream::activity_watch_handler(
+            &generation,
+            tx.clone(),
+            lifecycle.clone(),
+            sessions_root.clone(),
+        )
+    };
+    let mut superseded = handler();
+    let mut current = handler();
+
     tx.try_send(ActivityChange::Refresh).expect("occupy queue");
-    activity_watch_callback(
-        root_lost_event(&sessions_root),
-        &tx,
-        &lifecycle,
-        &sessions_root,
-    );
+    superseded(root_lost_event(&sessions_root));
     assert_eq!(*lifecycle.borrow(), ActivityBrokerLifecycle::Ready);
+    assert_eq!(rx.try_recv(), Ok(ActivityChange::Refresh));
+    superseded(root_lost_event(&sessions_root));
+    assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+
+    tx.try_send(ActivityChange::Refresh).expect("occupy queue");
+    current(root_lost_event(&sessions_root));
+    assert_eq!(*lifecycle.borrow(), ActivityBrokerLifecycle::Degraded);
 }
 
-// The fail-safe boundary the stale case must not cross: while the root is
-// genuinely gone and the queued RootLost cannot be delivered, the broker
-// still degrades so session polling reconciles instead of stalling deaf.
-#[test]
-fn genuine_root_lost_with_a_full_queue_still_degrades() {
+// The directory existing again says nothing about the watch: the current
+// watcher is still attached to the deleted one and hears nothing more until a
+// rearm, so its removal must not turn into a plain refresh.
+#[tokio::test(start_paused = true)]
+async fn current_root_removal_rearms_even_when_the_root_exists_again() {
     let tmp = tempfile::TempDir::new().unwrap();
     let sessions_root = tmp.path().join("sessions");
     std::fs::create_dir_all(&sessions_root).unwrap();
-    std::fs::remove_dir_all(&sessions_root).unwrap();
-    let (lifecycle, _lifecycle_rx) = watch::channel(ActivityBrokerLifecycle::Ready);
-    let (tx, _rx) = mpsc::channel(1);
-    tx.try_send(ActivityChange::Refresh).expect("occupy queue");
+    let broker = ActivityBroker::for_test(MACHINE);
+    let (tx, rx) = mpsc::channel(1);
+    let (started, mut starts) = mpsc::unbounded_channel();
+    let rearms = Arc::new(AtomicUsize::new(0));
+    let observed_rearms = rearms.clone();
+    let changes = tokio::spawn(activity_change_loop_inner(
+        broker.log.clone(),
+        broker.lifecycle.clone(),
+        Arc::new(|_, _| Ok(Vec::new())),
+        CliContext {
+            state_dir: tmp.path().to_path_buf(),
+            host: None,
+        },
+        PathBuf::from("tmux"),
+        rx,
+        ActivityChangeLoopControls {
+            refresh_started: Some(started),
+            watch_rearm: Some(Arc::new(move || {
+                observed_rearms.fetch_add(1, Ordering::SeqCst);
+                true
+            })),
+        },
+    ));
+
     activity_watch_callback(
         root_lost_event(&sessions_root),
         &tx,
-        &lifecycle,
+        &broker.lifecycle,
         &sessions_root,
     );
-    assert_eq!(*lifecycle.borrow(), ActivityBrokerLifecycle::Degraded);
+    starts.recv().await.expect("refresh after the removal");
+    assert_eq!(rearms.load(Ordering::SeqCst), 1);
+    assert_eq!(*broker.lifecycle.borrow(), ActivityBrokerLifecycle::Ready);
+
+    changes.abort();
+    let _ = changes.await;
 }
 
 #[tokio::test(start_paused = true)]
