@@ -43,6 +43,19 @@ fn unknown() -> CliError {
     refusal("resume-source-unknown")
 }
 
+pub(super) fn check_prior(prior: &[TmuxRuntimeIdentity]) -> Result<(), CliError> {
+    // The batch verifier spends its budget waiting for exit. Admission
+    // only observes each boundary once and never waits out a live writer.
+    let started = Instant::now();
+    for identity in prior {
+        if started.elapsed() >= Duration::from_secs(2) {
+            return Err(unknown());
+        }
+        verify_stopped_process_runtime(identity, Duration::ZERO).map_err(|_| unknown())?;
+    }
+    Ok(())
+}
+
 pub(super) fn observe_sources(
     context: &CliContext,
     records: &[SessionRecord],
@@ -65,15 +78,7 @@ pub(super) fn observe_sources(
             restart::ResumeStatus::Stopped => {}
         }
         let prior = persisted_prior_tmux_runtime_identities(record).map_err(|_| unknown())?;
-        // The batch verifier spends its budget waiting for exit. Admission
-        // only observes each boundary once and never waits out a live writer.
-        let started = Instant::now();
-        for identity in &prior {
-            if started.elapsed() >= Duration::from_secs(2) {
-                return Err(unknown());
-            }
-            verify_stopped_process_runtime(identity, Duration::ZERO).map_err(|_| unknown())?;
-        }
+        check_prior(&prior)?;
         coordination::auth_effects::check_resume_source(context, record, |broker| {
             if broker.session_id != record.id || broker.incarnation.is_empty() {
                 return Err(unknown());

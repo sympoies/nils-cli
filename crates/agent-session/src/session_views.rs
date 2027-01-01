@@ -1,6 +1,7 @@
 //! Session list traversal; CLI-only request-local usage discovery.
 use super::*;
 
+pub(crate) mod launching;
 mod serve_cache;
 #[cfg(test)]
 pub(super) use serve_cache::default_session_collector;
@@ -168,15 +169,9 @@ fn visit_with_usage(
                 {
                     continue;
                 }
-                let (status, observed_last_terminal_activity_at) =
-                    if matches!(source, InventorySource::Cached(_))
-                        && serve_cache::inventory_cannot_confirm_absence(snapshots, &record)
-                        && !recorded_runtime_is_from_prior_boot(&record)
-                    {
-                        ("unknown".to_string(), None)
-                    } else {
-                        session_list_runtime_snapshot(context, &tmux_bin, snapshots, &record)
-                    };
+                let cached = matches!(source, InventorySource::Cached(_));
+                let (status, observed_last_terminal_activity_at, launching) =
+                    runtime_snapshot(context, &tmux_bin, snapshots, cached, &record);
                 let observed_status = status.clone();
                 let (record, status) = reconcile_startup_projection(
                     context,
@@ -194,7 +189,7 @@ fn visit_with_usage(
                 } else {
                     backfill_provider_resume(context, record)
                 };
-                visit(Ok(session_view_from_parts(
+                let mut view = session_view_from_parts(
                     context,
                     &record,
                     status,
@@ -213,11 +208,49 @@ fn visit_with_usage(
                         Some(query) => query.projection(context, &record),
                         None => context_usage::projection(context, &record),
                     },
-                )))?;
+                );
+                view.launching = launching;
+                visit(Ok(view))?;
             }
         }
     }
     Ok(())
+}
+
+/// The status, the last terminal activity and whether the runtime is still
+/// being launched, as one inventory shows them.
+fn runtime_snapshot(
+    context: &CliContext,
+    tmux_bin: &Path,
+    snapshots: Option<&TmuxSessionSnapshots>,
+    cached: bool,
+    record: &SessionRecord,
+) -> (String, Option<String>, bool) {
+    let mut status = if recorded_runtime_is_from_prior_boot(record) {
+        "stopped".to_string()
+    } else if cached && serve_cache::inventory_cannot_confirm_absence(snapshots, record) {
+        "unknown".to_string()
+    } else {
+        match snapshots {
+            Some(snapshots) if snapshots.contains_key(&record.tmux_session) => "running".into(),
+            Some(_) => "stopped".into(),
+            None => session_status(context, tmux_bin, record),
+        }
+    };
+    if launching::settle(context, record, &mut status) {
+        return (status, None, true);
+    }
+    let activity = match status.as_str() {
+        "stopped" => {
+            let (status, activity) = lifecycle::stopped_activity_snapshot(context, record);
+            return (status, activity, false);
+        }
+        "running" => snapshots
+            .and_then(|snapshots| snapshots.last_activity(&record.tmux_session))
+            .map(str::to_owned),
+        _ => None,
+    };
+    (status, activity, false)
 }
 
 pub(super) fn run_list(context: &CliContext, args: cli::ListArgs) -> i32 {

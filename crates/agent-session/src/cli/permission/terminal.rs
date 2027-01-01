@@ -70,13 +70,23 @@ pub(super) fn input_key(text: Option<&str>, keys: &[SpecialKey]) -> Result<Speci
     }
 }
 
-/// Claude Code 2.1.354 lower cases this footer and leads with the amend hint,
-/// so the cancel phrase is no longer the leading text of the row. Compare the
-/// whole row: a sentence that merely contains the phrase is not a footer.
-const AMEND_FIRST_FOOTER: &str = "tab to amend · esc to cancel";
+/// Claude Code 2.1.354 spells permission footers lower case as a single row
+/// containing a closed, ordered list of hints separated by ` · ` and ending
+/// with `esc to cancel`. Optional hints may be omitted (for example
+/// `tab to amend` while a `Yes, and ...` choice is selected, or the report
+/// hint on panes of 70 columns or fewer).
+const OPTIONAL_FOOTER_HINTS: [&str; 2] = ["tab to amend", "ctrl+x r to report unwanted prompt"];
+const CANCEL_FOOTER_HINT: &str = "esc to cancel";
 
-/// The same dialog drops the amend hint while a `Yes, and ...` row is selected.
-const BARE_FOOTER: &str = "esc to cancel";
+fn permission_footer(row: &str) -> bool {
+    let mut parts = row.split(" · ").peekable();
+    for hint in OPTIONAL_FOOTER_HINTS {
+        if parts.peek().is_some_and(|part| *part == hint) {
+            parts.next();
+        }
+    }
+    parts.next() == Some(CANCEL_FOOTER_HINT) && parts.next().is_none()
+}
 
 /// Claude Code 2.1.354 file dialogs name the action and the file: each question
 /// is one of these leading texts, the file's base name and a question mark.
@@ -187,8 +197,8 @@ fn plan_dialog(rows: &[&str]) -> bool {
 fn unnumbered_permission_dialog(dialog: &[&str], title: Option<&str>) -> bool {
     matches!(
         dialog,
-        ["❯ No", "Yes", AMEND_FIRST_FOOTER | BARE_FOOTER]
-            | ["No", "❯ Yes", AMEND_FIRST_FOOTER | BARE_FOOTER]
+        ["❯ No", "Yes", footer] | ["No", "❯ Yes", footer]
+            if permission_footer(footer)
     ) && title.is_none_or(unnumbered_title_rule)
 }
 
@@ -207,29 +217,34 @@ fn unnumbered_title_rule(row: &str) -> bool {
         })
 }
 
+fn numbered_choice(row: &str) -> Option<&str> {
+    let row = row.strip_prefix('❯').unwrap_or(row).trim();
+    let (number, label) = row.split_once(". ")?;
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(label)
+}
+
 fn permission_dialog(dialog: &[&str]) -> bool {
     // A historical permission frame above a composer is not a live dialog.
-    let choices: Vec<_> = dialog
+    let Some(last_choice) = dialog
         .iter()
-        .filter_map(|row| {
-            let row = row.strip_prefix('❯').unwrap_or(row).trim();
-            let (number, label) = row.split_once(". ")?;
-            (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(label)
-        })
+        .rposition(|row| numbered_choice(row).is_some())
+    else {
+        return false;
+    };
+    let footer = &dialog[last_choice + 1..];
+    let choices: Vec<_> = dialog[..=last_choice]
+        .iter()
+        .filter_map(|row| numbered_choice(row))
         .collect();
-    dialog.last().is_some_and(|r| {
-        *r == AMEND_FIRST_FOOTER || *r == BARE_FOOTER || r.starts_with("Esc to cancel")
-    }) && dialog.iter().filter(|r| r.starts_with('❯')).count() == 1
+    let footer_ok = matches!(
+        footer,
+        [row] if permission_footer(row) || row.starts_with("Esc to cancel")
+    );
+    footer_ok
+        && dialog.iter().filter(|r| r.starts_with('❯')).count() == 1
         && dialog.iter().filter(|r| r.starts_with('❯')).all(|r| {
-            r.strip_prefix('❯')
-                .unwrap()
-                .trim()
-                .split_once(". ")
-                .is_some_and(|(number, label)| {
-                    !number.is_empty()
-                        && number.bytes().all(|b| b.is_ascii_digit())
-                        && (label == "Yes" || label == "No" || label.starts_with("Yes, "))
-                })
+            numbered_choice(r)
+                .is_some_and(|label| label == "Yes" || label == "No" || label.starts_with("Yes, "))
         })
         && !dialog.iter().any(|r| r.starts_with('─'))
         && choices.contains(&"Yes")
