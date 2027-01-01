@@ -92,12 +92,23 @@ Part of [Serve API v1](serve-api-v1.md). Its scope and shared rules also apply h
   Codex sessions remain unsupported. Terminal text and assistant output are never treated as authority.
 
   The response object is `{ schema_version, supported, enabled, recovery_policy, state, attempts,
-  scheduled_at?, failure_reason?, failure_class? }`. `attempts` is the number of capacity-recovery
+  scheduled_at?, failure_reason?, failure_class?, recovery_chain_id?, last_failed_turn_id? }`.
+  `attempts` is the number of capacity-recovery
   continuations the current chain has submitted (`0` before the first, and for usage-exhaustion
   recovery). `failure_class`, present while a recovery chain exists, is `usage_exhaustion` or
   `provider_capacity`; clients render any other value as a generic failure. `scheduled_at`, when present,
   is an RFC 3339 timestamp. The v1 `state` values are `disabled`, `enabled`, `armed`, `scheduled`,
   `switching_account`, `checking`, `resumed`, `cancelled`, `transient_failure`, and `terminal_failure`.
+
+  `recovery_chain_id` and `last_failed_turn_id` are present while a capacity-recovery chain exists
+  (`failure_class: provider_capacity`), including after it ends as `cancelled` or `terminal_failure`.
+  `recovery_chain_id` is an opaque string that clients compare for equality only. It stays the same for
+  every attempt of one chain and across daemon restarts, and a later chain gets a new one.
+  `last_failed_turn_id` is the latest capacity failure the chain recorded, in the same form as
+  `turn_state.last_turn.provider_turn_id`, so the two are equal until a later turn ends. After
+  `capacity_retry_exhausted` it names the turn that failed after the last attempt. Neither field grants
+  permission to submit. A chain already recorded when the daemon was upgraded has neither field until
+  its next capacity failure.
 
   The allowlisted `failure_reason` values are `state_unavailable`, `manual_input`, `usage_unavailable`,
   `usage_window_not_exhausted`, `exhausted_reset_unavailable`, `session_state_changed`,

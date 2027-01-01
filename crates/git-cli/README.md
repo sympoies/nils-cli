@@ -75,9 +75,11 @@ subcommands (matching the binary's `--help` output):
 ### worktree
 
 - `add <slug>`: Create a managed worktree under
-  `$AGENT_HOME/worktrees/<repo-key>/<branch-slug>` on a fresh `<prefix>/<branch-slug>` branch.
-  Options: `--from <ref>`, `--kind feature|bug|chore|docs|ci|refactor|test` (selects the branch prefix;
-  default `feature`), `--format text|json`.
+  `$AGENT_HOME/worktrees/<repo-key>/<branch-slug>`. Create a new branch with an optional
+  `--from <ref>` or open the existing local branch at a matching full commit ID or cached
+  remote-tracking branch with `--existing <commit-or-remote-branch>`.
+  `--kind feature|bug|chore|docs|ci|refactor|test` selects the branch prefix and defaults
+  to `feature`. Use `--format text|json` to select the output format.
 - `list`: List all linked git worktrees and mark entries managed by the git-cli convention.
   Options: `--format text|json`.
 - `remove <slug-or-path>`: Remove a linked worktree by managed slug or explicit path, refusing the
