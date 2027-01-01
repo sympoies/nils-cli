@@ -1,6 +1,6 @@
 //! Startup settling from the bridge's own observed readiness (#5097).
 //!
-//! A new agy session stays `starting` until something reports readiness;
+//! A new structured session stays `starting` until something reports readiness;
 //! without one, a client that waits for an idle phase never sends its first
 //! prompt. The bridge is that reporter: once its conversation is connected
 //! and its tracker repeatedly proves no turn is open, the shared startup
@@ -39,7 +39,7 @@ const SETTLE_OBSERVATIONS: u32 = 3;
 
 /// Report the bridge's readiness from a worker thread: an observed idle
 /// bridge settles the startup phase, and nothing else ever does.
-pub(super) fn spawn(context: CliContext, record: SessionRecord, view: SharedView) {
+pub(crate) fn spawn(context: CliContext, record: SessionRecord, view: SharedView) {
     std::thread::spawn(move || {
         settle(
             context,
@@ -53,7 +53,7 @@ pub(super) fn spawn(context: CliContext, record: SessionRecord, view: SharedView
 
 /// Visible to the sibling test module: the contention regression drives this
 /// observer over a record no bridge owns instead of racing a launched one.
-pub(super) fn settle(
+pub(crate) fn settle(
     context: CliContext,
     record: SessionRecord,
     view: SharedView,

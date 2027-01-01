@@ -42,6 +42,8 @@ pub(crate) struct SendPreparation {
 /// The adapter is stateless. Every operation rechecks the supplied record
 /// at its existing fence, including after taking a lock or replacing a worker.
 pub(crate) trait StructuredRuntime: Sync {
+    fn bridge(&self) -> &'static super::control::Spec;
+    fn interrupt_error(&self, refusal: Refusal) -> (&'static str, &'static str);
     fn transport(&self) -> &'static str;
     fn controls(&self, record: &SessionRecord) -> Controls;
     fn configure(

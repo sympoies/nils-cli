@@ -3,6 +3,8 @@
 pub(crate) mod contract_tests;
 pub(crate) mod control;
 mod host;
+pub(crate) mod send;
+pub(crate) mod startup_settle;
 pub(crate) mod turn;
 pub(crate) mod wake;
 

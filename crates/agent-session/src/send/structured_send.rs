@@ -107,11 +107,11 @@ pub(super) fn deliver(
         Err(SendRefusal::WorkerUnsettled) => unwritten("agy-worker-unsettled"),
         Err(SendRefusal::Busy) => unwritten("send-session-not-idle"),
         Err(SendRefusal::TargetChanged) => unwritten("send-identity-mismatch"),
-        Err(SendRefusal::Unavailable) => unwritten("agy-bridge-unavailable"),
+        Err(SendRefusal::Unavailable) => unwritten(runtime.bridge().unavailable),
         // A terminal response proves the prompt reached the provider.
         // Keep the claim even if the turn produced no agent work.
         Err(SendRefusal::NoProviderWork) => {
-            Err(refused(&record, "agy-no-provider-work", "submit", true))
+            Err(refused(&record, runtime.bridge().no_work, "submit", true))
         }
         Err(SendRefusal::QuotaExhausted { resets_at }) => {
             let mut error = refused(&record, agy::QUOTA_EXHAUSTED, "submit", true);

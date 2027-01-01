@@ -23,9 +23,24 @@ use crate::{CliContext, CliError, SessionRecord, SessionTerminationFailure, Tmux
 use super::turn::{Confirmation, Outcome, Refusal, SendRefusal, SharedView, View};
 use super::turn::{Reply, SendReply};
 use crate::agy::clear::{ClearRefusal, Cleared, Conversation};
-use crate::agy::{
-    CLEAR_TIMEOUT, CONTROL_TIMEOUT, INTERRUPT_TIMEOUT, PROCESS_KEY, protocol, runtime_socket,
-};
+use crate::agy::{CLEAR_TIMEOUT, CONTROL_TIMEOUT, INTERRUPT_TIMEOUT};
+
+/// Local adapter metadata. Never serialized on the control wire.
+pub(crate) struct Spec {
+    pub(crate) prefix: &'static str,
+    pub(crate) process_key: &'static str,
+    pub(crate) socket: fn(&CliContext, &SessionRecord) -> Result<PathBuf, CliError>,
+    pub(crate) valid_conversation: fn(&str) -> bool,
+    pub(crate) extensions: &'static [&'static str],
+    pub(crate) unavailable: &'static str,
+    pub(crate) no_work: &'static str,
+}
+
+fn spec(record: &SessionRecord) -> Result<&'static Spec, CliError> {
+    super::for_record(record)
+        .map(|runtime| runtime.bridge())
+        .ok_or_else(invalid_binding)
+}
 
 pub(crate) const CONTROL_LIMIT: u64 = 64 * 1024;
 /// The longest a send may wait for provider evidence.
@@ -204,30 +219,13 @@ pub(crate) enum Command {
 
 /// What the bridge loop shares with control connections.
 pub(crate) struct Control {
+    pub(crate) spec: &'static Spec,
     pub(crate) view: SharedView,
     pub(crate) commands: mpsc::Sender<Command>,
     pub(crate) conversation: Conversation,
 }
 
-pub(crate) fn invalid_binding() -> CliError {
-    CliError::data(
-        "agy-runtime-binding-invalid",
-        "agy bridge does not match the managed runtime",
-        None,
-    )
-}
-
-pub(crate) fn invalid_peer() -> CliError {
-    CliError::data(
-        "agy-bridge-peer-unverified",
-        "agy bridge peer could not be verified",
-        None,
-    )
-}
-
-pub(crate) fn unavailable() -> CliError {
-    CliError::runtime("agy-bridge-unavailable", "agy bridge is unavailable", None)
-}
+pub(crate) use crate::agy::runtime::{invalid_binding, invalid_peer, unavailable};
 
 fn owner() -> libc::uid_t {
     // SAFETY: geteuid has no preconditions.
@@ -252,7 +250,7 @@ pub(crate) fn socket_name(
 ) -> Result<String, CliError> {
     let namespace = crate::codex_app_server::runtime_namespace(context, record)
         .map_err(|_| invalid_binding())?;
-    Ok(format!("ag-{namespace}.sock"))
+    Ok(format!("{}-{namespace}.sock", spec(record)?.prefix))
 }
 
 pub(crate) fn check_socket_location(
@@ -298,7 +296,7 @@ pub(crate) fn remove_socket(
     check_socket_location(context, record, path)?;
     match check_socket(path) {
         Ok(_) => fs::remove_file(path).map_err(|_| unavailable())?,
-        Err(error) if error.code() == "agy-bridge-unavailable" => {}
+        Err(error) if error.code() == unavailable().code() => {}
         Err(error) => return Err(error),
     }
     let pending = path.with_extension("tmp");
@@ -386,32 +384,26 @@ pub(crate) fn publish(record: &mut SessionRecord, status: &BridgeStatus) -> Resu
         processes: status.processes.clone(),
     };
     let value = serde_json::to_value(published).map_err(|_| invalid_binding())?;
+    let adapter = spec(record)?;
     let runtime = record.runtime.as_mut().ok_or_else(invalid_binding)?;
-    runtime.extra.insert(PROCESS_KEY.into(), value);
-    // Advertise only the incarnation that installed each protocol: the shell
-    // reservation, the in-place clear (#4934) and the retirement hold (#5276).
-    runtime.extra.insert(
-        crate::agy::shell::CAPABILITY.into(),
-        serde_json::json!(status.binding.launch_id),
-    );
-    runtime.extra.insert(
-        crate::agy::clear::CAPABILITY.into(),
-        serde_json::json!(status.binding.launch_id),
-    );
-    runtime.extra.insert(
-        crate::agy::retire::CAPABILITY.into(),
-        serde_json::json!(status.binding.launch_id),
-    );
+    runtime.extra.insert(adapter.process_key.into(), value);
+    for &key in adapter.extensions {
+        runtime
+            .extra
+            .insert(key.into(), serde_json::json!(status.binding.launch_id));
+    }
     Ok(())
 }
 
 fn recorded_processes(
     record: &SessionRecord,
 ) -> Result<Option<Published>, SessionTerminationFailure> {
+    let adapter =
+        spec(record).map_err(|_| SessionTerminationFailure::ProcessIdentityUnavailable)?;
     record
         .runtime
         .as_ref()
-        .and_then(|rt| rt.extra.get(PROCESS_KEY))
+        .and_then(|rt| rt.extra.get(adapter.process_key))
         .map(|value| {
             serde_json::from_value(value.clone())
                 .map_err(|_| SessionTerminationFailure::ProcessIdentityUnavailable)
@@ -454,7 +446,9 @@ fn conversation(record: &SessionRecord) -> Result<Option<&str>, CliError> {
         .provider_resume
         .as_ref()
         .map(|resume| {
-            if resume.provider == "agy" && protocol::valid_conversation_id(&resume.session_id) {
+            if resume.provider == record.agent
+                && (spec(record)?.valid_conversation)(&resume.session_id)
+            {
                 Ok(resume.session_id.as_str())
             } else {
                 Err(invalid_binding())
@@ -494,7 +488,7 @@ async fn inspect_async(
     context: &CliContext,
     record: &SessionRecord,
 ) -> Result<BridgeStatus, CliError> {
-    let path = runtime_socket(record)?;
+    let path = (spec(record)?.socket)(context, record)?;
     let before = check_socket(&path)?;
     check_socket_location(context, record, &path)?;
     let binding = Binding::from_record(record)?;
@@ -535,7 +529,7 @@ pub(crate) fn verify_status(
     status: BridgeStatus,
 ) -> Result<BridgeStatus, CliError> {
     if status.binding != binding
-        || !protocol::valid_conversation_id(&status.conversation_id)
+        || !(spec(record)?.valid_conversation)(&status.conversation_id)
         || expected_conversation.is_some_and(|id| id != status.conversation_id)
         || peer_pid.is_some_and(|pid| pid != status.processes.bridge.pid)
         || status.processes.bridge.pid == status.processes.child.pid
@@ -670,7 +664,7 @@ async fn answer_inner(
         conversation_id,
     }) = &request;
     let valid = crate::load_session_record(context, id).is_ok_and(|current| {
-        super::for_record(&current).is_some()
+        spec(&current).is_ok_and(|active| std::ptr::eq(active, control.spec))
             && Binding::from_record(&current).is_ok_and(|current| current == status.binding)
             && *binding == status.binding
             && conversation(&current).is_ok_and(|current| {
@@ -685,6 +679,15 @@ async fn answer_inner(
     // refusal. Dropping the sender also releases the waiter on disconnect.
     let mut send_finished = None;
     let response = match (valid, &request) {
+        (
+            true,
+            Request::ReserveShell { .. }
+            | Request::ReserveRetirement { .. }
+            | Request::Clear { .. }
+            | Request::ReadyWorker { .. },
+        ) if control.spec.extensions.is_empty() => Response::Refused {
+            refusal: Refusal::Unsupported,
+        },
         (true, Request::ReserveShell { device, inode, .. }) => {
             crate::agy::shell::verify_workspace(*device, *inode)?;
             return crate::agy::shell::hold(
@@ -914,7 +917,7 @@ pub(crate) async fn connect(
     record: &SessionRecord,
 ) -> Result<Connection, Unreachable> {
     let unavailable = |_| Unreachable::Unavailable;
-    let path = runtime_socket(record).map_err(unavailable)?;
+    let path = (spec(record).map_err(unavailable)?.socket)(context, record).map_err(unavailable)?;
     let before = check_socket(&path).map_err(unavailable)?;
     check_socket_location(context, record, &path).map_err(unavailable)?;
     let binding = Binding::from_record(record).map_err(|_| Unreachable::TargetChanged)?;
