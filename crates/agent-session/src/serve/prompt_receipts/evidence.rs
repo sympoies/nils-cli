@@ -14,6 +14,9 @@ pub(super) struct Claude {
     dispatched_at: i64,
     pub(super) turn: activity::PromptTurnBaseline,
     stranded_attempt: String,
+    // A missing baseline rules out proof, but the paste still competes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trimmed_shell_sha256: Option<String>,
     pub(super) transcript: Option<receipt_transcript::Baseline>,
     /// Where the prompt has spaces and newlines, with every other character
     /// masked. Absent for longer prompts and records written without it.
@@ -102,6 +105,7 @@ pub(crate) fn capture_claude(
         dispatched_at: jiff::Timestamp::now().as_second(),
         turn: activity::prompt_turn_baseline(context, record),
         stranded_attempt: stranded.attempt_id().to_owned(),
+        trimmed_shell_sha256: stranded.trimmed_shell_sha256.clone(),
         transcript: baseline,
         layout: layout_of(text),
     };
@@ -160,17 +164,10 @@ fn spaced_input(text: &str) -> Option<String> {
         .then(|| format!("! {command}"))
 }
 
-fn matches_input(
-    baseline: Option<&receipt_transcript::Baseline>,
-    text: &str,
-    exact: impl Fn(&str) -> bool,
-) -> bool {
+fn matches_input(trimmed: Option<&str>, text: &str, exact: impl Fn(&str) -> bool) -> bool {
     exact(text)
         || spaced_input(text).is_some_and(|spaced| {
-            exact(&spaced)
-                || baseline
-                    .and_then(|b| b.trimmed_shell_sha256.as_ref())
-                    .is_some_and(|digest| *digest == input_digest(text))
+            exact(&spaced) || trimmed.is_some_and(|digest| digest == input_digest(text))
         })
 }
 
@@ -212,7 +209,7 @@ impl Claude {
             record,
             self.dispatch_time(context, receipt)?,
             None,
-            |text| matches_input(self.transcript.as_ref(), text, &matches),
+            |text| matches_input(self.trimmed_shell_sha256.as_deref(), text, &matches),
             &mut observed,
         )?;
         Some(observed)
@@ -246,6 +243,7 @@ impl Claude {
                     || input.trimmed_shell_sha256.as_ref() == Some(&digest))
         });
         let mut drained = std::collections::HashSet::new();
+        let mut trimmed_drain = None;
         for entry in std::fs::read_dir(own_path.parent()?).ok()? {
             let path = entry.ok()?.path();
             if path.extension().is_none_or(|ext| ext != "claude") || path == own_path {
@@ -282,7 +280,7 @@ impl Claude {
                 untracked = untracked.filter(|input| input.attempt_id() != other.stranded_attempt);
                 let other_receipt = store::claimed_receipt(&path.with_extension("json"))?;
                 let claim = store::claim_payload(context, &other_receipt)?;
-                if !matches_input(other.transcript.as_ref(), &turn.text, |text| {
+                if !matches_input(other.trimmed_shell_sha256.as_deref(), &turn.text, |text| {
                     claim.matches_claude(text)
                 }) {
                     continue;
@@ -292,7 +290,11 @@ impl Claude {
                         || store::lookup_finished(context, &other_receipt).is_some_and(|r| {
                             r.receipt.delivery_proof == Some(DeliveryProof::QueueSighting)
                         }));
-                (other.transcript, confirmed, Some(claim))
+                (
+                    other.transcript,
+                    confirmed,
+                    Some((claim, other.trimmed_shell_sha256)),
+                )
             };
             if !earlier {
                 if !baseline?.already_contains(turn) {
@@ -314,13 +316,18 @@ impl Claude {
                         }
                         // A prior row must match that paste. The current row
                         // may have lost whitespace that the earlier one kept.
-                        matches_input(Some(&baseline), text, |candidate| match &prior_claim {
-                            Some(claim) => claim.matches_claude(candidate),
-                            None => exact.starts_with(&unkeyed_prefix(
-                                &self.runtime,
-                                &input_digest(candidate),
-                            )),
-                        })
+                        match &prior_claim {
+                            Some((claim, digest)) => {
+                                matches_input(digest.as_deref(), text, |candidate| {
+                                    claim.matches_claude(candidate)
+                                })
+                            }
+                            None => matches_input(None, text, |candidate| {
+                                let prefix =
+                                    unkeyed_prefix(&self.runtime, &input_digest(candidate));
+                                exact.starts_with(&prefix) || trimmed == prefix
+                            }),
+                        }
                     },
                     &mut prior,
                 )
@@ -338,12 +345,27 @@ impl Claude {
             if prior.drained_by_attachment(observed) {
                 continue;
             }
-            if !drained.insert(prior.turn?.id) {
+            let prior = prior.turn?;
+            if !drained.insert(prior.id.clone()) {
                 return Some(false);
+            }
+            if prior.text != turn.text && spaced_input(&prior.text).is_some() {
+                trimmed_drain = Some(prior);
             }
         }
         // Raw terminal input may have only a stranded-input record.
-        Some(untracked.is_none())
+        if untracked.is_some() {
+            return Some(false);
+        }
+        // A preserved row can exclude a spelling that could still own a
+        // trimmed drain. Check distinct drains for that wider set once.
+        // A fully trimmed command cannot lose any more leading whitespace.
+        if spaced.is_none()
+            && let Some(prior) = trimmed_drain
+        {
+            return self.owns_turn_window(context, record, receipt, &prior, observed);
+        }
+        Some(true)
     }
 
     pub(super) fn confirm_observation(

@@ -434,3 +434,36 @@ async fn queued_spaced_replies_need_separate_trimmed_inputs() {
     }
     assert_eq!(attempt.input_calls(), (2, 2));
 }
+
+#[tokio::test]
+async fn missing_transcript_does_not_hide_a_spaced_competitor() {
+    let attempt = Attempt::new();
+    let (_, first) = post(&attempt, "!  pwd", "attempt-1").await;
+    assert_eq!(first["error"]["details"]["receipt"]["outcome"], "unknown");
+    attempt.append(&attempt.row("other", CONVERSATION, json!("other")));
+    let (status, second) =
+        submit_second_with_row(&attempt, "! pwd", input(&attempt, "shared", "pwd")).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(second["error"]["details"]["receipt"]["outcome"], "unknown");
+    assert_eq!(attempt.input_calls(), (2, 2));
+}
+
+#[tokio::test]
+async fn shared_trimmed_row_cannot_clear_an_earlier_spaced_competitor() {
+    let attempt = baseline();
+    let (_, first) = post(&attempt, "!pwd", "attempt-1").await;
+    assert_eq!(first["error"]["details"]["receipt"]["outcome"], "unknown");
+    let (_, second) =
+        submit_second_with_row(&attempt, "! pwd", input(&attempt, "shared", "pwd")).await;
+    assert_eq!(second["error"]["details"]["receipt"]["outcome"], "unknown");
+    let (_, third) = post(&attempt, "! pwd", "attempt-3").await;
+    assert_eq!(third["error"]["details"]["receipt"]["outcome"], "unknown");
+    attempt.append(&input(&attempt, "preserved", " pwd"));
+    let uri = format!(
+        "{URI}/receipts/attempt-3?expected_session_incarnation={}",
+        attempt.launch
+    );
+    let (_, body) = call(router(attempt.state.clone()), bearer_get(&uri)).await;
+    assert_eq!(body["data"]["receipt"]["outcome"], "unknown");
+    assert_eq!(attempt.input_calls(), (3, 3));
+}

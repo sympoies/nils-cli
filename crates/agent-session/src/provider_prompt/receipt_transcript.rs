@@ -15,8 +15,6 @@ pub(crate) struct Baseline {
     #[serde(skip_serializing_if = "Option::is_none")]
     command: Option<CommandOrigin>,
     image_caption: Option<ImageCaption>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) trimmed_shell_sha256: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -129,7 +127,6 @@ impl Baseline {
             stamp: Some(stamp),
             command: None,
             image_caption: ImageCaption::capture(text, &record.cwd),
-            trimmed_shell_sha256: trimmed_shell_digest(text),
         })
     }
 
@@ -145,7 +142,6 @@ impl Baseline {
             stamp,
             command: Some(command),
             image_caption: None,
-            trimmed_shell_sha256: None,
         })
     }
 
