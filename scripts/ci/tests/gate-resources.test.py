@@ -937,6 +937,55 @@ class UpgradeLock(unittest.TestCase):
             supervisor.stdin.close()
             self.assertTrue(wait_until(lambda: resources.try_lock(main)))
 
+    def test_background_process_outliving_the_gate_does_not_retain_the_lock(self):
+        # The Linux admission branch: a copied helper selects that runtime and
+        # fakes the systemd tools, just as the macOS fixtures fake
+        # sys.platform. The workload leaves a background child holding every
+        # descriptor it inherited; once the gate has ended, the main upgrade
+        # lock must be free while that child still runs. The macOS branch is
+        # covered by test_mac_background_helper_does_not_retain_gate_slot.
+        fake_run = self.root / 'fake-systemd-run'
+        fake_run.write_text('#!/usr/bin/env python3\n'
+                            'import os, sys\n'
+                            'arguments = sys.argv[1:]\n'
+                            'command = arguments[arguments.index("--") + 1:]\n'
+                            'os.execv(command[0], command)\n')
+        fake_run.chmod(0o755)
+        fake_ctl = self.root / 'fake-systemctl'
+        fake_ctl.write_text('#!/bin/sh\nexit 0\n')
+        fake_ctl.chmod(0o755)
+        helper = self.root / 'gate-resources-linux.py'
+        marker = "if __name__ == '__main__':"
+        overrides = (f'SYSTEMD_RUN = {str(fake_run)!r}\n'
+                     f'SYSTEMCTL = {str(fake_ctl)!r}\n'
+                     'validate_systemd = lambda: None\n'
+                     'available_memory = lambda: 64 * GIB\n'
+                     'total_memory = lambda: 64 * GIB\n'
+                     'THROTTLE_POLL_SECONDS = 0.05\n')
+        source = (ROOT / 'scripts/ci/gate-resources.py').read_text()
+        helper.write_text('import sys\nsys.platform = "linux"\n' + source.replace(marker, overrides + marker))
+        pid_file = self.root / 'background.pid'
+        foreground = (
+            'import subprocess, sys; from pathlib import Path; '
+            'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], '
+            'close_fds=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); '
+            'Path(sys.argv[1]).write_text(str(child.pid))')
+        try:
+            result = subprocess.run([sys.executable, str(helper), '--', sys.executable,
+                                     '-c', foreground, str(pid_file)], env=self.env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(process_running(int(pid_file.read_text())),
+                            'background helper did not outlive the gate')
+            with resources.lock_file(self.lock) as main:
+                self.assertTrue(resources.try_lock(main), 'background helper holds the upgrade lock')
+        finally:
+            if pid_file.exists():
+                try:
+                    os.kill(int(pid_file.read_text()), signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
 
 class GateIntegration(unittest.TestCase):
     def make_repository(self, root):
@@ -957,8 +1006,13 @@ class GateIntegration(unittest.TestCase):
             'import os, sys; from pathlib import Path; '
             'Path(os.environ["GATE_CALLED"]).write_text("called"); sys.exit(71)\n')
         subprocess.run(['git', 'init', '-q', str(root)], check=True)
-        return dict(os.environ, NILS_CLI_GATE_ACTIVE='0',
-                    GATE_CALLED=str(root / 'gate-called'), DOCS_CALLED=str(root / 'docs-called'))
+        env = dict(os.environ, NILS_CLI_GATE_ACTIVE='0',
+                   GATE_CALLED=str(root / 'gate-called'), DOCS_CALLED=str(root / 'docs-called'))
+        # A nested fixture run writes its lane name to $NILS_CLI_GATE_PROGRESS
+        # (local-fast run()); a fixture must never touch the caller's live
+        # gate progress file when this suite itself runs inside a gate.
+        env.pop('NILS_CLI_GATE_PROGRESS', None)
+        return env
 
     def test_upgrade_timeout_reaches_each_gate_caller(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1002,6 +1056,27 @@ class GateIntegration(unittest.TestCase):
                     self.assertIn(f'LOCAL_FAST_MODE={mode}', result.stdout)
                 if mode == 'docs-only':
                     self.assertTrue((root / 'docs-called').exists())
+
+    def test_fixture_runs_do_not_write_the_callers_gate_progress_file(self):
+        # A suite running inside a gate holds the live holder's progress file
+        # in NILS_CLI_GATE_PROGRESS, and local-fast run() writes its lane name
+        # there for every check. A nested fixture run must never overwrite it.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            progress = root / 'outer.progress'
+            progress.write_text('lane outer\n')
+            os.environ['NILS_CLI_GATE_PROGRESS'] = str(progress)
+            self.addCleanup(os.environ.pop, 'NILS_CLI_GATE_PROGRESS', None)
+            env = self.make_repository(root)
+            result = subprocess.run(
+                ['bash', 'scripts/ci/nils-cli-checks-entrypoint.sh', '--local-fast',
+                 '--changed-file', 'README.md'],
+                cwd=root, env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / 'docs-called').exists(),
+                            'fixture flow never reached its checks')
+            self.assertEqual(progress.read_text(), 'lane outer\n',
+                             'nested fixture run overwrote the caller gate progress file')
 
     def test_direct_code_gate_plans_once_without_temporary_directory(self):
         with tempfile.TemporaryDirectory() as directory:
