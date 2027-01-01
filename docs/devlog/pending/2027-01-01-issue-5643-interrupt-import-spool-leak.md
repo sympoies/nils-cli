@@ -23,10 +23,9 @@
   seeding in `reconcile_does_not_duplicate_or_change_live_captured_interrupt_rows`,
   which failed the tempdir leak probe once in a full `local-fast` run after
   all tests passed.
-- New tests keep the archive directory in a subdirectory of the `TempDir` so
-  the spool always stays inside it. `transcript_import.rs` still passes the
-  bare path, but it only imports and `import()` never spools, so it cannot
-  leak; normalizing that file is tracked separately.
+- Both test files now keep the archive directory in a subdirectory of the
+  `TempDir` through the same `archive_dir` helper, so the spool directory
+  always stays inside the `TempDir`.
 
 ### Evidence
 

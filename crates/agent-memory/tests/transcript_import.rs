@@ -10,6 +10,14 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
+/// The archive directory is a subdirectory of the TempDir: the spool directory
+/// is a sibling of the archive directory (`OsString::push` concatenates
+/// `.spool` without a separator), so a bare TempDir archive directory would
+/// leave `<tempdir>.spool` beside it when the TempDir is dropped.
+fn archive_dir(dir: &TempDir) -> PathBuf {
+    dir.path().join("archive")
+}
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/transcripts")
@@ -160,7 +168,7 @@ fn options(dir: &TempDir, dry_run: bool) -> ImportOptions {
         config: ArchiveConfig::resolve(
             &|_| None,
             Some("[archive]\nroles = [\"builder\"]"),
-            dir.path().into(),
+            archive_dir(dir).into(),
         ),
         host: "host-a".into(),
         since: None,
@@ -199,8 +207,8 @@ fn import_routes_rows_by_role_and_utc_month_and_is_idempotent() {
     let first = import(&sources, &options(&dir, false)).unwrap();
     assert_eq!(first.total_written(), 7);
     assert_eq!(first.unowned, 0);
-    let dec = dir.path().join("builder/2026-12.host-a.jsonl");
-    let jan = dir.path().join("builder/2027-01.host-a.jsonl");
+    let dec = archive_dir(&dir).join("builder/2026-12.host-a.jsonl");
+    let jan = archive_dir(&dir).join("builder/2027-01.host-a.jsonl");
     assert_eq!(read_ids(&dec).len(), 5);
     assert_eq!(read_ids(&jan).len(), 2);
     let before = fs::read(&dec).unwrap();
@@ -214,7 +222,7 @@ fn import_routes_rows_by_role_and_utc_month_and_is_idempotent() {
 #[test]
 fn import_waits_for_a_month_lock_that_live_capture_holds_briefly() {
     let dir = TempDir::new().unwrap();
-    let role = dir.path().join("builder");
+    let role = archive_dir(&dir).join("builder");
     fs::create_dir_all(&role).unwrap();
     let lock = fs::File::create(role.join("2026-12.host-a.lock")).unwrap();
     lock.lock().unwrap();
@@ -234,7 +242,7 @@ fn import_waits_for_a_month_lock_that_live_capture_holds_briefly() {
 #[test]
 fn import_does_not_append_turns_live_capture_already_wrote() {
     let dir = TempDir::new().unwrap();
-    let live = dir.path().join("builder/2026-12.host-a.jsonl");
+    let live = archive_dir(&dir).join("builder/2026-12.host-a.jsonl");
     fs::create_dir_all(live.parent().unwrap()).unwrap();
     let live_id = human_key("claude", "prov-claude-1", "p-1", "first question");
     fs::write(
@@ -295,7 +303,7 @@ fn archive_files_are_private() {
         &options(&dir, false),
     )
     .unwrap();
-    let file = dir.path().join("builder/2026-12.host-a.jsonl");
+    let file = archive_dir(&dir).join("builder/2026-12.host-a.jsonl");
     assert_eq!(
         fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o600
@@ -313,7 +321,7 @@ fn archive_files_are_private() {
 #[test]
 fn codex_skips_turns_live_capture_already_wrote() {
     let dir = TempDir::new().unwrap();
-    let live = dir.path().join("builder/2026-12.host-a.jsonl");
+    let live = archive_dir(&dir).join("builder/2026-12.host-a.jsonl");
     fs::create_dir_all(live.parent().unwrap()).unwrap();
     let live_id = key("codex", "prov-codex-1", "turn-1", "final");
     fs::write(
@@ -374,7 +382,7 @@ fn an_unsafe_role_never_names_a_directory() {
     o.role = "../escape".into();
     let mut options = options(&dir, false);
     let file = "[archive]\nroles = [\"../escape\", \"_unassigned\"]";
-    options.config = ArchiveConfig::resolve(&|_| None, Some(file), dir.path().into());
+    options.config = ArchiveConfig::resolve(&|_| None, Some(file), archive_dir(&dir).into());
     import(&[claude_source(&["claude-main.jsonl"], Some(o))], &options).unwrap();
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
@@ -415,7 +423,7 @@ fn copied_rows_keep_their_origin_session_and_unattributed_rows_are_counted() {
 #[test]
 fn a_final_with_new_text_supersedes_an_empty_interrupt_row() {
     let dir = TempDir::new().unwrap();
-    let live = dir.path().join("builder/2026-12.host-a.jsonl");
+    let live = archive_dir(&dir).join("builder/2026-12.host-a.jsonl");
     fs::create_dir_all(live.parent().unwrap()).unwrap();
     let id = key("claude", "prov-claude-1", "p-1", "final");
     fs::write(
@@ -643,7 +651,7 @@ fn an_unattributed_later_answer_discards_the_earlier_candidate() {
 #[test]
 fn import_appends_a_late_frame_and_replays_the_closed_month_once() {
     let dir = TempDir::new().unwrap();
-    let role = dir.path().join("builder");
+    let role = archive_dir(&dir).join("builder");
     fs::create_dir(&role).unwrap();
     let closed = role.join("2026-12.host-a.jsonl.zst");
     let source = claude_source(&["claude-main.jsonl"], Some(owner()));
@@ -735,7 +743,8 @@ fn a_copied_turn_without_a_known_origin_is_counted_and_not_stored() {
     options.owners = owners;
     let sources = [claude_source(&["claude-forked.jsonl"], Some(owner()))];
     let report = import(&sources, &options).unwrap();
-    let stored = fs::read_to_string(dir.path().join("builder/2026-12.host-a.jsonl")).unwrap();
+    let stored =
+        fs::read_to_string(archive_dir(&dir).join("builder/2026-12.host-a.jsonl")).unwrap();
     let texts: Vec<String> = stored
         .lines()
         .map(|line| serde_json::from_str::<Row>(line).unwrap().text)
@@ -834,7 +843,7 @@ fn import_codex_fork(lines: &[Value], parent: Option<&str>) -> (Vec<[String; 3]>
         files: vec![file],
     };
     let report = import(&[source], &options).unwrap();
-    let stored = fs::read_to_string(archive.path().join("builder/2026-12.host-a.jsonl"));
+    let stored = fs::read_to_string(archive_dir(&archive).join("builder/2026-12.host-a.jsonl"));
     let rows = stored
         .unwrap_or_default()
         .lines()
