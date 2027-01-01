@@ -187,6 +187,40 @@ fn unassociated_records_need_the_exact_repository_actor_and_app() {
 }
 
 #[test]
+fn unrelated_marker_needs_no_rest_proof_for_a_verified_chain() {
+    let seeded = records(handoff(None), Some(HEAD));
+    let stub = publisher_fixture(&seeded, REPOSITORY, |_, _| {});
+    install_policy(&stub, true);
+    let path = stub.tempdir.path().join("publisher-ledger.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let comments = &mut ledger["data"]["repository"]["pullRequest"]["comments"];
+    let mut extra = comments["nodes"][0].clone();
+    extra["author"]["login"] = json!("outsider");
+    extra["authorAssociation"] = json!("NONE");
+    extra["fullDatabaseId"] = json!(FIRST_COMMENT + 2);
+    let mut record = seeded[0].clone();
+    record.record_digest = "junk".into();
+    extra["body"] = json!(record.marker().unwrap());
+    comments["nodes"].as_array_mut().unwrap().push(extra);
+    comments["totalCount"] = json!(3);
+    fs::write(path, ledger.to_string()).unwrap();
+    let out = inspect_handoff(&stub);
+    assert!(
+        out.code == 0,
+        "assertion failed: unrelated marker required publisher evidence: {out:?}"
+    );
+    let data = &parse_envelope(&out.stdout)["data"];
+    assert_eq!(data["state_tip_digest"], seeded[1].record_digest);
+    assert_eq!(
+        data["publisher_provenance"]["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn missing_rest_evidence_cannot_hide_a_potential_app_assignment() {
     let seeded = records(handoff(None), None);
     let stub = publisher_fixture(&seeded, REPOSITORY, |_, _| {});

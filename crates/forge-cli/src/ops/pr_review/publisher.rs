@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::state_reader::{
-    LedgerComments, MAX_REVIEW_STATE_PAGE_BYTES, MAX_REVIEW_STATE_PAGES, ReviewStateComment,
-    ReviewStateSnapshot,
+    LedgerComments, MAX_REVIEW_STATE_PAGE_BYTES, MAX_REVIEW_STATE_PAGES, OwnershipMarker,
+    ReviewStateComment, ReviewStateSnapshot,
 };
 use crate::backend::{BackendCall, BackendProgram, BackendRunner};
 use crate::error::ForgeError;
@@ -158,10 +158,10 @@ impl<'a> Publishers<'a> {
             ids.extend(candidates.iter().filter_map(|(_, c)| c.comment_id));
             let comments = read_issue_comments(runner, ctx, repository, number, &ids);
             result.comments = comments.unwrap_or_default();
-            // Missing provider data must not silently turn an assignment into an empty chain.
+            // The reader checks ownership markers against the selected chain.
             if candidates.iter().any(|(_, c)| {
-                c.comment_id
-                    .is_none_or(|id| !matches!(result.comments.get(&id), Some(Some(_))))
+                c.comment_id.is_none_or(|id| result.missing_comment(id))
+                    && c.ownership_marker(repository, number).is_none()
             }) {
                 return Err(unavailable());
             }
@@ -181,6 +181,10 @@ impl<'a> Publishers<'a> {
         Ok(result)
     }
 
+    fn missing_comment(&self, id: u64) -> bool {
+        self.binding().is_some() && !matches!(self.comments.get(&id), Some(Some(_)))
+    }
+
     fn binding(&self) -> Option<(&RepositoryScope, &ReviewHandoffPublishers)> {
         self.scope
             .zip(self.configured.as_ref())
@@ -197,21 +201,27 @@ pub(super) fn verify_publishers(
     publishers: &Publishers<'_>,
     snapshot: &ReviewStateSnapshot,
     include_provenance: bool,
+    mut candidates: Vec<OwnershipMarker>,
 ) -> Result<Option<PublisherProvenance>, ForgeError> {
     let chain = &snapshot.chain;
     let require = publishers
         .configured
         .as_ref()
         .is_some_and(|policy| policy.require);
-    if !chain
-        .records
-        .iter()
-        .any(|record| matches!(record.payload, ReviewStatePayload::ReviewHandoff { .. }))
-    {
-        return Ok(None);
-    }
-
-    if !include_provenance && !require {
+    // Transfer uncertainty affects every read, including coordinator writes.
+    candidates.retain(|marker| {
+        marker.transfer
+            || include_provenance
+            || marker
+                .comment_id
+                .is_some_and(|id| publishers.missing_comment(id))
+    });
+    let need_provenance = (include_provenance || require)
+        && chain
+            .records
+            .iter()
+            .any(|record| matches!(record.payload, ReviewStatePayload::ReviewHandoff { .. }));
+    if candidates.is_empty() && !need_provenance {
         return Ok(None);
     }
 
@@ -224,6 +234,28 @@ pub(super) fn verify_publishers(
                 .entry(record.record_digest)
                 .or_insert(comment);
         }
+    }
+    if !candidates.is_empty() {
+        let retained: BTreeSet<_> = chain.records.iter().map(|r| &r.record_digest).collect();
+        let ignored: BTreeSet<_> = chain.ignored_stale_records.iter().collect();
+        let authors: BTreeSet<_> = retained
+            .iter()
+            .filter_map(|digest| first_by_digest.get(*digest)?.author.as_ref())
+            .collect();
+        // A login can require verification, never authorize a record. A deleted
+        // author or a wholly filtered ledger cannot establish an unrelated author.
+        for marker in candidates {
+            if !retained.contains(&marker.digest)
+                && !ignored.contains(&marker.digest)
+                && (authors.is_empty()
+                    || marker.author.as_ref().is_none_or(|a| authors.contains(a)))
+            {
+                return Err(unavailable());
+            }
+        }
+    }
+    if !need_provenance {
+        return Ok(None);
     }
     let records = chain
         .records

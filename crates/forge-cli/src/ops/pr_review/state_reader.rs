@@ -114,12 +114,44 @@ pub(super) struct ReviewStateSnapshot {
     pub(super) end_cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ReviewStateComment {
+    pub(super) author: Option<String>,
     pub(super) body: String,
     pub(super) created_at: String,
     pub(super) comment_id: Option<u64>,
     pub(super) unedited: bool,
+}
+
+pub(super) struct OwnershipMarker {
+    pub(super) digest: String,
+    pub(super) author: Option<String>,
+    pub(super) transfer: bool,
+    pub(super) comment_id: Option<u64>,
+}
+
+impl ReviewStateComment {
+    pub(super) fn ownership_marker(
+        &self,
+        repository: &str,
+        number: u64,
+    ) -> Option<OwnershipMarker> {
+        let record = review_state::parse_state_marker(&self.body).ok()??;
+        if record.repository != repository || record.pr != number {
+            return None;
+        }
+        let transfer = match record.payload {
+            review_state::ReviewStatePayload::ReviewCoordinatorTransfer { .. } => true,
+            review_state::ReviewStatePayload::ReviewHandoff { .. } => false,
+            _ => return None,
+        };
+        Some(OwnershipMarker {
+            digest: record.record_digest,
+            author: self.author.clone(),
+            transfer,
+            comment_id: self.comment_id.filter(|_| self.unedited),
+        })
+    }
 }
 
 pub(super) struct LedgerComments {
@@ -164,7 +196,7 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
         candidates: Vec::new(),
     };
     let mut readable_count = 0;
-    let mut handoff_candidates = BTreeSet::new();
+    let mut handoff_candidates = Vec::new();
     let mut seen_cursors = BTreeSet::new();
     let mut viewer_login = previous.map(|s| s.viewer_login.clone());
     let mut repository_scope = previous.and_then(|s| s.repository_scope.clone());
@@ -199,23 +231,8 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
             repository_scope = None;
         }
         for (offset, comment) in page.candidates {
-            // A candidate is evidence of a possible assignment, never authority.
-            // Check its digest against the validated chain after publisher selection.
-            // A reader that overlooks a transfer could admit the outgoing
-            // coordinator again, even when it is not producing inspection JSON.
-            if let Ok(Some(record)) = review_state::parse_state_marker(&comment.body)
-                && record.repository == repository
-                && record.pr == number
-                && (matches!(
-                    record.payload,
-                    review_state::ReviewStatePayload::ReviewCoordinatorTransfer { .. }
-                ) || (inspecting_handoff
-                    && matches!(
-                        record.payload,
-                        review_state::ReviewStatePayload::ReviewHandoff { .. }
-                    )))
-            {
-                handoff_candidates.insert(record.record_digest);
+            if let Some(marker) = comment.ownership_marker(repository, number) {
+                handoff_candidates.push(marker);
             }
             if comment.unedited && comment.comment_id.is_some() {
                 comments
@@ -240,15 +257,6 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
                 repository,
                 number,
             )?;
-            for record in &chain.records {
-                handoff_candidates.remove(&record.record_digest);
-            }
-            for digest in &chain.ignored_stale_records {
-                handoff_candidates.remove(digest);
-            }
-            if !handoff_candidates.is_empty() {
-                return Err(publisher::unavailable());
-            }
             let mut snapshot = ReviewStateSnapshot {
                 chain,
                 repository_scope: repository_scope.clone(),
@@ -257,8 +265,12 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
                 viewer_login: viewer_login.unwrap_or_default(),
                 end_cursor: page.end_cursor,
             };
-            snapshot.publisher_provenance =
-                publisher::verify_publishers(&publishers, &snapshot, inspecting_handoff)?;
+            snapshot.publisher_provenance = publisher::verify_publishers(
+                &publishers,
+                &snapshot,
+                inspecting_handoff,
+                handoff_candidates,
+            )?;
             return Ok(snapshot);
         }
         let next = page.end_cursor.ok_or_else(|| {
@@ -380,6 +392,7 @@ pub(super) fn parse_review_state_page(
             continue;
         }
         let comment = ReviewStateComment {
+            author: author.filter(|login| !login.is_empty()).map(str::to_owned),
             body: body.to_string(),
             comment_id: node.get("fullDatabaseId").and_then(|id| {
                 id.as_u64()

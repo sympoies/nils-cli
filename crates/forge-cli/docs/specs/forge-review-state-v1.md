@@ -94,9 +94,13 @@ Find the contract by task:
   the merge gate. For the self-author comparison only, a terminal GitHub App
   `[bot]` suffix on the authenticated viewer is canonicalized to the comment
   author form; no other login normalization occurs. Marker-shaped comments
-  from unprivileged actors cannot extend or poison the transaction chain. This
-  lets a later authorized session resume the same provider-visible chain
-  without a machine-local ledger.
+  from unprivileged actors cannot extend or poison the transaction chain.
+  Once the chain identifies its publishers, the reader ignores unverified
+  ownership markers from unrelated authors, even when the digests link
+  correctly. It compares provider logins against the first retained comment
+  for each accepted record. A matching login can block a read but cannot
+  authorize a record. If the author is missing or the entire ledger is
+  filtered, the reader cannot establish that the marker is unrelated.
 - Every retained review-loop snapshot requires the fields current writers emit:
   `findings` and `extensions`, including empty collections, plus `reopen_count`
   and `threads` on each stored finding. Missing fields return
@@ -495,8 +499,20 @@ transfers or same-generation ledger writes fail closed. A concurrent native
 publication keeps its original assignment binding. If an acknowledged append
 cannot be verified, `review_handoff_persisted_verification_failed` reports
 `persisted: true`, `retryable: false`, the attempted `state_tip_digest` and the
-original `handoff_digest`. Inspect and reconcile ownership before any further
-action. Never retry automatically.
+original `handoff_digest`. Never retry automatically.
+
+If a transfer and a reviewer observation both name the same predecessor,
+`inspect` and `recover` cannot select a tip. Stop both writers. Run
+`forge-cli pr comments <id> --format json` to read the original comments
+without replaying the ledger. Give the maintainer both comment URLs and
+the attempted digests. Preserve the fork for review. If work must continue,
+use a replacement PR with a fresh assignment and review. Do not edit the
+records or carry approval across PRs.
+
+A transfer from a known publisher that cannot be verified blocks every
+ledger read with `review_publisher_unavailable`. A missing author, for
+example after account deletion, also blocks the read. This can delay
+recovery, but prevents silently restoring the outgoing coordinator.
 
 #### Coordinator takeover
 
