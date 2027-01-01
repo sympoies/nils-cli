@@ -53,17 +53,7 @@ impl LaunchCache<'_> {
 
 fn check_cache_states(check: fn(&LaunchCache<'_>)) {
     let (bin, socket) = nils_test_support::short_socket_path("cache.sock");
-    // Keep the fake tmux tools available even if sccache shares their directory.
-    for tool in [
-        "awk", "cat", "chmod", "cksum", "date", "dirname", "grep", "head", "mkdir", "ps",
-        "python3", "rm", "sed", "sh", "sleep", "tr",
-    ] {
-        symlink(
-            nils_common::process::find_in_path(tool).unwrap(),
-            bin.path().join(tool),
-        )
-        .unwrap();
-    }
+    crate::install_launch_tools(bin.path());
     let cache = LaunchCache {
         path: bin.path().to_str().unwrap(),
         socket: socket.to_str().unwrap(),

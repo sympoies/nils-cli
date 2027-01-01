@@ -389,6 +389,7 @@ fn serve_recovers_a_recorded_running_session_from_a_prior_boot() {
     }
     let mut command = Command::new(nils_test_support::bin::resolve("agent-session"));
     command.env_clear().env("PATH", fixture_path(tmp.path()));
+    crate::serve_fixture::cache::isolate(&mut command);
     let stderr_path = tmp.path().join("serve.stderr");
     command
         .args([
@@ -823,6 +824,7 @@ exec python3 "${0%/*}/fake-composer.py" claude normal /dev/null
     }
     let mut command = Command::new(nils_test_support::bin::resolve("agent-session"));
     command.env_clear().env("PATH", fixture_path(tmp.path()));
+    crate::serve_fixture::cache::isolate(&mut command);
     command
         .args([
             "--state-dir",

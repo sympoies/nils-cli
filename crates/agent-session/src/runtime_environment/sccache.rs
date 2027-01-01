@@ -15,6 +15,16 @@ pub(super) fn prepare(tmux: &mut Command) {
     let uid = unsafe { libc::geteuid() };
     let shared = format!("/tmp/nils-cli-sccache-{uid}/server.sock");
     let socket = crate::non_empty_env("SCCACHE_SERVER_UDS").unwrap_or_else(|| shared.clone());
+    // Library tests launch in-process. Only an explicit fixture socket may
+    // reach the cache probe, even when the caller exports a custom endpoint.
+    #[cfg(test)]
+    if socket == shared
+        || nils_test_support::hermetic::ambient_baseline()
+            .get(std::ffi::OsStr::new("SCCACHE_SERVER_UDS"))
+            .is_some_and(|value| value == socket.as_str())
+    {
+        return;
+    }
     if warm(&binary, &socket, &shared, uid).is_ok() {
         // Pin the endpoint even when the long-running tmux server predates it.
         tmux.arg("-e").arg(format!("SCCACHE_SERVER_UDS={socket}"));
@@ -117,12 +127,23 @@ mod tests {
         let _wrapper = EnvGuard::set(&lock, "RUSTC_WRAPPER", "sccache");
         assert!(assignments().is_empty(), "no cache installed");
 
-        std::os::unix::fs::symlink("/bin/false", dir.path().join("sccache")).unwrap();
+        let log = dir.path().join("sccache.log");
+        nils_test_support::fs::write_executable(
+            &dir.path().join("sccache"),
+            r#"#!/bin/sh
+printf '%s %s\n' "$SCCACHE_SERVER_UDS" "$*" >> "$0.log"
+exit 1
+"#,
+        );
         assert_eq!(assignments(), ["-e", "RUSTC_WRAPPER="]);
+        let start = format!("{path} --start-server\n");
+        assert_eq!(fs::read_to_string(&log).unwrap(), start);
         let _other = EnvGuard::set(&lock, "RUSTC_WRAPPER", "other-wrapper");
         assert!(assignments().is_empty(), "preserve other wrappers");
+        assert_eq!(fs::read_to_string(&log).unwrap(), start.repeat(2));
 
         let _listener = UnixListener::bind(&socket).unwrap();
         assert_eq!(assignments(), ["-e", &format!("SCCACHE_SERVER_UDS={path}")]);
+        assert_eq!(fs::read_to_string(&log).unwrap(), start.repeat(2));
     }
 }

@@ -11,6 +11,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
+#[path = "common/cache.rs"]
+mod cache;
+
 /// Records the child environment and argv the CLI handed to tmux.
 const FAKE_TMUX: &str = r#"#!/bin/sh
 : "${ATTACH_TEST_ENV_LOG:?}"
@@ -201,6 +204,7 @@ exec "$REAL_TMUX" -S "$socket" -f /dev/null "$@"
             .env("TMUX_TMPDIR", root)
             .env("TMUX", &nested)
             .current_dir(root);
+        cache::isolate(&mut cmd);
         cmd
     };
     check(root, &tmux, &command);
