@@ -187,14 +187,25 @@ fn get(ctx: &ProviderContext, repo: &str, id: &str, op: &str) -> Result<Value, F
     // presence, type and the corresponding feature flag for every setting.
     if let Some(Value::Array(checks)) = fields.get_mut("requiredStatusChecks") {
         for check in checks {
-            // Omitting appId on update lets GitHub infer a recent app. Keep an
-            // explicitly unbound check distinct from a missing response field.
+            let context = string(&check["context"], op)?;
+            // The display value cannot establish the binding for either
+            // preflight or readback when the provider cannot resolve the app.
             let app_id = match check.get("app") {
-                Some(Value::Null) => "any",
+                Some(Value::Null) if op == "repo.branch-protection.get" => "any",
+                Some(Value::Null) => {
+                    return Err(ForgeError::unavailable(
+                        schema_version_for(BINARY, op, 1),
+                        "protection_check_app_unknown",
+                        format!(
+                            "The provider did not state which app the required check {context:?} is bound to."
+                        ),
+                        None,
+                    ));
+                }
                 Some(app) => string(&app["id"], op)?,
                 None => return Err(unknown(op)),
             };
-            *check = json!({"context":string(&check["context"],op)?,"appId":app_id});
+            *check = json!({"context":context,"appId":app_id});
         }
     }
     for (connection, key) in ALLOWANCES {

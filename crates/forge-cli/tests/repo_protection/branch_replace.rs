@@ -230,14 +230,12 @@ fn duplicate_pattern_or_app_fields_never_reach_github() {
 fn nullable_state_survives_noop_and_verified_change() {
     for field in [
         "requiredStatusChecks",
-        "app",
         "requiredApprovingReviewCount",
         "requiredDeploymentEnvironments",
     ] {
         let stub = fixture(POLICY, "writer-a");
         let mut current = node();
         match field {
-            "app" => current["requiredStatusChecks"][0]["app"] = Value::Null,
             "requiredStatusChecks" => {
                 current["requiresStatusChecks"] = json!(false);
                 current["requiresStrictStatusChecks"] = json!(false);
@@ -255,11 +253,7 @@ fn nullable_state_survives_noop_and_verified_change() {
         let data = &parse_envelope(&get.stdout)["data"];
         let digest = data["digest"].as_str().unwrap();
         let mut plan = data["rule"].clone();
-        if field == "app" {
-            assert_eq!(plan["requiredStatusChecks"][0]["appId"], "any");
-        } else {
-            assert_eq!(plan.get(field), Some(&Value::Null));
-        }
+        assert_eq!(plan.get(field), Some(&Value::Null));
         write(&stub, "plan", plan.clone());
         let noop = apply(&stub, digest);
         assert_eq!(noop.code, 0, "{noop:?}");
@@ -350,4 +344,59 @@ fn explicit_null_check_list_needs_disabled_status_checks() {
         assert_ne!(out.code, 0);
     }
     assert!(!calls(&stub).contains("--input"));
+}
+
+#[test]
+fn null_check_app_blocks_preview_noop_and_unrelated_changes() {
+    let stub = fixture(POLICY, "writer-a");
+    let mut current = node();
+    current["requiredStatusChecks"][0]["app"] = Value::Null;
+    write(&stub, "node", json!({"data":{"node":current}}));
+    let get = invoke(&stub, &["branch-protection", "get", "RULE"]);
+    assert_eq!(get.code, 0);
+    let data = &parse_envelope(&get.stdout)["data"];
+    let digest = data["digest"].as_str().unwrap();
+    let mut plan = data["rule"].clone();
+    assert_eq!(plan["requiredStatusChecks"][0]["appId"], "any");
+    write(&stub, "plan", plan.clone());
+    let noop = apply(&stub, digest);
+    plan["allowsDeletions"] = json!(true);
+    current["allowsDeletions"] = json!(true);
+    write(&stub, "plan", plan);
+    write(&stub, "after", json!({"data":{"node":current}}));
+    let preview = invoke(
+        &stub,
+        &[
+            "branch-protection",
+            "replace",
+            "RULE",
+            "--file",
+            "plan",
+            "--dry-run",
+        ],
+    );
+    let changed = apply(&stub, digest);
+    assert!(!calls(&stub).contains("--input"));
+    for out in [changed, preview, noop] {
+        assert_ne!(out.code, 0);
+        assert!(out.stdout.contains("protection_check_app_unknown"));
+        assert!(out.stdout.contains("unit"));
+        assert!(out.stdout.contains("did not state which app"));
+    }
+}
+
+#[test]
+fn null_check_app_cannot_verify_a_write_even_for_any_source() {
+    let stub = fixture(POLICY, "writer-a");
+    let (mut plan, digest) = setup(&stub);
+    plan["requiredStatusChecks"][0]["appId"] = json!("any");
+    write(&stub, "plan", plan);
+    let mut after = node();
+    after["requiredStatusChecks"][0]["app"] = Value::Null;
+    write(&stub, "after", json!({"data":{"node":after}}));
+    let out = apply(&stub, &digest);
+    assert!(out.stdout.contains("protection_readback_unverified"));
+    assert_ne!(out.code, 0);
+    assert!(out.stdout.contains(&digest) && out.stdout.contains("desired_digest"));
+    assert_eq!(calls(&stub).matches("--input").count(), 1);
 }

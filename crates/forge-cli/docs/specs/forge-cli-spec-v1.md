@@ -313,8 +313,9 @@ dismissal and both bypass allowances into actor ID lists. Incomplete actor
 references return `protection_unknown`.
 
 Each required check retains its context and app node ID as `appId`.
-The CLI maps an explicit null `app` to `appId: "any"` for an unrestricted
-source. An omitted app or an app object without an ID is unreadable.
+For inspection, `get` displays an explicit null `app` as `appId: "any"`.
+That display value cannot establish the binding for replacement.
+An omitted app or an app object without an ID is unreadable.
 Omitting `appId` on update would allow GitHub to infer a recent app.
 The legacy `requiredStatusCheckContexts` is excluded because it loses
 the app binding. The rule ID supplies `branchProtectionRuleId` separately
@@ -360,6 +361,14 @@ on drift). Missing, unknown, duplicate and unexpected null fields fail with
 The three nullable settings described under inspection retain their nulls
 when disabled. Every check includes `appId`, including `"any"` for checks
 that accept any source.
+
+If GitHub returns a null `app` for a current required check, preview and
+apply refuse with `protection_check_app_unknown` and name the check.
+This applies even to an unchanged file. A null app on readback after an
+acknowledged update yields `protection_readback_unverified` without retry,
+even when the file requested `"any"`. Keep this refusal until isolated
+readback distinguishes an unbound check from one bound to a hidden or
+uninstalled app.
 
 The [GraphQL update](https://docs.github.com/en/graphql/reference/branches#updatebranchprotectionrule)
 sends every setting, including all four actor ID lists and each required
