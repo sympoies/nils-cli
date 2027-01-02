@@ -177,6 +177,22 @@ pub(super) fn close_turn(document: &mut ActivityDocument, event: &TurnEvent, at:
 const OAUTH_REVOKED: &str = "claude_oauth_revoked";
 
 impl LastTurn {
+    pub(crate) fn is_provider_failure_kind(kind: &str) -> bool {
+        matches!(
+            kind,
+            agy_turn::LOGIN_EXPIRED_REASON
+                | "authentication"
+                | "billing"
+                | "invalid_request"
+                | "max_output_tokens"
+                | "organization"
+                | "provider_capacity"
+                | "service"
+                | "unknown"
+                | "usage_exhausted"
+        )
+    }
+
     pub(crate) fn claude_oauth_revoked(&self) -> bool {
         self.extra.get(OAUTH_REVOKED) == Some(&Value::Bool(true))
     }
@@ -197,13 +213,8 @@ fn completion_failure_extra(
             extra.insert("provider_failure_kind".into(), json!("authentication"));
             extra.insert(OAUTH_REVOKED.into(), Value::Bool(true));
         }
-        Some(
-            "provider_capacity"
-            | "authentication"
-            | "usage_exhausted"
-            | agy_turn::LOGIN_EXPIRED_REASON,
-        ) => {
-            extra.insert("provider_failure_kind".into(), json!(reason));
+        Some(kind) if LastTurn::is_provider_failure_kind(kind) => {
+            extra.insert("provider_failure_kind".into(), json!(kind));
         }
         _ => {
             extra.remove("provider_failure_kind");

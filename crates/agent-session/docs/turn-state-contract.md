@@ -57,6 +57,15 @@ Claude `StopFailure.error=authentication_failed` and bound Codex app-server
 A Claude failure with a recognized OAuth revocation message also records
 `last_turn.claude_oauth_revoked: true` for recovery.
 
+The [Claude Code hook reference](https://code.claude.com/docs/en/hooks#stopfailure-input)
+defines `StopFailure.error` but gives no mapping for a proxy HTTP 403.
+In a loopback test, Claude Code 2.1.354 reported `authentication_failed` for
+both HTML and JSON 403 responses, with no separate HTTP status field.
+The hook cannot distinguish these responses from authentication failures.
+They follow the same authentication policy. If the hook reports `unknown`,
+the kind stays `unknown`. A 403 mentioned in text cannot start or suppress
+an incident, quarantine, recovery, account switch or automatic resume.
+
 Codex error notifications are observed even when `willRetry` is true or absent:
 a structured Unauthorized/401 already proves an authenticated request failed,
 independently of the retry policy. Reporting does not disable provider retries;
@@ -758,6 +767,20 @@ panes are excluded; see [composer response observation](specs/stale-drafts-v1.md
 Source kinds are `provider_hook`, `console_observation`,
 `terminal_heuristic`, and `runtime`. Last-turn outcomes are `completed`,
 `interrupted`, `failed`, `operator_reconciled`, and `unknown`.
+
+For a failed turn, list, glance and the board can include
+`last_turn.provider_failure_kind`. The current values are `agy_login_expired`,
+`authentication`, `billing`, `invalid_request`, `max_output_tokens`,
+`organization`, `provider_capacity`, `service`, `unknown` and `usage_exhausted`.
+For example, Claude `StopFailure.error=server_error` yields `service`.
+`unknown` records an unclassified provider failure. The field can be absent
+when no reason was recorded.
+
+Consumers must accept unfamiliar values and take no recovery action on them.
+Only an explicit recovery signal can trigger a retry or an account change.
+Use the runtime, `provider_turn_id` when present and `completed_at` to
+deduplicate reports. A later completion replaces the last turn. A new
+runtime starts without the previous failure.
 
 `last_turn.background_tasks_present: true` means the newest Claude Stop of that
 turn reported background tasks. A later Stop without them or a new runtime
