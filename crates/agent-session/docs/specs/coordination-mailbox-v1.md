@@ -187,6 +187,16 @@ registry-locked transaction that replaces the broker:
   auditable under the predecessor incarnation. No retry marker is recorded, and
   a later resume carries only from its own exact predecessor, so recovery is
   the sender resending.
+- **Why it was refused:** `message show` for mail an earlier incarnation of
+  the same session ID really read or acknowledged refuses with
+  `message-handled-before-restart` and tells the caller to ask the sender to
+  resend. The refusal carries no body, sender or category, so it never
+  re-presents a one-use grant. Mail that expired unread was never handled and
+  keeps the `message-expired` that `message show` already returns for expired
+  mail; any other retained state stays an ordinary miss. The refusal reuses
+  the carry's own boundary, so mail of another session ID, and mail persisted
+  before the current session record's `created_at` (a deleted session whose ID
+  was reused), still refuses with `message-not-found`.
 - **How:** the message moves in place. Its message ID, sender, sender
   incarnation, `created_at`, remote creation epoch, expiry, category, body and
   reply link are unchanged; only `recipient_incarnation` changes and the

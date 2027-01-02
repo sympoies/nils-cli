@@ -605,11 +605,12 @@ pub(crate) fn show(context: &CliContext, args: MessageShowArgs) -> Result<Value,
         &recipient_incarnation,
         &capability_file,
     )?;
-    let message = find_recipient_message_mut(
+    let message = find_message_to_show_mut(
         &mut locked.registry,
         &record.id,
         &recipient_incarnation,
         &args.message,
+        &record.created_at,
     )?;
     if message.state == "expired" {
         return Err(message_expired());
@@ -1538,6 +1539,71 @@ pub(super) fn find_recipient_message_mut<'a>(
         .ok_or_else(message_not_found)
 }
 
+/// `message show` lookup that explains a miss which is this session's own
+/// pre-restart history. Same-session resume continuity carries only unread,
+/// unexpired mail, so everything else stays retained with the incarnation that
+/// saw it and can never be shown again (`sympoies/nils-cli#5680`). Mail of
+/// another session ID, and mail persisted before the current session record
+/// was created, belongs to no incarnation of this session and stays an
+/// ordinary miss.
+pub(super) fn find_message_to_show_mut<'a>(
+    registry: &'a mut Registry,
+    session_id: &str,
+    incarnation: &str,
+    message_id: &str,
+    session_created_at: &str,
+) -> Result<&'a mut StoredMessage, CliError> {
+    let shown = registry.messages.iter().position(|message| {
+        message.message_id == message_id
+            && message.recipient_session_id == session_id
+            && message.recipient_incarnation == incarnation
+    });
+    let Some(shown) = shown else {
+        return Err(retained_predecessor_miss(
+            registry,
+            session_id,
+            incarnation,
+            message_id,
+            session_created_at,
+        )
+        .unwrap_or_else(message_not_found));
+    };
+    Ok(&mut registry.messages[shown])
+}
+
+/// Which refusal a miss deserves for mail retained by an earlier incarnation
+/// of this session ID. Only mail an incarnation really read or acknowledged
+/// was handled. Mail that expired unread was never handled, so it keeps the
+/// code `message show` already returns for expired mail, and any other
+/// retained state stays an ordinary miss. Reuses the resume carry's own
+/// boundary: mail persisted before the session record existed belongs to an
+/// earlier session that reused the ID (`sympoies/nils-cli#5680`).
+fn retained_predecessor_miss(
+    registry: &Registry,
+    session_id: &str,
+    incarnation: &str,
+    message_id: &str,
+    session_created_at: &str,
+) -> Option<CliError> {
+    let Ok(session_created) = session_created_at.parse::<jiff::Timestamp>() else {
+        return None;
+    };
+    registry
+        .messages
+        .iter()
+        .find(|message| {
+            message.message_id == message_id
+                && message.recipient_session_id == session_id
+                && message.recipient_incarnation != incarnation
+                && !persisted_before(message, session_created)
+        })
+        .map(|message| match message.state.as_str() {
+            "read" | "acknowledged" => message_handled_before_restart(),
+            "expired" => message_expired(),
+            _ => message_not_found(),
+        })
+}
+
 /// Optional current message shape: absence means no reply obligation.
 pub(super) fn parse_reply_by(value: Option<&str>) -> Result<Option<i64>, CliError> {
     let Some(value) = value else { return Ok(None) };
@@ -1649,6 +1715,17 @@ pub(super) fn message_not_found() -> CliError {
 
 pub(super) fn message_expired() -> CliError {
     CliError::data("message-expired", "coordination message has expired", None)
+}
+
+/// Refusal for mail this session already handled before a restart. The
+/// refusal carries no message content: no body, no sender, no category
+/// (`sympoies/nils-cli#5680`).
+fn message_handled_before_restart() -> CliError {
+    CliError::data(
+        "message-handled-before-restart",
+        "coordination message was handled by an earlier incarnation of this session; ask the sender to resend it",
+        None,
+    )
 }
 
 pub(super) fn now_epoch_millis() -> i64 {

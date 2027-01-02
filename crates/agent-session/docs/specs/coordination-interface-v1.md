@@ -265,7 +265,7 @@ The v1 surface distinguishes at least:
   `quota-exceeded`, `rate-limited`,
   `cursor-invalid`, `wait-timeout`, `wait-cancelled`;
 - `mailbox-body-source-invalid`, `mailbox-body-invalid`, `mailbox-body-too-large`, `reply-depth-exceeded`,
-  `message-expired`, `message-not-found`;
+  `message-expired`, `message-not-found`, `message-handled-before-restart`;
 - `coordination-store-untrusted`, `coordination-store-corrupt`.
 - `session-not-managed`, `not-in-repository`, `repository-unavailable`,
   `invalid-acknowledgement-duration`.

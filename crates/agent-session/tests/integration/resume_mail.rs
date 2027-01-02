@@ -94,9 +94,19 @@ impl Fixture {
     }
 
     /// Resume and return the new record, incarnation and capability path.
+    ///
+    /// The assertion carries stdout as well as stderr: this CLI reports a
+    /// refusal as JSON on stdout and leaves stderr empty, so a failure that
+    /// prints only stderr carries no diagnostic at all.
     fn resume(&self) -> (Value, String, PathBuf) {
         let output = self.resume_output();
-        assert_eq!(output.code, 0, "stderr={}", output.stderr_text());
+        assert_eq!(
+            output.code,
+            0,
+            "stderr={}\nstdout={}",
+            output.stderr_text(),
+            output.stdout_text()
+        );
         let record: Value =
             serde_json::from_str(&fs::read_to_string(self.session.join("session.json")).unwrap())
                 .unwrap();
@@ -178,6 +188,25 @@ impl Fixture {
         assert_eq!(output.code, 0, "{}", output.stderr_text());
         data(&output.stdout_json())["messages"].clone()
     }
+
+    /// `message show` for the recipient; the caller asserts on the outcome.
+    fn show(&self, capability: &Path, message_id: &str) -> nils_test_support::cmd::CmdOutput {
+        self.cli(
+            &[
+                "message",
+                "show",
+                "--session",
+                RECIPIENT,
+                "--message",
+                message_id,
+                "--capability-file",
+                capability.to_str().unwrap(),
+                "--format",
+                "json",
+            ],
+            &[],
+        )
+    }
 }
 
 fn message(id: &str, sender: &str, recipient: &str, incarnation: &str, state: &str) -> Value {
@@ -210,6 +239,95 @@ fn message_ids(rows: &Value) -> Vec<String> {
         .iter()
         .map(|row| row["message_id"].as_str().unwrap().to_string())
         .collect()
+}
+
+/// Mail the recipient already handled stays with the incarnation that handled
+/// it, so a restart must not present it again. The refusal has to say that,
+/// rather than reporting an ordinary miss, and must not disclose the body,
+/// sender or category (`sympoies/nils-cli#5680`).
+#[test]
+fn resume_show_reports_mail_the_predecessor_incarnation_already_handled() {
+    let fixture = Fixture::new();
+    let (record_a, incarnation_a, capability_a) = fixture.resume();
+    fixture.stop(&record_a, &capability_a);
+    let handled = "00000000-0000-4000-8000-000000000021";
+    let other_session = "00000000-0000-4000-8000-000000000022";
+    fixture.seed(vec![
+        message(handled, "peer", RECIPIENT, &incarnation_a, "unread"),
+        message(other_session, "peer", "bystander", &incarnation_a, "unread"),
+    ]);
+
+    // Unread mail is still carried, so the new incarnation reads it once.
+    let (record_b, incarnation_b, capability_b) = fixture.resume();
+    assert_ne!(incarnation_a, incarnation_b);
+    let shown = fixture.show(&capability_b, handled);
+    assert_eq!(shown.code, 0, "{}", shown.stderr_text());
+    assert_eq!(data(&shown.stdout_json())["body"]["text"], "body");
+
+    // The next restart leaves that handled mail with incarnation_b.
+    fixture.stop(&record_b, &capability_b);
+    let (_record_c, incarnation_c, capability_c) = fixture.resume();
+    assert_ne!(incarnation_b, incarnation_c);
+    assert_eq!(
+        fixture.stored(handled)["recipient_incarnation"],
+        incarnation_b.as_str(),
+        "handled mail stays with the incarnation that handled it"
+    );
+
+    let refused = fixture.show(&capability_c, handled);
+    assert_ne!(refused.code, 0, "stdout={}", refused.stdout_text());
+    let error = refused.stdout_json()["error"].clone();
+    assert_eq!(error["code"], "message-handled-before-restart");
+    let refusal_text = refused.stdout_text();
+    for forbidden in ["body", "peer", "handoff"] {
+        assert!(
+            !refusal_text.contains(forbidden),
+            "the refusal must not disclose content, sender or category ({forbidden}): {refusal_text}"
+        );
+    }
+
+    // Mail addressed to another session is still an ordinary miss.
+    let other = fixture.show(&capability_c, other_session);
+    assert_ne!(other.code, 0, "stdout={}", other.stdout_text());
+    assert_eq!(other.stdout_json()["error"]["code"], "message-not-found");
+}
+
+/// Mail that expired unread was never handled by any incarnation, so the
+/// restart refusal must not claim it was. It keeps the code `message show`
+/// already returns for expired mail (`sympoies/nils-cli#5680`).
+#[test]
+fn resume_show_does_not_call_unhandled_expired_mail_handled() {
+    let fixture = Fixture::new();
+    let (record_a, incarnation_a, capability_a) = fixture.resume();
+    fixture.stop(&record_a, &capability_a);
+    let expired = "00000000-0000-4000-8000-000000000023";
+    let mut expired_message = message(expired, "peer", RECIPIENT, &incarnation_a, "unread");
+    expired_message["expires_at_epoch"] = json!(jiff::Timestamp::now().as_second() - 1);
+    fixture.seed(vec![expired_message]);
+
+    // The carry moves only unexpired unread mail, so this stays behind.
+    let (_record_b, incarnation_b, capability_b) = fixture.resume();
+    assert_ne!(incarnation_a, incarnation_b);
+    assert_eq!(
+        fixture.stored(expired)["recipient_incarnation"],
+        incarnation_a.as_str(),
+        "expired unread mail is not carried to the new incarnation"
+    );
+
+    let refused = fixture.show(&capability_b, expired);
+    assert_ne!(refused.code, 0, "stdout={}", refused.stdout_text());
+    let error = refused.stdout_json()["error"].clone();
+    assert_eq!(
+        error["code"], "message-expired",
+        "mail that expired unread was never handled, so the refusal must not say it was"
+    );
+    let refusal_text = refused.stdout_text();
+    for forbidden in ["body", "peer", "handoff"] {
+        assert!(
+            !refusal_text.contains(forbidden),
+            "the refusal must not disclose content, sender or category ({forbidden}): {refusal_text}"
+        );
+    }
 }
 
 /// Persisted unread peer mail must follow the same session across `resume`
@@ -456,4 +574,10 @@ fn resume_does_not_carry_a_deleted_sessions_mail_into_a_recreated_session() {
     let retained = fixture.stored(stale);
     assert_eq!(retained["recipient_incarnation"], incarnation_a.as_str());
     assert!(retained.get("resume_carry").is_none(), "{retained}");
+
+    // A recreated session is a different lineage, so its predecessor's mail is
+    // an ordinary miss and never the pre-restart refusal (#5680).
+    let shown = fixture.show(&capability_b, stale);
+    assert_ne!(shown.code, 0, "stdout={}", shown.stdout_text());
+    assert_eq!(shown.stdout_json()["error"]["code"], "message-not-found");
 }
