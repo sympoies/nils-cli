@@ -90,7 +90,9 @@ use crate::{
     send_input_serialized, session_clipboard_buffer, session_dir, start_provider_resume_session,
     update_session_title_if_revision,
 };
-use activity_stream::activity_notify_event_relevant;
+use activity_stream::{
+    activity_notify_event_relevant, activity_notify_event_root_lost, activity_watch_handler,
+};
 
 mod account_drain;
 mod activity_recovery;
@@ -1953,15 +1955,13 @@ struct ActivityChangeLoopControls {
 }
 
 fn create_activity_watcher(
+    generation: &Arc<StdMutex<u64>>,
     change_tx: mpsc::Sender<ActivityChange>,
     lifecycle: watch::Sender<ActivityBrokerLifecycle>,
     sessions_root: PathBuf,
 ) -> Option<RecommendedWatcher> {
-    let callback_root = sessions_root.clone();
-    let mut watcher = notify::recommended_watcher(move |result: notify::Result<NotifyEvent>| {
-        activity_watch_callback(result, &change_tx, &lifecycle, &callback_root);
-    })
-    .ok()?;
+    let handler = activity_watch_handler(generation, change_tx, lifecycle, sessions_root.clone());
+    let mut watcher = notify::recommended_watcher(handler).ok()?;
     watcher
         .watch(&sessions_root, RecursiveMode::Recursive)
         .ok()?;
@@ -1989,8 +1989,14 @@ impl ActivityBroker {
         let (lifecycle, _) = watch::channel(ActivityBrokerLifecycle::Starting);
         let (change_tx, change_rx) = mpsc::channel(1);
         let sessions_root = context.state_dir.join("sessions");
+        let generation = Arc::default();
         let watcher = std::fs::create_dir_all(&sessions_root).ok().and_then(|()| {
-            create_activity_watcher(change_tx.clone(), lifecycle.clone(), sessions_root.clone())
+            create_activity_watcher(
+                &generation,
+                change_tx.clone(),
+                lifecycle.clone(),
+                sessions_root.clone(),
+            )
         });
         if watcher.is_none() {
             eprintln!(
@@ -2045,6 +2051,7 @@ impl ActivityBroker {
                     return false;
                 }
                 let Some(rearmed) = create_activity_watcher(
+                    &generation,
                     rearm_tx.clone(),
                     rearm_lifecycle.clone(),
                     rearm_root.clone(),
@@ -2228,13 +2235,6 @@ fn activity_watch_callback(
             "activity filesystem notification failed; activity stream disabled",
         ),
     }
-}
-
-fn activity_notify_event_root_lost(event: &NotifyEvent, sessions_root: &Path) -> bool {
-    matches!(
-        event.kind,
-        EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
-    ) && event.paths.iter().any(|path| path == sessions_root)
 }
 
 fn collect_activity_stream_sessions(

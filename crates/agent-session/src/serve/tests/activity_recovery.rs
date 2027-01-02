@@ -236,6 +236,93 @@ async fn activity_terminal_failures_win_over_a_blocked_successful_retry() {
     }
 }
 
+fn root_lost_event(sessions_root: &std::path::Path) -> notify::Result<NotifyEvent> {
+    Ok(
+        NotifyEvent::new(EventKind::Remove(notify::event::RemoveKind::Folder))
+            .add_path(sessions_root.to_path_buf()),
+    )
+}
+
+// Both removals arrive with the root present and the capacity-one queue full,
+// so only the generation separates the ignored one from the fail-safe degrade
+// (sympoies/nils-cli#5429).
+#[test]
+fn full_queue_root_removal_degrades_only_for_the_current_watch_generation() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let sessions_root = tmp.path().join("sessions");
+    std::fs::create_dir_all(&sessions_root).unwrap();
+    let (lifecycle, _lifecycle_rx) = watch::channel(ActivityBrokerLifecycle::Ready);
+    let (tx, mut rx) = mpsc::channel(1);
+    let generation = Arc::default();
+    let handler = || {
+        activity_stream::activity_watch_handler(
+            &generation,
+            tx.clone(),
+            lifecycle.clone(),
+            sessions_root.clone(),
+        )
+    };
+    let mut superseded = handler();
+    let mut current = handler();
+
+    tx.try_send(ActivityChange::Refresh).expect("occupy queue");
+    superseded(root_lost_event(&sessions_root));
+    assert_eq!(*lifecycle.borrow(), ActivityBrokerLifecycle::Ready);
+    assert_eq!(rx.try_recv(), Ok(ActivityChange::Refresh));
+    superseded(root_lost_event(&sessions_root));
+    assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+
+    tx.try_send(ActivityChange::Refresh).expect("occupy queue");
+    current(root_lost_event(&sessions_root));
+    assert_eq!(*lifecycle.borrow(), ActivityBrokerLifecycle::Degraded);
+}
+
+// The directory existing again says nothing about the watch: the current
+// watcher is still attached to the deleted one and hears nothing more until a
+// rearm, so its removal must not turn into a plain refresh.
+#[tokio::test(start_paused = true)]
+async fn current_root_removal_rearms_even_when_the_root_exists_again() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let sessions_root = tmp.path().join("sessions");
+    std::fs::create_dir_all(&sessions_root).unwrap();
+    let broker = ActivityBroker::for_test(MACHINE);
+    let (tx, rx) = mpsc::channel(1);
+    let (started, mut starts) = mpsc::unbounded_channel();
+    let rearms = Arc::new(AtomicUsize::new(0));
+    let observed_rearms = rearms.clone();
+    let changes = tokio::spawn(activity_change_loop_inner(
+        broker.log.clone(),
+        broker.lifecycle.clone(),
+        Arc::new(|_, _| Ok(Vec::new())),
+        CliContext {
+            state_dir: tmp.path().to_path_buf(),
+            host: None,
+        },
+        PathBuf::from("tmux"),
+        rx,
+        ActivityChangeLoopControls {
+            refresh_started: Some(started),
+            watch_rearm: Some(Arc::new(move || {
+                observed_rearms.fetch_add(1, Ordering::SeqCst);
+                true
+            })),
+        },
+    ));
+
+    activity_watch_callback(
+        root_lost_event(&sessions_root),
+        &tx,
+        &broker.lifecycle,
+        &sessions_root,
+    );
+    starts.recv().await.expect("refresh after the removal");
+    assert_eq!(rearms.load(Ordering::SeqCst), 1);
+    assert_eq!(*broker.lifecycle.borrow(), ActivityBrokerLifecycle::Ready);
+
+    changes.abort();
+    let _ = changes.await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn activity_channel_close_during_backoff_prevents_recovery() {
     let mut run = Recovery::new(Arc::new(|_, _| Err(synthetic_failure())));
