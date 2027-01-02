@@ -5,7 +5,9 @@
 
 - Assignment, surrender and recovery recheck lifecycle eligibility before
   posting. Write results identify the verified event and its original provider
-  time.
+  time. After a lost reply, a failed read-back leaves persistence unknown.
+  The error includes the candidate digest and only the read-back error code
+  as its cause.
 
 ### Why / context
 
@@ -15,9 +17,10 @@
 
 ### Evidence
 
-- All 230 review handoff integration tests passed. Lost takeover replies with
-  retained and aged-out evidence produced one POST and one generation increase
-  each.
+- An isolated assignment persisted before a lost reply and a partial read.
+  Replay returned the original digest and timestamp with one stored event.
+- Lost takeover replies with retained and aged-out evidence produced one POST
+  and one generation increase each.
 
 ### Links
 

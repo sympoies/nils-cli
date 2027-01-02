@@ -232,7 +232,6 @@ GitHub's trusted provider ledger; other providers fail closed when assigned.
   reviewer-owned observation and publication; old-generation writes and old
   reports never satisfy the new interval. A different reviewer or author still
   requires surrender or explicit recovery, as does reassignment at the same base.
-
 - `assign`, `surrender` and `recover` each require an eligible lifecycle decision.
   Immediately before posting, the writer checks the provider viewer, repository,
   PR number, full head, retained tip, assignment generation, participants and
@@ -247,9 +246,13 @@ GitHub's trusted provider ledger; other providers fail closed when assigned.
   the original predecessor can confirm the latest ownership event even after
   later observations. The writer checks current authority and reconstructs the
   entire record, including the original aged-out attestation time. A different
-  event cannot satisfy the retry. An unconfirmed write reports
-  `review_handoff_unconfirmed` with a candidate digest and unknown persistence.
-  Inspect before taking another action. The writer never automatically reposts.
+  event cannot satisfy the retry. If a complete snapshot lacks the event, the
+  writer preserves typed POST refusals. If the POST outcome is ambiguous and
+  the writer cannot confirm the event, it returns UNAVAILABLE 69
+  `review_handoff_unconfirmed` with `candidate_digest`, `persisted: null` and
+  `retryable: false`. If read-back fails, `cause.code` contains the read-back
+  error code alone, even for a partial snapshot. Inspect the ledger before
+  taking another action. The writer never automatically reposts.
 
   If the provider acknowledges a handoff write but read-back fails or does not
   expose its record, DATA 65 `review_handoff_persisted_verification_failed`

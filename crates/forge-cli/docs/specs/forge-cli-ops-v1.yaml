@@ -1299,6 +1299,8 @@ operations:
     error_kinds:
       - review_ledger_unavailable
       - review_publisher_unavailable
+      # Exit 69. Unknown persistence (persisted: null) with candidate_digest
+      # and retryable: false. A failed read-back supplies only its code in cause.code.
       - review_handoff_unconfirmed
       - review_handoff_persisted_verification_failed
     backends:

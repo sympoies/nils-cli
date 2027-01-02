@@ -66,6 +66,62 @@ else:
 }
 
 #[test]
+fn lost_assignment_reply_with_partial_readback_reports_unknown_persistence() {
+    let stub = writable_ledger(fixture(HEAD, &[], vec![]), &[]).env("AGENT_REVIEWER_SESSION", "");
+    let root = stub.tempdir.path();
+    fs::rename(root.join("gh"), root.join("writable-gh")).unwrap();
+    let stub = stub.gh_stub(
+        r#"#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+root = pathlib.Path(__file__).parent
+args = sys.argv[1:]
+cmd = [str(root / 'writable-gh')] + args
+lost = root / 'lost-reply'
+if args[:2] == ['api', 'repos/acme/widgets/issues/7/comments']:
+    subprocess.check_call(cmd, stdout=subprocess.DEVNULL)
+    lost.touch()
+    print('private-post-diagnostic', file=sys.stderr)
+    sys.exit(1)
+if lost.exists() and args[:2] == ['api', 'graphql'] and any('comments(first:' in a for a in args):
+    lost.unlink()
+    print(json.dumps({'data': {}, 'errors': [{'message': 'private-read-diagnostic'}]}))
+else:
+    os.execv(cmd[0], cmd)
+"#,
+    );
+    let out = assign_handoff(&stub, REVIEWER_UUID, OLD, "none", false);
+    let inspected = inspect_handoff(&stub);
+    assert_eq!(inspected.code, 0);
+    let persisted = &parse_envelope(&inspected.stdout)["data"];
+    assert_eq!(persisted["handoff"]["assignment_generation"], 1);
+    let error = &parse_envelope(&out.stdout)["error"];
+    assert_eq!(error["code"], "review_handoff_unconfirmed");
+    assert_eq!(out.code, 69);
+    let details = &error["details"];
+    assert_eq!(details.get("persisted"), Some(&Value::Null));
+    assert_eq!(details["candidate_digest"], persisted["handoff_digest"]);
+    assert_eq!(
+        details["cause"],
+        serde_json::json!({"code": "review_state_snapshot_incomplete"})
+    );
+    assert_eq!(details["retryable"], false);
+    assert_eq!(details["next_action"], "inspect_review_handoff");
+    for diagnostic in ["private-post-diagnostic", "private-read-diagnostic"] {
+        assert!(!out.stdout.contains(diagnostic) && !out.stderr.contains(diagnostic));
+    }
+
+    let replay = assign_handoff(&stub, REVIEWER_UUID, OLD, "none", false);
+    assert_eq!(replay.code, 0);
+    let data = &parse_envelope(&replay.stdout)["data"];
+    assert_eq!(data["handoff_digest"], persisted["handoff_digest"]);
+    assert_eq!(data["handoff_created_at"], "2026-07-20T12:00:03Z");
+    let bodies: Vec<String> =
+        serde_json::from_slice(&fs::read(stub.tempdir.path().join("ledger.json")).unwrap())
+            .unwrap();
+    assert_eq!(bodies.len(), 1);
+}
+
+#[test]
 fn genesis_assignment_returns_the_persisted_tip() {
     let stub = writable_ledger(fixture(HEAD, &[], vec![]), &[]).env("AGENT_REVIEWER_SESSION", "");
     let before = inspect_handoff(&stub);

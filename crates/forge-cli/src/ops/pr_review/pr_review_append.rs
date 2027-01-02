@@ -197,7 +197,10 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
             "the review-loop state was not visible after provider write",
             Some(format!("record_digest={}", record.record_digest)),
         ),
-        Err(error) => error,
+        // The snapshot succeeded without the event. Preserve typed POST
+        // refusals here, never by classifying a failed snapshot as a refusal.
+        Err(error @ ForgeError::BackendError { .. }) => error,
+        Err(error) => return Err(error),
     };
     Err(handoff_persistence::verification_error(
         &record,
