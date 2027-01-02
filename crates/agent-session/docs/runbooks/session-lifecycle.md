@@ -1832,7 +1832,9 @@ record or its history archive; sources that recorded no model are ignored, and a
 difference between sources is not a refusal. A source model the host listing no
 longer carries refuses the resume with `agy-model-unavailable` and creates no
 session. A conversation no source recorded a model for launches on the provider
-default and reports `model_source: "unknown"`.
+default and reports `model_source: "unknown"`. An archive written later for an
+older record keeps the newest verified model and its source timestamp, so the
+shared history file does not revert the choice.
 
 The daemon pins `PATH`, `CODEX_AUTH_PROFILE_NAMES`, `AGENT_SESSION_BIN`, and
 `AGENT_RUNTIME_TRUSTED_CLI_ROOT` into each new or resumed pane so a long-lived

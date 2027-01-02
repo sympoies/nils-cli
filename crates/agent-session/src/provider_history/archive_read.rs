@@ -22,6 +22,27 @@ pub(super) fn encode(archive: &ArchivedSession) -> Result<Vec<u8>, HistoryError>
     .map_err(|_| HistoryError::Io)
 }
 
+/// Preserve the newest verified agy model when a replacement archive is written
+/// for the same history id. An older conversation archived last would otherwise
+/// replace the choice the conversation most recently ran under.
+pub(super) fn retain_newest_model(archive: &ArchivedSession, path: &Path) -> ArchivedSession {
+    let previous = read_entry(path).ok();
+    let mut merged = archive.clone();
+    if let Some(existing) = previous
+        .as_ref()
+        .and_then(|prev| prev.agy_acp_model.as_ref())
+    {
+        let newer = merged
+            .agy_acp_model
+            .as_ref()
+            .is_none_or(|current| existing.created_at > current.created_at);
+        if newer {
+            merged.agy_acp_model = Some(existing.clone());
+        }
+    }
+    merged
+}
+
 /// The archive record of `history_id` under `root`, when it is readable,
 /// bounded, and names that history.
 pub(crate) fn read_archive(root: &Path, history_id: &str) -> Option<ArchivedSession> {

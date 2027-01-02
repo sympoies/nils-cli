@@ -358,6 +358,46 @@ fn exact_start_inherits_the_model_beside_an_archive_without_one() {
 }
 
 #[test]
+fn exact_start_keeps_the_newer_archived_model_when_an_older_conversation_is_archived_last() {
+    // A ran under the costly SOURCE_MODEL, then B resumed it under the cheaper
+    // OTHER_MODEL. Both share one history id, so archiving B first and A last
+    // replaces B's archive file with A's. The surviving archive must keep B's
+    // newer verified choice, and exact resume must still apply it.
+    let h = harness_with(PROVIDER);
+    seed_with_source_model(&h, false);
+    let a = crate::load_session_record(&h.context, ID).unwrap();
+    stopped_source(&h, "moved-on", Some(OTHER_MODEL));
+    let b = crate::load_session_record(&h.context, "moved-on").unwrap();
+    assert!(b.created_at > a.created_at, "{a:?} {b:?}");
+    assert_eq!(recorded_model(&h, ID), Some(SOURCE_MODEL.to_owned()));
+    assert_eq!(recorded_model(&h, "moved-on"), Some(OTHER_MODEL.to_owned()));
+    crate::archive_session_with_expected_incarnation(
+        &h.context,
+        "moved-on",
+        h.tmux.0.clone(),
+        launch_id(&b),
+    )
+    .unwrap();
+    crate::archive_session_with_expected_incarnation(
+        &h.context,
+        ID,
+        h.tmux.0.clone(),
+        launch_id(&a),
+    )
+    .unwrap();
+    assert!(!crate::session_dir(&h.context, "moved-on").exists());
+    assert!(!crate::session_dir(&h.context, ID).exists());
+
+    let result = resume_without_model(&h, "inherited");
+    assert_eq!(result["data"]["model_source"], "source", "{result}");
+    assert_eq!(
+        recorded_model(&h, "inherited"),
+        Some(OTHER_MODEL.to_owned())
+    );
+    assert_eq!(applied_model(&h).as_deref(), Some(OTHER_MODEL));
+}
+
+#[test]
 fn exact_start_lets_an_explicit_model_win_over_what_the_sources_recorded() {
     // A request that names a model is the operator's own choice and outranks
     // every source, including the newest one.

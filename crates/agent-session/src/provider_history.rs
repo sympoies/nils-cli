@@ -806,7 +806,8 @@ pub(crate) fn write_archive(
         archive.history_id,
         uuid::Uuid::new_v4()
     ));
-    let bytes = archive_read::encode(archive)?;
+    let archive = archive_read::retain_newest_model(archive, &path);
+    let bytes = archive_read::encode(&archive)?;
     let result = (|| {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
@@ -840,13 +841,12 @@ pub(crate) fn write_archive(
         }
     };
     Ok(PendingArchive {
-        archive: archive.clone(),
+        archive,
         path,
         backup: previous,
         committed: false,
     })
 }
-
 /// The on-disk metadata roots a scan reads alongside the provider transcripts.
 #[cfg(test)]
 #[derive(Clone, Copy)]

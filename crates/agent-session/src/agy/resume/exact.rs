@@ -223,11 +223,10 @@ fn inherited_model(records: &[SessionRecord], archive: Option<&ArchivedSession>)
     records
         .iter()
         .filter_map(|record| Some((record.created_at.as_str(), agy::recorded_model(record)?)))
-        .chain(
-            archive.into_iter().filter_map(|entry| {
-                Some((entry.created_at.as_str(), entry.agy_acp_model.as_deref()?))
-            }),
-        )
+        .chain(archive.into_iter().filter_map(|entry| {
+            let model = entry.agy_acp_model.as_ref()?;
+            Some((model.created_at.as_str(), model.model.as_str()))
+        }))
         .max_by(|(recorded, _), (other, _)| recorded.cmp(other))
         .map(|(_, model)| model.to_owned())
 }

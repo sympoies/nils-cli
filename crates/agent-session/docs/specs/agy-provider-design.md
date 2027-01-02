@@ -170,7 +170,9 @@ its history archive both keep. Sources legitimately disagree — one predates th
 recording, an archive carries no model, and an operator who resumed under
 another one moved the conversation on — so the resume takes the model the most
 recent source that recorded one ran under and ignores the rest. A request still
-outranks every source.
+outranks every source. A conversation's archives share one history key, so an
+archive written later for an older record keeps the newest verified model and
+its source timestamp rather than replacing it.
 
 A resume that inherits a model the listing no longer carries refuses with
 `agy-model-unavailable` and creates no session, because the provider default
