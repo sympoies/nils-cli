@@ -429,6 +429,12 @@ impl Claude {
     }
 }
 
+/// Coarse filesystem clocks (such as Linux `CLOCK_REALTIME_COARSE`) can lag
+/// the precise wall clock by a timer tick (1-10 ms, plus minor scheduling
+/// jitter). Allow a small lag across a second boundary without lowering the
+/// returned freshness floor below `recorded_at`.
+const MAX_MTIME_CLOCK_LAG: jiff::SignedDuration = jiff::SignedDuration::from_millis(100);
+
 fn dispatch_time(
     context: &CliContext,
     receipt: &Receipt,
@@ -437,10 +443,12 @@ fn dispatch_time(
 ) -> Option<jiff::Timestamp> {
     // The immutable evidence file was installed before input reached the
     // transport. Its mtime retains the fractional part of the dispatch bound.
+    let recorded = jiff::Timestamp::from_second(recorded_at).ok()?;
     let path = store::path(context, receipt).with_extension(file_extension);
     let metadata = std::fs::symlink_metadata(path).ok()?;
     let timestamp = jiff::Timestamp::try_from(metadata.modified().ok()?).ok()?;
-    (metadata.is_file() && timestamp.as_second() >= recorded_at).then_some(timestamp)
+    (metadata.is_file() && recorded.duration_since(timestamp) <= MAX_MTIME_CLOCK_LAG)
+        .then(|| timestamp.max(recorded))
 }
 
 fn runtime_binding(record: &SessionRecord) -> String {

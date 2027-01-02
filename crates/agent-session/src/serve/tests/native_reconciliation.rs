@@ -760,3 +760,45 @@ async fn settle_codex_idle_refusal_requires_readable_composer() {
     assert_eq!(call(router(st), post()).await.1, refused);
     assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn settle_codex_idle_refusal_tolerates_small_evidence_mtime_lag() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (st, launch, _lease, provider) = native_fixture(tmp.path());
+    submit_codex_without_ack(&st, &launch, &provider).await;
+    let uri = "/sessions/native-receipt/prompt/v2";
+    make_idle(&st.context, "native-receipt", &launch);
+    age_idle_dispatch(&st, "native-receipt", "native-dispatch");
+    let evidence_path = fs::read_dir(session_dir(&st.context, "native-receipt"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "native-dispatch"))
+        .unwrap();
+    let evidence: Value = serde_json::from_slice(&fs::read(&evidence_path).unwrap()).unwrap();
+    let dispatched_at = evidence["dispatched_at"].as_u64().unwrap();
+    let settle_uri = format!("{uri}/attempt-1/settle?expected_session_incarnation={launch}");
+    let post = || post_json(&settle_uri, Some(TOKEN), json!({}));
+
+    // Clearly older mtime is still rejected.
+    let too_old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(dispatched_at)
+        - Duration::from_millis(200);
+    fs::File::open(&evidence_path)
+        .unwrap()
+        .set_modified(too_old)
+        .unwrap();
+    let (_, unknown) = call(router(st.clone()), post()).await;
+    assert_eq!(unknown["error"]["details"]["receipt"]["outcome"], "unknown");
+
+    // Small coarse-clock lag across the second boundary is accepted.
+    let lagged = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(dispatched_at)
+        - Duration::from_millis(2);
+    fs::File::open(&evidence_path)
+        .unwrap()
+        .set_modified(lagged)
+        .unwrap();
+    let (status, refused) = call(router(st.clone()), post()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"]["code"], "prompt-not-delivered");
+    assert_eq!(refused["error"]["details"]["receipt"]["outcome"], "refused");
+    assert_eq!(provider.mutations.load(Ordering::SeqCst), 1);
+}
