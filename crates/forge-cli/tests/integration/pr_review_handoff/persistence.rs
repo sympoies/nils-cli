@@ -266,3 +266,84 @@ fn recovery_retry_requires_the_recorded_reason_and_predecessor() {
             .unwrap();
     assert_eq!(bodies.len(), 2);
 }
+
+fn throttled_user_assignment(fail_readback: bool) -> (Value, bool) {
+    let stub = writable_ledger(fixture(HEAD, &[], vec![]), &[]);
+    let root = stub.tempdir.path();
+    let config = root.join("xdg-config/forge-cli");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("identity.toml"),
+        r#"version = 1
+[credentials.writer]
+kind = "env"
+name = "FIXTURE_WRITER_CREDENTIAL"
+[profiles.writer]
+expected_login = "writer"
+credential = "writer"
+commit_name = "Example"
+commit_email = "example@example.invalid"
+signing_fingerprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+operations = ["api_read", "api_write"]
+[principals.writer]
+profiles = ["writer"]
+[[rules]]
+id = "writer"
+principal = "writer"
+repo = "github.com/acme/widgets"
+profile = "writer"
+"#,
+    )
+    .unwrap();
+    fs::rename(root.join("gh"), root.join("writable-gh")).unwrap();
+    let stub = stub
+        .gh_stub(
+            r#"#!/usr/bin/env python3
+import os, pathlib, sys
+root = pathlib.Path(__file__).parent
+args = sys.argv[1:]
+posts = root / 'posts'
+if args[:2] == ['api', 'user']:
+    print('{"login":"writer"}')
+elif args[:2] == ['api', 'repos/acme/widgets/issues/7/comments']:
+    if os.environ['GH_TOKEN'] != os.environ['FIXTURE_WRITER_CREDENTIAL']:
+        sys.exit(93)
+    with posts.open('a') as log: log.write('x')
+    print('API rate limit exceeded', file=sys.stderr)
+    sys.exit(1)
+elif os.getenv('FAIL_READBACK') == 'true' and posts.exists() and 'comments(first:' in ' '.join(args):
+    print('{"data":{},"errors":[{"message":"partial"}]}')
+else:
+    os.execv(root / 'writable-gh', ['gh'] + args)
+"#,
+        )
+        .env("FORGE_IDENTITY_PRINCIPAL", "writer")
+        .env("FIXTURE_WRITER_CREDENTIAL", "synthetic-writer")
+        .env("AGENT_REVIEWER_SESSION", "")
+        .env("FAIL_READBACK", fail_readback.to_string());
+    let out = assign_handoff(&stub, REVIEWER_UUID, OLD, "none", false);
+    let root = stub.tempdir.path();
+    assert_eq!(fs::read_to_string(root.join("posts")).unwrap(), "x");
+    assert_eq!(fs::read_to_string(root.join("ledger.json")).unwrap(), "[]");
+    let pending = root.join("xdg-state/forge-cli/write-queue/pending");
+    let queue_empty = !pending.exists() || fs::read_dir(pending).unwrap().next().is_none();
+    (parse_envelope(&out.stdout)["error"].clone(), queue_empty)
+}
+
+#[test]
+fn throttled_user_assignment_never_queues_the_post() {
+    let (error, queue_empty) = throttled_user_assignment(false);
+    assert_eq!(error["code"], "backend_rate_limited");
+    assert!(queue_empty);
+}
+
+#[test]
+fn throttled_user_assignment_with_failed_readback_leaves_no_pending_job() {
+    let (error, queue_empty) = throttled_user_assignment(true);
+    assert!(queue_empty);
+    assert_eq!(error["code"], "review_handoff_unconfirmed");
+    assert_eq!(
+        error["details"]["cause"]["code"],
+        "review_state_snapshot_incomplete"
+    );
+}

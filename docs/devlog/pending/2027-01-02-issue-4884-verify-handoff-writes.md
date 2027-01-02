@@ -14,6 +14,8 @@
 - Later observations can advance the tip. A confirmed retry must match the
   original predecessor, authority and event without repeating the ownership
   change.
+- A queued POST could run after the head or ledger tip changed. Handoff
+  writes now use a single attempt so every new POST requires fresh checks.
 
 ### Evidence
 

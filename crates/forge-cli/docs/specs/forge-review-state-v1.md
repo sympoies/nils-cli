@@ -252,7 +252,11 @@ GitHub's trusted provider ledger; other providers fail closed when assigned.
   `review_handoff_unconfirmed` with `candidate_digest`, `persisted: null` and
   `retryable: false`. If read-back fails, `cause.code` contains the read-back
   error code alone, even for a partial snapshot. Inspect the ledger before
-  taking another action. The writer never automatically reposts.
+  taking another action.
+
+  The writer never retries or queues a handoff POST. If the provider throttles
+  the POST and a complete read-back lacks the event, the writer returns
+  `backend_rate_limited`. A failed read-back still leaves no pending job.
 
   If the provider acknowledges a handoff write but read-back fails or does not
   expose its record, DATA 65 `review_handoff_persisted_verification_failed`

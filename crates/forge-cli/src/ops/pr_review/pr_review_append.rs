@@ -134,6 +134,7 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
     review_state::grant::validate_record(&before.chain.records, &record)?;
     let marker = record.marker()?;
     let body = review_state::render_state_comment_body(&record, visible_outcome)?;
+    let mut call = build_issue_comment_call(ctx, number, &body);
     if let review_state::ReviewStatePayload::ReviewHandoff { handoff } = &record.payload {
         handoff_guard.ok_or_else(lifecycle::conflict)?.authorize(
             runner,
@@ -143,8 +144,10 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
             &record,
             handoff,
         )?;
+        // A retry or queued job would reuse stale handoff authorization.
+        call = call.single_attempt();
     }
-    let append_result = runner.run(&build_issue_comment_call(ctx, number, &body));
+    let append_result = runner.run(&call);
     let after = read_review_state_snapshot(runner, ctx, repository, number).map_err(|error| {
         handoff_persistence::verification_error(&record, append_result.is_ok(), error)
     })?;
