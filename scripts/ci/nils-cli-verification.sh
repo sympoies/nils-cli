@@ -49,6 +49,7 @@ Runs the full CI/parity checks from DEVELOPMENT.md:
   - bash scripts/ci/tests/prune-corrupt-profraw.test.sh
   - bash scripts/ci/tests/partition-report-switch.test.sh
   - bash scripts/ci/test-stale-audit.sh --strict
+  - bash scripts/ci/tempdir-leak-audit.sh
   - bash scripts/ci/file-size-audit.sh --strict
   - bash scripts/ci/docs-prose-audit.sh --strict
   - bash scripts/ci/workspace-version-lockstep.sh --strict
@@ -258,6 +259,7 @@ run bash scripts/ci/tests/partition-report-switch.test.sh
 run python3 scripts/ci/assert-import-audit.py
 run python3 scripts/ci/tests/assert-import-audit.test.py
 run python3 scripts/ci/tests/merge-plan-ci.test.py
+run python3 scripts/ci/tests/scoped-full-audit-parity.test.py
 run python3 scripts/ci/tests/scoped-coverage-ratchet.test.py
 run python3 scripts/ci/tests/slow-test-ratchet.test.py
 run python3 scripts/ci/slow-test-ratchet.py --check-baseline
@@ -301,6 +303,9 @@ run bash scripts/ci/tests/prepare-private-release-workflow.test.sh
 run python3 scripts/ci/tests/devlog-policy.test.py
 run bash scripts/ci/tests/prepare-release-bump.test.sh
 run bash scripts/ci/test-stale-audit.sh --strict
+# The scoped path runs this audit on every crate change (#5763); the full path
+# must not skip it, or a FULL-scoped merge lets its failures onto main.
+run bash scripts/ci/tempdir-leak-audit.sh
 run bash scripts/ci/file-size-audit.sh --strict
 run bash scripts/ci/docs-prose-audit.sh --strict
 run bash scripts/ci/workspace-version-lockstep.sh --strict
