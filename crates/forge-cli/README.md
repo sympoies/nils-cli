@@ -389,6 +389,19 @@ same command resumes it, and an already-submitted run returns idempotent success
 ## Merge-queue rescue
 
 Use this only for a blocked GitHub queue with maintainer authorization.
+If the PR is queued, rescue refuses even in preview. To remove it, run
+[`forge-cli pr dequeue`](docs/specs/forge-merge-v1.md#pr-dequeue) separately
+with the reviewed 40-digit PR head and a non-sensitive reason. The dequeue
+receipt includes that reason.
+
+```sh
+forge-cli pr dequeue 42 --expected-head "$head42" --reason "Prepare for queue rescue"
+```
+
+Stop if dequeue fails. Check the receipt for `outcome=dequeued` before
+previewing rescue. GitHub can replace the entry between the head check
+and removal, and the PR can rejoin the queue. Rescue never dequeues a PR.
+
 Prepare a UTF-8 reason file outside the checkout. Preview each approved head
 with the same [admission checks](docs/specs/forge-merge-v1.md#merge-queue-rescue)
 used for the write. A preview grants no permission for a later invocation.

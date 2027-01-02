@@ -14,6 +14,10 @@ const REASON: &str = "Emergency repair of stalled queue";
 const APPROVAL: &str = r#"{"id":"R1","databaseId":1,"authorCanPushToRepository":true,"url":"https://github.com/acme/widgets/pull/7#pullrequestreview-1","author":{"id":"U1","login":"reviewer","__typename":"User"},"state":"APPROVED","commit":{"oid":"head123"},"submittedAt":"2026-10-01T01:00:00Z"}"#;
 const POLICY: &str = r#"{"data":{"repository":{"mergeQueue":{"configuration":{"mergeMethod":"REBASE"}},"issues":{"nodes":[]},"pullRequest":{"id":"PR7","isInMergeQueue":false,"state":"OPEN"}}}}"#;
 const READS: &str = r#"
+if [ "$1 $2" = "api rate_limit" ]; then
+  echo '{"resources":{"graphql":{"remaining":4900}}}'
+  exit 0
+fi
 case "$*" in
   *headRefOid,baseRefName,url*) echo '{"headRefOid":"head123","baseRefName":"main","url":"https://github.com/acme/widgets/pull/7"}'; exit 0 ;;
   *ForgeCheckRequirements*) echo '{"data":{"repository":{"ref":{"branchProtectionRule":{"requiredStatusChecks":[{"context":"ci","app":null}]}}}}}'; exit 0 ;;
@@ -47,7 +51,9 @@ fn run(edit: impl FnOnce(String) -> String, extra: &[&str]) -> (CmdOutput, Strin
     let script = edit(provider(&stub));
     let bin = stub.write_stub("gh", &script);
     let calls = bin.with_extension("calls");
-    let stub = stub.env("FORGE_CLI_GH_BIN", bin.to_string_lossy());
+    let stub = stub
+        .env("FORGE_CLI_GH_BIN", bin.to_string_lossy())
+        .env("FORGE_CLI_RATE_LIMIT_GATE", "on");
     let reason = repo.path().join("reason.txt");
     fs::write(&reason, format!("  {REASON}\n")).unwrap();
     let mut args = vec![
@@ -153,6 +159,53 @@ fn stale_trusted_approval_cannot_back_an_untrusted_head_approval() {
             out.stdout
         );
         assert_ne!(out.code, 0);
+    }
+}
+
+fn assert_queued_refusal(extra: &[&str]) {
+    let (out, log) = run(
+        |s| s.replace(r#""isInMergeQueue":false"#, r#""isInMergeQueue":true"#),
+        extra,
+    );
+    std::assert_eq!(log.matches("pr merge ").count(), 0);
+    read_only(&log);
+    std::assert_ne!(out.code, 0);
+    let error = &parse_envelope(&out.stdout)["error"];
+    assert_eq!(error["code"], "rescue_pr_queued");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("forge-cli pr dequeue")
+    );
+}
+
+#[test]
+fn queued_rescue_preview_refuses_without_writes() {
+    assert_queued_refusal(&["--dry-run"]);
+}
+
+#[test]
+fn queued_rescue_live_refuses_without_writes() {
+    assert_queued_refusal(&[]);
+}
+
+#[test]
+fn unreadable_queue_membership_refuses_without_writes() {
+    for field in [
+        "",
+        r#""isInMergeQueue":null,"#,
+        r#""isInMergeQueue":"false","#,
+    ] {
+        for extra in [&["--dry-run"][..], &[]] {
+            let (out, log) = run(|s| s.replace(r#""isInMergeQueue":false,"#, field), extra);
+            read_only(&log);
+            assert_ne!(out.code, 0);
+            assert_eq!(
+                parse_envelope(&out.stdout)["error"]["code"],
+                "merge_policy_unavailable"
+            );
+        }
     }
 }
 
@@ -502,6 +555,23 @@ fn fresh_readback_can_confirm_a_lost_acknowledgement() {
 }
 
 #[test]
+fn late_queue_admission_leaves_a_successful_gh_exit_unconfirmed() {
+    let (out, log) = run(
+        |s| writes(s).replace(r#"touch "$0.sent""#, "echo 'already queued to merge' >&2"),
+        &[],
+    );
+    assert_single_attempt(&log);
+    assert_ne!(out.code, 0);
+    let error = &parse_envelope(&out.stdout)["error"];
+    assert_eq!(error["code"], "rescue_outcome_unknown");
+    let receipt = &error["details"];
+    assert_receipt(receipt);
+    assert_eq!(receipt["acknowledged"], true);
+    assert_eq!(receipt["outcome"], "unknown");
+    assert_eq!(receipt.get("merge_sha"), Some(&serde_json::Value::Null));
+}
+
+#[test]
 fn unknown_result_never_replays_or_claims_a_merge() {
     for (old, new) in [
         (LANDING, ""),
@@ -520,6 +590,7 @@ fn unknown_result_never_replays_or_claims_a_merge() {
         ),
     ] {
         let (out, log) = run(|s| writes(s).replace(old, new), &[]);
+        assert!(log.contains("api rate_limit"));
         assert_ne!(out.code, 0);
         assert_single_attempt(&log);
         let error = &parse_envelope(&out.stdout)["error"];
