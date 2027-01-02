@@ -637,20 +637,29 @@ pub(super) fn project(
     }
     let display_text = content.as_str().and_then(|text| {
         if role == "user" {
-            agent_memory::transcript_import::user_request(text)
+            let request = agent_memory::transcript_import::user_request(text)?;
+            // Strip only the paired framing LFs of agy 1.6.0. Indentation and
+            // a final newline inside the request belong to the sender.
+            Some(
+                request
+                    .strip_prefix('\n')
+                    .and_then(|body| body.strip_suffix('\n'))
+                    .unwrap_or(request),
+            )
         } else {
             Some(text)
         }
     });
+    let marked = role == "user"
+        && display_text.is_some_and(crate::provider_prompt::row_classes::notice::is_header);
     let summary;
-    let (role, text) = match display_text.map(str::trim) {
+    let (role, text) = match display_text.map(|text| if marked { text } else { text.trim() }) {
         None | Some("") if !tools.is_empty() => {
             let names: Vec<_> = tools.iter().map(|(_, name, _)| *name).collect();
             summary = format!("Tool call: {}", names.join(", "));
             (role, summary.as_str())
         }
         Some("") => return None,
-        Some(text) if role == "user" && text.starts_with("<!-- agent-notice:") => return None,
         Some(text) => (role, text),
         None => ("notice", UNSUPPORTED_ROW),
     };
@@ -659,7 +668,11 @@ pub(super) fn project(
     let id = format!("{}-{offset}", session.id);
     use history_images::author::{Author, TextAuthor};
     use history_images::history_parts::HistoryPart;
-    let author = (role == "user").then_some(TextAuthor::Person);
+    let author = (role == "user").then_some(if marked {
+        TextAuthor::Unknown
+    } else {
+        TextAuthor::Person
+    });
     let parts = include_parts.then(|| {
         let mut parts = Vec::new();
         if role == "notice" {

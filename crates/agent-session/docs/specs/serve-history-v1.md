@@ -172,6 +172,13 @@ user requests, assistant replies and tool names. The final completed planner rep
 of the turn. Every page excludes incomplete lines. File offsets distinguish rows with repeated step indices.
 A replaced or truncated transcript invalidates its old cursors.
 
+An explicit agy request containing a valid [notice envelope](session-notices-v1.md)
+without producer evidence stays visible as a user message. The row and its text
+part have `author: "unknown"` and the row omits `row_class`. It remains eligible
+for the prompt preview. History checks the first character of the logical
+request before trimming. Malformed envelopes, quoted or indented examples,
+prose mentions and plain mailbox wakes remain ordinary user input.
+
 Bound agy sessions are found only from managed agy sessions whose conversation
 id was captured at the ACP handshake; the daemon never scans the agy data
 directory for them. A bound session whose transcript path is unsafe (a

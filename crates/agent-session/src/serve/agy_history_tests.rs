@@ -588,7 +588,8 @@ async fn agy_transcript_refuses_replaced_and_truncated_cursors() {
 #[tokio::test]
 async fn agy_unverified_envelope_is_visible_user_input() {
     let fixture = Fixture::new();
-    let envelope = "<!-- agent-notice:v1 kind=mailbox.wake source=agent-session -->\n\nRead inbox.\n";
+    let envelope =
+        "<!-- agent-notice:v1 kind=mailbox.wake source=agent-session -->\n\nRead inbox.\n";
     fixture.write(ID, &format!("{}\n", user(envelope)));
     for query in ["parts=v1", "direction=latest&parts=v1"] {
         let page = fixture.page(ID, query).await;
@@ -667,7 +668,8 @@ async fn agy_transcript_privacy_canaries_stay_outside_the_projection() {
     tool_only["tool_calls"] = visible["tool_calls"].clone();
     let mut unsupported = user("unused");
     unsupported["content"] = json!({"text":"private-unsupported"});
-    let wake = user("<!-- agent-notice:v1 kind=mailbox.wake source=agent-session -->\n\nvisible wake");
+    let wake =
+        user("<!-- agent-notice:v1 kind=mailbox.wake source=agent-session -->\n\nvisible wake");
     fixture.write(
         ID,
         &format!(
