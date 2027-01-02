@@ -806,7 +806,8 @@ pub(crate) fn write_archive(
         archive.history_id,
         uuid::Uuid::new_v4()
     ));
-    let bytes = archive_read::encode(archive)?;
+    let archive = archive_read::retain_newest_model(archive, &path);
+    let bytes = archive_read::encode(&archive)?;
     let result = (|| {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
@@ -840,13 +841,12 @@ pub(crate) fn write_archive(
         }
     };
     Ok(PendingArchive {
-        archive: archive.clone(),
+        archive,
         path,
         backup: previous,
         committed: false,
     })
 }
-
 /// The on-disk metadata roots a scan reads alongside the provider transcripts.
 #[cfg(test)]
 #[derive(Clone, Copy)]
@@ -2592,6 +2592,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
                 agent_profile: None,
                 session_id: Some("managed-abc".to_string()),
                 title: Some("Saved topic - Saved activity".to_string()),
+                agy_acp_model: None,
                 title_state: Some(title_state.clone()),
                 cwd: "/work/example".to_string(),
                 created_at: "2026-09-30T00:00:00Z".to_string(),
@@ -4786,6 +4787,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
                 agent_profile: Some("profile-a".into()),
                 session_id: None,
                 title: Some("Archived profile A".into()),
+                agy_acp_model: None,
                 title_state: None,
                 cwd: "/work/profile-a".into(),
                 created_at: "2026-08-31T00:00:00Z".into(),
@@ -4859,6 +4861,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
                 agent_profile: None,
                 session_id: None,
                 title: Some("Orphaned archive".into()),
+                agy_acp_model: None,
                 title_state: None,
                 cwd: "/work/example".into(),
                 created_at: "2026-08-31T00:00:00Z".into(),
@@ -4902,6 +4905,7 @@ printf '%s\n' '{"schema_version":"dsh-runtime-kit.history.v1","data":[]}'
             agent_profile: None,
             session_id: None,
             title: Some("original".to_string()),
+            agy_acp_model: None,
             title_state: None,
             cwd: "/work/example".to_string(),
             created_at: "2026-08-31T00:00:00Z".to_string(),

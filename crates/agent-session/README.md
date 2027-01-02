@@ -110,6 +110,11 @@ launch and each prompt.
 The session record carries `agy_acp_credits: "disabled"`. Use
 `start --agent agy --model ID` locally or with `--via-console` to select an ID from
 the launch host's `agy models` listing. It overrides `AGENT_SESSION_AGY_MODEL`.
+An exact-ID resume takes no `--model`; it keeps the model the most recent of its
+sources ran under, and `--env AGENT_SESSION_AGY_MODEL=ID` overrides that inherited
+choice. A resume no source recorded a model for reports `model_source: "unknown"`,
+and one whose inherited model the host no longer lists refuses with
+`agy-model-unavailable`.
 [Provider permission scopes](docs/specs/agy-provider-design.md#provider-permission-scopes).
 
 Select a saved nickname with `start --agent agy --account NICKNAME` locally

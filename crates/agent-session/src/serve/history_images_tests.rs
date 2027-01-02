@@ -350,6 +350,7 @@ async fn history_attachment_reads_check_live_and_archived_session_identity() {
         agent_profile: None,
         session_id: Some("archived".into()),
         title: None,
+        agy_acp_model: None,
         title_state: None,
         cwd: cwd.to_string_lossy().into_owned(),
         created_at: "2026-10-16T00:00:00Z".into(),

@@ -1109,6 +1109,7 @@ async fn cutover_refused_history_import_does_not_materialize_an_account() {
             agent_profile: None,
             session_id: Some("worker".into()),
             title: None,
+            agy_acp_model: None,
             title_state: None,
             cwd: dir.to_string_lossy().into_owned(),
             created_at: CREATED.into(),

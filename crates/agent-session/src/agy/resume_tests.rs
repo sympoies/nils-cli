@@ -21,17 +21,23 @@ const CANARY: &str = "resume-replay-canary";
 
 /// Every received method is appended to `methods.log`. Switches are files in
 /// the working directory: `no-load` withholds the load capability, `wrong-id`
-/// replays another conversation, `new-other` starts another conversation.
-/// A loaded conversation offers one model option to select.
+/// replays another conversation, `new-other` starts another conversation,
+/// `model-offered` makes a new conversation offer one model option to select,
+/// `model-reported` makes it report the model it currently runs without one
+/// having been selected. A loaded conversation always offers one model option
+/// to select.
 const PROVIDER: &str = r#"#!/bin/sh
 if [ "$*" = "--version" ]; then echo 'agy 1.5.32'; exit 0; fi
 if [ "$*" = "acp --help" ]; then printf '  --stdio  Run over stdio\n  --process-per-session  Separate workers\n'; exit 0; fi
 if [ "$*" = "usage --json" ]; then printf '%s\n' '{"response":"fixture\tWeekly Limit Remaining\t50%\t"}'; exit 0; fi
-if [ "$*" = "models" ]; then printf 'fixture-configured\tFixture Configured\n'; exit 0; fi
+if [ "$*" = "models" ]; then printf 'fixture-configured\tFixture Configured\nfixture-other\tFixture Other\n'; exit 0; fi
 case "$*" in "acp --stdio"|"acp --stdio --process-per-session") ;; *) exit 10 ;; esac
 SID=f9bff36a-8b35-4a34-8be3-706623580c78
 OTHER=0b6e3c39-5d0e-4c1e-9d0e-6a3c1a2b7f41
 MODES='"modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}'
+# A conversation the owner never chose a model for still reports the model the
+# provider currently runs, which the owner never picked.
+[ -f model-reported ] && MODES='"models":{"currentModelId":"fixture-provider"},"modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}'
 # Extract the simple fields in these synthetic frames in this shell. Linux
 # verifies a stable process list at stop, so do not spawn parser processes.
 string_field() {
@@ -57,7 +63,11 @@ while IFS= read -r line; do
       worker=original
       new=$SID
       [ -f new-other ] && new=$OTHER
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s",%s}}\n' "$id" "$new" "$MODES" ;;
+      if [ -f model-offered ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s",%s,"configOptions":[{"id":"model","type":"select","currentValue":"fixture-default","options":[{"value":"fixture-configured"}]}]}}\n' "$id" "$new" "$MODES"
+      else
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s",%s}}\n' "$id" "$new" "$MODES"
+      fi ;;
     session/close)
       [ "$sid" = "$SID" ] && [ "$*" = "acp --stdio --process-per-session" ] || exit 12
       worker=closed
@@ -98,6 +108,8 @@ while IFS= read -r line; do
     session/set_config_option)
       string_field value
       value=$field
+      # The model option the bridge applied, for a resume that must inherit it.
+      printf '%s\n' "$value" >> model-recorded
       printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[{"id":"model","type":"select","currentValue":"%s"}]}}\n' "$id" "$value" ;;
     session/set_mode)
       string_field modeId
@@ -302,6 +314,41 @@ fn named_resume_keeps_the_isolated_account_and_refuses_an_unusable_binding() {
     assert_rolled_back(&h, &before);
     assert!(!marker.exists());
     assert!(!default_marker.exists());
+}
+
+#[test]
+fn same_id_relaunch_keeps_the_model_the_conversation_ran_under() {
+    // A relaunch reuses the record, so its runtime binding already carries the
+    // model. Dropping every environment source proves the binding is what
+    // holds it, rather than a launch environment that happens to be replayed.
+    let h = harness_with(PROVIDER);
+    {
+        let _model = EnvGuard::set(&h.lock, "AGENT_SESSION_AGY_MODEL", "fixture-configured");
+        // A new conversation has to offer the option for the start to select it.
+        h.touch("model-offered");
+        h.start_idle(ID);
+        stop(&h, ID);
+    }
+    fs::write(h.root.join("methods.log"), b"").unwrap();
+    fs::write(h.root.join("model-recorded"), b"").unwrap();
+    let mut cleared = crate::load_session_record(&h.context, ID).unwrap();
+    cleared.extra.remove("launch_env");
+    crate::write_session_record(&h.context, &cleared).unwrap();
+    assert_eq!(
+        resume(&h, ID).err().map(|error| error.code().to_string()),
+        None
+    );
+    let record = crate::load_session_record(&h.context, ID).unwrap();
+    assert_eq!(
+        crate::runtime_extra_string(&record, super::MODEL_KEY),
+        Some("fixture-configured")
+    );
+    assert_eq!(
+        fs::read_to_string(h.root.join("model-recorded"))
+            .unwrap()
+            .trim(),
+        "fixture-configured"
+    );
 }
 
 #[test]

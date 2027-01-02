@@ -28,6 +28,13 @@ pub(crate) struct ArchivedSession {
     pub(crate) session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) title: Option<String>,
+    /// The model the archived conversation selected and this host verified, so
+    /// an exact-ID resume inherits the owner's choice instead of the provider
+    /// default, together with the source record's timestamp. The history key is
+    /// shared across a conversation's records, so an older conversation
+    /// archived last must not replace a newer verified choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agy_acp_model: Option<ArchivedAgyModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) title_state: Option<crate::SessionTitleState>,
     pub(crate) cwd: String,
@@ -36,6 +43,15 @@ pub(crate) struct ArchivedSession {
     pub(crate) archived_at: String,
     #[serde(default, flatten)]
     pub(crate) hierarchy: crate::lineage::ArchivedLineage,
+}
+
+/// A verified agy model choice paired with the timestamp of the source record
+/// that selected it, so replacements of a shared history file can compare the
+/// choices by when the conversation actually ran under them.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct ArchivedAgyModel {
+    pub(crate) model: String,
+    pub(crate) created_at: String,
 }
 
 /// An unbound session is known to use the host login. Missing metadata
@@ -92,6 +108,15 @@ pub(crate) fn prepare_session_archive(
         agent_profile,
         session_id: Some(record.id.clone()),
         title: record.title.clone(),
+        // Only a model this launch selected and the host verified counts. The
+        // shared settings also hold the model the provider reports running when
+        // the owner selected none; inheriting that would report a default as
+        // the owner's own choice, and refuse the resume once the host retires
+        // it (#5681).
+        agy_acp_model: crate::agy::recorded_model(record).map(|model| ArchivedAgyModel {
+            model: model.to_owned(),
+            created_at: record.created_at.clone(),
+        }),
         title_state: record.title_state.clone(),
         cwd: record.cwd.clone(),
         created_at: record.created_at.clone(),

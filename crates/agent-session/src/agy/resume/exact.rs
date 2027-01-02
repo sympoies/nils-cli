@@ -6,7 +6,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::agy::{self, account, control, protocol};
-use crate::history_archive::ArchivedAccount;
+use crate::history_archive::{ArchivedAccount, ArchivedSession};
 use crate::provider_history::{self, HistoryError, agy as history};
 use crate::start_resume::{self, Request, refusal};
 use crate::{AgentKind, CliContext, CliError, SessionRecord, cli};
@@ -17,9 +17,16 @@ pub(crate) const LOAD_KEY: &str = "agy_acp_load";
 pub(crate) struct Load {
     id: String,
     home: PathBuf,
+    model: Option<String>,
 }
 
 impl Load {
+    /// The model the source conversation ran under, which the resumed launch
+    /// inherits rather than dropping to the provider default (#5681).
+    pub(crate) fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     // A provider_resume binding would prematurely advertise a successful
     // launch and require published process evidence during the handshake.
     pub(crate) fn stage(&self, record: &mut SessionRecord, home: &Path) -> Result<(), CliError> {
@@ -196,9 +203,32 @@ pub(crate) fn admit(
         load: Load {
             id: id.clone(),
             home: home.to_owned(),
+            model: inherited_model(&records, archive.as_ref()),
         },
         _guards: guards,
     })
+}
+
+/// The model the most recent source that recorded one ran under, which the
+/// resumed launch inherits unless the request names another (#5681).
+///
+/// A source that recorded no model is ignored rather than fatal. Sources
+/// legitimately disagree: a record written before the model was recorded sits
+/// beside one that has it, an archive predates the field entirely, and an
+/// operator who resumed under another model moved the conversation on. Refusing
+/// any of those would drop a working resume, so only a conversation no source
+/// ever recorded a model for reports none. Ties on the timestamp keep the last
+/// source scanned, which is the archive the session left behind.
+fn inherited_model(records: &[SessionRecord], archive: Option<&ArchivedSession>) -> Option<String> {
+    records
+        .iter()
+        .filter_map(|record| Some((record.created_at.as_str(), agy::recorded_model(record)?)))
+        .chain(archive.into_iter().filter_map(|entry| {
+            let model = entry.agy_acp_model.as_ref()?;
+            Some((model.created_at.as_str(), model.model.as_str()))
+        }))
+        .max_by(|(recorded, _), (other, _)| recorded.cmp(other))
+        .map(|(_, model)| model.to_owned())
 }
 
 pub(crate) fn start(
@@ -208,6 +238,7 @@ pub(crate) fn start(
     let request = Request::from_args(&args);
     let tmux = crate::resolve_tmux_bin(args.tmux_bin.as_deref());
     let admitted = admit(context, &request, &tmux)?;
+    let inherited = admitted.load.model().map(str::to_owned);
     args.cwd = Some(admitted.cwd);
     args.agy_account = admitted.account;
     let plan = crate::InitialProviderPlan {
@@ -220,7 +251,7 @@ pub(crate) fn start(
         args.agent,
         args.title.as_deref(),
     )?;
-    crate::lifecycle::attempt_created(context, &journal_id, "start", || {
+    let mut view = crate::lifecycle::attempt_created(context, &journal_id, "start", || {
         crate::start_session_inner_unjournaled(
             context,
             args,
@@ -228,5 +259,14 @@ pub(crate) fn start(
             None,
             Some(plan),
         )
-    })
+    })?;
+    // Report the model the launch actually bound. A launch request that names
+    // another one is the operator's own choice, so it reports neither.
+    let record = crate::load_session_record(context, &view.result.id)?;
+    view.model_source = match (inherited.as_deref(), agy::recorded_model(&record)) {
+        (Some(source), Some(bound)) if source == bound => Some(start_resume::ModelSource::Source),
+        (None, None) => Some(start_resume::ModelSource::Unknown),
+        _ => None,
+    };
+    Ok(view)
 }
