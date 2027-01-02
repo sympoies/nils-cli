@@ -682,6 +682,27 @@ the same checks, and skips `gh api rate_limit` in other processes of that identi
 A reading at or below the minimum is never shared, and a `backend_rate_limited`
 response drops the stored reading.
 
+## Repository protection
+
+A user profile must explicitly list `protection_write` to replace a repository
+ruleset. The default is off. Existing profiles load unchanged and gain no
+permission. Neither `api_write` nor `protection_write` implies the other.
+Inspection, dry runs, unchanged plans and verification reads use `api_read`.
+A changed plan requires both read access and the separate write grant.
+A missing grant returns `identity_operation_denied` before the provider write.
+GitHub App credentials cannot list this operation.
+
+Upgrade every binary that reads the shared policy first. Then add
+`protection_write` to the intended profile's `operations` array. Older readers
+deserialize each entry as a closed `Operation` enum. An unknown name causes
+`identity_policy_invalid` for the entire policy, including unrelated profiles.
+
+Only the typed, single-attempt write following a pinned read is authorized and
+audited as `protection_write`. Protection commands disable read fallback.
+Their writes cannot enter the queue. Replay checks the request again under
+the current policy and refuses raw protection writes even when a stored job
+claims `api_write`.
+
 ## Diagnostics and audit
 
 ```text
@@ -689,7 +710,7 @@ forge-cli --repo example/project identity explain --operation api-read
 forge-cli --repo example/project identity doctor --operation commit
 ```
 
-`--operation` values: `api-read`, `api-write`, `git-read`, `git-push`, `commit`.
+`--operation` values: `api-read`, `api-write`, `protection-write`, `git-read`, `git-push`, `commit`.
 `explain` is strictly read-only: no credential reads, provider calls, or audit
 writes. It reports enforcement, principal, matched rule, profile, and target.
 `doctor` makes read-only credential/actor/key probes and records private audit;
@@ -697,10 +718,9 @@ it creates no provider object and changes no credentials or identity settings.
 Both support JSON envelopes `cli.forge-cli.identity.explain.v1` and
 `cli.forge-cli.identity.doctor.v1`. With no policy, they report `enforced: false`.
 
-A `gh api graphql` call is authorized and audited by its document, not by its
-command's scope: a query is `api_read`, a mutation is `api_write`. A call whose
-document is neither keeps the scope's operation for user credentials.
-An App treats such a call as `api_write`.
+For ordinary GraphQL documents, the query or mutation determines the audit
+operation (`api_read` or `api_write`). Unclassified documents, ambiguous inputs
+and raw protection mutations are refused.
 
 Private audit is `${XDG_STATE_HOME:-$HOME/.local/state}/forge-cli/identity-audit.jsonl`
 (mode 0600). Records use `forge.identity.audit.v1`, with policy version/digest,

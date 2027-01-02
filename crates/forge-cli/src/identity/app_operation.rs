@@ -24,45 +24,13 @@ pub(super) fn classify(call: &BackendCall, target: &Target) -> Operation {
 }
 
 fn api(target: &Target, args: &[&str]) -> Option<Operation> {
-    let mut method = None;
-    let mut endpoint = None;
-    let mut body = false;
-    let mut query = None;
-    let mut input = false;
-    let mut args = args.iter().copied();
-    while let Some(arg) = args.next() {
-        match arg {
-            "-X" | "--method" if method.is_none() => method = Some(args.next()?),
-            "--hostname" if args.next()? == target.host => {}
-            "--jq" | "-q" | "--header" | "-H" => {
-                args.next()?;
-            }
-            "--paginate" | "--slurp" | "--include" | "-i" | "--silent" => {}
-            "-f" | "-F" | "--raw-field" | "--field" => {
-                body = true;
-                let (name, value) = args.next()?.split_once('=')?;
-                if name == "query" && query.replace(value).is_some() {
-                    return None;
-                }
-            }
-            "--input" if !input => {
-                args.next()?;
-                input = true;
-                body = true;
-            }
-            _ if !arg.starts_with('-') && !arg.is_empty() && endpoint.is_none() => {
-                endpoint = Some(arg)
-            }
-            _ => return None,
-        }
-    }
-    let endpoint = endpoint?;
-    let method = method.unwrap_or(if body { "POST" } else { "GET" });
+    let request = super::api_request::parse(target, args)?;
+    let (endpoint, method) = (request.endpoint, request.method);
     if endpoint == "graphql" {
-        if input || method != "POST" {
+        if request.input || method != "POST" {
             return None;
         }
-        return graphql_operation::document_operation(query?);
+        return graphql_operation::document_operation(request.query?);
     }
     if matches!(method, "GET" | "HEAD") {
         return Some(Operation::ApiRead);

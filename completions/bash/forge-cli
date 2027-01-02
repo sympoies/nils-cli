@@ -4949,7 +4949,7 @@ _forge__cli() {
             fi
             case "${prev}" in
                 --operation)
-                    COMPREPLY=($(compgen -W "api-read api-write git-read git-push commit" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "api-read api-write protection-write git-read git-push commit" -- "${cur}"))
                     return 0
                     ;;
                 --format)
@@ -4995,7 +4995,7 @@ _forge__cli() {
             fi
             case "${prev}" in
                 --operation)
-                    COMPREPLY=($(compgen -W "api-read api-write git-read git-push commit" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "api-read api-write protection-write git-read git-push commit" -- "${cur}"))
                     return 0
                     ;;
                 --format)
