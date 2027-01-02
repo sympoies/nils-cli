@@ -201,12 +201,13 @@ fn claude_forbidden_follows_the_typed_error_across_runtime_replacement() {
     runtime.generation += 1;
     write_session_record(&context, &record).unwrap();
     activate_runtime(&context, &record).unwrap();
-    assert!(
-        state_for_view(&context, &record)
-            .unwrap()
-            .last_turn
-            .is_none()
-    );
+    let previous = state_for_view(&context, &record)
+        .unwrap()
+        .last_turn
+        .unwrap();
+    assert_eq!(previous.completed_at, last.completed_at);
+    assert_eq!(previous.outcome, "failed");
+    assert_eq!(previous.provider_failure_kind(), None);
     // Claude Code 2.1.354 reports this typed error for a proxy 403.
     let last = fail(&record, "authentication_failed");
     assert_eq!(last.provider_failure_kind(), Some("authentication"));
