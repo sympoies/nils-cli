@@ -406,6 +406,7 @@ mod execution {
     }
     #[test]
     fn identity_selected_pushurl_multiple_urls_and_managed_worktree_paths() {
+        let _lock = GlobalStateLock::new();
         let repo = init_repo();
         raw_git(
             repo.path(),
@@ -551,6 +552,7 @@ mod execution {
     }
     #[test]
     fn identity_linked_worktree_uses_source_checkout_for_managed_path_rules() {
+        let _lock = GlobalStateLock::new();
         let repo = nils_test_support::git::init_repo_main_with_initial_commit();
         let work = tempfile::tempdir().unwrap();
         let checkout = work.path().join("linked");

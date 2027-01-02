@@ -606,6 +606,7 @@ mod tests {
 
     #[test]
     fn run_output_in_preserves_nonzero_status() {
+        let _lock = GlobalStateLock::new();
         let repo = init_repo_with(InitRepoOptions::new());
 
         let output = run_output_in(repo.path(), &["rev-parse", "--verify", "HEAD"])
@@ -637,6 +638,7 @@ mod tests {
 
     #[test]
     fn run_status_quiet_in_returns_success_and_failure_statuses() {
+        let _lock = GlobalStateLock::new();
         let repo = init_repo_with(InitRepoOptions::new());
 
         let ok =
@@ -650,6 +652,7 @@ mod tests {
 
     #[test]
     fn run_output_with_env_passes_environment_variables_to_git() {
+        let _lock = GlobalStateLock::new();
         let output = run_output_with_env(
             &["config", "--get", "nils.test-env"],
             &[
@@ -666,6 +669,7 @@ mod tests {
 
     #[test]
     fn run_status_inherit_in_with_env_applies_cwd_and_environment() {
+        let _lock = GlobalStateLock::new();
         let repo = init_repo_with(InitRepoOptions::new().with_initial_commit());
         let status = run_status_inherit_in_with_env(
             repo.path(),
@@ -683,6 +687,7 @@ mod tests {
 
     #[test]
     fn is_git_repo_in_and_is_inside_work_tree_in_match_repo_context() {
+        let _lock = GlobalStateLock::new();
         let repo = init_repo_with(InitRepoOptions::new());
         let outside = TempDir::new().expect("tempdir");
 
@@ -694,6 +699,7 @@ mod tests {
 
     #[test]
     fn repo_root_in_returns_root_or_none() {
+        let _lock = GlobalStateLock::new();
         let repo = init_repo_with(InitRepoOptions::new());
         let outside = TempDir::new().expect("tempdir");
         let expected_root = run_git(repo.path(), &["rev-parse", "--show-toplevel"])
@@ -712,6 +718,7 @@ mod tests {
 
     #[test]
     fn rev_parse_in_returns_value_or_none() {
+        let _lock = GlobalStateLock::new();
         let repo = init_repo_with(InitRepoOptions::new().with_initial_commit());
         let head = run_git(repo.path(), &["rev-parse", "HEAD"])
             .trim()
@@ -751,6 +758,7 @@ mod tests {
 
     #[test]
     fn has_staged_changes_in_reports_index_state() {
+        let _lock = GlobalStateLock::new();
         let repo = init_repo_with(InitRepoOptions::new().with_initial_commit());
 
         assert!(!has_staged_changes_in(repo.path()).expect("no staged changes"));
@@ -805,6 +813,7 @@ mod tests {
 
     #[test]
     fn require_repo_and_work_tree_in_report_context_readiness() {
+        let _lock = GlobalStateLock::new();
         let repo = init_repo_with(InitRepoOptions::new());
         let outside = TempDir::new().expect("tempdir");
 
@@ -888,6 +897,7 @@ mod tests {
 
     #[test]
     fn staged_name_only_in_lists_cached_paths() {
+        let _lock = GlobalStateLock::new();
         let repo = init_repo_with(InitRepoOptions::new().with_initial_commit());
         std::fs::write(repo.path().join("src.txt"), "hi\n").expect("write file");
         run_git(repo.path(), &["add", "src.txt"]);
