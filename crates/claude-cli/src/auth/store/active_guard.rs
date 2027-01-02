@@ -6,7 +6,7 @@ use nils_common::provider_runtime::active_guard::{self, OutgoingLogin, Protectio
 pub(crate) fn protection_failure() -> AuthError {
     AuthError::runtime(
         "login-protection-failed",
-        "cannot protect the current login. Check the active credentials, Keychain and recovery directory before retrying",
+        "cannot protect the current login. Check the active credentials, Keychain and recovery directory before retrying. Explicit commands can skip recovery with --discard-unsaved and may lose a refresh token",
     )
 }
 
@@ -15,7 +15,7 @@ pub(crate) struct ActiveGuard<'a> {
     _store: &'a StoreLock,
     _accounts: Option<StoreLock>,
     pub(super) mode: keychain::Mode,
-    discard: bool,
+    pub(super) discard: bool,
     archived_files: Vec<PathBuf>,
 }
 
@@ -129,31 +129,31 @@ impl<'a> ActiveGuard<'a> {
         saving: Option<(&str, &Profile)>,
         exchanged: Option<&Profile>,
     ) -> AuthResult<Option<Map<String, Value>>> {
+        if self.discard {
+            return Ok(None);
+        }
         let snapshot = Snapshot::read(self.mode)?;
-        if !self.discard {
-            for login in snapshot.logins().filter(|p| p.refresh_token().is_some()) {
-                // The source of a save will have an independent copy before projection.
-                if saving.is_some_and(|(_, profile)| same_login(&login, profile)) {
-                    continue;
-                }
-                let saved = saved_copies(&login, saving.map(|(name, _)| name), exchanged)?;
-                let bytes =
-                    serde_json::to_vec(&login.to_value()).map_err(|_| protection_failure())?;
-                let outgoing = OutgoingLogin {
-                    contents: &bytes,
-                    refreshable: true,
-                    saved: &saved,
-                };
-                if let Protection::Archived(path) =
-                    active_guard::protect(&outgoing, &required_secret_dir()?)
-                        .map_err(|_| protection_failure())?
-                {
-                    eprintln!(
-                        "claude-cli: archived the unsaved login to {}",
-                        path.display()
-                    );
-                    self.archived_files.push(path);
-                }
+        for login in snapshot.logins().filter(|p| p.refresh_token().is_some()) {
+            // The source of a save will have an independent copy before projection.
+            if saving.is_some_and(|(_, profile)| same_login(&login, profile)) {
+                continue;
+            }
+            let saved = saved_copies(&login, saving.map(|(name, _)| name), exchanged)?;
+            let bytes = serde_json::to_vec(&login.to_value()).map_err(|_| protection_failure())?;
+            let outgoing = OutgoingLogin {
+                contents: &bytes,
+                refreshable: true,
+                saved: &saved,
+            };
+            if let Protection::Archived(path) =
+                active_guard::protect(&outgoing, &required_secret_dir()?)
+                    .map_err(|_| protection_failure())?
+            {
+                eprintln!(
+                    "claude-cli: archived the unsaved login to {}",
+                    path.display()
+                );
+                self.archived_files.push(path);
             }
         }
         if Snapshot::read(self.mode)? != snapshot {

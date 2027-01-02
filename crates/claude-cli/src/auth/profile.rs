@@ -89,12 +89,16 @@ struct RefreshResult {
 
 /// The refresh-capable active login to save as `name`, and whether it would
 /// replace an existing profile of the same account.
-fn saveable_login(name: &str) -> AuthResult<(Profile, Identity, bool)> {
+fn saveable_login(name: &str, discard_unsaved: bool) -> AuthResult<(Profile, Identity, bool)> {
     let login = store::read_active_login().map_err(|err| match err.code {
         "active-credentials-invalid"
         | "active-config-invalid"
         | "keychain-unavailable"
-        | "keychain-item-invalid" => store::protection_failure(),
+        | "keychain-item-invalid"
+            if !discard_unsaved =>
+        {
+            store::protection_failure()
+        }
         _ => err,
     })?;
     if login.refresh_token().is_none() {
@@ -134,7 +138,7 @@ pub fn save(target: &str, yes: bool, discard_unsaved: bool, output_json: bool) -
         let name = store::profile_name_from_target(target)?;
         // Ask before taking the store lock so a pending prompt never blocks a
         // concurrent refresh; the checks run again under the lock.
-        let (_, _, replaces) = saveable_login(&name)?;
+        let (_, _, replaces) = saveable_login(&name, discard_unsaved)?;
         if replaces {
             confirm(
                 ConfirmAction::Overwrite,
@@ -152,7 +156,7 @@ pub fn save(target: &str, yes: bool, discard_unsaved: bool, output_json: bool) -
             keychain::Mode::Auto
         };
         let mut guard = store::ActiveGuard::acquire(&lock, None, mode, discard_unsaved)?;
-        let (login, identity, replaced) = saveable_login(&name)?;
+        let (login, identity, replaced) = saveable_login(&name, discard_unsaved)?;
         overwrite_allowed_under_lock(&name, replaces, replaced, yes)?;
         guard.preflight(Some((&name, &login)))?;
         store::write_profile(&name, &login)?;

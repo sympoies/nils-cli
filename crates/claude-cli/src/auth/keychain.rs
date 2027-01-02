@@ -163,8 +163,9 @@ pub(super) fn project_active(
     access: &Map<String, Value>,
     mode: Mode,
     expected: Option<Map<String, Value>>,
+    discard: bool,
 ) -> AuthResult<&'static str> {
-    if mode == Mode::Off || !enabled() {
+    if discard || mode == Mode::Off || !enabled() {
         return project_service(&service(), access, mode);
     }
     // Auto may tolerate a write failure, never an unprotected replacement.

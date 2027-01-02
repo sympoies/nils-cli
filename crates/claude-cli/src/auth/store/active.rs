@@ -22,7 +22,7 @@ impl ActiveGuard<'_> {
         })?;
         let config_updated = write_config_account(&config_file, account, Map::new())?;
 
-        let keychain = keychain::project_active(&access, self.mode, item)?;
+        let keychain = keychain::project_active(&access, self.mode, item, self.discard)?;
         if let Some(token) = non_empty_str(access.get("accessToken")) {
             crate::prompt_segment::bind_prompt_token(token);
         }

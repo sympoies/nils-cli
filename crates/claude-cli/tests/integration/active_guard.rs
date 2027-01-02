@@ -423,3 +423,89 @@ fi
             == "canary-outside"
     );
 }
+
+#[test]
+fn discard_respects_keychain_mode_without_writing_an_unreadable_item() {
+    for (failure, code, status) in [
+        ("exit 36", "keychain-unavailable", 1),
+        ("echo canary-invalid", "keychain-item-invalid", 65),
+    ] {
+        for args in [USE, PULL] {
+            let fx = fixture();
+            let options = with_keychain(&fx, "canary-keychain");
+            fx.script(
+                "security",
+                &format!(
+                    r#"#!/bin/sh
+if [ "$1" = find-generic-password ]; then
+    {failure}
+else
+    touch "$STORE/written"
+fi
+"#
+                ),
+            );
+            let discard = [args, &["--discard-unsaved"]].concat();
+            let out = checked(&fx, &discard, &options);
+            assert_eq!(out.code, 0);
+            assert_eq!(out.stdout_json()["result"]["keychain"], "unavailable");
+            assert!(archives(&fx).is_empty());
+            assert!(!fx.root.join("written").exists());
+            if args == PULL {
+                let required = [discard.as_slice(), &["--keychain", "required"]].concat();
+                let out = checked(&fx, &required, &options);
+                assert_exit(&out, status);
+                assert_eq!(out.stdout_json()["error"]["code"], code);
+                assert!(!fx.root.join("written").exists());
+            }
+            // Without a file login, save needs the Keychain as its source.
+            fs::remove_file(fx.config_dir().join(".credentials.json")).unwrap();
+            let save = [SAVE, &["--discard-unsaved"]].concat();
+            let out = checked(&fx, &save, &options);
+            assert_exit(&out, status);
+            assert_eq!(out.stdout_json()["error"]["code"], code);
+            assert!(!fx.root.join("written").exists());
+            let protected = checked(&fx, args, &options);
+            assert_exit(&protected, 1);
+            let error = &protected.stdout_json()["error"];
+            assert_eq!(error["code"], "login-protection-failed");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--discard-unsaved")
+            );
+            assert!(!fx.root.join("written").exists());
+        }
+    }
+}
+
+#[test]
+fn auto_refuses_a_keychain_change_after_file_projection() {
+    let fx = fixture();
+    let opts = with_keychain(&fx, "canary-keychain");
+    fx.script(
+        "security",
+        r#"#!/bin/sh
+if [ "$1" = find-generic-password ]; then
+    case "$(cat "$CLAUDE_CONFIG_DIR/.credentials.json")" in
+    *canary-file*)
+        cat "$STORE/item" ;;
+    *)
+        printf '%s' '{"claudeAiOauth":{"refreshToken":"canary-outside"}}' > "$STORE/item"
+        cat "$STORE/item" ;;
+    esac
+else
+    touch "$STORE/written"
+fi
+"#,
+    );
+    let out = checked(&fx, USE, &opts);
+    assert_exit(&out, 1);
+    assert_eq!(
+        out.stdout_json()["error"]["code"],
+        "login-protection-failed"
+    );
+    assert!(!fx.root.join("written").exists());
+    assert!(read_json(&fx.root.join("item"))["claudeAiOauth"]["refreshToken"] == "canary-outside");
+}

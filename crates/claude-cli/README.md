@@ -298,6 +298,8 @@ It archives any refresh token that would be lost. This never prompts.
 - Only explicit `save`, `use`, `refresh` and single-profile `remote pull`
   accept `--discard-unsaved` to skip the archive. This can lose a refresh
   token. Neither `--yes` nor an environment variable enables it.
+  With this flag, an unreadable Keychain item stays untouched. Auto mode
+  reports `unavailable` and required mode returns the Keychain error.
 
 To restore a copy, first verify the owner. If `oauthAccount` is empty, supply
 the verified account record in a private copy before using it. Copy the

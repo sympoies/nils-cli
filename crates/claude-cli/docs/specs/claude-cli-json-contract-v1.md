@@ -264,7 +264,10 @@ once on stderr. The array is absent when no new archive was written.
 
 An active login that cannot be protected gives exit `1`, `ok: false` and
 `error.code: "login-protection-failed"`, including in automatic refresh and
-Keychain auto mode. The CLI refuses before replacement. Never retry with
+Keychain auto mode. Explicit `--discard-unsaved` skips protection. If the
+Keychain item is unreadable, the CLI leaves it alone. Auto mode reports
+`keychain: "unavailable"` on use or pull and required mode returns the
+underlying Keychain error. Never retry with
 `--discard-unsaved` automatically. See [recovery instructions](../../README.md#recover-an-unsaved-active-login).
 
 `auth remove` refuses the current default with `profile-is-current-default`;
