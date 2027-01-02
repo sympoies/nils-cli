@@ -113,7 +113,7 @@ In scope (v1):
 
 Out of scope (v1): inbox mutations, release deletion/editing, label deletion or
 rename-by-default, raw REST
-passthrough, issue macros, repo creation, branch protection management. `pr
+passthrough, issue macros, repo creation, and creating or deleting protection rules. `pr
 review` posts an outcome comment by default — recording the supplied decision in
 the comment without invoking provider-native approval / request-changes state —
 and its opt-in `--submit-review` flag submits a native GitHub pull request review
@@ -202,6 +202,7 @@ Parity matrix (v1):
 | `repo freeze` (start, end, status)                                      | `gh label list/create`, `gh issue create/list/close` on the `merge-freeze` label                                                                                              | `provider_unsupported`                                                 | GitHub-only in v1                                                                                                                                                        |
 | `repo archive` / `repo unarchive`                                       | read + `gh api -X PATCH repos/<slug> -f archived=true\|false` + read-back                                                                                                     | read + `glab api POST projects/<id>/archive\|unarchive` + read-back    | exact; an already-matching state is a noop (`changed=false`)                                                                                                             |
 | `repo delete`                                                           | read + `gh api -X DELETE repos/<slug>` + read-back (404 = gone)                                                                                                               | read + `glab api DELETE projects/<id>` + read-back                     | exact; `--confirm` required and must match the target; non-archived refused without `--allow-unarchived`; never prompted                                                 |
+| `repo ruleset` (list, get)                                              | GitHub repository rulesets REST API                                                                                                                                           | `provider_unsupported`                                                 | Selected identity required. Includes inherited policy.                                                                                                                   |
 | `repo settings` (view, diff, apply)                                     | read + `gh api repos/<slug>`; `apply` PATCHes only the differing keys and reads back; vulnerability alerts, security updates and CodeQL default setup use their own endpoints | `provider_unsupported`                                                 | GitHub-only; the baseline TOML drives drift detection (`diff` exits `10` on drift, `--org` scans non-archived non-fork repos); booleans transmit typed, never as strings |
 | `repo hook`, `org hook` (list, set-url, set-active, batch; org: create) | `gh api repos/<slug>/hooks…` and `gh api orgs/<org>/hooks…` (reads; `PATCH` of only `url` or only `active`; `POST` for create)                                                | `provider_unsupported`                                                 | GitHub-only; the secret is never output, and only `create` sends one (from an environment variable)                                                                      |
 | `inbox list`                                                            | `gh search prs/issues --json …`                                                                                                                                               | `glab api --hostname <host> …`                                         | normalized aggregation                                                                                                                                                   |
@@ -212,6 +213,23 @@ Parity matrix (v1):
 | `activity feed`                                                         | `gh api repos/<owner>/<repo>/commits` + repository activity REST                                                                                                              | `glab api projects/:id/repository/commits` + project events            | normalized open vocabulary                                                                                                                                               |
 | `activity summary`                                                      | `gh api graphql` contribution query                                                                                                                                           | unsupported in v1                                                      | GitHub-only seam                                                                                                                                                         |
 | `pr deliver`                                                            | macro: exact user/repository-aware lookup → `pr create` or adopt → `pr wait-checks` → `pr ready` → `pr merge`                                                                 | branch lookup → same remaining composition                             | exact for unqualified heads; qualified user-fork lookup is a GitHub-only seam                                                                                            |
+
+### GitHub ruleset inspection
+
+`repo ruleset list` follows every page, including inherited rulesets. The
+`source_type` and `source` fields distinguish the repository from its organization.
+`repo ruleset get 7 --format json` returns the rule under `data.ruleset` and
+a lowercase SHA-256 digest under `data.digest`. The digest covers the ID and
+visible state in compact JSON with recursively sorted keys. It excludes
+`_links`, `node_id`, `created_at`, `updated_at`, `source` and `source_type`.
+Ownership is checked separately. A missing `bypass_actors` means hidden data.
+
+Both commands require enforced `api_read` and keep one verified principal,
+profile, actor, host and repository. No ambient account or alternate profile
+is used. [GitHub ruleset reads](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset)
+require Metadata read or Rulesets read for fine-grained tokens. GitHub only
+returns bypass actors to callers with ruleset write access. HTTP 403, 404
+and unreadable responses return `protection_unknown`, never an empty result.
 
 "emulated" means the backend's native command differs in shape, but
 `forge-cli` normalises both into the same `cli.forge-cli.pr.checks.v1`

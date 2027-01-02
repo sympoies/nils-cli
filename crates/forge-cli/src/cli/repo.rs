@@ -2,6 +2,37 @@
 //! value enums).
 use clap::{ArgAction, Args, Subcommand, ValueEnum};
 
+use super::{RepoBootstrapArgs, RepoHookArgs, RepoPushDefaultArgs};
+
+/// `repo` subtree.
+#[derive(Subcommand, Debug)]
+pub enum RepoCommand {
+    /// Resolve the repo slug, default branch, and supported merge methods.
+    View,
+    /// List GitHub organization repositories.
+    List(RepoListArgs),
+    /// Create or adopt an empty GitHub repository, or create a private Forgejo repository.
+    Bootstrap(RepoBootstrapArgs),
+    /// Deliver one signed commit to the default branch with a normal fast-forward push.
+    PushDefault(RepoPushDefaultArgs),
+    /// Start, end, or report a GitHub merge freeze (an open `merge-freeze` issue).
+    Freeze(RepoFreezeArgs),
+    /// List GitHub repository webhooks or switch one's URL safely.
+    Hook(RepoHookArgs),
+    /// Archive a repository (read-back reports the observed archive flag).
+    Archive(RepoLifecycleArgs),
+    /// Unarchive a repository (read-back reports the observed archive flag).
+    Unarchive(RepoLifecycleArgs),
+    /// Delete a repository; requires --confirm and refuses non-archived
+    /// repositories without --allow-unarchived. Never prompted.
+    Delete(RepoDeleteArgs),
+    /// Inspect GitHub repository and inherited rulesets.
+    #[command(subcommand)]
+    Ruleset(RulesetCommand),
+    /// View, diff, or apply a declarative repository settings baseline.
+    Settings(RepoSettingsArgs),
+}
+
 /// `repo freeze` arguments.
 #[derive(Args, Debug, Clone)]
 pub struct RepoFreezeArgs {
@@ -154,4 +185,24 @@ pub struct RepoSettingsApplyArgs {
     /// Baseline TOML file to apply.
     #[arg(long, value_name = "FILE")]
     pub baseline: String,
+}
+
+/// Repository ruleset operations.
+#[derive(Subcommand, Debug, Clone)]
+pub enum RulesetCommand {
+    /// List all applicable rulesets and their sources.
+    List,
+    /// Show the ruleset and its current digest.
+    Get {
+        #[arg(value_parser=clap::value_parser!(u64).range(1..))]
+        id: u64,
+    },
+}
+impl RulesetCommand {
+    pub(crate) fn operation(&self) -> &'static str {
+        match self {
+            Self::List => "repo.ruleset.list",
+            Self::Get { .. } => "repo.ruleset.get",
+        }
+    }
 }
