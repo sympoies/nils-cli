@@ -144,6 +144,37 @@ pub struct SetupArgs {
     #[arg(long, value_name = "SHA256")]
     pub expected_plan_digest: Option<String>,
 
+    /// Act on one named Codex prompt consumer instead of the provider ingress.
+    ///
+    /// The consumer runs behind the trusted dispatcher and receives the original
+    /// UserPromptSubmit payload on stdin. Apply and remove always require the
+    /// reviewed plan digest.
+    #[arg(long, value_name = "NAME", conflicts_with = "repair")]
+    pub consumer: Option<String>,
+
+    /// Absolute, symlink-free path of the consumer executable to approve.
+    #[arg(
+        long,
+        value_name = "PATH",
+        value_hint = ValueHint::ExecutablePath,
+        requires = "consumer",
+        conflicts_with = "remove"
+    )]
+    pub consumer_command: Option<PathBuf>,
+
+    /// Literal consumer argument. Repeat to keep several in order.
+    #[arg(
+        long = "consumer-arg",
+        value_name = "ARG",
+        allow_hyphen_values = true,
+        requires = "consumer_command"
+    )]
+    pub consumer_args: Vec<String>,
+
+    /// Launch switch that a managed session must record to select the consumer.
+    #[arg(long, value_name = "KEY=VALUE", requires = "consumer_command")]
+    pub consumer_select: Option<String>,
+
     /// Output format.
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,

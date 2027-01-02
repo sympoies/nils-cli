@@ -87,6 +87,10 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 _arguments "${_arguments_options[@]}" : \
 '--product=[Provider whose exact owned ingress is managed]:PRODUCT:(codex claude hermes)' \
 '--expected-plan-digest=[Digest from the reviewed preview; required for drift, compatibility, or dual state]:SHA256:_default' \
+'(--repair)--consumer=[Act on one named Codex prompt consumer instead of the provider ingress]:NAME:_default' \
+'(--remove)--consumer-command=[Absolute, symlink-free path of the consumer executable to approve]:PATH:_absolute_command_paths' \
+'*--consumer-arg=[Literal consumer argument. Repeat to keep several in order]:ARG:_default' \
+'--consumer-select=[Launch switch that a managed session must record to select the consumer]:KEY=VALUE:_default' \
 '--format=[Output format]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--config=[Override the strict user config path]:PATH:_files' \

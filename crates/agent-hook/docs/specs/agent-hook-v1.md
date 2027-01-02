@@ -10,6 +10,7 @@ Ownership: crate-local canonical specification for `nils-agent-hook` and the
 | Shared schemas, provider ingress, policy registry and writer liveness | This specification |
 | Rule precedence, interaction lanes and release skew | [Evaluation and degradation](evaluation-and-degradation-v1.md) |
 | Activity helper selection, setup rollback and governed recovery | [Provider setup and recovery](provider-setup-recovery-v1.md) |
+| Reviewed consumer prompt hooks for Codex | [Consumer prompt hooks](consumer-prompt-hooks-v1.md) |
 
 ## Purpose and boundary
 
@@ -78,6 +79,9 @@ above.
   event/matcher groups, role-tagged before/after digests or file absence for
   every provider source, exact plan digest, drift state, and whether apply is
   permitted. Provider hook argv content is omitted.
+- `agent-hook.consumer-hooks.v1`, `agent-hook.consumer-setup-plan.v1` and
+  `agent-hook.consumer-setup-result.v1`: registered consumers, the reviewed plan
+  and its result. See [Consumer prompt hooks](consumer-prompt-hooks-v1.md).
 - `agent-hook.doctor.v1`: product status (missing, compatibility-only, `dual`,
   `migration-needed`, `drifted`, `converged`, `unsupported`, or `unrelated`), owned counts,
   compatibility residue count, digests, policy availability, recovery health,

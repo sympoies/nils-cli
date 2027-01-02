@@ -5,6 +5,7 @@ mod blocked_activity;
 pub mod claude_failure;
 mod cli;
 mod completion;
+mod consumer;
 mod contract;
 mod conversation_receipt;
 mod degradation;
@@ -289,6 +290,33 @@ fn dispatch(layout: Layout, policy_override: Option<&std::path::Path>, command: 
             } else {
                 SetupAction::DryRun
             };
+            if let Some(name) = args.consumer.as_deref() {
+                let request = consumer::Request {
+                    product: args.product,
+                    action,
+                    consumer: name,
+                    command: args.consumer_command.as_deref(),
+                    args: &args.consumer_args,
+                    select: args.consumer_select.as_deref(),
+                    expected_plan_digest: args.expected_plan_digest.as_deref(),
+                };
+                return match consumer::setup(&layout, &loaded, &request) {
+                    Ok(result) => emit_success("agent-hook setup", args.format, &result, || {
+                        format!(
+                            "agent-hook setup {} {}: consumer {} {}\n",
+                            result.product,
+                            result.action,
+                            result.consumer,
+                            result.status.as_str(),
+                        )
+                    }),
+                    Err(error) => emit_error(
+                        "agent-hook setup",
+                        &error,
+                        args.format == OutputFormat::Json,
+                    ),
+                };
+            }
             match setup::run(
                 &layout,
                 &loaded,
@@ -413,7 +441,7 @@ fn run_dispatch(
                     );
                 }
             };
-            return complete_dispatch(args.format, started, &request, &decision);
+            return complete_dispatch(layout, &args, started, &request, &raw, &decision);
         }
         Err(error) => {
             return fail_dispatch(
@@ -467,7 +495,9 @@ fn run_dispatch(
                             &request,
                             &mut decision,
                         );
-                        return complete_dispatch(args.format, started, &request, &decision);
+                        return complete_dispatch(
+                            layout, &args, started, &request, &raw, &decision,
+                        );
                     }
                     None => {
                         return fail_dispatch(
@@ -552,16 +582,21 @@ fn run_dispatch(
     {
         blocked_activity::record(&request, &raw, &decision);
     }
-    complete_dispatch(args.format, started, &request, &decision)
+    complete_dispatch(layout, &args, started, &request, &raw, &decision)
 }
 
-/// Record the terminal dispatch outcome, then emit it.
+/// Deliver to registered consumers, record the terminal outcome, then emit it.
 fn complete_dispatch(
-    format: DispatchFormat,
+    layout: &Layout,
+    args: &cli::DispatchArgs,
     started: Instant,
     request: &model::NormalizedRequest,
+    raw: &[u8],
     decision: &NormalizedDecision,
 ) -> i32 {
+    if !args.shadow && matches!(args.format, DispatchFormat::Provider) {
+        consumer::deliver(&layout.state_root, request, raw, decision);
+    }
     observe::Record::new(
         "dispatch",
         "dispatch-completed",
@@ -571,7 +606,7 @@ fn complete_dispatch(
     .disposition(observe::disposition_for(decision.action))
     .duration_ms(started.elapsed().as_millis() as u64)
     .emit();
-    emit_decision(format, decision)
+    emit_decision(args.format, decision)
 }
 
 /// Record a failing dispatch stage, then emit its provider-appropriate error.

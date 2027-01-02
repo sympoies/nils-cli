@@ -1925,7 +1925,7 @@ fn classify_status(
 }
 
 #[derive(Debug)]
-struct SetupLock(File);
+pub(crate) struct SetupLock(File);
 
 impl Drop for SetupLock {
     fn drop(&mut self) {
@@ -1935,7 +1935,7 @@ impl Drop for SetupLock {
     }
 }
 
-fn setup_lock(layout: &Layout) -> Result<SetupLock, HookError> {
+pub(crate) fn setup_lock(layout: &Layout) -> Result<SetupLock, HookError> {
     crate::paths::ensure_private_state_dir(&layout.state_root, "setup-state-dir")?;
     let file = OpenOptions::new()
         .read(true)

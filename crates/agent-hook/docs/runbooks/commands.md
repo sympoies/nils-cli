@@ -28,6 +28,33 @@ owned dispatcher entries. `--remove --dry-run` returns the
 and each provider file's exact before/after content or absence. Hermes supports
 policy validation and inspection. Native setup reports `unsupported`.
 
+## Consumer prompt hooks
+
+Register a program that receives the prompts of selected managed Codex sessions.
+Registration grants persistent trust, so review the preview first:
+
+```bash
+agent-hook setup --product codex --consumer example-ledger \
+  --consumer-command /opt/example/bin/prompt-hook --consumer-arg=--record \
+  --consumer-select AGENT_RUNTIME_EXAMPLE_LEDGER=on --dry-run --format json
+```
+
+Check `data.registration`, then repeat the command with
+`--apply --expected-plan-digest <plan_digest>` in place of `--dry-run`. Start a
+selected session with `agent-session start --env AGENT_RUNTIME_EXAMPLE_LEDGER=on`
+after you allowlist that key. Repeat the review after each update of the
+executable. To remove only this consumer:
+
+```bash
+agent-hook setup --product codex --consumer example-ledger --remove --dry-run --format json
+agent-hook setup --product codex --consumer example-ledger --remove \
+  --expected-plan-digest sha256:<digest> --format json
+```
+
+If a consumer does not run, look for its result code in `agent-session diagnose`.
+Selection, limits and codes are in
+[Consumer prompt hooks](../specs/consumer-prompt-hooks-v1.md).
+
 ## Provider health and setup transactions
 
 Before `doctor` reports an enforceable provider as `converged`, it resolves

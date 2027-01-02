@@ -803,7 +803,7 @@ _agent__hook() {
             return 0
             ;;
         agent__hook__setup)
-            opts="-h --product --dry-run --apply --repair --remove --expected-plan-digest --format --config --policy --state-dir --help"
+            opts="-h --product --dry-run --apply --repair --remove --expected-plan-digest --consumer --consumer-command --consumer-arg --consumer-select --format --config --policy --state-dir --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -814,6 +814,22 @@ _agent__hook() {
                     return 0
                     ;;
                 --expected-plan-digest)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --consumer)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --consumer-command)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --consumer-arg)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --consumer-select)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

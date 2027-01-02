@@ -67,6 +67,7 @@ because BSD-style `-path` lets `*` cross slash boundaries.
 
 - `crates/agent-hook/docs/reports/agent-hook-completion-migration-contract.md`
 - `crates/agent-hook/docs/specs/agent-hook-v1.md`
+- `crates/agent-hook/docs/specs/consumer-prompt-hooks-v1.md`
 - `crates/agent-hook/docs/runbooks/commands.md`
 - `crates/agent-hook/docs/specs/evaluation-and-degradation-v1.md`
 - `crates/agent-hook/docs/specs/provider-setup-recovery-v1.md`
