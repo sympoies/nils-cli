@@ -3,8 +3,8 @@
 This file documents third-party Rust crate licenses used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `452bfb568b3df50a955682467537bf2b081f8a68ad489aa6ccb9e2133f0e97f5`
-- Third-party crates (`source != null`): 456
+- Cargo.lock SHA256: `74f49e201b5e02ef2b5f86b800b1bfd87f5aae54ac770b8f8d7eb54e3617729b`
+- Third-party crates (`source != null`): 459
 - Workspace crates (`source == null`, excluded below): 44
 
 ## Notes
@@ -26,10 +26,10 @@ This file documents third-party Rust crate licenses used by this workspace.
 | MIT/Apache-2.0 | 10 |
 | ISC | 6 |
 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 5 |
+| BSD-3-Clause | 5 |
 | Apache-2.0 | 4 |
 | MIT OR Apache-2.0 OR Zlib | 4 |
 | Apache-2.0 OR ISC OR MIT | 3 |
-| BSD-3-Clause | 3 |
 | Zlib | 3 |
 | BSD-2-Clause OR Apache-2.0 OR MIT | 2 |
 | BSD-3-Clause OR Apache-2.0 | 2 |
@@ -43,6 +43,7 @@ This file documents third-party Rust crate licenses used by this workspace.
 | Apache-2.0 OR GPL-2.0-only | 1 |
 | Apache-2.0/MIT | 1 |
 | BSD-2-Clause | 1 |
+| BSD-3-Clause AND BSD-2-Clause | 1 |
 | BSL-1.0 | 1 |
 | CC0-1.0 | 1 |
 | CC0-1.0 OR MIT-0 OR Apache-2.0 | 1 |
@@ -510,6 +511,9 @@ This file documents third-party Rust crate licenses used by this workspace.
 | zmij | 1.0.21 | MIT | crates.io |
 | zocket | 0.3.0 | MIT | crates.io |
 | zruntime | 0.3.1 | MIT | crates.io |
+| zstd | 0.13.6 | BSD-3-Clause | crates.io |
+| zstd-safe | 7.4.2 | BSD-3-Clause | crates.io |
+| zstd-sys | 2.2.1+zstd.1.6.0 | BSD-3-Clause AND BSD-2-Clause | crates.io |
 | zune-core | 0.5.1 | MIT OR Apache-2.0 OR Zlib | crates.io |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | crates.io |
 

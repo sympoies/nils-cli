@@ -1,5 +1,7 @@
 //! Codex rollout JSONL reader.
 
+use std::io::{self, BufRead};
+
 use serde_json::Value;
 
 use super::{Draft, Row, RowBuilder, known_stop_reason};
@@ -19,26 +21,43 @@ struct Turn {
 
 pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut usize) -> Vec<Row> {
     let mut rows = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let parsed = parse_file(file.as_bytes(), build, index + 1 == files.len(), false)
+            .expect("reading a string cannot fail");
+        rows.extend(parsed.rows);
+        *unattributed += parsed.unattributed;
+    }
+    rows
+}
+
+/// A rollout starts its own thread. Keep its rows private until EOF, including
+/// any checksum at the end of a compressed frame.
+pub(super) fn parse_file(
+    mut reader: impl BufRead,
+    build: &mut RowBuilder,
+    last: bool,
+    compressed: bool,
+) -> io::Result<super::Parsed> {
+    let mut rows = Vec::new();
+    let mut unattributed = 0;
     // The thread of the file, and the same while its own turns are read.
     let mut own = String::new();
     let mut provider = String::new();
     let mut turn: Option<Turn> = None;
-    let mut current_file = 0;
-
-    for (file_index, line) in files
-        .iter()
-        .enumerate()
-        .flat_map(|(index, file)| file.lines().map(move |line| (index, line)))
-    {
-        // A new rollout file states its own thread; nothing carries over.
-        if file_index != current_file {
-            current_file = file_index;
-            flush(&mut turn, build, &mut rows);
-            own.clear();
-            provider.clear();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            break;
         }
-        let Ok(row) = serde_json::from_str::<Value>(line) else {
-            continue;
+        let row: Value = if compressed {
+            serde_json::from_slice(&line)?
+        } else {
+            // A live plain transcript can end in a partial line.
+            let Ok(row) = serde_json::from_str(&String::from_utf8_lossy(&line)) else {
+                continue;
+            };
+            row
         };
         let ts = row["timestamp"].as_str().unwrap_or_default();
         let payload = &row["payload"];
@@ -73,13 +92,13 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
             }
             (Some("event_msg"), Some("task_started")) => {
                 flush(&mut turn, build, &mut rows);
-                turn = new_turn(payload["turn_id"].as_str(), &provider, unattributed);
+                turn = new_turn(payload["turn_id"].as_str(), &provider, &mut unattributed);
             }
             (Some("turn_context"), _) => {
                 let id = payload["turn_id"].as_str();
                 if turn.as_ref().map(|t| t.id.as_str()) != id {
                     flush(&mut turn, build, &mut rows);
-                    turn = new_turn(id, &provider, unattributed);
+                    turn = new_turn(id, &provider, &mut unattributed);
                 }
                 if let Some(turn) = turn.as_mut() {
                     turn.model = payload["model"].as_str().map(str::to_string);
@@ -137,10 +156,14 @@ pub(super) fn parse(files: &[&str], build: &mut RowBuilder, unattributed: &mut u
             _ => {}
         }
     }
-    if build.keeps_last(turn.as_ref().is_some_and(|turn| turn.final_text.is_none())) {
+    if !last || build.keeps_last(turn.as_ref().is_some_and(|turn| turn.final_text.is_none())) {
         flush(&mut turn, build, &mut rows);
     }
-    rows
+    Ok(super::Parsed {
+        rows,
+        unattributed,
+        versions: None,
+    })
 }
 
 enum Message {

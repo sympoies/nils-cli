@@ -313,10 +313,12 @@ the session records name. It never changes a provider file.
 - `missing_before_since` counts the rows from before `--since` that the archive
   does not have. A later reconcile run would store them, so choose an earlier
   date until this is 0.
-- Codex rollouts are read from `sessions/` and, for archived threads, from
-  `archived_sessions/`. A rollout that exists only as a compressed `*.jsonl.zst`
-  file is not read. `compressed_rollouts` counts these files on the host, and
-  [#5126](https://github.com/sympoies/nils-cli/issues/5126) tracks them.
+- Import and reconcile read both plain and compressed Codex rollouts in
+  `sessions/` and `archived_sessions/`. The plain file takes precedence if
+  both exist. `compressed_rollouts` counts only the files skipped because
+  decoding failed or the output exceeded 256 MiB. See
+  [Codex rollout files](../agent-memory/docs/specs/conversation-archive-v1.md#codex-rollout-files)
+  for the counts by reason.
 - A repeat writes only what is missing, so the command is safe during live
   capture. If a session record, a transcript or a month cannot be read or
   written, the rest is still imported and the command exits 1 with

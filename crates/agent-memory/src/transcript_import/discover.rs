@@ -7,7 +7,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use super::{Harness, Owner, Source};
+use super::{CompressedRolloutErrors, Harness, Owner, Source, compressed};
 
 /// A Codex `session_meta` line carries the full instructions of the session.
 const CODEX_HEADER_LIMIT: u64 = 16 << 20;
@@ -105,15 +105,15 @@ impl Owners {
 
 /// Every transcript under `roots`, one source per conversation with its files
 /// in chronological order. A path that cannot be read is added to `failures`.
-/// The number is that of the compressed Codex rollouts, which are not read.
 pub fn discover(
     roots: &[Root],
     owners: &Owners,
     failures: &mut Vec<String>,
-) -> (Vec<Source>, usize) {
+    compressed: &mut CompressedRolloutErrors,
+) -> Vec<Source> {
     let mut scan = Scan {
         found: BTreeMap::new(),
-        compressed: 0,
+        compressed,
         seen: HashSet::new(),
         failures,
     };
@@ -127,7 +127,6 @@ pub fn discover(
             Harness::Agy => scan.agy(&root.path),
         }
     }
-    let compressed = scan.compressed;
     let sources = scan
         .found
         .into_iter()
@@ -143,12 +142,12 @@ pub fn discover(
                 files: files.into_iter().map(|(_, path)| path).collect(),
             }
         });
-    (sources.collect(), compressed)
+    sources.collect()
 }
 
 struct Scan<'a> {
     found: BTreeMap<(Harness, String), Vec<(SystemTime, PathBuf)>>,
-    compressed: usize,
+    compressed: &'a mut CompressedRolloutErrors,
     /// Account directories can link to one shared tree.
     seen: HashSet<PathBuf>,
     failures: &'a mut Vec<String>,
@@ -177,18 +176,39 @@ impl Scan<'_> {
                 if depth < CODEX_DEPTH {
                     self.codex(&path, depth + 1);
                 }
-            } else if is_compressed_rollout(&path) {
-                // The plain file can exist too, and it is read.
-                let physical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                let new = !path.with_extension("").exists() && self.seen.insert(physical);
-                self.compressed += usize::from(new);
             } else if entry.file_type().is_ok_and(|kind| kind.is_file())
-                && let Some(stem) = jsonl_stem(&path).filter(|s| s.starts_with("rollout-"))
+                && let Some(stem) = rollout_stem(&path)
             {
-                match codex_thread(&path) {
+                let compressed = compressed::is_compressed(&path);
+                // Codex can leave both representations during compression.
+                if compressed
+                    && fs::symlink_metadata(path.with_extension(""))
+                        .is_ok_and(|meta| meta.is_file())
+                {
+                    continue;
+                }
+                let file = match File::open(&path) {
+                    Ok(file) => file,
+                    Err(error) => {
+                        self.failed(&path, error);
+                        continue;
+                    }
+                };
+                let thread = if compressed {
+                    compressed::decoder(file).and_then(thread_header)
+                } else {
+                    thread_header(file)
+                };
+                match thread {
                     Ok(Thread::Subagent) => {}
                     Ok(Thread::Conversation(id)) => self.add(Harness::Codex, id, path),
                     Ok(Thread::Unstated) => self.add(Harness::Codex, stem.to_string(), path),
+                    Err(error) if compressed => {
+                        let physical = fs::canonicalize(&path).unwrap_or(path);
+                        if self.seen.insert(physical) {
+                            self.compressed.record(&error);
+                        }
+                    }
                     Err(error) => self.failed(&path, error),
                 }
             }
@@ -246,9 +266,11 @@ fn jsonl_stem(path: &Path) -> Option<&str> {
     path.file_name()?.to_str()?.strip_suffix(".jsonl")
 }
 
-fn is_compressed_rollout(path: &Path) -> bool {
-    let name = path.file_name().and_then(|name| name.to_str());
-    name.is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl.zst"))
+fn rollout_stem(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    let name = name.strip_suffix(".zst").unwrap_or(name);
+    name.strip_suffix(".jsonl")
+        .filter(|s| s.starts_with("rollout-"))
 }
 
 enum Thread {
@@ -258,9 +280,9 @@ enum Thread {
 }
 
 /// The thread a rollout was started for, from its first line.
-fn codex_thread(path: &Path) -> io::Result<Thread> {
+fn thread_header(reader: impl Read) -> io::Result<Thread> {
     let mut line = Vec::new();
-    BufReader::new(File::open(path)?)
+    BufReader::new(reader)
         .take(CODEX_HEADER_LIMIT)
         .read_until(b'\n', &mut line)?;
     let header: serde_json::Value = serde_json::from_slice(&line).unwrap_or_default();

@@ -14,7 +14,7 @@ use super::archive_reconcile::eventually;
 
 const TURN: [(&str, &str); 2] = [("ask", "QUESTION"), ("say", "ANSWER")];
 
-fn zstd(args: &[&str], path: &Path) -> Vec<u8> {
+pub(super) fn zstd(args: &[&str], path: &Path) -> Vec<u8> {
     let output = Command::new("zstd").args(args).arg(path).output().unwrap();
     assert!(output.status.success());
     output.stdout

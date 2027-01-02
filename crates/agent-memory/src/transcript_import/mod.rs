@@ -10,6 +10,7 @@ mod claude;
 mod claude_fork;
 mod claude_versions;
 mod codex;
+mod compressed;
 mod discover;
 mod repeated;
 mod store;
@@ -22,6 +23,7 @@ use crate::{Cls, Row, SessionContext};
 pub use agy::user_request;
 pub use claude::is_machine_prompt;
 pub use claude_versions::{SkippedPrompts, VersionCounts, VersionRange};
+pub use compressed::CompressedRolloutErrors;
 pub use discover::{Owners, Root};
 pub use store::{Counts, ImportOptions, Incomplete, Report, import, import_roots};
 pub use without_role::{WithoutRole, WithoutRoleMonth};
@@ -105,18 +107,7 @@ pub(crate) fn parse_source(
     owner: &Owner,
     notice: NoticeParser,
 ) -> Parsed {
-    let mut build = RowBuilder {
-        harness: harness.name(),
-        ctx: SessionContext {
-            session_id: owner.session_id.clone(),
-            role: Some(owner.role.clone()),
-            host: owner.host.clone(),
-            account: owner.account.clone(),
-            ..Default::default()
-        },
-        notice,
-        last_turn: owner.last_turn,
-    };
+    let mut build = RowBuilder::new(harness, owner, notice);
     let mut unattributed = 0;
     let mut versions = None;
     let mut rows = match harness {
@@ -128,6 +119,15 @@ pub(crate) fn parse_source(
         Harness::Codex => codex::parse(files, &mut build, &mut unattributed),
         Harness::Agy => agy::parse(files, conversation, &mut build),
     };
+    deduplicate(&mut rows);
+    Parsed {
+        rows,
+        unattributed,
+        versions,
+    }
+}
+
+fn deduplicate(rows: &mut Vec<Row>) {
     // Same id, same text is one record. A `final` with different text stays
     // so it can supersede; other classes keep the first row.
     let mut ids = std::collections::HashSet::new();
@@ -139,11 +139,6 @@ pub(crate) fn parse_source(
             ids.insert(row.id.clone())
         }
     });
-    Parsed {
-        rows,
-        unattributed,
-        versions,
-    }
 }
 
 /// Fields common to every row a reader emits.
@@ -170,6 +165,21 @@ pub(crate) struct RowBuilder {
 }
 
 impl RowBuilder {
+    fn new(harness: Harness, owner: &Owner, notice: NoticeParser) -> Self {
+        Self {
+            harness: harness.name(),
+            ctx: SessionContext {
+                session_id: owner.session_id.clone(),
+                role: Some(owner.role.clone()),
+                host: owner.host.clone(),
+                account: owner.account.clone(),
+                ..Default::default()
+            },
+            notice,
+            last_turn: owner.last_turn,
+        }
+    }
+
     /// Whether the last turn of the transcript is stored. `open` means that
     /// it has no answer yet.
     fn keeps_last(&self, open: bool) -> bool {

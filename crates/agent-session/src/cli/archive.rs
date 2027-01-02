@@ -41,11 +41,17 @@ pub struct Args {
     pub command: Command,
 }
 
+const CODEX_HELP: &str = "Reads plain and compressed Codex rollouts (.jsonl.zst) in sessions/ and \
+    archived_sessions/. Skips and counts each truncated or corrupt stream and each file \
+    that exceeds 256 MiB after decompression.";
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Add the prompts and final answers of existing provider transcripts.
+    #[command(after_help = CODEX_HELP)]
     Import(Import),
     /// Add the turns and spooled rows that live capture has not stored.
+    #[command(after_help = CODEX_HELP)]
     Reconcile(reconcile::Args),
     /// Remove the rows that one import or reconcile run added.
     RemoveBatch(batch::Args),
@@ -440,7 +446,8 @@ fn view(report: &Report) -> Value {
         "without_role": without_role::view(&report.without_role),
         "unattributed": report.unattributed,
         "answers_without_prompt": report.answers_without_prompt,
-        "compressed_rollouts": report.compressed_rollouts,
+        "compressed_rollouts": report.compressed_rollout_errors.total(),
+        "compressed_rollout_errors": report.compressed_rollout_errors,
         "same_text_same_time": report.same_text_same_time,
         "same_text_other_time": report.same_text_other_time,
         "missing_before_since": report.missing_before_since,
@@ -474,12 +481,16 @@ fn import_text(value: &Value) -> String {
     }
     text.push_str(&format!(
         "unowned transcripts {} (conflicting owners {}), unattributed rows {}, \
-         answers without a prompt {}, compressed rollouts not read {}\n",
+         answers without a prompt {}, compressed rollouts skipped {} \
+         (truncated {}, corrupt {}, oversized {})\n",
         value["unowned_transcripts"],
         value["conflicting_transcripts"],
         value["unattributed"],
         value["answers_without_prompt"],
-        value["compressed_rollouts"]
+        value["compressed_rollouts"],
+        value["compressed_rollout_errors"]["truncated"],
+        value["compressed_rollout_errors"]["corrupt"],
+        value["compressed_rollout_errors"]["oversized"]
     ));
     text.push_str(&without_role::text(&value["without_role"]));
     text.push_str(&format!(
