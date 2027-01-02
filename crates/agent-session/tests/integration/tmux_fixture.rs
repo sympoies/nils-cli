@@ -352,9 +352,22 @@ if [ "$1" = "show-environment" ]; then
   exit 0
 fi
 
+composer="$AGENT_SESSION_FAKE_TMUX_LOG.composer"
+if [ -f "$composer" ]; then
+  case "$1" in
+    load-buffer) cat "$4" > "$composer.buffer" ;;
+    paste-buffer) cat "$composer.buffer" >> "$composer" ;;
+    send-keys) if [ "$4" = Enter ]; then : > "$composer"; fi ;;
+  esac
+fi
+
 if [ "$1" = "capture-pane" ]; then
   if [ -n "${AGENT_SESSION_FAKE_TMUX_CAPTURE_SLEEP:-}" ]; then
     sleep "$AGENT_SESSION_FAKE_TMUX_CAPTURE_SLEEP"
+  fi
+  if [ -f "$composer" ]; then
+    printf '────────────────────\n❯ %s\n────────────────────\n' "$(cat "$composer")"
+    exit 0
   fi
   if [ "${AGENT_SESSION_FAKE_TMUX_CAPTURE+x}" = "x" ]; then
     printf '%s' "$AGENT_SESSION_FAKE_TMUX_CAPTURE"
@@ -847,7 +860,8 @@ impl Drop for RealTmuxServer {
     }
 }
 
-pub(super) fn clear_environment<'a>(log: &'a str, state: &'a str) -> [(&'static str, &'a str); 5] {
+pub(super) fn clear_environment<'a>(log: &'a str, state: &'a str) -> [(&'static str, &'a str); 4] {
+    fs::write(format!("{log}.composer"), "").unwrap();
     [
         ("AGENT_SESSION_FAKE_TMUX_LOG", log),
         (
@@ -858,10 +872,6 @@ pub(super) fn clear_environment<'a>(log: &'a str, state: &'a str) -> [(&'static 
         (
             "AGENT_SESSION_FAKE_TMUX_RUNTIME_ID",
             "never-launched-fixture",
-        ),
-        (
-            "AGENT_SESSION_FAKE_TMUX_CAPTURE",
-            "────────────────────\n❯ \n────────────────────\n",
         ),
     ]
 }

@@ -194,20 +194,29 @@ fn dispatched_claude_tool_completion_allows_idle_delete() {
     }
 }
 
+fn install_clear_input(fixture: &Fixture) {
+    let script = fs::read_to_string(&fixture.tmux).unwrap().replace(
+        "\n *) exit 42 ;;",
+        r#"
+ load-buffer) cat "$4" > buffer ;;
+ paste-buffer) printf '────────────────────\n❯ ' > composer; cat buffer >> composer; printf '\n────────────────────\n' >> composer ;;
+ send-keys)
+   printf '%s\n' "$4" >> keys
+   if [ "$4" = Enter ]; then
+     cat buffer >> submissions; printf '\n' >> submissions
+     printf '────────────────────\n❯ \n────────────────────\n' > composer
+   fi ;;
+ *) exit 42 ;;"#,
+    );
+    fs::write(&fixture.tmux, script).unwrap();
+}
+
 #[test]
 fn dispatched_claude_tool_completion_allows_clear_submission() {
     for complete in [true, false] {
         let fixture = settled_fixture();
         let root = fixture._tmp.path();
-        let script = fs::read_to_string(&fixture.tmux).unwrap().replace(
-            "\n *) exit 42 ;;",
-            r#"
- load-buffer) cat "$4" > buffer ;;
- paste-buffer) printf '────────────────────\n❯ ' > composer; cat buffer >> composer; printf '\n────────────────────\n' >> composer ;;
- send-keys) printf '%s\n' "$4" >> keys ;;
- *) exit 42 ;;"#,
-        );
-        fs::write(&fixture.tmux, script).unwrap();
+        install_clear_input(&fixture);
         let tool = json!({"tool_name":"Bash", "tool_use_id":"t1", "tool_input":{"command":"true"}});
         dispatch_with_optional_tool_results(
             &fixture,
@@ -775,11 +784,7 @@ fn dispatcher_running_call_still_refuses_idle_delete() {
 #[test]
 fn dispatcher_guard_refusal_allows_waiting_clear() {
     let fixture = settled_fixture();
-    let tmux = fs::read_to_string(&fixture.tmux).unwrap().replace(
-        " *) exit 42 ;;",
-        " load-buffer) cat \"$4\" > buffer ;;\n paste-buffer) cat buffer >> composer ;;\n send-keys) cat buffer >> submissions; printf '\\n' >> submissions ;;\n *) exit 42 ;;",
-    );
-    fs::write(&fixture.tmux, tmux).unwrap();
+    install_clear_input(&fixture);
     dispatch(&fixture, event("UserPromptSubmit", "p1", json!({})), false);
     dispatch(
         &fixture,
@@ -807,6 +812,10 @@ fn dispatcher_guard_refusal_allows_waiting_clear() {
     assert_eq!(
         fs::read_to_string(fixture._tmp.path().join("submissions")).unwrap(),
         "/clear\n"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture._tmp.path().join("keys")).unwrap(),
+        "Enter\n"
     );
 }
 
