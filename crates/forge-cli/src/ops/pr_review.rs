@@ -3965,8 +3965,7 @@ mod tests {
             trusted_comments: vec![ReviewStateComment {
                 body: prior_marker,
                 created_at: "2026-07-20T00:00:00Z".to_string(),
-                comment_id: None,
-                unedited: false,
+                ..Default::default()
             }],
             repository_scope: None,
             publisher_provenance: None,

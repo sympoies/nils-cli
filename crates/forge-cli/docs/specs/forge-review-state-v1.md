@@ -55,7 +55,7 @@ identities and unsupported modes invalidate the comparison.
 Find the contract by task:
 
 - [Review transaction state and pending-review recovery](#review-transaction-state-and-pending-review-recovery)
-- [Designated review handoff](#pr-review-handoff-assign--inspect--check--surrender--recover)
+- [Designated review handoff](#pr-review-handoff-assign--inspect--check--surrender--recover--transfer-coordinator)
 - [Review-loop inspection and repair](#pr-review-loop-inspect--observe--extend--validate)
 - [Pending-review delete compatibility surface](#pr-pending-review-delete-compatibility-surface)
 
@@ -93,10 +93,10 @@ Find the contract by task:
   for the repository node ID. This applies to inspection, incremental reads and
   the merge gate. For the self-author comparison only, a terminal GitHub App
   `[bot]` suffix on the authenticated viewer is canonicalized to the comment
-  author form; no other login normalization occurs. Marker-shaped comments
-  from unprivileged actors cannot extend or poison the transaction chain. This
-  lets a later authorized session resume the same provider-visible chain
-  without a machine-local ledger.
+  author form. No other login normalization occurs. Unprivileged authors cannot
+  extend the chain by copying public ledger links. Every reader applies
+  the [ownership table](#excluded-ownership-markers) to excluded handoff
+  and coordinator transfer markers.
 - Every retained review-loop snapshot requires the fields current writers emit:
   `findings` and `extensions`, including empty collections, plus `reopen_count`
   and `threads` on each stored finding. Missing fields return
@@ -131,6 +131,60 @@ Find the contract by task:
   environment-variable values, local paths, and private identity/profile names.
   The durable identity route contains only portable lens names and the semantic
   decision; environment-owned routing resolves the actor outside the receipt.
+
+#### Excluded ownership markers
+
+Apply the first matching row after replay to each excluded `review-handoff`
+or `review-coordinator-transfer` for this PR. Ignore leaves the chain unchanged.
+Refuse returns `review_publisher_unavailable` (exit 69). Empty means no retained
+records. An assignment is active only if the latest handoff is neither
+surrendered nor returned to the coordinator. An observation alone does
+not assign a reviewer. A live transfer changes only the coordinator.
+Surrender and every recovery, including release and retirement, end the
+assignment. The retained records still supply publisher provenance.
+
+Both inspection modes and the initial transfer check request provenance.
+The merge gate also requests it when `[review_loop]` is enabled and
+`no_review::required_tip` verifies enrollment history. This includes low-tier
+merges even with native review convergence disabled.
+
+| Marker and evidence | Ordinary read | Provenance read |
+| --- | --- | --- |
+| Digest already retained or discarded as stale | Ignore | Ignore |
+| Transfer with no author login | Refuse | Refuse |
+| Empty, handoff, bound policy, unedited with an ID and no identified outsider | Refuse | Refuse |
+| Empty, any other handoff | Ignore | Refuse |
+| Empty, transfer, no binding or identified outsider | Ignore | Ignore |
+| Empty, any other transfer | Refuse | Refuse |
+| Handoff with no author login, REST identifies an outsider | Ignore | Refuse |
+| REST identifies an outsider | Ignore | Ignore |
+| Bound policy, valid digest or uncertain author | Refuse | Refuse |
+| Handoff without an active assignment | Ignore | Refuse |
+| Handoff with an active assignment, no binding, uncertain author | Ignore | Refuse |
+| Transfer without a binding, uncertain author | Refuse | Refuse |
+| All remaining markers | Ignore | Ignore |
+
+Both `require` settings use this table. A binding requires the repository
+node ID to match. An outsider has a usable REST identity whose actor ID
+appears in neither the App pairs nor the user list. A listed actor with
+a mismatched or absent App, or a listed user acting through an unlisted
+App, remains unverified. Missing, malformed or duplicate rows, denied
+reads and unidentified actors cannot establish outsider identity.
+For an unedited non-ownership candidate with an ID, a bound policy
+requires either verified attribution or an identified outsider before
+replay. A listed identity with mismatched text or timestamps is unverified.
+
+A verified record can conflict with replay even when its predecessor is
+excluded, absent or unspecified. A valid digest therefore needs the same
+publisher check regardless of its predecessor. An edit can identify an
+outsider but cannot admit a record or prove publication.
+
+An author is uncertain when the login is absent, matches the first retained
+comment for any digest, or no retained login is available for comparison.
+Login equality grants no authority. A deleted account can have a placeholder
+REST identity. With an active assignment and no binding, a handoff from a
+different known login leaves the review intact on both reads. Required
+verification of retained records still applies independently.
 
 #### Pending-review snapshots and recovery
 
@@ -203,7 +257,7 @@ Find the contract by task:
   `pending_review_identity_mismatch`, `pending_review_pr_mismatch`, or
   `pending_review_not_found` with no mutation.
 
-### `pr review-handoff assign` / `inspect` / `check` / `surrender` / `recover`
+### `pr review-handoff assign` / `inspect` / `check` / `surrender` / `recover` / `transfer-coordinator`
 
 The designated-review route is opt-in through `AGENT_REVIEWER_SESSION` or an
 explicit `assign` operation. No assignment preserves the existing self-run
@@ -443,14 +497,14 @@ gate, and commands outside this budget keep their existing behaviour.
   The current recorded coordinator may assign the next generation using the
   durable `state_tip_digest` returned by recovery or fresh inspection.
 
-  For an incorrect assignment, the original coordinator can use
+  For an incorrect assignment, the current coordinator can use
   `--reason reviewer-declined`; this does not require supervisor configuration
   or `--reason coordinator-retired`. Assignment-time validation of a remote
   reviewer session's publishing author remains unavailable: the identity
   policy authenticates the calling session, not an arbitrary remote reviewer.
 - `recover <id> --reason publisher-unavailable --expected-head <sha>
   --expected-state <digest>` releases an assignment whose review publisher is
-  unavailable. Only the recorded original coordinator may call it, using the
+  unavailable. Only the recorded coordinator may call it, using the
   same identity and head/tip CAS rules as reviewer recovery. It appends a trusted
   handoff with `returned_reason: publisher-unavailable`, advances the assignment
   generation, and captures the current provider head/base. It does not publish
@@ -468,6 +522,62 @@ gate, and commands outside this budget keep their existing behaviour.
   reasons and surrender retain their existing behavior. A later `assign` by the
   recorded coordinator starts a fresh generation and restores the designated gate.
   See the [publisher recovery runbook](../runbooks/unavailable-review-publisher.md).
+
+#### Live coordinator transfer
+
+Upgrade all readers and writers before the first transfer. Older readers
+refuse the unknown `review-coordinator-transfer` kind with
+`review_state_conflict`. Never rewrite a retained ledger.
+
+For one active GitHub assignment, use `transfer-coordinator <id>
+--expected-head <sha> --expected-state <tip> --to-coordinator-session <uuid>`.
+Read the current provider head and ledger tip from `inspect`. A repaired head
+may differ from the assigned head. A stale selector at either read returns
+exit 65 and `review_state_conflict`. Inspect again before deciding to proceed.
+
+The installed session broker must authenticate the effective coordinator.
+The installed live board must be complete, at most 60 seconds old, and show
+one running successor with an incarnation and one fresh, available source.
+Supply its full canonical UUID. Neither the coordinator nor the reviewer
+can be the successor. The command checks the same incarnation and source,
+then authenticates the caller again after the final provider reads.
+Environment overrides cannot supply either proof.
+
+No supervisor membership or separate acceptance is required. A stopped
+successor fails admission. After verified read-back, only the successor can
+transfer, refresh scope or perform ordinary recovery. A later stop follows
+the retirement rules below. The transfer grants no publication, approval or
+merge authority. A dry run shows prospective ownership with the durable tip.
+
+One trusted record advances the sequence and tip. Its digest covers
+`payload.transfer.old_coordinator_digest` and `new_coordinator_digest`.
+Session and machine identifiers stay private. Replay changes only
+`handoff.coordinator_digest` for `inspect` and `check`. It preserves the
+assignment generation, reviewer, public author, scope, policy, findings,
+observations, carry-over, `handoff_digest` and inspection's `handoff_created_at`.
+A bound PASS or final approval stays valid under the usual admission checks.
+Newer blocking reviews still take precedence.
+
+GitHub comment appends are not atomic. Identical records deduplicate. A unique
+valid higher-generation recovery wins over a racing transfer. Competing
+transfers or same-generation ledger writes fail closed. A concurrent native
+publication keeps its original assignment binding. If an acknowledged append
+cannot be verified, `review_handoff_persisted_verification_failed` reports
+`persisted: true`, `retryable: false`, the attempted `state_tip_digest` and the
+original `handoff_digest`. Never retry automatically.
+
+If a transfer and a reviewer observation both name the same predecessor,
+`inspect` and `recover` cannot select a tip. Stop both writers. Run
+`forge-cli pr comments <id> --format json` to read the original comments
+without replaying the ledger. Give the maintainer both comment URLs and
+the attempted digests. Preserve the fork for review. If work must continue,
+use a replacement PR with a fresh assignment and review. Do not edit the
+records or carry approval across PRs.
+
+The [ownership table](#excluded-ownership-markers) prevents an unverifiable
+transfer linked to the retained chain under a bound policy from silently
+restoring the outgoing coordinator. A matching publisher login alone cannot
+authorize a transfer.
 
 #### Coordinator takeover
 
@@ -704,8 +814,8 @@ assignment data. Neither adds a successful status.
 
 - `review_ledger_unavailable` means the comment read failed or was incomplete,
   including a mismatch between readable comments and GraphQL `totalCount`.
-- `review_publisher_unavailable` means inspection could not verify a handoff
-  candidate for this PR or a required publisher. Check the publisher policy
+- `review_publisher_unavailable` means inspection could not establish
+  ownership or verify a required publisher. Check the publisher policy
   and access to the matching unedited REST comments.
 
 For a retained GitHub handoff, `pr review-handoff inspect --format json`

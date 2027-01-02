@@ -1269,7 +1269,7 @@ operations:
     schema_version: cli.forge-cli.pr.review-handoff.v1
     summary: "Explicit designated-review ownership and published-current-head admission"
     inputs:
-      - { name: subcommand, type: enum, values: [assign, inspect, check, surrender, recover, test-changes], required: true }
+      - { name: subcommand, type: enum, values: [assign, inspect, check, surrender, recover, transfer-coordinator, test-changes], required: true }
       - { name: id, type: u64, required: true }
       - { name: --expected-head, type: string, required: conditional }
       - { name: --expected-state, type: string, required: conditional }
@@ -1278,6 +1278,7 @@ operations:
       - { name: --review-author, type: string, required: conditional }
       - { name: --base-sha, type: string, required: conditional }
       - { name: --reason, type: enum, values: [reviewer-unreachable, reviewer-closed, reviewer-declined, reviewer-timeout, publisher-unavailable, coordinator-retired], required: conditional }
+      - { name: --to-coordinator-session, type: string, required: conditional, notes: "transfer-coordinator only. Require a distinct live successor UUID, authenticated current coordinator, exact --expected-head and --expected-state. Preserve assignment generation and publication binding." }
       - { name: --coordinator-session, type: string, required: false, notes: "optional recovery selector; when supplied, must match the recorded coordinator digest" }
       - { name: --board-row-aged-out, type: bool, required: false, notes: "coordinator-retired only; requires --coordinator-session <id>@<machine> naming an available, fresh source machine; a repository-configured supervisor attests that the recorded coordinator's session-board row aged out, audited as retirement_evidence.session_status board-row-aged-out" }
     dry_run:
@@ -1285,7 +1286,8 @@ operations:
       repo_resolution: "--repo owner/name or recognised GitHub remote"
     validations:
       - designated_review_handoff
-      # publisher-unavailable uses original-coordinator identity and head/tip CAS,
+      # Transfer rechecks both sessions after provider reads and advances only the ledger tip.
+      # publisher-unavailable uses current-coordinator identity and head/tip CAS,
       # advances the generation and records the reason in the trusted chain.
       # The latest released assignment does not gate merge; non-assigned review
       # policy and all remaining merge gates apply. Other recovery reasons stay
@@ -1299,6 +1301,10 @@ operations:
     error_kinds:
       - review_ledger_unavailable
       - review_publisher_unavailable
+      - review_state_conflict
+      - review_writer_conflict
+      - review_coordinator_unproven
+      - review_handoff_persisted_verification_failed
     backends:
       github:
         argv: ["gh", "api", "graphql"]

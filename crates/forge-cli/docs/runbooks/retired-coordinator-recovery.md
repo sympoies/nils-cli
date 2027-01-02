@@ -1,5 +1,10 @@
 # Recovering a retired review coordinator
 
+When the current coordinator is still running, use
+[`transfer-coordinator`](../specs/forge-review-state-v1.md#live-coordinator-transfer)
+to preserve the active review. If the successor later stops, apply the retirement
+rules below to the effective coordinator shown by `inspect`.
+
 A supervisor may take ownership only after the session authority proves that
 the recorded coordinator is stopped or deleted and its last terminal activity
 is older than the repository policy threshold. A missing or unreachable session

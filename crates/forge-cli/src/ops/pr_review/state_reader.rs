@@ -114,17 +114,70 @@ pub(super) struct ReviewStateSnapshot {
     pub(super) end_cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ReviewStateComment {
+    pub(super) author: Option<String>,
     pub(super) body: String,
     pub(super) created_at: String,
     pub(super) comment_id: Option<u64>,
     pub(super) unedited: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum OwnershipKind {
+    Handoff,
+    Transfer,
+}
+
+pub(super) struct OwnershipMarker {
+    pub(super) digest: String,
+    pub(super) valid_digest: bool,
+    pub(super) author: Option<String>,
+    pub(super) kind: OwnershipKind,
+    pub(super) replay_candidate: bool,
+    pub(super) comment_id: Option<u64>,
+}
+
+impl ReviewStateComment {
+    fn replay_candidate(&self) -> bool {
+        self.unedited && self.comment_id.is_some()
+    }
+
+    pub(super) fn ownership_marker(
+        &self,
+        repository: &str,
+        number: u64,
+    ) -> Option<OwnershipMarker> {
+        let record = review_state::parse_state_marker(&self.body).ok()??;
+        if record.repository != repository || record.pr != number {
+            return None;
+        }
+        let kind = match record.payload {
+            review_state::ReviewStatePayload::ReviewCoordinatorTransfer { .. } => {
+                OwnershipKind::Transfer
+            }
+            review_state::ReviewStatePayload::ReviewHandoff { .. } => OwnershipKind::Handoff,
+            _ => return None,
+        };
+        let valid_digest = record.schema == review_state::REVIEW_STATE_SCHEMA
+            && record
+                .compute_digest()
+                .is_ok_and(|digest| digest == record.record_digest);
+        Some(OwnershipMarker {
+            digest: record.record_digest,
+            valid_digest,
+            author: self.author.clone(),
+            kind,
+            replay_candidate: self.replay_candidate(),
+            comment_id: self.comment_id,
+        })
+    }
+}
+
 pub(super) struct LedgerComments {
     pub(super) trusted: Vec<ReviewStateComment>,
     pub(super) candidates: Vec<(usize, ReviewStateComment)>,
+    pub(super) ownership: Vec<OwnershipMarker>,
 }
 
 pub(super) struct ReviewStatePage {
@@ -162,9 +215,9 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
             .map(|s| s.trusted_comments.clone())
             .unwrap_or_default(),
         candidates: Vec::new(),
+        ownership: Vec::new(),
     };
     let mut readable_count = 0;
-    let mut handoff_candidates = BTreeSet::new();
     let mut seen_cursors = BTreeSet::new();
     let mut viewer_login = previous.map(|s| s.viewer_login.clone());
     let mut repository_scope = previous.and_then(|s| s.repository_scope.clone());
@@ -199,20 +252,10 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
             repository_scope = None;
         }
         for (offset, comment) in page.candidates {
-            // A candidate is evidence of a possible assignment, never authority.
-            // Check its digest against the validated chain after publisher selection.
-            if inspecting_handoff
-                && let Ok(Some(record)) = review_state::parse_state_marker(&comment.body)
-                && record.repository == repository
-                && record.pr == number
-                && matches!(
-                    record.payload,
-                    review_state::ReviewStatePayload::ReviewHandoff { .. }
-                )
-            {
-                handoff_candidates.insert(record.record_digest);
+            if let Some(marker) = comment.ownership_marker(repository, number) {
+                comments.ownership.push(marker);
             }
-            if comment.unedited && comment.comment_id.is_some() {
+            if comment.replay_candidate() {
                 comments
                     .candidates
                     .push((comments.trusted.len() + offset, comment));
@@ -235,15 +278,6 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
                 repository,
                 number,
             )?;
-            for record in &chain.records {
-                handoff_candidates.remove(&record.record_digest);
-            }
-            for digest in &chain.ignored_stale_records {
-                handoff_candidates.remove(digest);
-            }
-            if !handoff_candidates.is_empty() {
-                return Err(publisher::unavailable());
-            }
             let mut snapshot = ReviewStateSnapshot {
                 chain,
                 repository_scope: repository_scope.clone(),
@@ -252,8 +286,12 @@ pub(super) fn read_review_state_after<R: BackendRunner>(
                 viewer_login: viewer_login.unwrap_or_default(),
                 end_cursor: page.end_cursor,
             };
-            snapshot.publisher_provenance =
-                publisher::verify_publishers(&publishers, &snapshot, inspecting_handoff)?;
+            snapshot.publisher_provenance = publisher::verify_publishers(
+                &publishers,
+                &snapshot,
+                inspecting_handoff,
+                comments.ownership,
+            )?;
             return Ok(snapshot);
         }
         let next = page.end_cursor.ok_or_else(|| {
@@ -375,6 +413,7 @@ pub(super) fn parse_review_state_page(
             continue;
         }
         let comment = ReviewStateComment {
+            author: author.filter(|login| !login.is_empty()).map(str::to_owned),
             body: body.to_string(),
             comment_id: node.get("fullDatabaseId").and_then(|id| {
                 id.as_u64()

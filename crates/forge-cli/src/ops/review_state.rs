@@ -20,6 +20,7 @@ use std::fmt::Write as _;
 use crate::error::ForgeError;
 
 pub mod acceptance;
+pub mod coordinator_transfer;
 pub mod correction;
 pub mod depth;
 pub mod grant;
@@ -252,6 +253,9 @@ pub enum ReviewStatePayload {
     ReviewHandoff {
         handoff: super::pr_review_handoff::ReviewHandoff,
     },
+    ReviewCoordinatorTransfer {
+        transfer: coordinator_transfer::Transfer,
+    },
     ReviewSyncCarryOver {
         carry_over: super::review_sync_carry_over::SyncCarryOver,
     },
@@ -268,6 +272,7 @@ impl ReviewStatePayload {
             Self::ReviewLoopSupersession { .. } => "review-loop-supersession",
             Self::ReviewLoopRebase { .. } => "review-loop-rebase",
             Self::ReviewHandoff { .. } => "review-handoff",
+            Self::ReviewCoordinatorTransfer { .. } => "review-coordinator-transfer",
             Self::ReviewSyncCarryOver { .. } => "review-sync-carry-over",
         }
     }
@@ -497,6 +502,10 @@ pub fn state_comment_visible_metadata(record: &ReviewStateRecord) -> String {
                 )
             }
         }
+        ReviewStatePayload::ReviewCoordinatorTransfer { transfer } => format!(
+            "Review coordinator transferred from {} to {}. The review assignment remains active.",
+            transfer.old_coordinator_digest, transfer.new_coordinator_digest
+        ),
         ReviewStatePayload::ReviewHandoff { handoff } if handoff.coordinator_transfer.is_some() => {
             format!(
                 "Coordinator ownership transferred (coordinator-retired); review assignment generation {} revoked. Findings remain in this ledger.",
@@ -784,6 +793,7 @@ pub fn parse_chain<'a>(
         ));
     }
 
+    let mut effective = None;
     let mut prior_tier = None;
     let mut ordered = Vec::with_capacity(records.len());
     let mut ignored_stale_records = BTreeSet::new();
@@ -806,14 +816,10 @@ pub fn parse_chain<'a>(
             ));
         }
         // Ordinary records must remain in the active assignment generation.
-        let active = ordered
-            .iter()
-            .rev()
-            .find_map(|r: &ReviewStateRecord| match &r.payload {
-                ReviewStatePayload::ReviewHandoff { handoff } => Some(handoff),
-                _ => None,
-            });
-        match (&record.payload, active) {
+        match (&record.payload, effective.as_ref()) {
+            (ReviewStatePayload::ReviewCoordinatorTransfer { transfer }, active) => {
+                transfer.validate(active, record)?;
+            }
             (ReviewStatePayload::ReviewHandoff { handoff }, Some(old)) => {
                 let same = handoff.assignment_generation == old.assignment_generation;
                 let next = handoff.assignment_generation
@@ -882,6 +888,17 @@ pub fn parse_chain<'a>(
         acceptance::validate_record(&ordered, record)?;
         grant::validate_record(&ordered, record)?;
         depth::validate_record(&ordered, record)?;
+        match &record.payload {
+            ReviewStatePayload::ReviewHandoff { handoff } => effective = Some(handoff.clone()),
+            ReviewStatePayload::ReviewCoordinatorTransfer { transfer } => {
+                effective
+                    .as_mut()
+                    .expect("validated owner")
+                    .coordinator_digest
+                    .clone_from(&transfer.new_coordinator_digest);
+            }
+            _ => {}
+        }
         ordered.push((*record).clone());
         let candidates = children
             .get(&Some(digest.clone()))
@@ -891,16 +908,9 @@ pub fn parse_chain<'a>(
             current = candidates.iter().next().cloned();
             continue;
         }
-        let active = ordered
-            .iter()
-            .rev()
-            .find_map(|r| match &r.payload {
-                ReviewStatePayload::ReviewHandoff { handoff } => Some(handoff),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                state_conflict("review-state chain contains competing generations", None)
-            })?;
+        let active = effective.as_ref().ok_or_else(|| {
+            state_conflict("review-state chain contains competing generations", None)
+        })?;
         let next_generation = active
             .assignment_generation
             .checked_add(1)
@@ -998,6 +1008,7 @@ pub fn latest_review_loop_state(chain: &ReviewStateChain) -> Option<&ReviewLoopS
             | ReviewStatePayload::ReviewLoopRebase { state, .. } => Some(state),
             ReviewStatePayload::ReviewRunReceipt { .. }
             | ReviewStatePayload::ReviewHandoff { .. }
+            | ReviewStatePayload::ReviewCoordinatorTransfer { .. }
             | ReviewStatePayload::ReviewSyncCarryOver { .. } => None,
         })
 }
@@ -3588,3 +3599,7 @@ mod tests {
         assert_ne!(sha256_digest(b"payload2"), digest);
     }
 }
+
+#[cfg(test)]
+#[path = "review_state/coordinator_transfer_tests.rs"]
+mod coordinator_transfer_tests;

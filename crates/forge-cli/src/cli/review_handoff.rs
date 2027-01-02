@@ -40,12 +40,31 @@ pub enum PrReviewHandoffCommand {
     Check(PrReviewHandoffCheckArgs),
     /// Reviewer-owned surrender of the current assignment generation.
     Surrender(PrReviewHandoffSurrenderArgs),
+    /// Move one active review to a live coordinator without changing its reviewer or generation.
+    ///
+    /// Run as the recorded coordinator. Upgrade every ledger reader first.
+    /// On a conflict or unverified append, inspect the handoff before taking further action.
+    TransferCoordinator(PrReviewHandoffTransferArgs),
     /// Explicit coordinator revocation with a required reason and fresh generation.
     ///
     /// For coordinator-retired, only valid supervisors at the provider base count.
     /// Malformed entries are ignored. Run `forge-cli config check` in the base
     /// checkout to locate invalid entries by index.
     Recover(PrReviewHandoffReturnArgs),
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct PrReviewHandoffTransferArgs {
+    pub id: u64,
+    /// Exact current provider head SHA.
+    #[arg(long)]
+    pub expected_head: String,
+    /// Exact ledger tip from review-handoff inspect.
+    #[arg(long)]
+    pub expected_state: String,
+    /// Full canonical UUID of a distinct live session other than the reviewer.
+    #[arg(long, value_name = "UUID")]
+    pub to_coordinator_session: String,
 }
 
 #[derive(Args, Debug, Clone)]

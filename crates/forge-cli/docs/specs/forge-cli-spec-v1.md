@@ -661,11 +661,13 @@ for completeness fields and typed refusals.
 
 ### Review transaction state and pending-review recovery
 
+The authenticated coordinator can transfer one active assignment to a live
+successor with `transfer-coordinator`. Upgrade every reader before first use.
 See [review transaction and handoff state](forge-review-state-v1.md#review-transaction-state-and-pending-review-recovery) for this contract.
 
-### `pr review-handoff assign` / `inspect` / `check` / `surrender` / `recover`
+### `pr review-handoff assign` / `inspect` / `check` / `surrender` / `recover` / `transfer-coordinator`
 
-See [review transaction and handoff state](forge-review-state-v1.md#pr-review-handoff-assign--inspect--check--surrender--recover) for this contract.
+See [review transaction and handoff state](forge-review-state-v1.md#pr-review-handoff-assign--inspect--check--surrender--recover--transfer-coordinator) for this contract.
 
 ### `pr review-dismiss`
 

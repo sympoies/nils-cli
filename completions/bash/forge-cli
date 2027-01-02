@@ -454,6 +454,9 @@ _forge__cli() {
             forge__cli__help__pr__review__handoff,test-changes)
                 cmd="forge__cli__help__pr__review__handoff__test__changes"
                 ;;
+            forge__cli__help__pr__review__handoff,transfer-coordinator)
+                cmd="forge__cli__help__pr__review__handoff__transfer__coordinator"
+                ;;
             forge__cli__help__pr__review__loop,extend)
                 cmd="forge__cli__help__pr__review__loop__extend"
                 ;;
@@ -1096,6 +1099,9 @@ _forge__cli() {
             forge__cli__pr__help__review__handoff,test-changes)
                 cmd="forge__cli__pr__help__review__handoff__test__changes"
                 ;;
+            forge__cli__pr__help__review__handoff,transfer-coordinator)
+                cmd="forge__cli__pr__help__review__handoff__transfer__coordinator"
+                ;;
             forge__cli__pr__help__review__loop,extend)
                 cmd="forge__cli__pr__help__review__loop__extend"
                 ;;
@@ -1186,6 +1192,9 @@ _forge__cli() {
             forge__cli__pr__review__handoff,test-changes)
                 cmd="forge__cli__pr__review__handoff__test__changes"
                 ;;
+            forge__cli__pr__review__handoff,transfer-coordinator)
+                cmd="forge__cli__pr__review__handoff__transfer__coordinator"
+                ;;
             forge__cli__pr__review__handoff__help,assign)
                 cmd="forge__cli__pr__review__handoff__help__assign"
                 ;;
@@ -1206,6 +1215,9 @@ _forge__cli() {
                 ;;
             forge__cli__pr__review__handoff__help,test-changes)
                 cmd="forge__cli__pr__review__handoff__help__test__changes"
+                ;;
+            forge__cli__pr__review__handoff__help,transfer-coordinator)
+                cmd="forge__cli__pr__review__handoff__help__transfer__coordinator"
                 ;;
             forge__cli__pr__review__help,edit)
                 cmd="forge__cli__pr__review__help__edit"
@@ -3729,7 +3741,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__pr__review__handoff)
-            opts="assign inspect test-changes check surrender recover"
+            opts="assign inspect test-changes check surrender transfer-coordinator recover"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -3813,6 +3825,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__help__pr__review__handoff__test__changes)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__help__pr__review__handoff__transfer__coordinator)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -8733,7 +8759,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__help__review__handoff)
-            opts="assign inspect test-changes check surrender recover"
+            opts="assign inspect test-changes check surrender transfer-coordinator recover"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -8817,6 +8843,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__help__review__handoff__test__changes)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__pr__help__review__handoff__transfer__coordinator)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -9865,7 +9905,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff)
-            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help assign inspect test-changes check surrender recover help"
+            opts="-h --format --remote --provider --host --repo --store-root --dry-run --caller-site --help assign inspect test-changes check surrender transfer-coordinator recover help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10023,7 +10063,7 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff__help)
-            opts="assign inspect test-changes check surrender recover help"
+            opts="assign inspect test-changes check surrender transfer-coordinator recover help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10121,6 +10161,20 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff__help__test__changes)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__pr__review__handoff__help__transfer__coordinator)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 5 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -10304,6 +10358,60 @@ _forge__cli() {
             fi
             case "${prev}" in
                 --expected-head)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -W "text json" -- "${cur}"))
+                    return 0
+                    ;;
+                --remote)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --provider)
+                    COMPREPLY=($(compgen -W "github gitlab local" -- "${cur}"))
+                    return 0
+                    ;;
+                --host)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --repo)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --store-root)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --caller-site)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        forge__cli__pr__review__handoff__transfer__coordinator)
+            opts="-h --expected-head --expected-state --to-coordinator-session --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --expected-head)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --expected-state)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --to-coordinator-session)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
