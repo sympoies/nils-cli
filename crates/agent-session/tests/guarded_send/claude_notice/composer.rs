@@ -87,7 +87,9 @@ fn queued_native_notice_waits_until_the_operator_clears_the_draft() {
         output.stdout_json()["data"]["submission"]["enter_presses"],
         0
     );
-    let expected = format!("<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\n{body}");
+    let expected = format!(
+        "<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\n{MAILBOX_NOTICE_FIRST_LINE}\n{body}"
+    );
     assert_eq!(*peer.text.lock().unwrap(), [expected]);
     assert!(peer.consumed_before_text.load(Ordering::SeqCst));
     fixture.refused(

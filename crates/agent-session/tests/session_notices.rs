@@ -25,6 +25,8 @@ fn invalid_notice_metadata_has_no_side_effect() {
                 source,
                 "--id",
                 id,
+                "--summary",
+                "Synthetic summary",
                 "--body-file",
                 body.to_str().unwrap(),
                 "--format",
@@ -57,6 +59,8 @@ fn notice_writers_are_disabled_by_default() {
             "mailbox",
             "--source",
             "scheduler",
+            "--summary",
+            "Synthetic summary",
             "--body-file",
             body.to_str().unwrap(),
         ],
@@ -105,6 +109,8 @@ fn queued_notice_requires_a_durable_delivery_key_before_reading_body() {
             "mailbox",
             "--source",
             "scheduler",
+            "--summary",
+            "Synthetic summary",
             "--body-file",
             body.to_str().unwrap(),
             "--queue",
@@ -182,6 +188,64 @@ fn encoder_refuses_invalid_metadata_and_ambiguous_bodies() {
         metadata.encode("<!-- agent-notice:v1 kind=mailbox source=scheduler -->\n\nBody"),
         Err(NoticeError::DoubleHeader)
     );
+}
+
+#[test]
+fn missing_summary_is_refused_before_body_read_or_delivery() {
+    let corpus: serde_json::Value = serde_json::from_str(include_str!(
+        "../docs/specs/fixtures/history-row-classes-v1.json"
+    ))
+    .unwrap();
+    let case = corpus["summary_encoding"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["error"] == "notice-summary-required")
+        .expect("the notice contract fixture pins the missing-summary refusal");
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("absent-state");
+    let absent = temp.path().join("absent-body");
+    // Every body source below fails when it is read: a missing file and stdin
+    // that is not valid UTF-8. Reading one before the refusal would report
+    // that read failure instead of the missing-summary refusal.
+    let state_text = state.display().to_string();
+    let absent_text = absent.display().to_string();
+    for (source, stdin) in [
+        (vec!["--body-file", absent_text.as_str()], None),
+        (vec!["--body-file", "-"], Some([0xff_u8])),
+        (vec!["--text-stdin"], Some([0xff_u8])),
+    ] {
+        let mut args = vec![
+            "--state-dir",
+            state_text.as_str(),
+            "notice",
+            "missing",
+            "--kind",
+            case["kind"].as_str().unwrap(),
+            "--source",
+            "scheduler",
+            "--idempotency-key",
+            "unclaimed",
+            "--format",
+            "json",
+        ];
+        let name = source.join(" ");
+        args.extend(source);
+        let options = CmdOptions::new()
+            .with_env_remove_prefix("AGENT_SESSION_")
+            .with_env("AGENT_SESSION_NOTICE_WRITERS", "1");
+        let output = match stdin {
+            Some(bytes) => run_resolved("agent-session", &args, &options.with_stdin_bytes(&bytes)),
+            None => run_resolved("agent-session", &args, &options),
+        };
+        assert_eq!(output.code, case["exit"].as_i64().unwrap() as i32, "{name}");
+        let error = output.stdout_json();
+        assert_eq!(error["error"]["code"], case["error"], "{name}");
+        assert!(
+            !state.exists(),
+            "{name}: a refused notice must not load a target, claim a key or deliver"
+        );
+    }
 }
 
 #[test]

@@ -101,14 +101,15 @@ fixtures and run them without Rust. Rust's `agent_session::notice` exports
 
 ## CLI and delivery
 
-The [summary writer design](#summary-writer-design) below extends this CLI in
-a later implementation slice. The current command examples use today's body
-input form.
+Every call carries `--summary`; the [summary writer](#summary-writer) below
+defines its admission and rendering.
 
 ```bash
 agent-session notice <session> --kind schedule.tick --source scheduler \
+  --summary "Check the scheduled task" \
   --body-file notice.txt --idempotency-key delivery-1 --format json
 agent-session notice <session> --kind context.continue --source scheduler \
+  --summary "Continue the interrupted run" \
   --body-file notice.txt --idempotency-key delivery-2 --queue
 ```
 
@@ -756,10 +757,9 @@ Unknown titles and text that only contains a title word mid-line are user drafts
 and remain saved byte-for-byte. These rules concern composer cleanup only;
 they do not change history classification or authorize notice delivery.
 
-## Summary writer design
+## Summary writer
 
-This section is a design for #3228, not a claim that `--summary` is released.
-The later implementation adds `agent-session notice --summary <TEXT>`.
+`agent-session notice` requires `--summary <TEXT>` for every kind.
 `TEXT` must contain 1..70 Unicode scalar values, with at least one non-whitespace
 scalar. Reject CR, LF, U+0085, U+2028 and U+2029 so it occupies one logical line.
 Reject other C0 controls and U+007F as well. A combining mark counts separately;
@@ -767,9 +767,10 @@ a non-BMP character counts once. The bound excludes the label and the separator
 (a colon followed by one ASCII space).
 Do not trim, normalize, split, truncate, strip a sender prefix or wrap a summary.
 
-An invalid summary returns usage failure `notice-summary-invalid` (exit 2),
+Omitting `--summary` returns usage failure `notice-summary-required` (exit 2)
+and an invalid one returns `notice-summary-invalid` (exit 2). Both are refused
 before body reading, target/session lookup, idempotency claiming or delivery.
-Its bounded diagnostic describes the rule without echoing the supplied text.
+Their bounded diagnostics describe the rule without echoing supplied text.
 Over 70 scalars is refused, never shortened. This does not change metadata
 validation, the writer gate or transport-specific envelope size limits.
 
@@ -782,13 +783,12 @@ bytes, including CRLF, leading spaces and final newlines, are untouched. Existin
 parser double-envelope refusal remains; detail text is literal body content.
 
 Summary formatting does not add wire fields or alter parser results for stored
-bodies. No-summary calls do not invoke the renderer during migration.
+bodies. No kind keeps an alternate writer form.
 
-The two external senders, a coordinator and a monitoring bridge, pass their own
-unprefixed summary and unchanged detail body. Neither keeps its own first-line
-renderer. Stored bodies are read as stored; readers do not require the new
-first-line shape or relabel old bodies. Start-prompt flags are outside this
-notice-command change.
+Supported senders pass their own unprefixed summary and unchanged detail body;
+none keeps its own first-line renderer. Stored bodies are read as stored;
+readers do not require the new first-line shape or relabel old bodies.
+Start-prompt flags are outside this notice-command change.
 
 ### Mailbox byte invariance
 
@@ -806,31 +806,6 @@ It is not a new flag, delivery path or sender-controlled exception. Plain fixed
 and count reminders are retired; only the encoded envelope is a mailbox wake.
 The [schema fixture](fixtures/history-row-classes-v1.json) includes exact fixed,
 single-count and all-category wake envelopes, including a line over 70 scalars.
-
-### Sender migration and retirement
-
-The existing body-only writer is a bounded external-sender migration condition,
-not a new writer mode. Until both external senders confirm migration, omitting
-`--summary` leaves all output bytes unchanged. The removal slice makes summary
-mandatory for every `notice` kind in the first release after both confirmations;
-the coordinator assigns that release number. It deletes the no-summary branch
-and its tests, migrates all supported callers, examples and completion assets,
-and refuses omission as `notice-summary-required` (exit 2) before body reading
-or delivery. No kind keeps an alternate writer form.
-
-Owner: the release coordinator, with confirmations from both external sender
-maintainers. Review date: **2026-11-30**. Hard expiry: **2026-12-31**. The
-implementation slice must record the exact transitional occurrence as an
-`external` retention row in `scripts/ci/own-compat-allowlist.toml`, linked to
-[#3228](https://github.com/sympoies/nils-cli/issues/3228), naming the external
-sender CLI integration versions and owner. That row
-expires no later than the hard date and is deleted with the branch. The design
-adds no audit exception before a runtime occurrence exists.
-
-At review, record
-both confirmations, the concrete first-disallowed release and its scheduled
-removal; missing confirmation is escalated to the coordinator before expiry.
-The 2026-11-09 consumer fixture target is independent of this sender review.
 
 ## Rollout and remaining work
 

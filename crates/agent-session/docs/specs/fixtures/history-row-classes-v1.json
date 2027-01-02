@@ -2427,19 +2427,11 @@
       "expected_body": "Pulse:   Check  \n\nDetail\n"
     },
     {
-      "name": "migration-no-summary",
-      "kind": "schedule.pulse",
-      "body": "※ Pulse：Stored body\r\n",
-      "expected_body": "※ Pulse：Stored body\r\n",
-      "phase": "external-sender-migration-only"
-    },
-    {
       "name": "retired-no-summary",
       "kind": "schedule.pulse",
       "body": "Details",
       "error": "notice-summary-required",
-      "exit": 2,
-      "phase": "first-release-after-both-confirmations"
+      "exit": 2
     },
     {
       "name": "summary-invalid-empty",

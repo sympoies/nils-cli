@@ -172,10 +172,12 @@ federated `--to-machine` destination. See the
 [workflow label precondition](docs/specs/send-v1.md#workflow-label-precondition).
 
 With the [notice writer rollout gate](docs/specs/session-notices-v1.md#rollout-and-remaining-work)
-enabled, `notice --summary` adds the shared kind label and a one-line summary
-before the exact detail body. Summaries require 1..70 Unicode scalar values and
-non-whitespace text; controls, line separators and longer summaries are refused.
-An empty detail file is permitted with a valid summary.
+enabled, the required `notice --summary` adds the shared kind label and a
+one-line summary before the exact detail body. Summaries require 1..70 Unicode
+scalar values and non-whitespace text; controls, line separators and longer
+summaries are refused, and omitting the flag is refused as
+`notice-summary-required`. An empty detail file is permitted with a valid
+summary.
 
 The local auto-resume command controls daemon-owned recovery for supported
 runtimes without a serve token. See [Serve API v1](docs/specs/serve-api-v1.md)

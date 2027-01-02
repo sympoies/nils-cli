@@ -7,9 +7,21 @@ use pretty_assertions::assert_eq;
 #[path = "notice_batch.rs"]
 mod notice_batch;
 
+/// Summary every guarded-send notice passes. The `schedule.tick` kind renders
+/// it as the first body line `Schedule: Synthetic summary`.
+const NOTICE_SUMMARY: &str = "Synthetic summary";
+/// The rendered first body line `NOTICE_SUMMARY` produces for `schedule.tick`.
+const NOTICE_FIRST_LINE: &str = "Schedule: Synthetic summary";
+
 impl Fixture {
     pub(super) fn notice(&self, extra: &[&str]) -> CmdOutput {
-        self.notice_kind(&[&["--kind", "schedule.tick"][..], extra].concat())
+        self.notice_kind(
+            &[
+                &["--kind", "schedule.tick", "--summary", NOTICE_SUMMARY][..],
+                extra,
+            ]
+            .concat(),
+        )
     }
 
     fn notice_kind(&self, extra: &[&str]) -> CmdOutput {
@@ -79,7 +91,7 @@ fn notice_native_preserves_exact_bytes_and_idempotency() {
     );
     assert_eq!(
         server.mutations()[0]["params"]["input"][0]["text"],
-        "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\n  synthetic\r\n\n本文 <tag>\n"
+        "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\nSchedule: Synthetic summary\n  synthetic\r\n\n本文 <tag>\n"
     );
     let ledger = fixture
         .root()
@@ -152,8 +164,7 @@ fn notice_terminal_delivers_the_envelope_through_guarded_input() {
         output.stdout_json()["schema_version"],
         "cli.agent-session.notice.v1"
     );
-    let envelope =
-        "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\nsynthetic";
+    let envelope = "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\nSchedule: Synthetic summary\nsynthetic";
     let submissions: Vec<String> = fs::read_to_string(fixture.root().join("submissions"))
         .unwrap()
         .lines()
@@ -337,7 +348,7 @@ fn notice_terminal_hard_newline_edit_is_not_submitted_as_a_soft_wrap() {
     fs::write(fixture.root().join("start-turn-on-enter"), "").unwrap();
     fs::write(
         fixture.root().join("paste-replacement"),
-        "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\nA\nB",
+        "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\nSchedule: Synthetic summary\nA\nB",
     )
     .unwrap();
     let output = fixture.notice(&[]);
@@ -376,7 +387,9 @@ fn queued_codex_terminal_notice_waits_for_idle_and_submits_once() {
         .collect();
     assert_eq!(
         submissions,
-        ["<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\nsynthetic"]
+        [
+            "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\nSchedule: Synthetic summary\nsynthetic"
+        ]
     );
     fixture.idle();
     fixture.refused(&fixture.notice(&["--queue"]), "send-idempotency-key-used");
@@ -427,12 +440,13 @@ fn notice_summary_contract_reaches_native_transport_with_exact_bytes() {
             case["body"].as_str().unwrap(),
         )
         .unwrap();
-        let mut extra = vec!["--kind", case["kind"].as_str().unwrap()];
-        if let Some(summary) = case["summary"].as_str() {
-            extra.extend(["--summary", summary]);
-        }
-        // The fixture supplies its kind; replace that default for each contract row.
-        let output = fixture.notice_kind(&extra);
+        // The fixture supplies its kind and summary; replace both defaults.
+        let output = fixture.notice_kind(&[
+            "--kind",
+            case["kind"].as_str().unwrap(),
+            "--summary",
+            case["summary"].as_str().unwrap(),
+        ]);
         assert_eq!(
             output.code,
             0,

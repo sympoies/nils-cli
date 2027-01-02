@@ -25,10 +25,12 @@ NOTICE_BODY = "Synthetic native notice."
 KIND = "acceptance.fixture"
 SOURCE = "synthetic"
 HEADER = f"<!-- agent-notice:v1 kind={KIND} source={SOURCE} -->\n\n"
-NOTICE = HEADER + NOTICE_BODY
+SUMMARY = "Synthetic acceptance summary."
+# An unknown kind renders its exact kind token as the label.
+NOTICE = HEADER + f"{KIND}: {SUMMARY}\n" + NOTICE_BODY
 LOOKALIKE = HEADER + "Synthetic user lookalike."
 TOKEN = "synthetic-local-fixture-operator"
-NOTICE_ARGS = ("--kind", KIND, "--source", SOURCE, "--text-stdin")
+NOTICE_ARGS = ("--kind", KIND, "--source", SOURCE, "--summary", SUMMARY, "--text-stdin")
 # Backstop for the post-notice settle wait, not the wait's target: the wait
 # returns as soon as the observed settle signal appears. Acceptance hosts
 # measured real-CLI settles at 14.4-14.7 s on a loaded host against the old
