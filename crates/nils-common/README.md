@@ -30,8 +30,11 @@ Workspace-level keep/delete ownership decisions are tracked in
 ## Modules and purpose
 
 - `lifecycle::decide` evaluates the first unconfirmed step for session and forge operations. Callers supply an authenticated actor,
-  action-bound policy and facts, authoritative samples and receipts, and Unix time in seconds. Actor, target, reviewer, and successor
-  identities require a machine, session ID, and incarnation. Action and policy intent comparisons report opaque digests.
+  action-bound policy and facts, authoritative samples and receipts, and Unix time in seconds. Session identities require a machine,
+  session ID and incarnation. Review ledgers use `HandoffIdentity`, which holds a validated session digest and reports unavailable
+  machine and incarnation fields as null with a reason. The adapter authenticates the caller and proves retirement separately.
+  `HandoffAction` binds assignment, surrender or recovery to one step and one proposed record digest. Its policy checks assignment
+  generation and ledger revision independently. Action and policy intent comparisons report opaque digests.
   `Eligible` permits execution, `Complete` ends the plan, `Denied` requires resolving a blocker, `EvidenceNeeded` requests fresh evidence,
   `Changed` requests recomputation, and `Reconcile` requires readback. Known blockers take precedence over missing evidence.
   Equivalent fresh samples preserve the candidate ID. Adapters revalidate it and the expected versions under their native write guards.
