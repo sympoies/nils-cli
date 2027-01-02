@@ -113,7 +113,8 @@ impl Client<'_> {
             Some(LatestTurnState::Idle(Some(turn_id))) => {
                 let turn = &snapshot["result"]["data"][0];
                 let outcome = Outcome::from_status(turn).expect("terminal latest turn");
-                self.settle(turn_id, outcome, failure_kind(turn)).await;
+                let failure = self.reducer.resolve_failure_kind(turn_id, turn);
+                self.settle(turn_id, outcome, failure).await;
                 return Ok(Outcome::NoActiveTurn);
             }
             Some(LatestTurnState::Idle(None)) => return Ok(Outcome::NoActiveTurn),
@@ -181,7 +182,7 @@ impl Client<'_> {
                     .filter(|turn| turn.get("id").and_then(Value::as_str) == Some(turn_id))
                     && let Some(outcome) = Outcome::from_status(turn)
                 {
-                    return Ok((outcome, failure_kind(turn)));
+                    return Ok((outcome, self.reducer.resolve_failure_kind(turn_id, turn)));
                 }
                 // The notification can follow the acknowledgement and snapshot.
                 match tokio::time::timeout(
@@ -327,13 +328,6 @@ impl Client<'_> {
                 .map_err(|_| Error::Unavailable)?;
         }
     }
-}
-
-fn failure_kind(turn: &Value) -> Option<StructuredFailureKind> {
-    if turn.get("status")?.as_str()? != "failed" {
-        return None;
-    }
-    StructuredFailureKind::from_codex_error_info(turn.pointer("/error/codexErrorInfo")?)
 }
 
 fn method_missing(response: &Value) -> bool {

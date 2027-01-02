@@ -1579,31 +1579,16 @@ impl FailureReducer {
             }
             Some("turn/completed") => {
                 let params = message.get("params")?;
-                if params.get("threadId").and_then(Value::as_str) != Some(self.thread_id.as_str())
-                    || params.pointer("/turn/status").and_then(Value::as_str) != Some("failed")
-                {
+                if params.get("threadId").and_then(Value::as_str) != Some(self.thread_id.as_str()) {
                     return None;
                 }
-                let turn_id = params
-                    .pointer("/turn/id")
+                let turn = params.get("turn")?;
+                let turn_id = turn
+                    .get("id")
                     .and_then(Value::as_str)
                     .filter(|turn_id| protocol_id_is_valid(turn_id))?;
-                let embedded_kind = params
-                    .pointer("/turn/error/codexErrorInfo")
-                    .and_then(StructuredFailureKind::from_codex_error_info);
-                let matched_kind = remove_bounded_failure(
-                    &mut self.pending_turns,
-                    &mut self.pending_order,
-                    turn_id,
-                )
-                .flatten();
-                insert_bounded_id(
-                    &mut self.completed_turns,
-                    &mut self.completed_order,
-                    turn_id,
-                );
-                let kind = embedded_kind.or(matched_kind);
-                kind.map(|kind| StructuredFailure {
+                let kind = self.resolve_failure_kind(turn_id, turn)?;
+                Some(StructuredFailure {
                     thread_id: self.thread_id.clone(),
                     turn_id: turn_id.to_string(),
                     kind,

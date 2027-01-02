@@ -19,6 +19,10 @@ enum TurnScenario {
     Unknown,
     CompletedRace,
     Failed,
+    FailedIdle,
+    FailedReadback,
+    EmbeddedFailure,
+    OtherTurnError,
     Idle,
     FreshIdle,
     Unsupported,
@@ -35,8 +39,12 @@ impl TurnScenario {
             | Self::Rebound
             | Self::Attention(_) => Some("interrupted"),
             Self::CompletedRace => Some("completed"),
-            Self::Failed => Some("failed"),
-            Self::Idle | Self::FreshIdle => Some("no_active_turn"),
+            Self::Failed | Self::FailedReadback => Some("failed"),
+            Self::Idle
+            | Self::FreshIdle
+            | Self::FailedIdle
+            | Self::EmbeddedFailure
+            | Self::OtherTurnError => Some("no_active_turn"),
             Self::Unsupported | Self::Unknown => None,
         }
     }
@@ -53,6 +61,12 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
     let id = record.id.clone();
     codex_app_server::replace_thread_binding(&record, THREAD).unwrap();
     activity::activate_runtime(&state.context, &record).unwrap();
+    if matches!(
+        scenario,
+        TurnScenario::FailedIdle | TurnScenario::FailedReadback
+    ) {
+        auto_resume::set_enabled(&state.context, &id, true, "2030-01-01T00:00:00Z").unwrap();
+    }
     let listener = tokio::net::UnixListener::bind(root.join("interrupt.sock")).unwrap();
     let context = state.context.clone();
     let runtime = launch.clone();
@@ -61,6 +75,7 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
         let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
         let mut queried = false;
         let mut interrupted = false;
+        let mut failed_snapshot_sent = false;
         while let Some(Ok(ClientMessage::Text(text))) = socket.next().await {
             let request: Value = serde_json::from_str(&text).unwrap();
             let Some(id) = request.get("id") else {
@@ -74,6 +89,16 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
                 "thread/read" => {
                     assert!(matches!(scenario, TurnScenario::FreshIdle) && queried);
                     json!({"thread": {"id": THREAD, "status": {"type": "idle"}}})
+                }
+                "thread/turns/list" if failed_snapshot_sent => {
+                    // Drain the late completion without supplying another terminal snapshot.
+                    assert_eq!(request["params"]["threadId"], THREAD);
+                    assert_eq!(request["params"]["limit"], 1);
+                    socket
+                        .send(completion(THREAD, TURN, "failed"))
+                        .await
+                        .unwrap();
+                    json!({"data": []})
                 }
                 "thread/turns/list" => {
                     assert_eq!(request["params"]["threadId"], THREAD);
@@ -91,7 +116,30 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
                             .unwrap();
                         continue;
                     }
-                    let status = if queried {
+                    let status = if matches!(
+                        scenario,
+                        TurnScenario::FailedIdle
+                            | TurnScenario::EmbeddedFailure
+                            | TurnScenario::OtherTurnError
+                    ) || (matches!(scenario, TurnScenario::FailedReadback)
+                        && interrupted)
+                    {
+                        failed_snapshot_sent = true;
+                        let turn = if matches!(scenario, TurnScenario::OtherTurnError) {
+                            "other-turn"
+                        } else {
+                            TURN
+                        };
+                        let error = json!({"method":"error","params":{
+                            "threadId":THREAD, "turnId":turn, "willRetry":false,
+                            "error":{"codexErrorInfo":"usageLimitExceeded"}
+                        }});
+                        socket
+                            .send(ClientMessage::Text(error.to_string().into()))
+                            .await
+                            .unwrap();
+                        "failed"
+                    } else if queried {
                         assert!(interrupted);
                         match scenario {
                             TurnScenario::CompletedRace => "completed",
@@ -147,13 +195,21 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
                         "inProgress"
                     };
                     queried = true;
-                    json!({"data": [{"id": TURN, "status": status}]})
+                    let mut turn = json!({"id": TURN, "status": status});
+                    if matches!(scenario, TurnScenario::EmbeddedFailure) {
+                        turn["error"] = json!({"codexErrorInfo":"serverOverloaded"});
+                    }
+                    json!({"data": [turn]})
                 }
                 "turn/interrupt" => {
                     assert!(queried && !interrupted);
                     assert!(!matches!(
                         scenario,
-                        TurnScenario::Idle | TurnScenario::FreshIdle
+                        TurnScenario::Idle
+                            | TurnScenario::FreshIdle
+                            | TurnScenario::FailedIdle
+                            | TurnScenario::EmbeddedFailure
+                            | TurnScenario::OtherTurnError
                     ));
                     assert_eq!(
                         request["params"],
@@ -366,9 +422,35 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
         );
         let expected = match scenario {
             TurnScenario::Idle => "completed",
+            TurnScenario::FailedIdle
+            | TurnScenario::EmbeddedFailure
+            | TurnScenario::OtherTurnError => "failed",
             _ => scenario.outcome().unwrap(),
         };
         assert_eq!(last.outcome, expected);
+        if matches!(
+            scenario,
+            TurnScenario::FailedIdle | TurnScenario::FailedReadback
+        ) {
+            let recovery = || auto_resume::view_for_record(&state.context, &record);
+            let at_snapshot = recovery();
+            let (status, retry) =
+                call(app.clone(), post_json(URI, Some(TOKEN), body.clone())).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(retry["data"]["outcome"], "no_active_turn");
+            let late = view();
+            assert_eq!(late.revision, after.revision);
+            assert_eq!(late.last_turn.as_ref(), Some(&last));
+            assert_eq!(last.provider_failure_kind(), Some("usage_exhausted"));
+            for resume in [at_snapshot, recovery()] {
+                assert_eq!(resume.state, "armed");
+                assert_eq!(resume.failure_class.as_deref(), Some("usage_exhaustion"));
+            }
+        } else if matches!(scenario, TurnScenario::EmbeddedFailure) {
+            assert_eq!(last.provider_failure_kind(), Some("provider_capacity"));
+        } else if matches!(scenario, TurnScenario::OtherTurnError) {
+            assert_eq!(last.provider_failure_kind(), None);
+        }
         if matches!(scenario, TurnScenario::Readback) {
             // A second query drains the late notification on the same connection.
             let (_, retry) = call(app, post_json(URI, Some(TOKEN), body)).await;
@@ -377,6 +459,15 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
         }
         let journal = std::fs::read_to_string(dir.join("activity.journal.jsonl")).unwrap();
         assert_eq!(journal.lines().count(), 2);
+        if matches!(
+            scenario,
+            TurnScenario::FailedIdle | TurnScenario::FailedReadback
+        ) {
+            let terminal: Value =
+                serde_json::from_str(journal.lines().next_back().unwrap()).unwrap();
+            assert_eq!(terminal["event"]["kind"], "turn_failed");
+            assert_eq!(terminal["event"]["failure_reason"], "usage_exhausted");
+        }
     }
     state.codex_controls.lock().unwrap().clear();
     let result = control.await.unwrap();
@@ -385,10 +476,7 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
     }
     assert_eq!(
         peer.await.unwrap(),
-        (
-            true,
-            !matches!(scenario, TurnScenario::Idle | TurnScenario::FreshIdle)
-        )
+        (true, scenario.outcome() != Some("no_active_turn"))
     );
 }
 
@@ -400,6 +488,22 @@ fn completion(thread: &str, turn: &str, status: &str) -> ClientMessage {
         .to_string()
         .into(),
     )
+}
+
+#[test]
+fn codex_interrupt_failed_snapshot_preserves_usage_on_idle() {
+    interrupt_round_trip(TurnScenario::FailedIdle);
+}
+
+#[test]
+fn codex_interrupt_failed_snapshot_preserves_usage_on_readback() {
+    interrupt_round_trip(TurnScenario::FailedReadback);
+}
+
+#[test]
+fn codex_interrupt_failed_snapshot_prefers_embedded_error_and_ignores_other_turns() {
+    interrupt_round_trip(TurnScenario::EmbeddedFailure);
+    interrupt_round_trip(TurnScenario::OtherTurnError);
 }
 
 #[test]

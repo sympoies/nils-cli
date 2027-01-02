@@ -5,6 +5,8 @@
 
 - Owner interruption records the exact terminal outcome once. Thread-only idle
   and pane markers cannot close a turn.
+- Failed snapshots use the same per-turn error as completion notifications.
+  An embedded classification takes precedence over a pending one.
 
 ### Why / context
 
@@ -17,6 +19,8 @@
 - Five fake app-server cases returned HTTP 200 with an inferred unknown phase
   on main. The route tests check the subsequent phase, source, outcome and
   journal count.
+- Both snapshot paths lost a pending usage error before the repair. The tests
+  check the reason and armed recovery across a late completion with no error.
 
 ### Links
 
