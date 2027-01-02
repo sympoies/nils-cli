@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub enum Operation {
     ApiRead,
     ApiWrite,
+    ProtectionWrite,
     CommentWrite,
     GitRead,
     GitPush,

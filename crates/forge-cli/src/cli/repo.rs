@@ -197,12 +197,30 @@ pub enum RulesetCommand {
         #[arg(value_parser=clap::value_parser!(u64).range(1..))]
         id: u64,
     },
+    /// Replace an existing repository ruleset from a complete JSON file.
+    Replace {
+        #[arg(value_parser=clap::value_parser!(u64).range(1..))]
+        id: u64,
+        #[command(flatten)]
+        input: ProtectionInput,
+    },
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct ProtectionInput {
+    /// Complete replacement JSON. Preview with --dry-run.
+    #[arg(long)]
+    pub file: String,
+    /// Current digest from get or --dry-run. Required to apply.
+    #[arg(long)]
+    pub expected_digest: Option<String>,
 }
 impl RulesetCommand {
     pub(crate) fn operation(&self) -> &'static str {
         match self {
             Self::List => "repo.ruleset.list",
             Self::Get { .. } => "repo.ruleset.get",
+            Self::Replace { .. } => "repo.ruleset.replace",
         }
     }
 }

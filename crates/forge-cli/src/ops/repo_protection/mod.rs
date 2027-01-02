@@ -1,4 +1,6 @@
 //! Governed GitHub repository protection.
+mod replace;
+mod ruleset;
 use super::github_write;
 use crate::{
     backend::{BackendCall, BackendProgram, BackendRunner},
@@ -41,8 +43,7 @@ fn read(ctx: &ProviderContext, op: &str, call: BackendCall) -> Result<Value, For
     serde_json::from_str(&output.stdout).map_err(|_| unknown(op))
 }
 
-fn digest(mut value: Value) -> String {
-    value.sort_all_objects();
+fn digest(value: Value) -> String {
     use std::fmt::Write;
     let mut hex = String::with_capacity(64);
     for byte in Sha256::digest(value.to_string()) {
@@ -88,10 +89,12 @@ fn get_ruleset(ctx: &ProviderContext, op: &str, repo: &str, id: u64) -> Result<V
     Ok(obj)
 }
 
-fn ruleset_digest(obj: &Value) -> String {
+fn ruleset_fields(obj: &Value) -> Value {
     let mut state = obj.clone();
     let fields = state.as_object_mut().expect("validated ruleset");
     for key in [
+        "id",
+        "current_user_can_bypass",
         "_links",
         "node_id",
         "created_at",
@@ -101,7 +104,7 @@ fn ruleset_digest(obj: &Value) -> String {
     ] {
         fields.remove(key);
     }
-    digest(state)
+    state
 }
 
 pub fn ruleset(
@@ -142,8 +145,12 @@ pub fn ruleset(
         }
         RulesetCommand::Get { id } => {
             let obj = get_ruleset(&ctx, op, repo, id)?;
-            data["digest"] = json!(ruleset_digest(&obj));
+            data["digest"] = json!(replace::fingerprint(json!(id), &ruleset_fields(&obj)));
+            data["bypass_actors_visible"] = json!(obj["bypass_actors"].is_array());
             data["ruleset"] = obj;
+        }
+        RulesetCommand::Replace { id, input } => {
+            ruleset::replace(&ctx, repo, id, input, global.dry_run, &mut data)?;
         }
     }
     Ok(emit_success(

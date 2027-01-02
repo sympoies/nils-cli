@@ -27,6 +27,7 @@ pub enum IdentityCommand {
 pub enum IdentityOperation {
     ApiRead,
     ApiWrite,
+    ProtectionWrite,
     GitRead,
     GitPush,
     Commit,
@@ -37,6 +38,7 @@ impl IdentityOperation {
         match self {
             Self::ApiRead => O::ApiRead,
             Self::ApiWrite => O::ApiWrite,
+            Self::ProtectionWrite => O::ProtectionWrite,
             Self::GitRead => O::GitRead,
             Self::GitPush => O::GitPush,
             Self::Commit => O::Commit,

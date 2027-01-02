@@ -3595,6 +3595,24 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ':id:_default' \
 && ret=0
 ;;
+(replace)
+_arguments "${_arguments_options[@]}" : \
+'--file=[Complete replacement JSON. Preview with --dry-run]:FILE:_default' \
+'--expected-digest=[Current digest from get or --dry-run. Required to apply]:EXPECTED_DIGEST:_default' \
+'--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
+json\:"Single-record JSON envelope (snake_case)"))' \
+'--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
+'--provider=[Override auto-detected provider]:PROVIDER:(github gitlab local)' \
+'--host=[Override the forge authority (\`hostname\` or \`hostname\:port\`). With \`--provider\`, a syntactically valid custom authority is accepted unless it is positively identified as the other provider. Without \`--provider\`, the authority must identify a supported provider]:HOST:_default' \
+'--repo=[Override the remote-derived repository path. Accepted shapes\: GitHub \`owner/name\`; GitLab \`group\[/subgroup...\]/project\`; Local \`local\:<slug>\` or \`<slug>\`]:REPOSITORY:_default' \
+'--store-root=[Root directory of the file-backed store used by \`--provider local\`. Overrides the \`FORGE_CLI_LOCAL_STORE\` env var]:path:_files' \
+'--caller-site=[Caller label recorded in identity audit records (\`\[a-z0-9._\:-\]\`, at most 64 bytes). Overrides \`FORGE_CALLER_SITE\`]:LABEL:_default' \
+'--dry-run[Validate and describe the planned operation without applying its mutation. Read-only preflight calls may still run]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':id:_default' \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 ":: :_forge-cli__subcmd__repo__subcmd__ruleset__subcmd__help_commands" \
@@ -3612,6 +3630,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (get)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(replace)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -3858,6 +3880,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (get)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(replace)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -4504,7 +4530,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
         case $line[1] in
             (explain)
 _arguments "${_arguments_options[@]}" : \
-'--operation=[]:OPERATION:(api-read api-write git-read git-push commit)' \
+'--operation=[]:OPERATION:(api-read api-write protection-write git-read git-push commit)' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -4520,7 +4546,7 @@ json\:"Single-record JSON envelope (snake_case)"))' \
 ;;
 (doctor)
 _arguments "${_arguments_options[@]}" : \
-'--operation=[]:OPERATION:(api-read api-write git-read git-push commit)' \
+'--operation=[]:OPERATION:(api-read api-write protection-write git-read git-push commit)' \
 '--format=[Output format (defaults to text)]:FORMAT:((text\:"Human-readable text output (default)"
 json\:"Single-record JSON envelope (snake_case)"))' \
 '--remote=[Git remote whose URL feeds provider detection (default\: \`origin\`)]:REMOTE:_default' \
@@ -5580,6 +5606,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (get)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(replace)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -6865,6 +6895,7 @@ _forge-cli__subcmd__help__subcmd__repo__subcmd__ruleset_commands() {
     local commands; commands=(
 'list:List all applicable rulesets and their sources' \
 'get:Show the ruleset and its current digest' \
+'replace:Replace an existing repository ruleset from a complete JSON file' \
     )
     _describe -t commands 'forge-cli help repo ruleset commands' commands "$@"
 }
@@ -6877,6 +6908,11 @@ _forge-cli__subcmd__help__subcmd__repo__subcmd__ruleset__subcmd__get_commands() 
 _forge-cli__subcmd__help__subcmd__repo__subcmd__ruleset__subcmd__list_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli help repo ruleset list commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__help__subcmd__repo__subcmd__ruleset__subcmd__replace_commands] )) ||
+_forge-cli__subcmd__help__subcmd__repo__subcmd__ruleset__subcmd__replace_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli help repo ruleset replace commands' commands "$@"
 }
 (( $+functions[_forge-cli__subcmd__help__subcmd__repo__subcmd__settings_commands] )) ||
 _forge-cli__subcmd__help__subcmd__repo__subcmd__settings_commands() {
@@ -8772,6 +8808,7 @@ _forge-cli__subcmd__repo__subcmd__help__subcmd__ruleset_commands() {
     local commands; commands=(
 'list:List all applicable rulesets and their sources' \
 'get:Show the ruleset and its current digest' \
+'replace:Replace an existing repository ruleset from a complete JSON file' \
     )
     _describe -t commands 'forge-cli repo help ruleset commands' commands "$@"
 }
@@ -8784,6 +8821,11 @@ _forge-cli__subcmd__repo__subcmd__help__subcmd__ruleset__subcmd__get_commands() 
 _forge-cli__subcmd__repo__subcmd__help__subcmd__ruleset__subcmd__list_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli repo help ruleset list commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__repo__subcmd__help__subcmd__ruleset__subcmd__replace_commands] )) ||
+_forge-cli__subcmd__repo__subcmd__help__subcmd__ruleset__subcmd__replace_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli repo help ruleset replace commands' commands "$@"
 }
 (( $+functions[_forge-cli__subcmd__repo__subcmd__help__subcmd__settings_commands] )) ||
 _forge-cli__subcmd__repo__subcmd__help__subcmd__settings_commands() {
@@ -8913,6 +8955,7 @@ _forge-cli__subcmd__repo__subcmd__ruleset_commands() {
     local commands; commands=(
 'list:List all applicable rulesets and their sources' \
 'get:Show the ruleset and its current digest' \
+'replace:Replace an existing repository ruleset from a complete JSON file' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'forge-cli repo ruleset commands' commands "$@"
@@ -8927,6 +8970,7 @@ _forge-cli__subcmd__repo__subcmd__ruleset__subcmd__help_commands() {
     local commands; commands=(
 'list:List all applicable rulesets and their sources' \
 'get:Show the ruleset and its current digest' \
+'replace:Replace an existing repository ruleset from a complete JSON file' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'forge-cli repo ruleset help commands' commands "$@"
@@ -8946,10 +8990,20 @@ _forge-cli__subcmd__repo__subcmd__ruleset__subcmd__help__subcmd__list_commands()
     local commands; commands=()
     _describe -t commands 'forge-cli repo ruleset help list commands' commands "$@"
 }
+(( $+functions[_forge-cli__subcmd__repo__subcmd__ruleset__subcmd__help__subcmd__replace_commands] )) ||
+_forge-cli__subcmd__repo__subcmd__ruleset__subcmd__help__subcmd__replace_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli repo ruleset help replace commands' commands "$@"
+}
 (( $+functions[_forge-cli__subcmd__repo__subcmd__ruleset__subcmd__list_commands] )) ||
 _forge-cli__subcmd__repo__subcmd__ruleset__subcmd__list_commands() {
     local commands; commands=()
     _describe -t commands 'forge-cli repo ruleset list commands' commands "$@"
+}
+(( $+functions[_forge-cli__subcmd__repo__subcmd__ruleset__subcmd__replace_commands] )) ||
+_forge-cli__subcmd__repo__subcmd__ruleset__subcmd__replace_commands() {
+    local commands; commands=()
+    _describe -t commands 'forge-cli repo ruleset replace commands' commands "$@"
 }
 (( $+functions[_forge-cli__subcmd__repo__subcmd__settings_commands] )) ||
 _forge-cli__subcmd__repo__subcmd__settings_commands() {

@@ -305,7 +305,7 @@ operations:
     schema_version: cli.forge-cli.identity.explain.v1
     summary: Explain principal, matched rule, profile and target without credentials or network.
     inputs:
-      - { name: --operation, type: enum<api-read|api-write|git-read|git-push|commit>, default: api-read }
+      - { name: --operation, type: enum<api-read|api-write|protection-write|git-read|git-push|commit>, default: api-read }
     validations: []
     backends: {}
     output:
@@ -319,7 +319,7 @@ operations:
     schema_version: cli.forge-cli.identity.doctor.v1
     summary: Verify selected credential actor and signing key without provider mutations.
     inputs:
-      - { name: --operation, type: enum<api-read|api-write|git-read|git-push|commit>, default: api-read }
+      - { name: --operation, type: enum<api-read|api-write|protection-write|git-read|git-push|commit>, default: api-read }
     validations: []
     backends: {}
     output:
@@ -2376,8 +2376,34 @@ operations:
         host: string
         repo: string
         ruleset: object
+        bypass_actors_visible: bool
         digest: string
     notes: "Missing bypass_actors means visibility is incomplete."
+
+  - id: repo.ruleset.replace
+    schema_version: cli.forge-cli.repo.ruleset.replace.v1
+    summary: Replace one existing repository-owned GitHub ruleset.
+    inputs:
+      - { name: "<id>", type: integer, required: true }
+      - { name: "--file", type: string, required: true }
+      - { name: "--expected-digest", type: string, required: false }
+    backends:
+      github: { program: gh, argv: [[api, "repos/{repo}/rulesets/{id}"], [api, "repos/{repo}/rulesets/{id}", --method, PUT, --input, "{payload}"], [api, "repos/{repo}/rulesets/{id}"]], env: { GH_HOST: "{resolved_authority}" } }
+      gitlab: provider_unsupported
+    output:
+      data:
+        provider: enum<github>
+        host: string
+        repo: string
+        id: integer
+        digest: string
+        desired_digest: string
+        observed_digest: optional<string>
+        before: object
+        after: object
+        changed: bool
+        dry_run: bool
+    notes: "Expected digest required for application. Read-only preview and identical plans send no mutation."
 
   - id: repo.settings.view
     schema_version: cli.forge-cli.repo.settings.view.v1

@@ -55,10 +55,25 @@ case "$2" in
  repos/example/widget/rulesets\?*) cat pages;;
  repos/example/widget/rulesets/7*)
  if test -n "$DENIED"; then echo "gh: (HTTP $DENIED)" >&2; exit 1; fi
- cat current;;
+ case "$*" in
+ *" --method PUT "*)
+    cat "$6" > sent
+    case "$ACK" in
+      lost) exit 1;;
+      throttle) echo 'API rate limit exceeded' >&2; exit 1;;
+    esac
+    cat after;;
+ *)
+    if test -e changed-policy; then cp changed-policy "$XDG_CONFIG_HOME/forge-cli/identity.toml"; fi
+    if test -e sent; then cat after; else cat current; fi;;
+ esac;;
  *) exit 98;;
 esac
 "#;
+
+fn with_protection() -> String {
+    POLICY.replace("'api_write'", "'api_write','protection_write'")
+}
 
 fn fixture(policy: &str, principal: &str) -> StubEnv {
     let stub = StubEnv::new().gh_stub(GH);
@@ -90,6 +105,36 @@ fn calls(stub: &StubEnv) -> String {
 }
 fn current() -> Value {
     json!({"id":7,"source_type":"Repository","source":"example/widget","name":"checks","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"rules":[{"type":"deletion"}]})
+}
+
+#[test]
+fn protection_grant_does_not_authorize_issue_writes() {
+    let stub = fixture(
+        &POLICY.replace("'api_write'", "'protection_write'"),
+        "writer-a",
+    );
+    let run = |args: &[&str]| {
+        let mut full = vec![
+            "--provider",
+            "github",
+            "--repo",
+            "example/widget",
+            "--format",
+            "json",
+        ];
+        full.extend_from_slice(args);
+        run_forge_cli(&stub, &full)
+    };
+    let explain = run(&["identity", "explain", "--operation", "protection-write"]);
+    assert_eq!(explain.code, 0, "{explain:?}");
+    assert_eq!(
+        parse_envelope(&explain.stdout)["data"]["selection"]["operation"],
+        "protection_write"
+    );
+    let out = run(&["issue", "comment", "1", "--body", "example"]);
+    assert!(out.stdout.contains("identity_operation_denied"), "{out:?}");
+    assert_ne!(out.code, 0);
+    assert!(calls(&stub).is_empty());
 }
 
 #[test]
@@ -190,3 +235,6 @@ fn ruleset_refuses_other_providers_and_wrong_targets() {
         assert!(out.stdout.contains("protection_unknown"), "{out:?}");
     }
 }
+
+#[path = "repo_protection/replace.rs"]
+mod replace;
