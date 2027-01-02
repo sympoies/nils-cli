@@ -66,7 +66,7 @@ pub(super) struct Client<'a> {
 
 enum Evidence {
     Response(Value),
-    Terminal(Outcome),
+    Terminal(Outcome, Option<StructuredFailureKind>),
 }
 
 impl Client<'_> {
@@ -110,7 +110,14 @@ impl Client<'_> {
             return Err(Error::Unsupported);
         }
         let turn_id = match snapshot.get("result").and_then(latest_turn_state) {
-            Some(LatestTurnState::Idle(_)) => return Ok(Outcome::NoActiveTurn),
+            Some(LatestTurnState::Idle(Some(turn_id))) => {
+                let turn = &snapshot["result"]["data"][0];
+                let outcome = Outcome::from_status(turn).expect("terminal latest turn");
+                let failure = self.reducer.resolve_failure_kind(turn_id, turn);
+                self.settle(turn_id, outcome, failure).await;
+                return Ok(Outcome::NoActiveTurn);
+            }
+            Some(LatestTurnState::Idle(None)) => return Ok(Outcome::NoActiveTurn),
             Some(LatestTurnState::InProgress(turn_id)) => turn_id,
             None if thread_not_materialized(&snapshot, thread_id) => {
                 return self.confirm_fresh_idle(thread_id).await;
@@ -136,13 +143,24 @@ impl Client<'_> {
             return Err(Error::OutcomeUnknown);
         }
 
+        let (outcome, failure) = self.await_terminal(id, thread_id, turn_id).await?;
+        self.settle(turn_id, outcome, failure).await;
+        Ok(outcome)
+    }
+
+    async fn await_terminal(
+        &mut self,
+        id: u64,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<(Outcome, Option<StructuredFailureKind>), Error> {
         let response = tokio::time::timeout(
             CONTROL_RESPONSE_TIMEOUT,
             self.receive(Some(id), Some(turn_id)),
         )
         .await;
         match response {
-            Ok(Ok(Evidence::Terminal(outcome))) => return Ok(outcome),
+            Ok(Ok(Evidence::Terminal(outcome, failure))) => return Ok((outcome, failure)),
             Ok(Ok(Evidence::Response(response))) if method_missing(&response) => {
                 return Err(Error::Unsupported);
             }
@@ -157,14 +175,14 @@ impl Client<'_> {
             .query(latest_turn_request(id, thread_id), Some(turn_id))
             .await
         {
-            Ok(Evidence::Terminal(outcome)) => Ok(outcome),
+            Ok(Evidence::Terminal(outcome, failure)) => Ok((outcome, failure)),
             Ok(Evidence::Response(response)) => {
-                if let Some(outcome) = response
+                if let Some(turn) = response
                     .pointer("/result/data/0")
                     .filter(|turn| turn.get("id").and_then(Value::as_str) == Some(turn_id))
-                    .and_then(Outcome::from_status)
+                    && let Some(outcome) = Outcome::from_status(turn)
                 {
-                    return Ok(outcome);
+                    return Ok((outcome, self.reducer.resolve_failure_kind(turn_id, turn)));
                 }
                 // The notification can follow the acknowledgement and snapshot.
                 match tokio::time::timeout(
@@ -173,11 +191,43 @@ impl Client<'_> {
                 )
                 .await
                 {
-                    Ok(Ok(Evidence::Terminal(outcome))) => Ok(outcome),
+                    Ok(Ok(Evidence::Terminal(outcome, failure))) => Ok((outcome, failure)),
                     _ => Err(Error::OutcomeUnknown),
                 }
             }
             Err(_) => Err(Error::OutcomeUnknown),
+        }
+    }
+
+    // Project only after the RPC timers have finished. The activity writer
+    // rechecks the original target while the turn-start gate is still held.
+    async fn settle(
+        &mut self,
+        turn_id: &str,
+        outcome: Outcome,
+        failure: Option<StructuredFailureKind>,
+    ) {
+        if self
+            .reducer
+            .active_turn_id
+            .as_deref()
+            .is_some_and(|active| active != turn_id)
+        {
+            return;
+        }
+        self.reducer.active_turn_id = None;
+        let context = self.context.clone();
+        let record = self.record.clone();
+        let thread_id = self.reducer.thread_id.clone();
+        let turn_id = turn_id.to_owned();
+        let result = tokio::task::spawn_blocking(move || {
+            crate::activity::ingest_codex_interrupt(
+                &context, &record, &thread_id, &turn_id, outcome, failure,
+            )
+        })
+        .await;
+        if !matches!(result, Ok(Ok(_))) {
+            eprintln!("warning: Codex interrupt activity projection degraded");
         }
     }
 
@@ -264,15 +314,18 @@ impl Client<'_> {
             let terminal = turn_id.and_then(|turn_id| {
                 terminal_notification(&value, &self.reducer.thread_id, turn_id)
             });
-            let projected =
-                process_live_message(self.context, self.record, self.reducer, None, &value).await;
             if let Some(outcome) = terminal {
-                if projected.is_err() {
-                    eprintln!("warning: Codex interrupt activity projection degraded");
+                // Consume reducer metadata without racing the ordinary live
+                // completion writer against the owner settlement.
+                let failure = self.reducer.ingest(&value).map(|failure| failure.kind);
+                if matches!(outcome, Outcome::Completed) {
+                    turn_outcome::recover_authentication(self.context, self.record).await;
                 }
-                return Ok(Evidence::Terminal(outcome));
+                return Ok(Evidence::Terminal(outcome, failure));
             }
-            projected.map_err(|_| Error::Unavailable)?;
+            process_live_message(self.context, self.record, self.reducer, None, &value)
+                .await
+                .map_err(|_| Error::Unavailable)?;
         }
     }
 }

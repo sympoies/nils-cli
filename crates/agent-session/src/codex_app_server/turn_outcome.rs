@@ -1,5 +1,49 @@
 use super::*;
 
+impl FailureReducer {
+    /// Both snapshot and notification callers have matched the bound thread and turn.
+    pub(super) fn resolve_failure_kind(
+        &mut self,
+        turn_id: &str,
+        turn: &Value,
+    ) -> Option<StructuredFailureKind> {
+        if turn.get("status")?.as_str()? != "failed" {
+            return None;
+        }
+        // Consume the pending error even when the terminal error takes precedence.
+        let pending =
+            remove_bounded_failure(&mut self.pending_turns, &mut self.pending_order, turn_id)
+                .flatten();
+        insert_bounded_id(
+            &mut self.completed_turns,
+            &mut self.completed_order,
+            turn_id,
+        );
+        turn.pointer("/error/codexErrorInfo")
+            .and_then(StructuredFailureKind::from_codex_error_info)
+            .or(pending)
+    }
+}
+
+pub(super) async fn recover_authentication(context: &CliContext, record: &SessionRecord) {
+    if crate::auth_incident::recovery_pending(context, record) {
+        let recovery_context = context.clone();
+        let recovery_record = record.clone();
+        if !matches!(
+            tokio::task::spawn_blocking(move || crate::auth_incident::recover(
+                &recovery_context,
+                &recovery_record,
+                "healthy",
+                &jiff::Timestamp::now().to_string()
+            ))
+            .await,
+            Ok(Ok(()))
+        ) {
+            eprintln!("warning: provider authentication recovery reporting degraded");
+        }
+    }
+}
+
 /// Feeds a live turn outcome into the activity reducer: a successful
 /// completion closes the bound open turn, a structured failure records why.
 pub(super) async fn ingest(

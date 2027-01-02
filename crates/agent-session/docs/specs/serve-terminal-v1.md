@@ -23,6 +23,18 @@ The provider's `turn/interrupt` acknowledgment is empty. The daemon reports
 returns `no_active_turn` without an interrupt request. The result includes
 `session_id` and `session_incarnation`.
 
+When the provider identifies the exact open turn as terminal, the owner
+records its outcome once and reports authoritative `waiting` without another
+turn. This also applies when the first snapshot already names a terminal
+turn and the route returns `no_active_turn`. A thread-only idle result cannot
+close a turn. A changed binding, newer work or pending attention prevents
+settlement. A journal error leaves the provider response unchanged. A later
+owner request can reconcile the same turn from an exact terminal snapshot.
+
+Pressing Esc without an owner request leaves the existing TUI behavior in
+place. A sustained interrupt marker alone can make a working turn
+[inferred unknown](../turn-state-contract.md#claude-structured-state-source).
+
 The managed path requires Codex **0.151.0** or later, with
 `thread/turns/list` and `turn/interrupt`. Unsupported runtimes return
 `409 codex-interrupt-unsupported`. The route returns

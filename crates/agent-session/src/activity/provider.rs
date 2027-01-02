@@ -1,4 +1,5 @@
 use super::*;
+use crate::codex_app_server::{StructuredFailureKind, interrupt::Outcome};
 
 // Codex passes its whole completion JSON, including conversation content that
 // grows with the session, as one notify argument. The raw cap only bounds the
@@ -318,36 +319,112 @@ pub(crate) fn ingest_codex_app_server_completion(
     thread_id: &str,
     turn_id: &str,
 ) -> Result<ActivityResult, CliError> {
+    let event = codex_terminal_event(runtime_id, thread_id, turn_id, Outcome::Completed, None)?;
+    ingest_event_retry_with_admission(context, id, event, EventAdmission::CodexProtocol)
+}
+
+pub(crate) fn ingest_codex_app_server_failure_with_kind(
+    context: &CliContext,
+    id: &str,
+    runtime_id: &str,
+    thread_id: &str,
+    turn_id: &str,
+    failure_kind: StructuredFailureKind,
+) -> Result<ActivityResult, CliError> {
+    let event = codex_terminal_event(
+        runtime_id,
+        thread_id,
+        turn_id,
+        Outcome::Failed,
+        Some(failure_kind),
+    )?;
+    ingest_event_retry_with_admission(context, id, event, EventAdmission::CodexProtocol)
+}
+
+pub(crate) fn ingest_codex_interrupt(
+    context: &CliContext,
+    record: &SessionRecord,
+    thread_id: &str,
+    turn_id: &str,
+    outcome: Outcome,
+    failure: Option<StructuredFailureKind>,
+) -> Result<ActivityResult, CliError> {
+    let runtime = record.runtime.as_ref().ok_or_else(|| {
+        CliError::data(
+            "runtime-id-missing",
+            "Codex interrupt requires a managed runtime",
+            None,
+        )
+    })?;
+    let event = codex_terminal_event(&runtime.launch_id, thread_id, turn_id, outcome, failure)?;
+    ingest_event_retry_with_admission(
+        context,
+        &record.id,
+        event,
+        EventAdmission::CodexInterrupt {
+            generation: runtime.generation,
+            interrupted: matches!(outcome, Outcome::Interrupted),
+        },
+    )
+}
+
+pub(super) fn interrupt_matches(document: &ActivityDocument, event: &TurnEvent) -> bool {
+    document.provider_session_id == event.provider_session_id
+        // Progress may name a newer turn even when its start hook was missed.
+        && document.last_provider_event_turn_id.as_ref().is_none_or(|id| Some(id) == event.provider_turn_id.as_ref())
+        && document.pending_attention.is_empty()
+        && document.overflow_attention.is_none()
+        && document.state.current_turn.as_ref().is_some_and(|current| {
+            current.attention.is_none() && current.provider_turn_id == event.provider_turn_id
+        })
+}
+
+fn codex_terminal_event(
+    runtime_id: &str,
+    thread_id: &str,
+    turn_id: &str,
+    outcome: Outcome,
+    failure: Option<StructuredFailureKind>,
+) -> Result<TurnEvent, CliError> {
     let provider_session_id =
         projected_provider_identifier(runtime_id, AgentKind::Codex, "session", thread_id)?;
     let provider_turn_id =
         projected_provider_identifier(runtime_id, AgentKind::Codex, "turn", turn_id)?;
-    ingest_event_retry_with_admission(
-        context,
-        id,
-        TurnEvent {
-            schema_version: TURN_EVENT_VERSION.to_string(),
-            event_id: format!("codex-app-server-completed:{provider_turn_id}"),
-            runtime_id: runtime_id.to_string(),
-            provider: AgentKind::Codex.as_str().to_string(),
-            provider_session_id: Some(provider_session_id),
-            provider_turn_id: Some(provider_turn_id),
-            kind: TurnEventKind::TurnCompleted,
-            failure_reason: None,
-            attention_id: None,
-            attention_kind: None,
-            attention_correlation_ambiguous: false,
-            attention_correlation_exact: false,
-            agy_turn: None,
-            tool_call: None,
-            completion_candidate: false,
-            completion_candidate_reason: None,
-            confidence: Confidence::Authoritative,
-            source_kind: SourceKind::ProviderHook,
-            provider_time: None,
+    let label = match outcome {
+        Outcome::Completed => "completed",
+        Outcome::Interrupted => "interrupted",
+        Outcome::Failed => "failure",
+        Outcome::NoActiveTurn => unreachable!("idle alone is not a turn outcome"),
+    };
+    Ok(TurnEvent {
+        schema_version: if failure == Some(StructuredFailureKind::ProviderCapacity) {
+            CODEX_PROTOCOL_TURN_EVENT_VERSION.to_string()
+        } else {
+            TURN_EVENT_VERSION.to_string()
         },
-        EventAdmission::CodexProtocol,
-    )
+        event_id: format!("codex-app-server-{label}:{provider_turn_id}"),
+        runtime_id: runtime_id.to_string(),
+        provider: AgentKind::Codex.as_str().to_string(),
+        provider_session_id: Some(provider_session_id),
+        provider_turn_id: Some(provider_turn_id),
+        kind: if matches!(outcome, Outcome::Failed) {
+            TurnEventKind::TurnFailed
+        } else {
+            TurnEventKind::TurnCompleted
+        },
+        failure_reason: failure.map(|kind| kind.activity_reason().to_string()),
+        attention_id: None,
+        attention_kind: None,
+        attention_correlation_ambiguous: false,
+        attention_correlation_exact: false,
+        agy_turn: None,
+        tool_call: None,
+        completion_candidate: false,
+        completion_candidate_reason: None,
+        confidence: Confidence::Authoritative,
+        source_kind: SourceKind::ProviderHook,
+        provider_time: None,
+    })
 }
 
 /// Project a resumed Codex thread's live turn start into the activity fence.

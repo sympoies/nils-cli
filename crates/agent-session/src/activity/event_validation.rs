@@ -1,6 +1,12 @@
 use super::*;
 use jiff::ZonedDateTime;
 
+impl EventAdmission {
+    pub(super) fn is_codex_protocol(self) -> bool {
+        matches!(self, Self::CodexProtocol | Self::CodexInterrupt { .. })
+    }
+}
+
 pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Result<(), CliError> {
     agy_turn::validate(event)?;
     if let Some(reason) = event.completion_candidate_reason
@@ -29,7 +35,7 @@ pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Re
         ));
     }
     let schema_supported = event.schema_version == TURN_EVENT_VERSION
-        || (admission == EventAdmission::CodexProtocol
+        || (admission.is_codex_protocol()
             && event.schema_version == CODEX_PROTOCOL_TURN_EVENT_VERSION);
     if !schema_supported {
         return Err(CliError::data(
@@ -115,7 +121,7 @@ pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Re
         };
         let claude = event.provider == "claude" && call.is_well_formed();
         let command = event.provider == "codex"
-            && admission == EventAdmission::CodexProtocol
+            && admission.is_codex_protocol()
             && event.schema_version == CODEX_PROTOCOL_TURN_EVENT_VERSION
             && event.provider_session_id.is_some()
             && event.provider_turn_id.is_some()
@@ -147,7 +153,7 @@ pub(super) fn validate_event(event: &TurnEvent, admission: EventAdmission) -> Re
                 | "max_output_tokens"
                 | "unknown"
         ) || (reason == "provider_capacity"
-            && admission == EventAdmission::CodexProtocol
+            && admission.is_codex_protocol()
             && event.schema_version == CODEX_PROTOCOL_TURN_EVENT_VERSION)
             || (reason == agent_hook::claude_failure::OAUTH_REVOKED_REASON
                 && event.provider == "claude"
