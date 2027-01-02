@@ -617,14 +617,72 @@ long, such as a test suite. An optional `Cwd` must be an absolute path string
 that resolves inside the workspace or the session's private temporary
 directory.
 
-agy 1.6.2 lists one more optional command field, `IsDaemon` (boolean), and
-sends it when it is asked for a background process. It stays refused
-([#5113](https://github.com/sympoies/nils-cli/issues/5113)).
-
 An `args` copy, if present, equals `rawInput`. A missing, empty, NUL-bearing or
 over-8-KiB `CommandLine`, unknown keys, wrong types and invalid directories are
 refused. Approved commands are provider work, not denials. Everything else is
 rejected and counted in `restricted_denial_count`.
+
+#### Background commands
+
+agy 1.6.2 lists `IsDaemon` as an optional boolean. The bridge refuses
+the field even when it is `false`
+([#5113](https://github.com/sympoies/nils-cli/issues/5113)). The audit needs no
+extra flag because `refused_field` already identifies `IsDaemon` without
+retaining the value or command text.
+
+**Measured on Linux with agy 1.6.7.** In a disposable
+`agy acp --stdio --process-per-session` session, a test client approved one
+local daemon. All tool events below carried the same call ID.
+
+1. An `execute` `tool_call` arrived as `in_progress`, then a
+   `tool_call_update` changed it to `pending`.
+2. `session/request_permission` carried that pending call. Its `rawInput`
+   contained `CommandLine`, `IsDaemon: true`, `WaitMsBeforeAsync` and
+   `toolSummary`. After `allow_once`, a `tool_call_update` returned the
+   status to `in_progress`.
+3. After an assistant message and usage update, `session/prompt` returned
+   `end_turn`. The daemon was still running as a process session leader.
+   A second prompt over ACP also reached `end_turn` while it ran.
+4. Only after the daemon exited did `tool_call_update` report `completed`.
+   Two `agent_message_chunk` updates and a `usage_update` followed.
+
+**Measured on Linux with a fake ACP provider and real children.** The
+managed session stayed `working` when the provider sent `end_turn` with
+the tool call open. With a synthetic `completed` update before `end_turn`,
+it showed `waiting` while the child ran. Each case used a private tmux
+socket and checked child exit independently with Linux pidfds.
+
+| Operation | Result with a dedicated tmux pane cgroup |
+| --- | --- |
+| Stop or delete | Ended the children, including a separate process group, a new process session and a reparented session leader with or without inherited markers. |
+| Delete if idle | Refused the open call with `session-status-unknown` and left the child running. After synthetic completion it ended the same kinds of children as delete. |
+| Restart | Returned `session-not-resumable` and left the original session and children running. |
+
+A separate Linux control simulated a survivor outside the pane cgroup. A helper
+carried both runtime markers but was never a child of agy. Stop returned
+success while it ran. Both delete paths retained the record and reported
+`process-still-running`, with the PID, command name and
+`session-marker/runtime-marker` boundary in `blocking_processes`. The
+probe reaped the helper and removed the session.
+
+**Inferred from the [turn tracker](../../src/agy/turn.rs).** An open call
+at normal turn end closes input. A late completion cannot reopen it, and
+the later message chunks lack a prompt ID to distinguish them from work on
+a new turn.
+
+**Inferred from macOS source, untested.** [Stop](../../src/runtime_teardown.rs)
+signals the verified pane process group. [Delete](../../src/delete_recovery.rs)
+also checks both runtime markers and can target
+[marked orphans](../../src/delete_recovery/macos_orphans.rs) by audit token.
+[Idle deletion](../../src/delete_recovery/idle/agy.rs)
+additionally checks descendants captured before teardown. A daemon already
+reparented outside the group with unreadable or absent markers can escape
+all three checks.
+
+Before approval, the bridge needs proof that foreground work has ended
+while the daemon runs, and a way to attribute late updates across turns.
+Both platforms need reliable ownership of detached processes so stop and
+delete can terminate them or report the survivors instead of succeeding.
 
 ### Audit record
 
