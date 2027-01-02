@@ -98,15 +98,32 @@ fn publisher_fixture(
     stub.gh_stub(
         r#"#!/bin/sh
 root=${0%/*}
+log="$root/publisher-reads"
 case "$*" in
-  "api graphql "*'comments(first:'*) exec cat "$root/publisher-ledger.json" ;;
-  'api repos/acme/widgets/issues/7/comments?per_page=100&page=1')
-    if [ -f "$root/deny-publisher-read" ]; then
-      echo 'HTTP 403: Resource not accessible by integration' >&2
+  "api graphql "*'comments(first:'*)
+    echo ledger >> "$log"
+    exec cat "$root/publisher-ledger.json" ;;
+esac
+if [ "$1 $2" = 'api repos/acme/widgets/issues/7/comments?per_page=100&page=1' ]; then
+  if [ -f "$root/deny-publisher-read" ]; then
+    echo 403 >> "$log"
+    echo 'HTTP 403: Resource not accessible by integration' >&2
+    exit 1
+  fi
+  if [ "$3" = --include ]; then
+    checksum=$(cksum < "$root/publisher-rest.json")
+    tag="\"${checksum%% *}\""
+    if [ "$4" = -H ] && [ "$5" = "If-None-Match: $tag" ]; then
+      echo 304 >> "$log"
+      printf 'HTTP/2 304 Not Modified\r\nETag: %s\r\n\r\n' "$tag"
+      echo 'gh: HTTP 304' >&2
       exit 1
     fi
-    exec cat "$root/publisher-rest.json" ;;
-esac
+    printf 'HTTP/2 200 OK\r\nETag: %s\r\n\r\n' "$tag"
+  fi
+  echo 200 >> "$log"
+  exec cat "$root/publisher-rest.json"
+fi
 exec "$root/gh-inner" "$@"
 "#,
     )
@@ -433,7 +450,51 @@ fn user_binding_rejects_forged_or_unverifiable_comments() {
         let stub = super::app_assignment::with_app(stub);
         install_user_policy(&stub, false);
         assert_unavailable(&stub);
+        let expected = match case {
+            // A mismatched repository cannot select the publisher binding.
+            "repository" => "ledger\n",
+            "denied" => "ledger\n403\n",
+            _ => "ledger\n200\n",
+        };
+        assert_eq!(publisher_reads(&stub), expected, "{case}");
         assert!(!stub.tempdir.path().join("reader-calls").exists(), "{case}");
+    }
+}
+
+fn publisher_reads(stub: &StubEnv) -> String {
+    fs::read_to_string(stub.tempdir.path().join("publisher-reads")).unwrap()
+}
+
+#[test]
+fn changed_actor_or_app_invalidates_revalidated_publisher_evidence() {
+    let seeded = records(handoff(None), None);
+    for (field, changed_id) in [("user", ACTOR + 1), ("performed_via_github_app", APP + 1)] {
+        let stub =
+            super::app_assignment::with_app(publisher_fixture(&seeded, REPOSITORY, |_, _| {}));
+        set_reader(&stub, "review-app[bot]", "OWNER");
+        install_policy(&stub, true);
+        for not_modified in [0, 1] {
+            let out = inspect_handoff(&stub);
+            assert_eq!(out.code, 0, "{}", out.stdout);
+            let envelope = parse_envelope(&out.stdout);
+            assert_eq!(envelope["provider_calls"]["not_modified"], not_modified);
+            assert_eq!(
+                envelope["data"]["state_tip_digest"],
+                seeded[0].record_digest
+            );
+        }
+        assert_eq!(publisher_reads(&stub), "ledger\n200\nledger\n304\n");
+
+        let path = stub.tempdir.path().join("publisher-rest.json");
+        let mut comments: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        comments[0][field]["id"] = json!(changed_id);
+        fs::write(path, comments.to_string()).unwrap();
+        assert_unavailable(&stub);
+        assert_eq!(
+            publisher_reads(&stub),
+            "ledger\n200\nledger\n304\nledger\n200\n",
+            "{field}"
+        );
     }
 }
 

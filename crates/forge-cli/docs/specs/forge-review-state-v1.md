@@ -633,6 +633,8 @@ gate, and commands outside this budget keep their existing behaviour.
   and unmet policy retain `awaiting-designated-review` without `approval`;
   provider and incomplete snapshot errors remain failures. Inspection never
   appends a ledger record. Other operations omit `approval`.
+  Managed inspection [revalidates REST evidence](forge-cli-spec-v1.md#conditional-github-reads)
+  on every use. It always reads the ledger and recomputes the decision.
   Consumers requiring final approval must select the strict policy or inspect
   `approval.state`; existing `status: reviewed` alone does not mean final
   delivery approval. Independent delivery checks still apply.

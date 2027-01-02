@@ -79,7 +79,8 @@ impl Key {
 
     pub fn load(&self) -> Option<Entry> {
         let store = Store::open_dir("responses", false)?;
-        let _lock = store.lock("responses", Duration::from_millis(20)).ok()?;
+        // Atomic rename gives each reader one complete file. Expiry cleanup
+        // may unlink a concurrent replacement, which only costs a cache miss.
         self.read(&store, now())
     }
 
@@ -130,8 +131,9 @@ impl Key {
         if bytes.len() as u64 > ENTRY_LIMIT {
             return Ok(());
         }
-        let _lock = store.lock("responses", Duration::from_millis(20))?;
-        prune(store, stored_at, TOTAL_LIMIT - bytes.len() as u64)?;
+        let _lock = store.lock("responses", Duration::from_secs(1))?;
+        // A preceding writer may have published after this entry was prepared.
+        prune(store, now(), TOTAL_LIMIT - bytes.len() as u64)?;
         store.publish(&self.0, &bytes)
     }
 }
@@ -187,6 +189,54 @@ mod tests {
             dir: dir.path().into(),
         };
         (dir, store)
+    }
+
+    fn with_response_store(test: impl FnOnce(Store, Key)) {
+        let lock = nils_test_support::GlobalStateLock::new();
+        let state = tempfile::tempdir().unwrap();
+        let _env = nils_test_support::EnvGuard::set(
+            &lock,
+            "XDG_STATE_HOME",
+            state.path().to_str().unwrap(),
+        );
+        test(
+            Store::open_dir("responses", true).unwrap(),
+            Key("review".into()),
+        );
+    }
+
+    #[test]
+    fn load_reads_a_complete_entry_while_a_writer_holds_the_lock() {
+        with_response_store(|store, key| {
+            key.save("\"one\"", "complete");
+            let _writer = store.lock("responses", Duration::ZERO).unwrap();
+            assert_eq!(
+                key.load().map(Entry::into_body).as_deref(),
+                Some("complete")
+            );
+        });
+    }
+
+    #[test]
+    fn save_waits_for_a_contending_writer_to_publish() {
+        with_response_store(|store, key| {
+            let writer = store.lock("responses", Duration::ZERO).unwrap();
+            let path = store.path(&key.0);
+            std::thread::scope(|scope| {
+                // Hold past the short contention window and verify that the
+                // second writer publishes only after the lock is released.
+                scope.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    assert!(!path.exists());
+                    drop(writer);
+                });
+                key.save("\"two\"", "replacement");
+            });
+            assert_eq!(
+                key.load().map(Entry::into_body).as_deref(),
+                Some("replacement")
+            );
+        });
     }
 
     #[test]
