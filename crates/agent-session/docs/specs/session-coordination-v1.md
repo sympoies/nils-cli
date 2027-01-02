@@ -700,7 +700,9 @@ On success the daemon answers HTTP 201 with `{"schema_version": "agent-session.c
 aggregator's public projection of the created session, including its `id`. The CLI wraps it as
 `cli.agent-session.console-start.v1`. An aggregator failure keeps its code and a bounded single-line
 message when both have a safe shape: `ownership-unknown`, `machine-forbidden`, and
-`session-incarnation-conflict` use the data exit class, and `invalid-request` the usage class.
+`session-incarnation-conflict` use the data exit class, and `invalid-request` and
+`request-too-large` the usage class. An unsafe or missing `request-too-large` message falls back to
+generic request-size wording; it never invents a byte limit.
 
 An aggregator 401, a network failure, an unreadable body, or an unsafe code fails with
 `console-start-unavailable` (HTTP 502). The request timeout is 120 seconds, because a create that pastes
