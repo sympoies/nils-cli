@@ -282,6 +282,44 @@ fn resume_show_reports_mail_the_predecessor_incarnation_already_handled() {
     assert_eq!(other.stdout_json()["error"]["code"], "message-not-found");
 }
 
+/// Mail that expired unread was never handled by any incarnation, so the
+/// restart refusal must not claim it was. It keeps the code `message show`
+/// already returns for expired mail (`sympoies/nils-cli#5680`).
+#[test]
+fn resume_show_does_not_call_unhandled_expired_mail_handled() {
+    let fixture = Fixture::new();
+    let (record_a, incarnation_a, capability_a) = fixture.resume();
+    fixture.stop(&record_a, &capability_a);
+    let expired = "00000000-0000-4000-8000-000000000023";
+    let mut expired_message = message(expired, "peer", RECIPIENT, &incarnation_a, "unread");
+    expired_message["expires_at_epoch"] = json!(jiff::Timestamp::now().as_second() - 1);
+    fixture.seed(vec![expired_message]);
+
+    // The carry moves only unexpired unread mail, so this stays behind.
+    let (_record_b, incarnation_b, capability_b) = fixture.resume();
+    assert_ne!(incarnation_a, incarnation_b);
+    assert_eq!(
+        fixture.stored(expired)["recipient_incarnation"],
+        incarnation_a.as_str(),
+        "expired unread mail is not carried to the new incarnation"
+    );
+
+    let refused = fixture.show(&capability_b, expired);
+    assert_ne!(refused.code, 0, "stdout={}", refused.stdout_text());
+    let error = refused.stdout_json()["error"].clone();
+    assert_eq!(
+        error["code"], "message-expired",
+        "mail that expired unread was never handled, so the refusal must not say it was"
+    );
+    let disclosed = refused.stdout_text();
+    for secret in ["body", "peer", "handoff"] {
+        assert!(
+            !disclosed.contains(secret),
+            "the refusal must not disclose content, sender or category ({secret}): {disclosed}"
+        );
+    }
+}
+
 /// Persisted unread peer mail must follow the same session across `resume`
 /// (`sympoies/nils-cli#2302`): only the exact predecessor incarnation's unread,
 /// unexpired mail moves, sender and creation time are preserved, the carry is

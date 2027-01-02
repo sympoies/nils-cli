@@ -1540,13 +1540,12 @@ pub(super) fn find_recipient_message_mut<'a>(
 }
 
 /// `message show` lookup that explains a miss which is this session's own
-/// pre-restart history. Same-session resume continuity carries only unread
-/// mail, so mail an earlier incarnation of the same session ID already handled
-/// stays retained there and can never be shown again
-/// (`sympoies/nils-cli#5680`). The explanation names no body, sender or
-/// category. Mail of another session ID, and mail persisted before the current
-/// session record was created, belongs to no incarnation of this session and
-/// stays an ordinary miss.
+/// pre-restart history. Same-session resume continuity carries only unread,
+/// unexpired mail, so everything else stays retained with the incarnation that
+/// saw it and can never be shown again (`sympoies/nils-cli#5680`). Mail of
+/// another session ID, and mail persisted before the current session record
+/// was created, belongs to no incarnation of this session and stays an
+/// ordinary miss.
 pub(super) fn find_message_to_show_mut<'a>(
     registry: &'a mut Registry,
     session_id: &str,
@@ -1560,7 +1559,7 @@ pub(super) fn find_message_to_show_mut<'a>(
             && message.recipient_incarnation == incarnation
     });
     let Some(shown) = shown else {
-        return Err(handled_before_restart(
+        return Err(retained_predecessor_miss(
             registry,
             session_id,
             incarnation,
@@ -1572,12 +1571,14 @@ pub(super) fn find_message_to_show_mut<'a>(
     Ok(&mut registry.messages[shown])
 }
 
-/// Whether the requested mail belongs to this session ID under an earlier
-/// incarnation, which is the one miss `message show` explains distinctly.
-/// Reuses the resume carry's own boundary: mail persisted before the session
-/// record existed belongs to an earlier session that reused the ID
-/// (`sympoies/nils-cli#5680`).
-fn handled_before_restart(
+/// Which refusal a miss deserves for mail retained by an earlier incarnation
+/// of this session ID. Only mail an incarnation really read or acknowledged
+/// was handled. Mail that expired unread was never handled, so it keeps the
+/// code `message show` already returns for expired mail, and any other
+/// retained state stays an ordinary miss. Reuses the resume carry's own
+/// boundary: mail persisted before the session record existed belongs to an
+/// earlier session that reused the ID (`sympoies/nils-cli#5680`).
+fn retained_predecessor_miss(
     registry: &Registry,
     session_id: &str,
     incarnation: &str,
@@ -1590,13 +1591,17 @@ fn handled_before_restart(
     registry
         .messages
         .iter()
-        .any(|message| {
+        .find(|message| {
             message.message_id == message_id
                 && message.recipient_session_id == session_id
                 && message.recipient_incarnation != incarnation
                 && !persisted_before(message, session_created)
         })
-        .then(message_handled_before_restart)
+        .map(|message| match message.state.as_str() {
+            "read" | "acknowledged" => message_handled_before_restart(),
+            "expired" => message_expired(),
+            _ => message_not_found(),
+        })
 }
 
 /// Optional current message shape: absence means no reply obligation.
@@ -1712,9 +1717,8 @@ pub(super) fn message_expired() -> CliError {
     CliError::data("message-expired", "coordination message has expired", None)
 }
 
-/// Refusal for mail this session already handled before a restart. It carries
-/// no message content, so a recipient cannot tell it from an ordinary miss by
-/// reading the body, sender or category
+/// Refusal for mail this session already handled before a restart. The
+/// refusal carries no message content: no body, no sender, no category
 /// (`sympoies/nils-cli#5680`).
 fn message_handled_before_restart() -> CliError {
     CliError::data(
