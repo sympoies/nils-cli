@@ -1059,7 +1059,7 @@ _codex__cli() {
             return 0
             ;;
         codex__cli__auth__refresh)
-            opts="-h --format --json --help"
+            opts="-h --format --json --discard-unsaved --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1136,7 +1136,7 @@ _codex__cli() {
             return 0
             ;;
         codex__cli__auth__remote__pull)
-            opts="-h --format --json --ssh --name --access-only --write-active --refresh --help"
+            opts="-h --format --json --ssh --name --access-only --write-active --discard-unsaved --refresh --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

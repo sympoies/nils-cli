@@ -66,7 +66,7 @@ enum ModelChoice<'a> {
 
 impl IsolatedHome {
     fn create() -> Result<Self, String> {
-        super::refresh_remote_auth_before_exec();
+        super::refresh_remote_auth_before_exec()?;
         Self::create_without_refresh()
     }
 

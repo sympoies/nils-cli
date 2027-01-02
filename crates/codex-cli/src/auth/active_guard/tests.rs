@@ -96,3 +96,26 @@ fn a_login_written_by_an_outside_program_after_the_archive_is_kept() {
     assert_eq!(fs::read_to_string(&active).unwrap(), outside);
     assert_eq!(archived(&dir), [login("a", "first")]);
 }
+
+#[test]
+fn remote_pull_protects_the_locked_snapshot_and_rechecks_before_writing() {
+    let lock = GlobalStateLock::new();
+    let (dir, _env, active) = fixture(&lock);
+    nils_test_support::write_exe(
+        dir.path(),
+        "ssh",
+        r#"#!/bin/sh
+echo '{"tokens":{"access_token":"incoming"}}'
+"#,
+    );
+    let _path = nils_test_support::prepend_path(&lock, dir.path());
+    BEFORE_LOCK.set(Some(write_later(&active, login("a", "rotated"))));
+    AFTER_PROTECT.set(Some(write_later(&active, login("a", "outside"))));
+    let failure =
+        crate::auth::remote::pull_access_only_to_active("authority", "next", false, false)
+            .unwrap_err();
+    assert_eq!(failure.code, "login-protection-failed");
+    assert_eq!(failure.details.unwrap()["auth_written"], false);
+    assert!(fs::read_to_string(&active).unwrap() == login("a", "outside"));
+    assert!(archived(&dir) == [login("a", "rotated")]);
+}

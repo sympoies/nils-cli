@@ -22,20 +22,20 @@ pub(super) enum RefreshOutputMode {
 }
 
 pub fn run(args: &[String]) -> Result<i32> {
-    run_with_mode(args, RefreshOutputMode::Text, None)
+    run_with_mode(args, RefreshOutputMode::Text, None, false)
 }
 
-pub fn run_with_json(args: &[String], output_json: bool) -> Result<i32> {
+pub fn run_with_json(args: &[String], discard_unsaved: bool, output_json: bool) -> Result<i32> {
     let mode = if output_json {
         RefreshOutputMode::Json
     } else {
         RefreshOutputMode::Text
     };
-    run_with_mode(args, mode, None)
+    run_with_mode(args, mode, None, discard_unsaved)
 }
 
 pub fn run_silent(args: &[String]) -> Result<i32> {
-    run_with_mode(args, RefreshOutputMode::Silent, None)
+    run_with_mode(args, RefreshOutputMode::Silent, None, false)
 }
 
 pub(crate) fn after_unauthorized(args: &[String], silent: bool, rejected: &str) -> Result<i32> {
@@ -44,7 +44,7 @@ pub(crate) fn after_unauthorized(args: &[String], silent: bool, rejected: &str) 
     } else {
         RefreshOutputMode::Text
     };
-    run_with_mode(args, mode, Some(rejected))
+    run_with_mode(args, mode, Some(rejected), false)
 }
 
 fn failure(mode: RefreshOutputMode, code: &str, message: String, exit: i32) -> Result<i32> {
@@ -63,6 +63,7 @@ fn run_with_mode(
     args: &[String],
     output_mode: RefreshOutputMode,
     rejected: Option<&str>,
+    discard_unsaved: bool,
 ) -> Result<i32> {
     let output_json = output_mode == RefreshOutputMode::Json;
     let output_text = output_mode == RefreshOutputMode::Text;
@@ -75,7 +76,7 @@ fn run_with_mode(
     if args.is_empty() {
         match remote::configured_pull_for_target_from_env(&target_file) {
             Ok(Some(config)) => {
-                return run_remote_refresh(&target_file, &config, output_mode);
+                return run_remote_refresh(&target_file, &config, output_mode, discard_unsaved);
             }
             Ok(None) => {}
             Err(err) => {
@@ -89,6 +90,14 @@ fn run_with_mode(
         }
     }
 
+    if discard_unsaved {
+        return failure(
+            output_mode,
+            "invalid-usage",
+            "--discard-unsaved requires a configured remote refresh".into(),
+            64,
+        );
+    }
     if !target_file.is_file() {
         if output_json {
             output::emit_error(
@@ -359,6 +368,7 @@ pub(super) fn local(
                 refreshed: true,
                 synced,
                 refreshed_at: Some(now_iso),
+                archived_files: Vec::new(),
                 remote_sync: None,
                 remote_ssh: None,
                 remote_name: None,
@@ -412,12 +422,17 @@ fn run_remote_refresh(
     target_file: &Path,
     config: &remote::ConfiguredRemotePull,
     output_mode: RefreshOutputMode,
+    discard_unsaved: bool,
 ) -> Result<i32> {
     let output_json = output_mode == RefreshOutputMode::Json;
     let output_text = output_mode == RefreshOutputMode::Text;
 
-    let pull = match remote::pull_access_only_to_active(&config.ssh, &config.name, config.refresh)?
-    {
+    let pull = match remote::pull_access_only_to_active(
+        &config.ssh,
+        &config.name,
+        config.refresh,
+        discard_unsaved,
+    ) {
         Ok(result) => result,
         Err(err) => {
             let exit_code = err.exit_code;
@@ -434,11 +449,6 @@ fn run_remote_refresh(
         }
     };
 
-    let refreshed_at = crate::auth::last_refresh_from_auth_file(Path::new(&pull.auth_file))
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
-
     if output_json {
         output::emit_result(
             "auth refresh",
@@ -447,7 +457,8 @@ fn run_remote_refresh(
                 refused: Vec::new(),
                 refreshed: true,
                 synced: false,
-                refreshed_at: Some(refreshed_at),
+                refreshed_at: pull.refreshed_at,
+                archived_files: pull.archived_files,
                 remote_sync: Some(true),
                 remote_ssh: Some(config.ssh.clone()),
                 remote_name: Some(config.name.clone()),

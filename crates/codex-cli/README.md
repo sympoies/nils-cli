@@ -178,8 +178,8 @@ Agent flag notes:
   exports the authority's current access/id/account fields. SSH finishes before pull locks and rereads the local login.
   Each export, including a fallback after a failed refresh, passes `-o ControlPath=none` to SSH to open its own connection.
   SSH still uses the configured host alias, keys and port.
-  **Save an unsaved active login first** with `codex-cli auth save <name>`. An explicit pull replaces the active login
-  even when no stored copy exists, which can remove the only local refresh token.
+  Remote imports preserve the authority's `last_refresh`. If it is missing, the import removes the old timestamp cache
+  and leaves the time unknown. A local token exchange still records the exchange time.
 - `remote export --name <secret> --access-only [--refresh]`: Print a stored secret's access-only payload for the SSH transport. This is the
   authority half of `remote pull` and is hidden from `--help`. The payload carries live access tokens, so a terminal stdout is refused: no
   payload is printed on either stream, the command exits `64`, and stderr names the refusal and `--allow-tty`. The refusal precedes
@@ -191,7 +191,8 @@ Agent flag notes:
 
 #### Unsaved logins
 
-`auth use` and `auth login` replace the active login. If that would lose a refresh token, they first archive the login in
+`auth use`, `auth login` and `auth remote pull` can replace the active login. The same applies to configured remote
+refreshes, including `auth auto-refresh` and refresh before execution. Before losing a refresh token they archive the login in
 `recovery/` inside the resolved secret directory (`CODEX_SECRET_DIR`, or `~/.config/codex_secrets` by default). The directory
 has mode `0700` and each file has mode `0600`. The commands compare the active login with the stored logins for the same
 identity and account. `auth use` does this after its usual sync, and `auth login` never syncs.
@@ -210,14 +211,17 @@ identity and account. `auth use` does this after its usual sync, and `auth login
 - Each new archive prints one line on stderr and appears in `result.archived_files`. Neither contains credential content. An
   identical login is archived only once.
 - If the login cannot be read, locked or archived, the command exits `1` and keeps it. `auth login` then does not start Codex.
-- `--discard-unsaved` skips the archive, and the refresh token is lost. No environment variable does this.
+- If protection fails before execution, the command stops without running the prompt. A transport error still allows
+  execution with the existing login.
+- `--discard-unsaved` skips the archive and can lose the refresh token. Only explicit `auth login`, `auth use`,
+  `auth remote pull` and configured remote `auth refresh` accept it. No environment variable or confirmation enables it.
 - To restore a login, copy the archive into the secret directory under a new name, then switch to it:
   `cp "$CODEX_SECRET_DIR/recovery/<file>.login" "$CODEX_SECRET_DIR/<name>.json"` and `codex-cli auth use <name>`.
 - Archives do not expire, and no profile command lists, syncs or removes them. They hold live credentials, so delete the
   files you no longer need.
 - `auth login` releases the credential locks before Codex starts, because Codex waits for you while other writers wait only
   ten seconds. A program that changes the login after that point is not covered by the archive. A program that ignores the
-  locks can also change the login during `auth use`; the command checks once more just before it writes.
+  locks can also change the login during `auth use` or remote import. Both recheck the login just before writing.
 
 Auth examples:
 

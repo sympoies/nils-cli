@@ -306,6 +306,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--format=[Output format (\`text\` or \`json\`)]:format:(text json)' \
 '(--format)--json[Hidden alias for \`--format json\` (kept for backwards compatibility)]' \
+'()--discard-unsaved[Skip the unsaved login archive when importing remote auth]' \
 '-h[Print help]' \
 '--help[Print help]' \
 '::secret -- Secret name or secret.json; defaults to the active auth file:_default' \
@@ -365,6 +366,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--format)--json[Hidden alias for \`--format json\` (kept for backwards compatibility)]' \
 '--access-only[Import access/id/account fields only; write only a local refresh_token placeholder]' \
 '--write-active[Write the pulled auth payload into CODEX_AUTH_FILE]' \
+'--discard-unsaved[Replace an unsaved login without archiving it first (its refresh token is lost)]' \
 '--refresh[Ask the remote authority to refresh the named secret before export]' \
 '-h[Print help]' \
 '--help[Print help]' \

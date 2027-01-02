@@ -323,6 +323,9 @@ pub enum AuthCommand {
     Refresh {
         #[command(flatten)]
         output: OutputModeArgs,
+        /// Skip the unsaved login archive when importing remote auth
+        #[arg(long, conflicts_with = "secret")]
+        discard_unsaved: bool,
         /// Secret name or secret.json; defaults to the active auth file
         #[arg(id = "secret", value_name = "secret")]
         name: Option<String>,
@@ -375,6 +378,9 @@ pub enum AuthRemoteCommand {
         /// Write the pulled auth payload into CODEX_AUTH_FILE
         #[arg(long = "write-active")]
         write_active: bool,
+        /// Replace an unsaved login without archiving it first (its refresh token is lost)
+        #[arg(long)]
+        discard_unsaved: bool,
         /// Ask the remote authority to refresh the named secret before export
         #[arg(long = "refresh")]
         refresh: bool,

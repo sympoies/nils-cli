@@ -249,7 +249,7 @@ printf '%s\n' "$REMOTE_AUTH_PAYLOAD"
 }
 
 #[test]
-fn auth_remote_pull_persists_fallback_last_refresh_when_remote_omits_it() {
+fn auth_remote_pull_clears_stale_timestamp_when_remote_omits_it() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let stubs = dir.path().join("stubs");
     fs::create_dir_all(&stubs).expect("stubs dir");
@@ -257,6 +257,9 @@ fn auth_remote_pull_persists_fallback_last_refresh_when_remote_omits_it() {
     let auth_file = dir.path().join("auth.json");
     let cache = dir.path().join("cache");
     fs::create_dir_all(&cache).expect("cache dir");
+
+    let stamp = cache.join("auth.json.timestamp");
+    fs::write(&stamp, "2024-01-01T00:00:00Z").unwrap();
 
     write_exe(
         &stubs,
@@ -297,14 +300,8 @@ printf '%s\n' "$REMOTE_AUTH_PAYLOAD"
     let applied: Value =
         serde_json::from_str(&fs::read_to_string(&auth_file).expect("read auth file"))
             .expect("applied auth json");
-    let last_refresh = applied["last_refresh"]
-        .as_str()
-        .expect("fallback last_refresh");
-    assert!(last_refresh.ends_with('Z'));
-    assert_eq!(
-        fs::read_to_string(cache.join("auth.json.timestamp")).expect("read timestamp"),
-        last_refresh
-    );
+    assert!(applied.get("last_refresh").is_none());
+    assert!(!stamp.exists());
 }
 
 #[test]

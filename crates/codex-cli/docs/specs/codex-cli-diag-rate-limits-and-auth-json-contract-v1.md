@@ -109,14 +109,15 @@ Stable (safe for strict parsing):
   - `auth login`: `method` (`chatgpt-browser|chatgpt-device-code|api-key`),
     `provider` (`chatgpt|openai-api`), `completed`
   - `auth use`: `target`, `matched_secret`, `applied`, `auth_file`
-  - `auth use` and `auth login` also include `result.archived_files` when they archived an unsaved login. It lists the
-    paths of the new files. `auth login` can list two, one for the configured active file and one for the
+  - `auth use`, `auth login`, `auth remote pull` and remote `auth refresh` or `auth auto-refresh` include
+    `result.archived_files` when they archived an unsaved login. It lists the paths of the new files.
+    `auth login` can list two, one for the configured active file and one for the
     upstream file. The array is omitted when nothing new was written, also when an identical login was already archived.
     The same paths go to stderr, one line each, so they are also known when the upstream login fails.
   - `auth save`: `auth_file`, `target_file`, `saved`, `overwritten`
     (`true` when an existing target file is replaced)
   - `auth remove`: `target_file`, `removed`
-  - `auth refresh`: `target_file`, `refreshed`, `synced`, `refreshed_at`
+  - `auth refresh`: `target_file`, `refreshed`, `synced`, and `refreshed_at` when the refresh time is known
     - remote-authority mode may additionally include `remote_sync`, `remote_ssh`, and `remote_name`
   - `auth auto-refresh`: `enabled`, `refreshed`, `skipped`, `failed`, `min_age_days`, `targets[*]`
   - `auth use`, `auth refresh` and `auth auto-refresh` also include `result.refused` when a nested sync keeps a stored login
@@ -718,7 +719,14 @@ SSH host so the export and any fallback each open a separate connection.
 After SSH and any fallback finish, pull takes the [credential locks](../../../nils-common/README.md#credential-locks),
 rechecks the active login and holds the locks through replacement and timestamp update. A lock error exits `1` with
 `active-auth-write-failed`, `details.phase` set to `auth-file` and `details.auth_written` set to `false`.
-Save an unsaved active login before pulling. Pull replaces it even without a matching stored copy.
+Pull protects the outgoing login under those locks using the [unsaved login rule](../../README.md#unsaved-logins).
+Configured refresh and automatic refresh use the same writer. A new archive appears in `result.archived_files`
+and on stderr. Protection failure exits `1` with `login-protection-failed`, `details.phase=login-protection`
+and `details.auth_written=false`. This also stops execution before a prompt runs. Only a failed timestamp update
+after a successful replacement reports `details.auth_written=true`.
+
+The remote payload supplies `last_refresh` unchanged. When absent, the writer removes the stale timestamp sidecar
+and `auth refresh` omits `result.refreshed_at`. Local exchanges still report their actual time.
 
 The authority refuses terminal output before refresh. It captures the access-only payload under the same locks as the
 refresh and matching active sync, then releases them before writing stdout. If refresh ordering prevents that sync,

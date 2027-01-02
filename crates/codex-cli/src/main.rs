@@ -195,9 +195,12 @@ fn handle_auth(args: &cli::AuthArgs) -> i32 {
             force,
             name,
         }) => auth::remove::run_with_json(name, *yes, *force, output.is_json()).unwrap_or(1),
-        Some(cli::AuthCommand::Refresh { output, name }) => {
-            auth::refresh::run_with_json(name.as_slice(), output.is_json()).unwrap_or(1)
-        }
+        Some(cli::AuthCommand::Refresh {
+            output,
+            name,
+            discard_unsaved,
+        }) => auth::refresh::run_with_json(name.as_slice(), *discard_unsaved, output.is_json())
+            .unwrap_or(1),
         Some(cli::AuthCommand::AutoRefresh { output }) => {
             auth::auto_refresh::run_with_json(output.is_json()).unwrap_or(1)
         }
@@ -223,6 +226,7 @@ fn handle_auth_remote(args: &cli::AuthRemoteArgs) -> i32 {
             name,
             access_only,
             write_active,
+            discard_unsaved,
             refresh,
         }) => auth::remote::pull_with_json(
             ssh.as_deref(),
@@ -230,6 +234,7 @@ fn handle_auth_remote(args: &cli::AuthRemoteArgs) -> i32 {
             *access_only,
             *write_active,
             *refresh,
+            *discard_unsaved,
             output.is_json(),
         )
         .unwrap_or(1),
