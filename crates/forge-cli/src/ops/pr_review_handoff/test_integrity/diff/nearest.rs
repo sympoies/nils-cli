@@ -2,14 +2,13 @@
 use super::evidence::{Form, Inspection};
 use super::{Language, body::Source};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(crate) struct Location<'a> {
     pub path: &'a str,
     pub name: &'a str,
     pub line: usize,
-    #[serde(skip)]
-    language: Language,
 }
 
 #[derive(Serialize)]
@@ -19,26 +18,67 @@ pub(crate) struct Addition<'a> {
     pub nearest: Option<Location<'a>>,
 }
 
+/// Surviving tests by line, so a lookup does not visit every test.
+#[derive(Default)]
+struct Lines<'a>(BTreeMap<usize, Location<'a>>);
+
+impl<'a> Lines<'a> {
+    fn add(&mut self, test: Location<'a>) {
+        let kept = self.0.entry(test.line).or_insert(test);
+        if test.name < kept.name {
+            *kept = test;
+        }
+    }
+
+    fn closest(&self, line: usize) -> Option<Location<'a>> {
+        let before = self.0.range(..=line).next_back();
+        let after = self.0.range(line..).next();
+        before
+            .into_iter()
+            .chain(after)
+            .min_by_key(|(at, _)| (at.abs_diff(line), **at))
+            .map(|(_, test)| *test)
+    }
+}
+
+#[derive(Default)]
+struct Survivors<'a> {
+    all: Lines<'a>,
+    scopes: BTreeMap<&'a str, Lines<'a>>,
+}
+
 fn scope(name: &str) -> &str {
     name.rsplit_once("::").map_or("", |(scope, _)| scope)
 }
 
+fn directory_distance(a: &str, b: &str) -> usize {
+    let common = a
+        .split('/')
+        .zip(b.split('/'))
+        .take_while(|(a, b)| a == b)
+        .count();
+    a.split('/').count() + b.split('/').count() - 2 * common
+}
+
 pub(crate) fn new_tests(inspection: &Inspection) -> Vec<Addition<'_>> {
-    let mut existing = Vec::new();
+    let mut existing = BTreeMap::<&str, (Language, Survivors)>::new();
     let mut additions = Vec::new();
     for (path, image) in &inspection.after {
+        let path = path.as_str();
         let original = inspection.before.get(path);
-        let source = Source::new(image);
+        let old = original
+            .iter()
+            .flat_map(|image| &image.cases)
+            .map(|case| (case.key.as_str(), case.occurrence))
+            .collect::<std::collections::BTreeSet<_>>();
+        let moved = inspection.moved.get(path);
+        let source = (image.language == Language::Rust).then(|| Source::new(image));
+        let mut added = Vec::new();
         for (i, case) in image.cases.iter().enumerate() {
-            if case.form == Form::Module
-                || inspection
-                    .moved
-                    .get(path)
-                    .is_some_and(|lines| lines.contains(&case.line))
-            {
+            if case.form == Form::Module || moved.is_some_and(|lines| lines.contains(&case.line)) {
                 continue;
             }
-            if image.language == Language::Rust {
+            if let Some(source) = &source {
                 let until = image
                     .cases
                     .get(i + 1)
@@ -47,53 +87,128 @@ pub(crate) fn new_tests(inspection: &Inspection) -> Vec<Addition<'_>> {
                     continue;
                 }
             }
-            let location = Location {
+            let test = Location {
                 path,
                 name: &case.key,
                 line: case.line,
-                language: image.language,
             };
-            if original.is_some_and(|old| {
-                old.cases
-                    .iter()
-                    .any(|c| c.key == case.key && c.occurrence == case.occurrence)
-            }) {
-                existing.push(location);
+            if old.contains(&(case.key.as_str(), case.occurrence)) {
+                let (_, survivors) = existing
+                    .entry(path)
+                    .or_insert_with(|| (image.language, Survivors::default()));
+                survivors.all.add(test);
+                survivors
+                    .scopes
+                    .entry(scope(test.name))
+                    .or_default()
+                    .add(test);
             } else {
-                additions.push(location);
+                added.push(test);
             }
         }
+        if !added.is_empty() {
+            additions.push((path, image.language, added));
+        }
     }
-    additions
-        .into_iter()
-        .map(|test| {
-            let nearest = existing
+    let mut found = Vec::new();
+    for (path, language, added) in additions {
+        let same = existing.get(path).map(|(_, survivors)| survivors);
+        // Every test in a file without survivors shares one answer.
+        let other = if same.is_none() {
+            existing
                 .iter()
-                .copied()
-                .filter(|other| other.language == test.language)
-                .min_by_key(|other| {
-                    let same = other.path == test.path;
-                    let rank = if same && scope(other.name) == scope(test.name) {
-                        0
-                    } else if same {
-                        1
-                    } else {
-                        2
-                    };
-                    let distance = if same {
-                        other.line.abs_diff(test.line)
-                    } else {
-                        let common = other
-                            .path
-                            .split('/')
-                            .zip(test.path.split('/'))
-                            .take_while(|(a, b)| a == b)
-                            .count();
-                        other.path.split('/').count() + test.path.split('/').count() - 2 * common
-                    };
-                    (rank, distance, other.path, other.line, other.name)
-                });
+                .filter(|(_, (other, _))| *other == language)
+                .min_by_key(|(other, _)| (directory_distance(other, path), **other))
+                .and_then(|(_, (_, survivors))| survivors.all.closest(0))
+        } else {
+            None
+        };
+        found.extend(added.into_iter().map(|test| {
+            let nearest = same.map_or(other, |survivors| {
+                survivors
+                    .scopes
+                    .get(scope(test.name))
+                    .unwrap_or(&survivors.all)
+                    .closest(test.line)
+            });
             Addition { test, nearest }
-        })
-        .collect()
+        }));
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Images, detect_with_images};
+    use super::new_tests;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn candidates_follow_scope_line_directory_and_language() {
+        // Each file gains one line between its head and its tail.
+        let old = [
+            (
+                "tests/api/test_api.py",
+                "class TestA:\n    def test_a(self): pass\nclass TestB:\n",
+                "    def test_c(self): pass\n",
+                "    x = 1\n    y = 2\n    def test_b(self): pass\n",
+            ),
+            ("tests/test_far.py", "def test_far(): pass\n", "x = 1\n", ""),
+            (
+                "tests/web/near.test.ts",
+                "test('ts', () => {});\n",
+                "let x;\n",
+                "",
+            ),
+        ];
+        for (path, text, expected) in [
+            (
+                "tests/web/test_new.py",
+                "def test_new(): pass\n",
+                Some("tests/test_far.py test_far"),
+            ),
+            (
+                "tests/api/test_new.py",
+                "def test_new(): pass\n",
+                Some("tests/api/test_api.py TestA::test_a"),
+            ),
+            ("tests/web/test_new.sh", "test_new() { :; }\n", None),
+        ] {
+            let mut patch = format!(
+                "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+{text}"
+            );
+            for (path, head, added, _) in old {
+                let n = head.lines().count();
+                patch += &format!(
+                    "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -{n},0 +{} @@\n+{added}",
+                    n + 1
+                );
+            }
+            let inspection = detect_with_images(&patch, |asked| {
+                Ok(match old.iter().find(|(path, ..)| *path == asked) {
+                    Some((_, head, added, tail)) => {
+                        Images::Both(format!("{head}{tail}"), format!("{head}{added}{tail}"))
+                    }
+                    None => Images::Added(text.to_owned()),
+                })
+            })
+            .unwrap();
+            let found = new_tests(&inspection)
+                .into_iter()
+                .map(|item| {
+                    let nearest = item.nearest.map(|n| format!("{} {}", n.path, n.name));
+                    (item.test.name.to_owned(), nearest)
+                })
+                .collect::<Vec<_>>();
+            let scoped = "tests/api/test_api.py TestB::test_b";
+            assert_eq!(
+                found,
+                [
+                    ("TestB::test_c".to_owned(), Some(scoped.to_owned())),
+                    ("test_new".to_owned(), expected.map(str::to_owned)),
+                ],
+                "{path}"
+            );
+        }
+    }
 }
