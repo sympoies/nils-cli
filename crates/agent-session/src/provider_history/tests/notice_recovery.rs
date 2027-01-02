@@ -48,6 +48,71 @@ fn launch(root: &Path, provider: &str) -> (crate::CliContext, PathBuf) {
 }
 
 #[test]
+fn notice_only_receipt_preserves_presentation() {
+    for provider in ["claude", "codex"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (context, _) = launch(temp.path(), provider);
+        let dir = crate::session_dir(&context, "managed");
+        let path = dir.join("launch-notice.json");
+        let record = crate::load_session_record(&context, "managed").unwrap();
+        let notice = serde_json::json!({
+            "launch": crate::send::claude_notice::Launch::from_record(&record).unwrap(),
+            "provider_session_id": THREAD, "kind": "dispatch.bootstrap", "source": "fixture",
+            "bytes": REPAIR_HEADER.len(), "sha256": crate::send::claude_notice::sha256(REPAIR_HEADER.as_bytes())
+        }).to_string();
+        crate::write_private_file(&path, notice.as_bytes()).unwrap();
+        let catalog = fresh_catalog(temp.path(), provider);
+        let session = catalog
+            .list("test", None, None, None, 25)
+            .unwrap()
+            .sessions
+            .remove(0);
+        let page = catalog
+            .messages(&session.id, None, 10, HistoryMessageDirection::Forward)
+            .unwrap();
+        assert_eq!(page.messages[0].role, "notice");
+        assert!(!page.messages[0].human_prompt);
+        assert_eq!(session.first_user_prompt_preview, None);
+        assert_eq!(session.last_user_prompt_preview, None);
+        assert_eq!(session.prompt_preview, None);
+        assert_eq!(fs::read_to_string(path).unwrap(), notice);
+        assert!(!dir.join("initial-prompt.json").exists());
+    }
+}
+
+#[test]
+fn notice_only_receipt_cannot_replace_prompt_submission() {
+    let temp = tempfile::tempdir().unwrap();
+    let (context, path) = launch(temp.path(), "claude");
+    let dir = crate::session_dir(&context, "managed");
+    let notice = dir.join("launch-notice.json");
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&notice).unwrap()).unwrap();
+    let lookup = || {
+        crate::notice::launch::binding_for_source(
+            &context.state_dir,
+            "claude",
+            THREAD,
+            None,
+            &path,
+            Instant::now() + Duration::from_secs(2),
+        )
+    };
+    // A missing state alone does not prove a notice-only launch.
+    value.as_object_mut().unwrap().remove("state");
+    crate::write_private_file(&notice, value.to_string().as_bytes()).unwrap();
+    assert_eq!(lookup(), Lookup::Missing);
+    let ordinary = dir.join("initial-prompt.json");
+    fs::rename(&notice, &ordinary).unwrap();
+    for key in ["provider", "schema_version", "kind", "source"] {
+        value.as_object_mut().unwrap().remove(key);
+    }
+    let bytes = value.to_string();
+    crate::write_private_file(&ordinary, bytes.as_bytes()).unwrap();
+    assert_eq!(lookup(), Lookup::Missing);
+    assert_eq!(fs::read_to_string(ordinary).unwrap(), bytes);
+}
+
+#[test]
 fn recovery_f5_list_does_not_publish_unfiltered_headers_on_ledger_error() {
     for provider in ["claude", "codex"] {
         let temp = tempfile::tempdir().unwrap();

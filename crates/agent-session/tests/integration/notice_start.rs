@@ -763,6 +763,15 @@ exec {inner} "$@"
 
 #[test]
 fn recovery_f1_resume_pins_late_first_capture_before_generation_change() {
+    assert_late_first_capture(false);
+}
+
+#[test]
+fn submitted_notice_resume_pins_late_first_capture_before_generation_change() {
+    assert_late_first_capture(true);
+}
+
+fn assert_late_first_capture(submitted: bool) {
     use serde_json::{Value, json};
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
@@ -787,11 +796,16 @@ fn recovery_f1_resume_pins_late_first_capture_before_generation_change() {
     fs::write(&path, record.to_string()).unwrap();
     let text = "<!-- agent-notice:v1 kind=runtime.resume source=fixture -->\n\nLaunch\n";
     let receipt = session.join("launch-notice.json");
-    fs::write(&receipt, json!({
-        "schema_version":"agent-session.initial-prompt.v1","state":"submitted","provider":"codex",
+    let mut binding = json!({
         "launch":{"session_id":"late","incarnation":record["runtime"]["launch_id"],"generation":1,"profile":null},
         "kind":"runtime.resume","source":"fixture","bytes":text.len(),"sha256":super::coordination::digest(text)
-    }).to_string()).unwrap();
+    });
+    if submitted {
+        binding["schema_version"] = json!("agent-session.initial-prompt.v1");
+        binding["state"] = json!("submitted");
+        binding["provider"] = json!("codex");
+    }
+    fs::write(&receipt, binding.to_string()).unwrap();
     fs::set_permissions(&receipt, fs::Permissions::from_mode(0o600)).unwrap();
     fs::create_dir_all(home.join("sessions")).unwrap();
     let meta = json!({"type":"session_meta","timestamp":"2000-01-01T00:00:30Z",
@@ -819,7 +833,8 @@ fn recovery_f1_resume_pins_late_first_capture_before_generation_change() {
     let resumed = read(&path);
     assert_eq!(resumed["runtime"]["generation"], 2);
     assert_eq!(resumed["provider_resume"]["session_id"], "late-thread");
-    assert_eq!(read(&receipt)["provider_session_id"], "late-thread");
+    binding["provider_session_id"] = json!("late-thread");
+    assert_eq!(read(&receipt), binding);
 }
 
 fn assert_submitted(path: &Path, provider: &str, text: &str) {

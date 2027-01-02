@@ -283,7 +283,7 @@ pub(crate) fn binding_for_source(
             continue;
         }
         let receipt = match Receipt::read(&entry.path()) {
-            Ok(Some(receipt)) if receipt.provider == provider => receipt,
+            Ok(Some(receipt)) if receipt.matches_provider(provider) => receipt,
             Ok(_) => continue,
             Err(error) if error.code() == "launch-notice-invalid" => continue,
             Err(_) => return Lookup::Incomplete,

@@ -10,21 +10,46 @@ pub(crate) const NOTICE: &str = "launch-notice.json";
 pub(crate) const ORDINARY: &str = "initial-prompt.json";
 const SCHEMA: &str = "agent-session.initial-prompt.v1";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum State {
+    // A launch notice can prove display intent without recording delivery.
+    #[default]
+    #[serde(skip)]
+    NoticeOnly,
     Prepared,
     Submitted,
     Accepted,
     Rejected,
 }
 
+impl State {
+    fn notice_only(&self) -> bool {
+        *self == Self::NoticeOnly
+    }
+}
+
+// An explicit null is not an absent lifecycle field.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
 #[derive(Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Receipt {
-    schema_version: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    schema_version: Option<String>,
     pub(super) launch: Launch,
-    pub(super) provider: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    provider: Option<String>,
     pub(super) provider_session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
@@ -32,6 +57,7 @@ pub(super) struct Receipt {
     source: Option<String>,
     pub(super) bytes: usize,
     pub(super) sha256: String,
+    #[serde(default, skip_serializing_if = "State::notice_only")]
     state: State,
     #[serde(skip_serializing_if = "Option::is_none")]
     offset: Option<u64>,
@@ -96,9 +122,9 @@ pub(crate) fn prepare(
         (None, None)
     };
     let receipt = Receipt {
-        schema_version: SCHEMA.into(),
+        schema_version: Some(SCHEMA.into()),
         launch: Launch::from_record(record)?,
-        provider: record.agent.clone(),
+        provider: Some(record.agent.clone()),
         provider_session_id,
         kind,
         source,
@@ -132,15 +158,22 @@ impl Receipt {
         }
         let path = dir.join(if notice { NOTICE } else { ORDINARY });
         let bytes = private_read(&path, 4096).map_err(|_| unavailable())?;
-        let receipt: Self = serde_json::from_slice(&bytes).map_err(|_| {
+        let invalid = || {
             CliError::runtime(
                 "launch-notice-invalid",
                 "invalid initial prompt binding",
                 None,
             )
-        })?;
-        if receipt.schema_version != SCHEMA
-            || receipt.kind.is_some() != notice
+        };
+        let receipt: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        match (&receipt.schema_version, &receipt.provider, receipt.state) {
+            (None, None, State::NoticeOnly) if notice => {}
+            (_, _, State::NoticeOnly) => return Err(invalid()),
+            (Some(schema), Some(_), _) if schema != SCHEMA => return Ok(None),
+            (Some(_), Some(_), _) => {}
+            _ => return Err(invalid()),
+        }
+        if receipt.kind.is_some() != notice
             || receipt.source.is_some() != notice
             || (receipt.state == State::Accepted) != receipt.offset.is_some()
             || receipt.offset.is_some() != receipt.row_sha256.is_some()
@@ -148,6 +181,11 @@ impl Receipt {
             return Ok(None);
         }
         Ok(Some(receipt))
+    }
+
+    // Notice-only evidence relies on the owning session's provider check.
+    pub(super) fn matches_provider(&self, provider: &str) -> bool {
+        self.provider.as_deref().is_none_or(|p| p == provider)
     }
 
     pub(super) fn matches_metadata(&self, text: &str) -> bool {
@@ -159,10 +197,14 @@ impl Receipt {
     }
 
     pub(super) fn eligible(&self) -> bool {
-        self.state == State::Submitted || (self.state == State::Accepted && self.kind.is_some())
+        self.state == State::Submitted
+            || (self.kind.is_some() && matches!(self.state, State::NoticeOnly | State::Accepted))
     }
 
     pub(super) fn resolve(mut self, dir: &Path, row: Option<BoundRow>) -> Lookup<BoundRow> {
+        if self.state == State::NoticeOnly {
+            return row.map_or(Lookup::Missing, Lookup::Found);
+        }
         if self.state == State::Submitted {
             let Ok(_guard) = lock(dir, false) else {
                 return Lookup::Incomplete;
@@ -207,10 +249,13 @@ pub(super) fn pin(context: &CliContext, record: &SessionRecord, id: &str) -> Res
     }
     let _guard = lock(&dir, true)?;
     if let Some(mut receipt) = Receipt::read(&dir)?
-        && receipt.provider == "codex"
+        && receipt.matches_provider("codex")
         && receipt.provider_session_id.is_none()
         && receipt.launch == Launch::from_record(record)?
-        && matches!(receipt.state, State::Prepared | State::Submitted)
+        && matches!(
+            receipt.state,
+            State::NoticeOnly | State::Prepared | State::Submitted
+        )
     {
         receipt.provider_session_id = Some(id.to_owned());
         receipt.write(&dir)?;
@@ -233,7 +278,7 @@ pub(crate) fn submitted(
     let mut receipt = Receipt::read(&dir)?.ok_or_else(unavailable)?;
     if receipt.state != State::Prepared
         || receipt.launch != Launch::from_record(record)?
-        || receipt.provider != record.agent
+        || !receipt.matches_provider(&record.agent)
         || receipt.kind.is_some() != notice
         || receipt.bytes != text.len()
         || receipt.sha256 != sha256(text.as_bytes())

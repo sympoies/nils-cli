@@ -724,6 +724,28 @@ No independent provider acknowledgement is required. If the terminal
 reports success but the provider drops the prompt, a person submitting
 identical bytes as the first eligible frame is indistinguishable.
 
+### Notice presentation across upgrades
+
+A `launch-notice.json` written before the submission lifecycle contains
+`launch`, `kind`, `source`, `bytes` and `sha256`, with or without
+`provider_session_id`. It has no `schema_version`, `provider` or `state`.
+The managed session identifies the provider. A pinned notice keeps its
+history role and stays out of prompt previews only when the launch, profile,
+conversation, metadata and exact first frame match. An unpinned Codex
+notice can acquire its first verified conversation ID once, including
+during resume before the launch generation changes.
+
+This evidence establishes display intent only. Pinning adds just the
+conversation ID. History never adds a submission state or an accepted row.
+An ordinary `initial-prompt.json` always requires the full lifecycle.
+
+On rollback, older binaries ignore `initial-prompt.json`. Their strict
+notice readers reject the extra fields in a versioned `launch-notice.json`,
+so history skips that binding and the row can appear as user input in
+history and previews. On a binary with Codex pinning, resume can fail with
+`launch-notice-invalid` when it first captures a conversation and tries to
+pin the versioned receipt.
+
 ### Launch notice response
 
 Successful fresh start JSON includes `launch_notice`: `written` when the
