@@ -22,6 +22,7 @@ jiff = { workspace = true }
 libc = { workspace = true }
 url = "2"
 regex = "1"
+zstd = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

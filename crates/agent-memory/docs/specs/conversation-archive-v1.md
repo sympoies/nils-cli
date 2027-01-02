@@ -134,6 +134,24 @@ session transition or on a schedule, long after delivery evidence expires.
 An agy human row always has `source.kind: "terminal"`, `source.msg_id: null`
 and `who: null`. No transcript reader infers a sender from matching text.
 
+### Codex rollout files
+
+Import and reconcile read `rollout-*.jsonl` and `rollout-*.jsonl.zst` in
+`sessions/` and `archived_sessions/` without changing the provider files.
+[Codex 0.177.3](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/rollout/src/compression.rs)
+and [0.180.0](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/rollout/src/compression.rs)
+compress the same JSONL bytes with Zstandard. When both files exist, the reader
+uses the plain file. Compression does not change the thread, the owner or the
+row keys. The same role, copied turn, dry run and batch rules apply.
+
+The reader decodes one line at a time and accepts at most 256 MiB of output per
+compressed file. It keeps no rows from a failed file and continues with the
+others. The result reports the number of such files in `compressed_rollouts`
+and the counts by reason in `compressed_rollout_errors`. They are `truncated`
+for unexpected end of input, `corrupt` for other decoding or JSON errors and
+`oversized` for output over the limit. A successful read adds nothing to these
+counts. A reconcile run with `--changed` retries failed files.
+
 ### Human rows in the transcript
 
 A Claude transcript row is a human row when it is a `user` row with string or

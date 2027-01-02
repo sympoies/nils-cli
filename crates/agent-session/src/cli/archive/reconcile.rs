@@ -73,7 +73,9 @@ pub(super) fn run(context: &CliContext, args: Args) -> Result<Value, CliError> {
         value
     };
     let mut result = import_roots(&roots, &options, failures);
-    let complete = result.is_ok();
+    let complete = result
+        .as_ref()
+        .is_ok_and(|report| report.compressed_rollout_errors.total() == 0);
     let expired: Vec<_> = notes
         .iter()
         .filter_map(|note| note.settle(complete))

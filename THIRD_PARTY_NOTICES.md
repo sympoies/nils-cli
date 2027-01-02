@@ -3,8 +3,8 @@
 This file documents third-party notice-file discovery for Rust crates used by this workspace.
 
 - Data source: `cargo metadata --format-version 1 --locked`
-- Cargo.lock SHA256: `452bfb568b3df50a955682467537bf2b081f8a68ad489aa6ccb9e2133f0e97f5`
-- Third-party crates (`source != null`): 456
+- Cargo.lock SHA256: `74f49e201b5e02ef2b5f86b800b1bfd87f5aae54ac770b8f8d7eb54e3617729b`
+- Third-party crates (`source != null`): 459
 
 ## Notice Extraction Policy
 
@@ -3931,6 +3931,32 @@ This file documents third-party notice-file discovery for Rust crates used by th
 - Notice files: No explicit NOTICE file discovered.
 - License file references:
   - `LICENSE`
+
+### zstd 0.13.6
+
+- License: `BSD-3-Clause`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE`
+
+### zstd-safe 7.4.2
+
+- License: `BSD-3-Clause`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE`
+
+### zstd-sys 2.2.1+zstd.1.6.0
+
+- License: `BSD-3-Clause AND BSD-2-Clause`
+- Source: `crates.io`
+- Notice files: No explicit NOTICE file discovered.
+- License file references:
+  - `LICENSE`
+  - `LICENSE.BSD-2-Clause`
+  - `LICENSE.BSD-3-Clause`
 
 ### zune-core 0.5.1
 

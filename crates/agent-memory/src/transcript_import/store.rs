@@ -3,7 +3,8 @@
 use super::discover::{Ownership, discover};
 use super::repeated::{Repeated, Texts};
 use super::unchanged::Unchanged;
-use super::{Harness, NoticeParser, Owner, Owners, Parsed, Root, Row, Source, parse_source};
+use super::{CompressedRolloutErrors, RowBuilder, codex, compressed, deduplicate};
+use super::{Harness, NoticeParser, Owners, Parsed, Root, Row, Source, parse_source};
 use super::{VersionCounts, VersionRange, WithoutRole};
 use crate::lock::IMPORT_WAIT;
 use crate::removed::Marks;
@@ -69,8 +70,8 @@ pub struct Report {
     /// turns have none, such as those of a command. Many can mean that the
     /// provider has a new record for prompts.
     pub answers_without_prompt: usize,
-    /// Codex rollouts that exist only as a compressed file, which is not read.
-    pub compressed_rollouts: usize,
+    /// Compressed Codex rollouts skipped in their entirety.
+    pub compressed_rollout_errors: CompressedRolloutErrors,
     /// The transcripts of archived roles, by the version that wrote them.
     pub claude: BTreeMap<VersionRange, VersionCounts>,
     /// Rows that were held back, because another role has the same text at the
@@ -121,28 +122,28 @@ pub fn import_roots(
     options: &ImportOptions,
     mut failures: Vec<String>,
 ) -> Result<Report, Incomplete> {
-    let (sources, compressed) = discover(roots, &options.owners, &mut failures);
-    let mut result = run(&sources, options, failures);
-    let report = match &mut result {
-        Ok(report) => report,
-        Err(incomplete) => &mut incomplete.report,
-    };
-    report.compressed_rollouts = compressed;
-    result
+    let mut report = Report::default();
+    let sources = discover(
+        roots,
+        &options.owners,
+        &mut failures,
+        &mut report.compressed_rollout_errors,
+    );
+    run(&sources, options, failures, report)
 }
 
 /// Import every source. Transcripts are only read. Rows whose `id` is already
 /// in the target file are skipped, so a re-run appends nothing.
 pub fn import(sources: &[Source], options: &ImportOptions) -> Result<Report, Incomplete> {
-    run(sources, options, Vec::new())
+    run(sources, options, Vec::new(), Report::default())
 }
 
 fn run(
     sources: &[Source],
     options: &ImportOptions,
     mut failures: Vec<String>,
+    mut report: Report,
 ) -> Result<Report, Incomplete> {
-    let mut report = Report::default();
     let marks = match Marks::load(&options.config.dir) {
         Ok(marks) => marks,
         Err(error) => {
@@ -183,13 +184,18 @@ fn run(
             report.unchanged += 1;
             continue;
         }
-        let parsed = match read(source, options) {
+        let errors = &mut report.compressed_rollout_errors;
+        let before = errors.total();
+        let parsed = read(source, options, errors);
+        if (parsed.is_err() || errors.total() != before)
+            && let Some(unchanged) = &mut unchanged
+        {
+            unchanged.failed(index);
+        }
+        let parsed = match parsed {
             Ok(parsed) => parsed,
             Err(failure) => {
                 failures.push(failure);
-                if let Some(unchanged) = &mut unchanged {
-                    unchanged.failed(index);
-                }
                 continue;
             }
         };
@@ -415,7 +421,18 @@ impl HeldRows {
     }
 }
 
-fn read(source: &Source, options: &ImportOptions) -> Result<Parsed, String> {
+fn read(
+    source: &Source,
+    options: &ImportOptions,
+    errors: &mut CompressedRolloutErrors,
+) -> Result<Parsed, String> {
+    // An unowned transcript is parsed only to count its rows.
+    let mut owner = source.owner.clone().unwrap_or_default();
+    owner.host = options.host.clone();
+    if source.harness == Harness::Codex {
+        let mut build = RowBuilder::new(source.harness, &owner, options.notice);
+        return read_codex(source, &mut build, errors);
+    }
     let mut contents = Vec::with_capacity(source.files.len());
     for path in &source.files {
         let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -423,11 +440,6 @@ fn read(source: &Source, options: &ImportOptions) -> Result<Parsed, String> {
         contents.push(String::from_utf8_lossy(&bytes).into_owned());
     }
     let files: Vec<&str> = contents.iter().map(String::as_str).collect();
-    // An unowned transcript is parsed only to count its rows.
-    let mut owner = source.owner.clone().unwrap_or_else(|| Owner {
-        ..Default::default()
-    });
-    owner.host = options.host.clone();
     Ok(parse_source(
         source.harness,
         &files,
@@ -435,4 +447,36 @@ fn read(source: &Source, options: &ImportOptions) -> Result<Parsed, String> {
         &owner,
         options.notice,
     ))
+}
+
+fn read_codex(
+    source: &Source,
+    build: &mut RowBuilder,
+    errors: &mut CompressedRolloutErrors,
+) -> Result<Parsed, String> {
+    // Only the newest readable rollout can have a turn still in progress.
+    let mut files = Vec::new();
+    let mut unattributed = 0;
+    for path in source.files.iter().rev() {
+        let failed = |error| format!("{}: {error}", path.display());
+        let file = fs::File::open(path).map_err(failed)?;
+        let last = files.is_empty();
+        let parsed = if compressed::is_compressed(path) {
+            let Some(parsed) = compressed::read(file, build, last, errors) else {
+                continue;
+            };
+            parsed
+        } else {
+            codex::parse_file(std::io::BufReader::new(file), build, last, false).map_err(failed)?
+        };
+        files.push(parsed.rows);
+        unattributed += parsed.unattributed;
+    }
+    let mut rows = files.into_iter().rev().flatten().collect();
+    deduplicate(&mut rows);
+    Ok(Parsed {
+        rows,
+        unattributed,
+        versions: None,
+    })
 }
