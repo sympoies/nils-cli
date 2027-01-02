@@ -1,6 +1,6 @@
 //! Advisory matches only. The comparison has already decided all findings.
 use super::evidence::{Form, Inspection};
-use super::{Language, body::Source};
+use super::{Language, context::Registration};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -72,20 +72,19 @@ pub(crate) fn new_tests(inspection: &Inspection) -> Vec<Addition<'_>> {
             .map(|case| (case.key.as_str(), case.occurrence))
             .collect::<std::collections::BTreeSet<_>>();
         let moved = inspection.moved.get(path);
-        let source = (image.language == Language::Rust).then(|| Source::new(image));
         let mut added = Vec::new();
-        for (i, case) in image.cases.iter().enumerate() {
+        for case in &image.cases {
             if case.form == Form::Module || moved.is_some_and(|lines| lines.contains(&case.line)) {
                 continue;
             }
-            if let Some(source) = &source {
-                let until = image
-                    .cases
-                    .get(i + 1)
-                    .map_or_else(|| image.source.lines().count(), |next| next.line - 1);
-                if source.body(case, until).is_none() {
-                    continue;
-                }
+            // A Rust test file also yields its helper functions.
+            if image.language == Language::Rust
+                && !matches!(
+                    case.registration,
+                    Registration::Registered | Registration::Conditional
+                )
+            {
+                continue;
             }
             let test = Location {
                 path,
@@ -210,5 +209,31 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn platform_attributes_keep_a_rust_test_in_the_list() {
+        let path = "tests/api.rs";
+        let old = "#[cfg(unix)]\n#[test]\nfn old() {}\nfn helper() {}\n";
+        let added = "#[cfg(windows)]\n#[test]\nfn fresh() {}\n\
+            #[cfg(unix)]\nmod unix {\n    #[sqlx::test]\n    async fn inner() {}\n}\n\
+            fn another_helper() {}\n";
+        let patch = format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -4,0 +5,{} @@\n+{}\n",
+            added.lines().count(),
+            added.trim_end().replace('\n', "\n+")
+        );
+        let inspection = detect_with_images(&patch, |_| {
+            Ok(Images::Both(old.to_owned(), format!("{old}{added}")))
+        })
+        .unwrap();
+        let found = new_tests(&inspection)
+            .into_iter()
+            .map(|item| (item.test.name, item.nearest.map(|n| n.name)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            [("fresh", Some("old")), ("unix::inner", Some("old"))]
+        );
     }
 }

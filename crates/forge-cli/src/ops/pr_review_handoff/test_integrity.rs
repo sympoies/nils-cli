@@ -637,24 +637,41 @@ pub(crate) fn test_only_evidence(body: &str) -> Option<String> {
     .then_some(section)
 }
 
+/// The mark, its length and the text after it, for a line that can open or
+/// close fenced code. Deeper indentation is code or belongs to a list item.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let text = line.trim_start_matches(' ');
+    let mark = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let rest = text.trim_start_matches(mark);
+    let size = text.len() - rest.len();
+    (line.len() - text.len() < 4 && size >= 3).then_some((mark, size, rest))
+}
+
+/// Lines outside fenced code, with their offsets. Only the same mark closes a
+/// fence, at least as long as the opening one and with nothing after it.
 fn visible_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut offset = 0;
-    let mut fence = None;
+    let mut open = None;
     body.split_inclusive('\n').filter_map(move |chunk| {
         let at = offset;
         offset += chunk.len();
         let line = chunk.trim_end_matches(['\r', '\n']);
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            let marker = &trimmed[..3];
-            if fence == Some(marker) {
-                fence = None;
-            } else if fence.is_none() {
-                fence = Some(marker);
+        match (open, fence(line)) {
+            (Some((mark, size)), run) => {
+                if run.is_some_and(|(other, length, rest)| {
+                    other == mark && length >= size && rest.trim().is_empty()
+                }) {
+                    open = None;
+                }
+                None
             }
-            return None;
+            // A backtick later in the line makes it inline code.
+            (None, Some((mark, size, rest))) if mark == '~' || !rest.contains('`') => {
+                open = Some((mark, size));
+                None
+            }
+            (None, _) => Some((at, line)),
         }
-        fence.is_none().then_some((at, line))
     })
 }
 

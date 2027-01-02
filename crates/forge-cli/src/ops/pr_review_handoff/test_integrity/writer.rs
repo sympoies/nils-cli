@@ -31,6 +31,18 @@ pub(super) fn bounds(body: &str) -> Result<Option<std::ops::Range<usize>>, Forge
     Ok(start.map(|at| at..end.unwrap_or(body.len())))
 }
 
+/// Replacing such a section would delete only one end of a comment.
+fn cuts_comment(section: &str) -> bool {
+    let (open, close) = ("<!--", "-->");
+    let ends_first = section
+        .find(close)
+        .is_some_and(|at| section.find(open).is_none_or(|start| at < start));
+    let stays_open = section
+        .rfind(open)
+        .is_some_and(|at| section.rfind(close).is_none_or(|end| end < at));
+    ends_first || stays_open
+}
+
 pub(in crate::ops::pr_review_handoff) fn run<R: BackendRunner>(
     runner: &R,
     global: &GlobalFlags,
@@ -63,6 +75,11 @@ pub(in crate::ops::pr_review_handoff) fn run<R: BackendRunner>(
     }
     let mut body = subject.body;
     if let Some(range) = bounds(&body)? {
+        if cuts_comment(&body[range.clone()]) {
+            return Err(invalid(
+                "An HTML comment starts or ends inside ## Test changes. Close it before the section",
+            ));
+        }
         let separator = if range.end == body.len() {
             "\n"
         } else {

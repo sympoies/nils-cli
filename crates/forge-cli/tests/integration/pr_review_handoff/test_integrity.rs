@@ -743,6 +743,13 @@ fn write_body_replaces_only_the_live_section_and_rejects_stray_declarations() {
         "## Test changes\nProse.\n",
         "## Test changes\nNone.\nTrailing text.\n",
         "Test changes: stray\n",
+        // An example is not a live section, whatever its fence contains.
+        "~~~~markdown\n~~~markdown\n## Test changes\nNone.\n~~~\n~~~~\n\nKeep this paragraph.\n",
+        "```text\n``` still open\n## Test changes\nNone.\n```\n\nKeep this paragraph.\n",
+        "```text\n    ```\n## Test changes\nNone.\n```\n\nKeep this paragraph.\n",
+        "```one line```\n\n```\n## Test changes\nNone.\n```\n\nKeep this paragraph.\n",
+        // A heading inside a comment would take the end of the comment along.
+        "<!--\n## Test changes\nNone.\n-->\n\nKeep this paragraph.\n",
     ] {
         let body = format!("{summary}{section}\n{plan}");
         let stub = integrity_fixture(&body, "", "contributor");
@@ -758,7 +765,17 @@ fn write_body_replaces_only_the_live_section_and_rejects_stray_declarations() {
             assert!(!output.exists());
             continue;
         }
-        assert_eq!(result.code, 0, "{} {}", result.stderr, result.stdout);
+        if section.starts_with("<!--") {
+            assert_ne!(result.code, 0);
+            assert!(result.stderr.contains("HTML comment"), "{}", result.stderr);
+            assert!(!output.exists());
+            continue;
+        }
+        assert_eq!(
+            result.code, 0,
+            "{section} {} {}",
+            result.stderr, result.stdout
+        );
         let declaration = preview_command(
             &stub,
             "text",
@@ -766,10 +783,13 @@ fn write_body_replaces_only_the_live_section_and_rejects_stray_declarations() {
         );
         assert_eq!(declaration.code, 0, "{}", declaration.stderr);
         let written = fs::read_to_string(output).unwrap();
-        assert_eq!(
-            written,
-            format!("{summary}{}\n\n{plan}", declaration.stdout.trim_end())
-        );
+        let declaration = declaration.stdout.trim_end();
+        let expected = if section.starts_with("##") {
+            format!("{summary}{declaration}\n\n{plan}")
+        } else {
+            format!("{body}\n{declaration}\n")
+        };
+        assert_eq!(written, expected);
         let probe = preview_command(&integrity_fixture(&written, "", "contributor"), "json", &[]);
         let confirmation = parse_envelope(&probe.stdout)["data"]["confirmation"]
             .as_str()

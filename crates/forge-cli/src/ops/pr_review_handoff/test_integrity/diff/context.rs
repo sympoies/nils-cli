@@ -5,6 +5,8 @@ use super::scopes::{compact, identifier, strip_rust_visibility};
 #[derive(Default)]
 struct Item {
     registered: bool,
+    /// Has a test attribute, including one from an unknown framework.
+    test: bool,
     unknown: bool,
 }
 
@@ -24,6 +26,10 @@ impl Item {
             };
             let attr = compact(attribute);
             let name = attr.split('(').next().unwrap_or_default();
+            self.test |= matches!(
+                name.rsplit("::").next(),
+                Some("test" | "rstest" | "test_case")
+            );
             match name {
                 "allow" | "warn" | "deny" | "forbid" => {}
                 "cfg" if attr == "cfg(test)" => {}
@@ -43,6 +49,9 @@ impl Item {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Registration {
     Registered,
+    /// A test whose other attributes or module can keep it from running.
+    /// This is enough to list it, but not to prove that a move keeps it.
+    Conditional,
     Nested,
     Unknown,
 }
@@ -82,8 +91,12 @@ impl Rust {
                 let declaration = strip_rust_visibility(text);
                 let known = *module && !self.item.unknown;
                 let function = declaration.strip_prefix("async ").unwrap_or(declaration);
-                if known && self.item.registered && function.starts_with("fn ") {
-                    result = Registration::Registered;
+                if self.item.test && function.starts_with("fn ") {
+                    result = if known && self.item.registered {
+                        Registration::Registered
+                    } else {
+                        Registration::Conditional
+                    };
                 }
                 if let Some(rest) = declaration.strip_prefix("mod ") {
                     let rest = rest.trim_start();
