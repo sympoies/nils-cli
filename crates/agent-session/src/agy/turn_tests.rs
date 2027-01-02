@@ -36,6 +36,12 @@ while IFS= read -r line; do
       printf '%s' "$line" | grep -q '"sessionId":"'$SID'"' || exit 30
       printf '%s' "$line" | grep -q 'synthetic prompt' || exit 31
       touch prompt-seen
+      if [ -f question ]; then
+        while IFS= read -r update; do
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":%s}}\n' "$SID" "$update"
+        done < question
+        continue
+      fi
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/request_permission","id":31,"params":{"sessionId":"'$SID'","options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"reject"}]}}'
       IFS= read -r reply || exit 32
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"agent_message_chunk"}}}'
@@ -55,7 +61,11 @@ while IFS= read -r line; do
     *'"method":"session/cancel"'*)
       touch cancel-seen
       [ -f ignore-cancel ] && continue
-      kill $waiter 2>/dev/null
+      if [ -f question ]; then
+        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'$SID'","update":{"sessionUpdate":"tool_call_update","toolCallId":"q1","status":"failed"}}}'
+      else
+        kill $waiter 2>/dev/null
+      fi
       printf '%s\n' '{"jsonrpc":"2.0","id":'$id',"result":{"stopReason":"cancelled"}}'
       ;;
   esac
@@ -419,6 +429,113 @@ fn initial_prompt_projects_work_denials_and_completion() {
     assert!(waiting["current_turn"].is_null());
     let capture = pane(&h, "agy-turn");
     assert!(!capture.contains("synthetic prompt"));
+}
+
+// agy 1.6.4 reports a tool and text, without a permission request.
+fn question_updates(name: &str) -> [Value; 3] {
+    [
+        json!({"sessionUpdate":"tool_call","toolCallId":"q1","kind":"other",
+            "name":name,"status":"in_progress"}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"q1","status":"pending"}),
+        json!({"sessionUpdate":"agent_message_chunk","content":{
+            "type":"text","text":"Which color?\n1. Blue\n2. Green"}}),
+    ]
+}
+
+#[test]
+fn pending_question_signals_attention_and_keeps_interrupt_available() {
+    use super::clear::Conversation;
+    use super::turn::{Tracker, View};
+    use crate::activity::TurnEventKind;
+
+    for (name, expected) in [
+        ("other_tool", None),
+        ("ask_question", Some(TurnEventKind::AttentionRequested)),
+    ] {
+        let view = std::sync::Arc::new(Mutex::new(View::Idle));
+        let mut tracker = Tracker::new(Conversation::new("conversation"), view.clone());
+        let (request, _) = tracker.begin().unwrap();
+        let mut observe = |update| {
+            tracker
+                .observe(&json!({"method":"session/update",
+                    "params":{"sessionId":"conversation","update":update}}))
+                .map(|event| event.kind)
+        };
+        let [start, pending, text] = question_updates(name);
+        assert_eq!(observe(start), None);
+        let signal = observe(pending.clone());
+        assert_eq!(observe(text), None);
+        assert_eq!(observe(pending), None);
+        assert_eq!(*view.lock().unwrap(), View::Active);
+        let (reply, _result) = tokio::sync::oneshot::channel();
+        assert_eq!(tracker.arm_interrupt(reply), Some(request));
+        assert_eq!(signal, expected, "{name}");
+        let mut finish = |id| {
+            tracker.observe(&json!({"method":"session/update","params":{
+                "sessionId":"conversation","update":{"sessionUpdate":"tool_call_update",
+                "toolCallId":id,"status":"completed"}}}))
+        };
+        assert!(finish("unrelated").is_none());
+        assert_eq!(
+            finish("q1").map(|event| event.kind),
+            expected.map(|_| TurnEventKind::AttentionCleared)
+        );
+    }
+}
+
+#[test]
+fn question_attention_clears_with_its_own_key_on_resume_and_failure() {
+    use super::clear::Conversation;
+    use super::turn::{Tracker, View};
+    use crate::activity::TurnEventKind::{AttentionCleared, AttentionRequested};
+
+    let view = std::sync::Arc::new(Mutex::new(View::Idle));
+    let mut tracker = Tracker::new(Conversation::new("conversation"), view);
+    tracker.begin().unwrap();
+    let mut observe = |update| {
+        tracker
+            .observe(&json!({"method":"session/update",
+                "params":{"sessionId":"conversation","update":update}}))
+            .map(|event| (event.kind, event.question.unwrap()))
+    };
+    let [start, pending, _] = question_updates("ask_question");
+    assert_eq!(observe(start), None);
+    let mut keys = Vec::new();
+    for end in ["in_progress", "failed"] {
+        let (kind, key) = observe(pending.clone()).unwrap();
+        assert_eq!(kind, AttentionRequested);
+        let ended = json!({"sessionUpdate":"tool_call_update","toolCallId":"q1","status":end});
+        assert_eq!(observe(ended), Some((AttentionCleared, key)), "{end}");
+        keys.push(key);
+    }
+    assert_ne!(keys[0], keys[1]);
+}
+
+#[test]
+fn open_question_projects_clarification_and_receives_cancel() {
+    let h = harness();
+    let frames: String = question_updates("ask_question")
+        .iter()
+        .map(|update| format!("{update}\n"))
+        .collect();
+    fs::write(h.root.join("question"), frames).unwrap();
+    let view = h.start("agy-turn");
+    let state = h.wait_phase("agy-turn", "needs_input");
+    let current = &state["current_turn"];
+    assert_eq!(current["attention"]["kind"], "clarification");
+    assert_eq!(current["attention"]["pending_count"], 1);
+    assert_eq!(current["restricted_denial_count"], 0);
+    assert!(state["last_turn"].is_null());
+    assert!(!state.to_string().contains("Which color"));
+
+    // The fake provider scripts a failed call followed by a cancelled response.
+    let (status, body) = h.interrupt(&view["session_incarnation"]);
+    assert!(h.root.join("cancel-seen").is_file());
+    assert_eq!(status, 200);
+    assert_eq!(body["data"]["outcome"], "interrupted");
+    let waiting = h.wait_phase("agy-turn", "waiting");
+    assert_eq!(waiting["last_turn"]["outcome"], "interrupted");
+    assert!(waiting["current_turn"].is_null());
 }
 
 #[test]

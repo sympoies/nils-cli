@@ -744,7 +744,7 @@ says otherwise. The bridge approves only what the rules above accept.
 | `write_file`, `edit_file` | yes, kind `edit` | [Write approvals](#write-approvals) |
 | `run_workflow` | yes, kind `other` | refused, `unexpected-input` |
 | `search_web`, `define_subagent`, `invoke_subagent`, `schedule` | no | none |
-| `ask_question` | no. It prints the question as text and its tool call stays `pending`. The turn had not ended after 55 seconds. | none ([#5182](https://github.com/sympoies/nils-cli/issues/5182)) |
+| `ask_question` | No. In agy 1.6.4 the call (kind `other`) went from `in_progress` to `pending`. The question and numbered options arrived as text. Neither session ended its turn within 55 seconds. | Report `needs_input` for the pending question without answering it. On 2026-12-31, [agent-session 1.47.20 with agy 1.6.6](https://github.com/sympoies/nils-cli/issues/5182#issuecomment-8253030450) showed only `working` for 1,202 seconds. Plain and guarded sends failed with `agy-send-unsupported` and `send-idle-unobservable` respectively. Interrupt returned 503 `agy-interrupt-unavailable` in two sessions. The next prompt got 409 `send-idle-unobservable`. An ordinary long command took the interrupt on the same daemon. Deletion removed all three question sessions. Terminal input and agy's response to `session/cancel` remain unmeasured. |
 | `manage_task`, `manage_subagents`, `send_message`, `swarm`, `update_steps` | not observed | assumption: refused if they ask, because no rule accepts them |
 
 ### `.agents/` workspaces

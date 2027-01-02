@@ -2,7 +2,7 @@
 //!
 //! The bridge correlates one `session/prompt` request with its terminal
 //! response and counts the bridge's permission denials for that request. Only
-//! the count and fixed stop and failure reasons enter activity.
+//! the count, opaque attention keys and fixed reasons enter activity.
 
 use super::*;
 
@@ -191,6 +191,8 @@ pub(crate) fn note_refusal(
 pub(crate) struct Observation {
     pub(crate) request: u64,
     pub(crate) sequence: u64,
+    /// Bridge sequence at which the question became pending.
+    pub(crate) question: Option<u64>,
     pub(crate) kind: TurnEventKind,
     pub(crate) turn: AgyTurn,
     pub(crate) failure: Option<FailureCause>,
@@ -207,6 +209,7 @@ pub(crate) fn ingest(
     let Observation {
         request,
         sequence,
+        question,
         kind,
         turn,
         failure,
@@ -222,6 +225,13 @@ pub(crate) fn ingest(
     } else {
         Confidence::Observed
     };
+    let attention_id = question
+        .map(|key| {
+            projected_provider_identifier(runtime_id, AgentKind::Agy, "attention", &key.to_string())
+        })
+        .transpose()?;
+    let attention_kind =
+        (kind == TurnEventKind::AttentionRequested).then(|| "clarification".into());
     ingest_event_retry(
         context,
         id,
@@ -236,10 +246,10 @@ pub(crate) fn ingest(
             completion_candidate: false,
             completion_candidate_reason: None,
             failure_reason: failure_reason.map(String::from),
-            attention_id: None,
-            attention_kind: None,
+            attention_id,
+            attention_kind,
             attention_correlation_ambiguous: false,
-            attention_correlation_exact: false,
+            attention_correlation_exact: question.is_some(),
             agy_turn: Some(turn),
             tool_call: None,
             confidence,
