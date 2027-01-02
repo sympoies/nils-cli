@@ -96,7 +96,10 @@ pub fn exec_dangerous_with_options(
     let effective_options = ExecOptions {
         ephemeral: options.ephemeral || shared_env::env_truthy("CODEX_CLI_EPHEMERAL_ENABLED"),
     };
-    refresh_remote_auth_before_exec();
+    if let Err(message) = refresh_remote_auth_before_exec() {
+        let _ = writeln!(stderr, "{message}");
+        return 1;
+    }
     provider_runtime::exec::exec_dangerous_with_options_and_model(
         &CODEX_PROVIDER_PROFILE,
         prompt,
@@ -107,7 +110,7 @@ pub fn exec_dangerous_with_options(
     )
 }
 
-pub(crate) fn refresh_remote_auth_before_exec() {
+pub(crate) fn refresh_remote_auth_before_exec() -> Result<(), String> {
     if std::env::var(ENV_AUTH_REMOTE_SSH)
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -117,8 +120,19 @@ pub(crate) fn refresh_remote_auth_before_exec() {
             .filter(|value| !value.trim().is_empty())
             .is_none()
     {
-        return;
+        return Ok(());
     }
 
-    let _ = codex_auth::refresh::run_silent(&[]);
+    // Transport and configuration failures keep the existing offline fallback.
+    // A refusal to protect a login must never launch a command under it.
+    use codex_auth::remote;
+    if let Some(target) = resolve_auth_file()
+        && let Ok(Some(config)) = remote::configured_pull_for_target_from_env(&target)
+        && let Err(err) =
+            remote::pull_access_only_to_active(&config.ssh, &config.name, config.refresh, false)
+        && err.code == remote::PROTECTION_FAILED
+    {
+        return Err(format!("{}: {}", err.code, err.message));
+    }
+    Ok(())
 }

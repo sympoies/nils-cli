@@ -380,9 +380,9 @@ fn run_inner(options: &RunOptions) -> Result<i32, CapsuleError> {
         ));
     }
 
-    crate::runtime::refresh_remote_auth_before_exec();
-    // Preflight the supervisor runtime before any capsule artifact is created,
-    // so a fail-closed MCP policy rejection leaves the capsule untouched.
+    crate::runtime::refresh_remote_auth_before_exec()
+        .map_err(|message| CapsuleError::runtime("login-protection-failed", message))?;
+    // Preflight before creating any capsule artifacts.
     let supervisor = match options.mcp_mode {
         McpMode::Disabled => Some(SupervisorHome::prepare(&capsule.cwd)?),
         McpMode::Inherited => {

@@ -46,6 +46,8 @@ pub struct AuthRemoveResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthRefreshResult {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub archived_files: Vec<String>,
     pub target_file: String,
     pub refreshed: bool,
     pub synced: bool,
@@ -77,6 +79,8 @@ pub struct AuthAutoRefreshTargetResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthAutoRefreshResult {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub archived_files: Vec<String>,
     pub enabled: bool,
     pub refreshed: i64,
     pub skipped: i64,
@@ -145,6 +149,11 @@ pub struct AuthSyncRefusal {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthRemotePullResult {
+    /// The time in the received payload, for the auth refresh envelope.
+    #[serde(skip)]
+    pub refreshed_at: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub archived_files: Vec<String>,
     pub ssh: String,
     pub name: String,
     pub access_only: bool,

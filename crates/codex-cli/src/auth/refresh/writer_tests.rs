@@ -304,7 +304,7 @@ fn refresh_json_reports_nested_sync_refusal() {
             Ok(json!({"refresh_token":"synthetic-new"}).to_string())
         })));
         let rc = if action == "refresh" {
-            super::run_with_json(&[], true)
+            super::run_with_json(&[], false, true)
         } else {
             crate::auth::auto_refresh::run_with_json(true)
         };

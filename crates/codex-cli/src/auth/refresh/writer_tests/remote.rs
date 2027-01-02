@@ -31,7 +31,7 @@ fn worker(action: &str) {
                 Ok(json!({"refresh_token":"rotated"}).to_string())
             })));
             let rc = if action == "active" {
-                auth::refresh::run_with_json(&[], true)
+                auth::refresh::run_with_json(&[], false, true)
             } else {
                 auth::remote::export("a", true, true, false)
             }
@@ -42,8 +42,15 @@ fn worker(action: &str) {
             if action == "pull" {
                 auth::writer::BEFORE_LOCK.set(Some(Box::new(contended)));
             }
-            let rc =
-                auth::remote::pull_with_json(Some("authority"), Some("a"), true, true, false, true);
+            let rc = auth::remote::pull_with_json(
+                Some("authority"),
+                Some("a"),
+                true,
+                true,
+                false,
+                false,
+                true,
+            );
             assert_eq!(rc.unwrap(), 0);
         }
         "use" => {
@@ -93,7 +100,7 @@ fn worker(action: &str) {
                 eprintln!("discovered");
                 std::io::stdin().read_exact(&mut [0]).unwrap();
             })));
-            assert_eq!(auth::refresh::run_with_json(&[], true).unwrap(), 2);
+            assert_eq!(auth::refresh::run_with_json(&[], false, true).unwrap(), 2);
         }
         _ => unreachable!(),
     }

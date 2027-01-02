@@ -115,6 +115,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
         }
     }
 
+    let mut archived_files = Vec::new();
     let mut refreshed: i64 = 0;
     let mut skipped: i64 = 0;
     let mut failed: i64 = 0;
@@ -176,39 +177,46 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
         };
         match decision {
             RefreshDecision::Refresh => {
-                let rc = if let Some(locks) = locks.as_ref() {
-                    use auth::refresh::RefreshOutputMode;
-                    // A lost response may have consumed this token. A second
-                    // profile can hold another copy even after a successful sync.
-                    if let Some(token) = auth::writer::token(&target)
-                        && !attempted.insert(Sha256::digest(token.as_bytes()))
-                    {
-                        skipped += 1;
-                        target_results.push(AuthAutoRefreshTargetResult {
-                            target_file: target.display().to_string(),
-                            status: "skipped".into(),
-                            reason: Some("already-attempted".into()),
-                        });
-                        continue;
-                    }
-                    let mode = if output_json {
-                        RefreshOutputMode::Silent
+                let rc =
+                    if let Some(locks) = locks.as_ref() {
+                        use auth::refresh::RefreshOutputMode;
+                        // A lost response may have consumed this token. A second
+                        // profile can hold another copy even after a successful sync.
+                        if let Some(token) = auth::writer::token(&target)
+                            && !attempted.insert(Sha256::digest(token.as_bytes()))
+                        {
+                            skipped += 1;
+                            target_results.push(AuthAutoRefreshTargetResult {
+                                target_file: target.display().to_string(),
+                                status: "skipped".into(),
+                                reason: Some("already-attempted".into()),
+                            });
+                            continue;
+                        }
+                        let mode = if output_json {
+                            RefreshOutputMode::Silent
+                        } else {
+                            RefreshOutputMode::Text
+                        };
+                        auth::refresh::local(
+                            target.clone(),
+                            Some(&timestamp_path),
+                            mode,
+                            None,
+                            locks,
+                            output_json.then_some(&mut refused),
+                        )?
+                    } else if let Some(config) = &remote_config {
+                        match refresh_remote(&target, config, output_json, &mut archived_files) {
+                            Ok(code) => code,
+                            Err(err) => {
+                                return output::account_output("auth auto-refresh", output_json)
+                                    .fail(err.code, err.message, err.details, err.exit_code);
+                            }
+                        }
                     } else {
-                        RefreshOutputMode::Text
+                        unreachable!("local refresh requires credential locks")
                     };
-                    auth::refresh::local(
-                        target.clone(),
-                        Some(&timestamp_path),
-                        mode,
-                        None,
-                        locks,
-                        output_json.then_some(&mut refused),
-                    )?
-                } else if output_json {
-                    auth::refresh::run_silent(&[])?
-                } else {
-                    auth::refresh::run(&[])?
-                };
                 if rc == 0 {
                     refreshed += 1;
                     target_results.push(AuthAutoRefreshTargetResult {
@@ -254,6 +262,7 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
         output::emit_result(
             "auth auto-refresh",
             AuthAutoRefreshResult {
+                archived_files,
                 enabled: true,
                 refreshed,
                 skipped,
@@ -277,6 +286,36 @@ pub fn run_with_json(output_json: bool) -> Result<i32> {
     Ok(0)
 }
 
+fn refresh_remote(
+    target: &Path,
+    config: &remote::ConfiguredRemotePull,
+    output_json: bool,
+    archived_files: &mut Vec<String>,
+) -> Result<i32, remote::RemotePullFailure> {
+    // Infer the profile after sync, as for an explicit refresh.
+    let name = remote::infer_secret_name_for_target(target);
+    let name = name.as_deref().unwrap_or(&config.name);
+    match remote::pull_access_only_to_active(&config.ssh, name, config.refresh, false) {
+        Ok(pull) => {
+            archived_files.extend(pull.archived_files);
+            if !output_json {
+                println!(
+                    "codex-refresh: remote-refreshed {} from {}/{}",
+                    pull.auth_file, config.ssh, name
+                );
+            }
+            Ok(0)
+        }
+        Err(err) if err.code == remote::PROTECTION_FAILED => Err(err),
+        Err(err) => {
+            if !output_json {
+                eprintln!("codex-refresh: remote sync failed: {}", err.message);
+            }
+            Ok(err.exit_code)
+        }
+    }
+}
+
 fn is_enabled() -> bool {
     shared_env::env_truthy(CODEX_PROVIDER_PROFILE.env.auto_refresh_enabled)
 }
@@ -284,6 +323,7 @@ fn is_enabled() -> bool {
 fn zero_result(enabled: bool, min_age_days: i64) -> AuthAutoRefreshResult {
     AuthAutoRefreshResult {
         enabled,
+        archived_files: Vec::new(),
         refreshed: 0,
         skipped: 0,
         failed: 0,

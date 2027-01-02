@@ -1,5 +1,8 @@
 // `auth use` and `auth login` keep an unsaved login recoverable. Races that
 // need a paused writer run in the unit tests of `auth::active_guard`.
+#[path = "auth_remote_guard.rs"]
+mod remote;
+
 use nils_test_support::cmd::{self, CmdOptions, CmdOutput};
 use nils_test_support::{bin, write_exe};
 use pretty_assertions::{assert_eq, assert_ne};

@@ -1,5 +1,4 @@
 use anyhow::Result;
-use chrono::Utc;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -87,6 +86,7 @@ pub fn pull_with_json(
     access_only: bool,
     write_active: bool,
     refresh: bool,
+    discard_unsaved: bool,
     output_json: bool,
 ) -> Result<i32> {
     let Some(ssh_host) = ssh_host else {
@@ -132,7 +132,7 @@ pub fn pull_with_json(
         );
     }
 
-    let result = match pull_access_only_to_active(ssh_host, name, refresh)? {
+    let result = match pull_access_only_to_active(ssh_host, name, refresh, discard_unsaved) {
         Ok(result) => result,
         Err(err) => return emit_pull_failure(output_json, err),
     };
@@ -220,7 +220,6 @@ pub fn export_access_only_for_target_from_env(
         Ok(export) => export.value,
         Err(failure) => anyhow::bail!(failure.message),
     };
-    ensure_last_refresh(&mut imported);
     ensure_access_only_refresh_placeholder(&mut imported);
 
     Ok(Some(RemoteAccessOnlyPayload {
@@ -233,45 +232,52 @@ pub fn pull_access_only_to_active(
     ssh_host: &str,
     name: &str,
     refresh: bool,
-) -> Result<std::result::Result<AuthRemotePullResult, RemotePullFailure>> {
-    let remote_export = match fetch_access_only(ssh_host, name, refresh) {
-        Ok(export) => export,
-        Err(failure) => return Ok(Err(failure)),
-    };
+    discard_unsaved: bool,
+) -> std::result::Result<AuthRemotePullResult, RemotePullFailure> {
+    let remote_export = fetch_access_only(ssh_host, name, refresh)?;
     let mut imported = remote_export.value;
-    ensure_last_refresh(&mut imported);
     ensure_access_only_refresh_placeholder(&mut imported);
 
     let auth_file = match paths::resolve_auth_file() {
         Some(path) => path,
         None => {
-            return Ok(Err(RemotePullFailure {
+            return Err(RemotePullFailure {
                 code: "auth-file-not-configured",
                 message: "codex-remote-pull: CODEX_AUTH_FILE is not configured".to_string(),
                 details: None,
                 exit_code: 1,
-            }));
+            });
         }
     };
 
-    if let Err(err) = write_active_auth(&auth_file, &imported) {
-        return Ok(Err(RemotePullFailure {
+    let archive = write_active_auth(&auth_file, &imported, discard_unsaved).map_err(|err| {
+        RemotePullFailure {
             code: err.code(),
-            message: format!(
-                "codex-remote-pull: failed to write active auth {}: {:#}",
-                auth_file.display(),
-                err.source()
-            ),
+            message: match &err {
+                ActiveAuthWriteError::Protection(cause) => format!(
+                    "codex-remote-pull: kept the current login: {cause:#}. Fix the cause and retry"
+                ),
+                _ => format!(
+                    "codex-remote-pull: failed to write active auth {}: {:#}",
+                    auth_file.display(),
+                    err.source()
+                ),
+            },
             details: Some(serde_json::json!({
                 "auth_file": auth_file.display().to_string(),
                 "phase": err.phase(),
                 "auth_written": err.auth_written(),
             })),
             exit_code: 1,
-        }));
-    }
+        }
+    })?;
 
-    Ok(Ok(AuthRemotePullResult {
+    Ok(AuthRemotePullResult {
+        archived_files: archive
+            .into_iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+        refreshed_at: json::string_at(&imported, &["last_refresh"]),
         ssh: ssh_host.to_string(),
         name: name.to_string(),
         access_only: true,
@@ -282,7 +288,7 @@ pub fn pull_access_only_to_active(
         remote_refresh_attempted: remote_export.refresh_attempted.then_some(true),
         remote_refresh_fallback: remote_export.refresh_fallback.then_some(true),
         remote_refresh_error_code: remote_export.refresh_error_code,
-    }))
+    })
 }
 
 /// Print a stored secret's access-only payload for SSH transport.
@@ -451,7 +457,7 @@ fn env_non_empty(name: &str) -> Option<String> {
     })
 }
 
-fn infer_secret_name_for_target(target_file: &Path) -> Option<String> {
+pub(super) fn infer_secret_name_for_target(target_file: &Path) -> Option<String> {
     if let Some(secret_dir) = paths::resolve_secret_dir()
         && let Some(file_name) = target_file.file_name().and_then(|name| name.to_str())
         && secret_dir.join(file_name) == target_file
@@ -529,7 +535,10 @@ fn remote_env_error(code: &'static str, message: String) -> RemoteEnvError {
     }
 }
 
+pub(crate) const PROTECTION_FAILED: &str = "login-protection-failed";
+
 enum ActiveAuthWriteError {
+    Protection(anyhow::Error),
     AuthFile(anyhow::Error),
     Timestamp(anyhow::Error),
 }
@@ -537,6 +546,7 @@ enum ActiveAuthWriteError {
 impl ActiveAuthWriteError {
     fn code(&self) -> &'static str {
         match self {
+            Self::Protection(_) => PROTECTION_FAILED,
             Self::AuthFile(_) => "active-auth-write-failed",
             Self::Timestamp(_) => "active-auth-timestamp-write-failed",
         }
@@ -544,6 +554,7 @@ impl ActiveAuthWriteError {
 
     fn phase(&self) -> &'static str {
         match self {
+            Self::Protection(_) => "login-protection",
             Self::AuthFile(_) => "auth-file",
             Self::Timestamp(_) => "timestamp",
         }
@@ -555,7 +566,7 @@ impl ActiveAuthWriteError {
 
     fn source(&self) -> &anyhow::Error {
         match self {
-            Self::AuthFile(err) | Self::Timestamp(err) => err,
+            Self::Protection(err) | Self::AuthFile(err) | Self::Timestamp(err) => err,
         }
     }
 }
@@ -563,17 +574,29 @@ impl ActiveAuthWriteError {
 fn write_active_auth(
     auth_file: &Path,
     value: &Value,
-) -> std::result::Result<(), ActiveAuthWriteError> {
+    discard_unsaved: bool,
+) -> std::result::Result<Option<PathBuf>, ActiveAuthWriteError> {
     // SSH has finished. Discover the current login only now and recheck it
     // under the same ordered guards used by local writers.
     if let Some(parent) = auth_file.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|err| ActiveAuthWriteError::AuthFile(err.into()))?;
     }
-    let _locks =
+    let locks =
         auth::writer::account(auth_file, None, false).map_err(ActiveAuthWriteError::AuthFile)?;
     let output =
         serde_json::to_vec(value).map_err(|err| ActiveAuthWriteError::AuthFile(err.into()))?;
+    let archive = if discard_unsaved {
+        None
+    } else {
+        use auth::active_guard::{Replacement, protect};
+        let login = protect(auth_file, &locks, Replacement::Rename)
+            .map_err(ActiveAuthWriteError::Protection)?;
+        login
+            .ensure_unchanged(auth_file)
+            .map_err(ActiveAuthWriteError::Protection)?;
+        login.archived
+    };
     fs::write_atomic(auth_file, &output, fs::SECRET_FILE_MODE)
         .map_err(|err| ActiveAuthWriteError::AuthFile(err.into()))?;
 
@@ -583,7 +606,7 @@ fn write_active_auth(
             .map_err(|err| ActiveAuthWriteError::Timestamp(err.into()))?;
     }
 
-    Ok(())
+    Ok(archive)
 }
 
 fn secret_file(secret_name: &str) -> Option<PathBuf> {
@@ -618,18 +641,6 @@ fn sanitize_access_only(mut value: Value) -> Value {
     }
 
     Value::Object(sanitized)
-}
-
-fn ensure_last_refresh(value: &mut Value) {
-    if json::string_at(value, &["last_refresh"]).is_some() {
-        return;
-    }
-    if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "last_refresh".to_string(),
-            Value::String(Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()),
-        );
-    }
 }
 
 fn ensure_access_only_refresh_placeholder(value: &mut Value) {
