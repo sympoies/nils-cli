@@ -346,9 +346,9 @@ fn multi_hunk_deletions_use_both_immutable_images() {
             "describe('first'::test('same::name'",
         ),
         (
-            "api.py",
+            "test_api.py",
             "class First(\n    Parent,\n):",
-            "class Second:",
+            "class TestSecond:",
             "",
             "def test_same(self): pass",
             "First::test_same",

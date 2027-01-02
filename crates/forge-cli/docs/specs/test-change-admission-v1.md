@@ -87,8 +87,13 @@ enclosing scope keeps the finding. So do module or class marks and skips that
 differ between the two files.
 
 By default, pytest collects tests from files named `test_*.py` or `*_test.py`,
-and from `Test*` or `TestCase` classes without a constructor. A move from such
-a place to any other place keeps the finding.
+and from `Test*` or unittest classes without a constructor. A unittest class
+names `TestCase` or `IsolatedAsyncioTestCase` as a base, alone or after
+`unittest.`. Other bases are unknown. A class with an unknown base can be
+collected when a test leaves it, and is not assumed to be when a test arrives.
+A move to a place that is not known to be collected keeps the finding, unless
+the test leaves a class that pytest ignores, or stays in the same file inside
+the same class statements.
 
 Rust moves and table targets require a recognized test registration at
 crate or inline module level. A conditional compilation guard alone cannot
@@ -192,7 +197,7 @@ of its name is `test` or `tests`, or when the name contains `.test.` or
 | --- | --- |
 | `assertion-change` | A removed or edited statement that decides whether the run fails |
 | `new-skip` | A new `skip` command or `exit 77` |
-| `deleted-test:<name>` | A removed `test_*` function, or a removed call to one |
+| `deleted-test:<name>` | A removed `test_*` function, or a removed or replaced call to one |
 
 A statement decides the result when it contains one of these outside a
 substitution:
@@ -206,8 +211,17 @@ A name that contains `assert` counts in every position. The body of a helper
 function with such a name is one statement, because a weaker helper weakens
 each test that uses it.
 
+A direct call, and each command that receives the name as an argument, count
+separately. Changing `test_case` to `note test_case` is therefore a removal.
+Arguments of `echo`, `printf`, `type` and variable declarations are text.
+
 Statements end where the shell ends them. Quoted values, here-documents,
 backslash continuations and open conditions belong to their statement.
+A continuation inside a word joins both parts, as in the shell.
+Source that nests more than 31 quotes, substitutions or groups, or that
+repeats its embedded text past a size limit, needs rows for an assertion
+change and a skip when it changes. So does a test name passed to a command
+whose own name is longer than 64 bytes.
 Comments and layout do not. Programs passed in a string or a here-document
 are inspected in their own language when the command names Python, Node.js
 or a shell. Other here-document text counts only when it contains an assertion

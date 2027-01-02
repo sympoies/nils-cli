@@ -75,24 +75,38 @@ fn declared_scopes_admit_passing_additive_coverage() {
     check_routes(&repo, false, "pure addition", BODY);
 
     let value = "EXPECTED = 1\n";
-    for (helper, source, with_case, required) in [
-        ("tests/conftest.py", value, true, false),
-        ("tests/fixtures/values.py", value, true, false),
-        ("tests/conftest.py", value, false, true),
-        ("tests/helpers.py", value, false, true),
-        ("scripts/test/helpers.py", value, true, true),
+    let class = "class Helper:\n    def test_new(self):\n        assert True\n";
+    let case = Some(("tests/test_new.py", BASE_TEST));
+    for (helper, source, case, required) in [
+        ("tests/conftest.py", value, case, false),
+        ("tests/fixtures/values.py", value, case, false),
+        ("tests/conftest.py", value, None, true),
+        ("tests/helpers.py", value, None, true),
+        (
+            "tests/helpers.py",
+            value,
+            Some(("tests/support.py", BASE_TEST)),
+            true,
+        ),
+        (
+            "tests/helpers.py",
+            value,
+            Some(("tests/test_new.py", class)),
+            true,
+        ),
+        ("scripts/test/helpers.py", value, case, true),
         (
             "tests/conftest.py",
             "collect_ignore = ['test_api.py']\n",
-            true,
+            case,
             true,
         ),
     ] {
         let temp = TempDir::new().unwrap();
         let repo = comparison(&temp, SCOPES);
         write(&repo, helper, source);
-        if with_case {
-            write(&repo, "tests/test_new.py", BASE_TEST);
+        if let Some((path, test)) = case {
+            write(&repo, path, test);
         }
         commit_comparison(&repo);
         check_routes(&repo, required, helper, BODY);

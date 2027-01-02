@@ -265,6 +265,13 @@ fn shell_syntax_does_not_hide_lost_tests_or_make_additions_cost_a_row() {
     const ASSERTION: &[&str] = &["assertion-change"];
     const DELETED: &[&str] = &["deleted-test:test_case"];
     const SKIP: &[&str] = &["new-skip"];
+    let nested = |levels, text: &str| {
+        let (open, close) = ("\"$(python3 ".repeat(levels), ")\"".repeat(levels));
+        format!("python3 {open}{text}{close}")
+    };
+    let deep = nested(40, "x");
+    let repeated = nested(10, &"x".repeat(1000));
+    let long = format!("{} test_case", "x".repeat(100));
     let mut wrong = Vec::new();
     for (label, before, after, expected) in [
         (
@@ -372,6 +379,12 @@ fn shell_syntax_does_not_hide_lost_tests_or_make_additions_cost_a_row() {
             DELETED,
         ),
         (
+            "a printed name that is removed",
+            "test_case() { run; }\ntest_case\necho test_case",
+            "test_case() { run; }\ntest_case",
+            &[],
+        ),
+        (
             "a commented call",
             "test_case() {\n  run\n}\nrun_test test_case",
             "test_case() {\n  run\n}\n# run_test test_case",
@@ -395,7 +408,49 @@ fn shell_syntax_does_not_hide_lost_tests_or_make_additions_cost_a_row() {
             "test_kept() { run; }",
             DELETED,
         ),
+        (
+            "a call replaced by its name as text",
+            "test_case() { run; }\ntest_case",
+            "test_case() { run; }\necho test_case",
+            DELETED,
+        ),
+        (
+            "a name passed to a command that does not run it",
+            "test_case() { run; }\nrun_test test_case",
+            "test_case() { run; }\nnote test_case",
+            DELETED,
+        ),
+        (
+            "a call after a declaration",
+            "test_case() { run; }\nlocal x\ntest_case",
+            "test_case() { run; }\nlocal x",
+            DELETED,
+        ),
+        (
+            "a definition replaced by a second call",
+            "test_case() { run; }\ntest_case",
+            "test_case\ntest_case",
+            DELETED,
+        ),
         ("a conditional skip", "", "have jq || skip 'no jq'", SKIP),
+        ("a skip split across lines", "", "sk\\\nip 'later'", SKIP),
+        ("a quoted skip split across lines", "", "\"sk\\\nip\"", SKIP),
+        ("an escaped skip", "", "\\skip", SKIP),
+        (
+            "a condition split across lines",
+            "[\\\n[ $a == 1 ]]",
+            "",
+            ASSERTION,
+        ),
+        (
+            "an operator split across lines",
+            "check |\\\n| stop",
+            "check",
+            ASSERTION,
+        ),
+        ("nesting past the limit", "", &deep, SKIP),
+        ("a command name past the limit", "", &long, SKIP),
+        ("repeated program text past the limit", "", &repeated, SKIP),
         (
             "a skip inside a one-line if",
             "",

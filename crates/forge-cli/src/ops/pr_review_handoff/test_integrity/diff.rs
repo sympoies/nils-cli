@@ -108,6 +108,19 @@ fn fixture_path(path: &str) -> bool {
         .any(|part| matches!(part, "fixture" | "fixtures" | "__fixtures__"))
 }
 
+/// A helper needs a new case that pytest runs. An existing file gains only
+/// top-level functions here, because other insertions do not add coverage.
+fn collected_case(file: &File) -> bool {
+    if !movement::collected(&file.new, Language::Python) {
+        return false;
+    }
+    let lines = file.additions.iter().filter(|line| *line != cases::HUNK);
+    let text = lines.map(|line| format!("{line}\n")).collect();
+    let (image, ..) = evidence::Image::read(text, Language::Python, true);
+    let source = body::Source::new(&image);
+    image.cases.iter().any(|case| source.collects(case))
+}
+
 pub(crate) fn additive_coverage(
     patch: &str,
     fixture_review: impl Fn(&str) -> bool,
@@ -132,7 +145,7 @@ pub(crate) fn additive_coverage(
                 Language::Python,
                 true,
             );
-            if coverage && !cases.is_empty() && !fixture_path(&file.new) {
+            if coverage && collected_case(file) && !fixture_path(&file.new) {
                 case_roots.insert(root.to_owned());
             } else if file.old == "/dev/null" && cases.is_empty() {
                 helper_roots.insert(root.to_owned());
@@ -425,7 +438,9 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
         add("deleted-test".into());
     } else {
         // One row per removed test, so a declaration cannot cover its siblings.
+        // A shell key also names the kind of call after a NUL.
         for key in removed_keys(&old_cases, &new_cases) {
+            let key = key.split('\0').next().unwrap_or_default();
             add(format!("deleted-test:{key}"));
         }
     }
@@ -489,9 +504,9 @@ fn scan<'a>(
     mut record: impl FnMut(&str, &str, usize, usize, usize, context::Registration),
 ) -> (Counts, Counts, Counts) {
     if language == Language::Shell {
-        return shell::scan(lines, test_path, false, |name, occurrence, line, column| {
+        return shell::scan(lines, test_path, false, |name, occurrence, line| {
             let unknown = context::Registration::Unknown;
-            record(name, name, occurrence, line, column, unknown);
+            record(name, name, occurrence, line, 0, unknown);
         });
     }
     let mut tests = Counts::new();

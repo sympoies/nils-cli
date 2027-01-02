@@ -11,6 +11,8 @@ struct Candidate<'a> {
     line: usize,
     lines: std::ops::Range<usize>,
     collected: bool,
+    possible: bool,
+    place: String,
 }
 
 fn unmatched<'a>(
@@ -54,6 +56,8 @@ fn unmatched<'a>(
                         line: case.line,
                         lines: body.start..body.end,
                         collected: body.collected && collected(path, image.language),
+                        possible: body.possible,
+                        place: body.place,
                     });
             }
         }
@@ -96,7 +100,9 @@ pub(super) fn reconcile(inspection: &mut Inspection) {
             .any(|s| matches!(s, "disabled" | "skipped"))
             || (test_path(source.path) && !test_path(target.path) && signature.0 != Language::Rust)
             || (signature.0 == Language::Go && !target.path.ends_with("_test.go"))
-            || (source.collected && !target.collected)
+            || (source.possible
+                && !target.collected
+                && (source.path != target.path || source.place != target.place))
         {
             continue;
         }
