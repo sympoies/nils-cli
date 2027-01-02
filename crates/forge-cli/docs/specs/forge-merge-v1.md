@@ -69,14 +69,40 @@ outstanding change request blocks rescue. The required set must be complete
 and nonempty.
 Skipped, neutral, pending and optional checks cannot prove success.
 
+Both policy reads must report `isInMergeQueue=false` for preview and live
+rescue. Missing or unreadable membership blocks rescue. A queued PR returns
+`rescue_pr_queued` before any write. Only an explicit [`pr dequeue`](#pr-dequeue)
+can request removal in this procedure.
+
 The queue method must be allowed by the repository.
 [Active branch rules](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
 identify applicable rulesets. The CLI reads each through the repository
 endpoint with read fallback disabled. Each queue ruleset must report
 `current_user_can_bypass=pull_requests_only`. A broader or unknown grant,
 incomplete page, or inconsistent response blocks rescue. Preview returns
-individual gate results without a write. Live requests currently refuse with
-`rescue_preview_only`.
+individual gate results without a write.
+
+Omitting `--dry-run` permits one bounded admin merge attempt using the queue
+method. The request includes `--match-head-commit`. GitHub checks the head
+atomically, but the base, reviews and authority can change after the final
+reads. A fresh PR read must confirm the same number, URL, head and base,
+merged state and a full merge commit SHA. This read can confirm a merge even
+when the attempt returned no acknowledgement.
+
+The receipt records the repository, PR number, head, base, method, reason
+digest, UTC timestamp, `acknowledged`, outcome and merge SHA. The flag
+`acknowledged` is true exactly when `gh pr merge` exits zero. It cannot
+prove delivery. If the PR joins the queue after the last policy read,
+`gh` can exit zero without sending a merge request. Only the fresh read
+can confirm a merge.
+
+Confirmed merges return the receipt in `data` with the full-validation
+command template.
+An inconclusive read returns `rescue_outcome_unknown` with a nonzero exit
+and the receipt in `error.details` with a null merge SHA. Text mode also
+prints the receipt. Rescue never retries or dispatches a workflow.
+Follow the [recovery and validation steps](../../README.md#merge-queue-rescue)
+after the last confirmed merge.
 
 ### `pr merge`
 

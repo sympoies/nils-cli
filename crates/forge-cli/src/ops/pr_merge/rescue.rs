@@ -172,21 +172,20 @@ pub(super) fn verify(
 }
 
 pub(super) fn finish(
+    runner: &impl BackendRunner,
+    ctx: &ProviderContext,
     global: &GlobalFlags,
     format: OutputFormat,
     admission: MergeAdmission,
     digest: String,
 ) -> Result<i32, ForgeError> {
-    if !global.dry_run {
-        return Err(refuse(
-            "rescue_preview_only",
-            "live rescue is unavailable; use --dry-run to verify admission",
-        ));
-    }
     let pr = admission.pr;
     let method = admission.method.as_str();
     let repo = format!("{}/{}", admission.repo.owner, admission.repo.name);
     let head = pr.head_sha.as_deref().ok_or_else(changed)?;
+    if !global.dry_run {
+        return execute(runner, ctx, &pr, admission.method, &digest, format);
+    }
     let checks = json!({"head":"passed","base":"passed","mergeability":"passed","approval":"passed",
         "checks":"passed","authority":"passed","review_policy":"passed","holds":"passed","freeze":"passed",
         "threads":"passed","tasks":"passed","branch_dependencies":"passed","queue_method":"passed"});
@@ -206,4 +205,96 @@ pub(super) fn finish(
             }
         },
     ))
+}
+
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn execute(
+    runner: &impl BackendRunner,
+    ctx: &ProviderContext,
+    pr: &PrView,
+    method: MergeMethod,
+    digest: &str,
+    format: OutputFormat,
+) -> Result<i32, ForgeError> {
+    let repo = ctx.repo.as_deref().ok_or_else(changed)?;
+    let head = pr.head_sha.as_deref().ok_or_else(changed)?;
+    let mut call = build_live_merge_call(ctx, pr.number, pr, method, false)?.single_attempt();
+    call.argv.push("--admin".into());
+
+    // Admission has settled. Neither a timeout nor throttling can authorize a
+    // second attempt. A lost acknowledgement is resolved only by fresh state.
+    runner.release_call_budget();
+    let acknowledged = runner
+        .run_raw_with_timeout(&call, Some(TIMEOUT))
+        .is_ok_and(|result| result.status_success);
+    let merged = read_back(runner, ctx, pr, head);
+    let mut receipt = json!({
+        "provider":"github","repository":repo,"number":pr.number,"head_sha":head,
+        "base":pr.base,"method":method.as_str(),"reason_digest":digest,
+        "timestamp":jiff::Timestamp::now().to_string(),"acknowledged":acknowledged,
+        "merge_sha":merged,"outcome":if merged.is_some() {"merged"} else {"unknown"}
+    });
+    if merged.is_none() {
+        let message = "Rescue outcome unknown. Stop and inspect the PR and target branch before any further attempt.";
+        let message = match format {
+            OutputFormat::Json => message.to_owned(),
+            OutputFormat::Text => format!("{message}\n{receipt}"),
+        };
+        return Err(ForgeError::unavailable_with_details(
+            schema_err(),
+            "rescue_outcome_unknown",
+            message,
+            receipt,
+        ));
+    }
+    let base = if pr
+        .base
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+    {
+        pr.base.clone()
+    } else {
+        format!("'{}'", pr.base.replace('\'', "'\\''"))
+    };
+    let follow_up = format!("forge-cli workflow dispatch <workflow> --ref {base}");
+    receipt["follow_up"] = json!(follow_up);
+    Ok(emit_success(
+        schema_version_for(BINARY, SCHEMA, SCHEMA_VERSION),
+        receipt,
+        format,
+        |data| println!("{data}"),
+    ))
+}
+
+fn read_back(
+    runner: &impl BackendRunner,
+    ctx: &ProviderContext,
+    pr: &PrView,
+    head: &str,
+) -> Option<String> {
+    let mut argv = vec![
+        "pr".into(),
+        "view".into(),
+        pr.number.to_string().into(),
+        "--json".into(),
+        "number,url,state,headRefOid,baseRefName,mergeCommit".into(),
+    ];
+    ctx.push_repo_override(&mut argv);
+    let output = runner
+        .run_with_timeout(
+            &BackendCall::new(BackendProgram::Gh, argv).single_attempt(),
+            Some(TIMEOUT),
+        )
+        .ok()?;
+    let view: Value = serde_json::from_str(&output.stdout).ok()?;
+    let sha = view["mergeCommit"]["oid"].as_str()?;
+    (view["number"] == pr.number
+        && view["url"] == pr.url
+        && view["state"] == "MERGED"
+        && view["headRefOid"] == head
+        && view["baseRefName"] == pr.base
+        && sha.len() == 40
+        && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then(|| sha.to_owned())
 }

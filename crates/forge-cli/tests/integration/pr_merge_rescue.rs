@@ -14,6 +14,10 @@ const REASON: &str = "Emergency repair of stalled queue";
 const APPROVAL: &str = r#"{"id":"R1","databaseId":1,"authorCanPushToRepository":true,"url":"https://github.com/acme/widgets/pull/7#pullrequestreview-1","author":{"id":"U1","login":"reviewer","__typename":"User"},"state":"APPROVED","commit":{"oid":"head123"},"submittedAt":"2026-10-01T01:00:00Z"}"#;
 const POLICY: &str = r#"{"data":{"repository":{"mergeQueue":{"configuration":{"mergeMethod":"REBASE"}},"issues":{"nodes":[]},"pullRequest":{"id":"PR7","isInMergeQueue":false,"state":"OPEN"}}}}"#;
 const READS: &str = r#"
+if [ "$1 $2" = "api rate_limit" ]; then
+  echo '{"resources":{"graphql":{"remaining":4900}}}'
+  exit 0
+fi
 case "$*" in
   *headRefOid,baseRefName,url*) echo '{"headRefOid":"head123","baseRefName":"main","url":"https://github.com/acme/widgets/pull/7"}'; exit 0 ;;
   *ForgeCheckRequirements*) echo '{"data":{"repository":{"ref":{"branchProtectionRule":{"requiredStatusChecks":[{"context":"ci","app":null}]}}}}}'; exit 0 ;;
@@ -47,7 +51,9 @@ fn run(edit: impl FnOnce(String) -> String, extra: &[&str]) -> (CmdOutput, Strin
     let script = edit(provider(&stub));
     let bin = stub.write_stub("gh", &script);
     let calls = bin.with_extension("calls");
-    let stub = stub.env("FORGE_CLI_GH_BIN", bin.to_string_lossy());
+    let stub = stub
+        .env("FORGE_CLI_GH_BIN", bin.to_string_lossy())
+        .env("FORGE_CLI_RATE_LIMIT_GATE", "on");
     let reason = repo.path().join("reason.txt");
     fs::write(&reason, format!("  {REASON}\n")).unwrap();
     let mut args = vec![
@@ -156,9 +162,66 @@ fn stale_trusted_approval_cannot_back_an_untrusted_head_approval() {
     }
 }
 
+fn assert_queued_refusal(extra: &[&str]) {
+    let (out, log) = run(
+        |s| s.replace(r#""isInMergeQueue":false"#, r#""isInMergeQueue":true"#),
+        extra,
+    );
+    std::assert_eq!(log.matches("pr merge ").count(), 0);
+    read_only(&log);
+    std::assert_ne!(out.code, 0);
+    let error = &parse_envelope(&out.stdout)["error"];
+    assert_eq!(error["code"], "rescue_pr_queued");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("forge-cli pr dequeue")
+    );
+}
+
 #[test]
-fn live_rescue_is_disabled_even_after_successful_admission() {
-    refused(|s| s, "rescue_preview_only");
+fn queued_rescue_preview_refuses_without_writes() {
+    assert_queued_refusal(&["--dry-run"]);
+}
+
+#[test]
+fn queued_rescue_live_refuses_without_writes() {
+    assert_queued_refusal(&[]);
+}
+
+#[test]
+fn unreadable_queue_membership_refuses_without_writes() {
+    for field in [
+        "",
+        r#""isInMergeQueue":null,"#,
+        r#""isInMergeQueue":"false","#,
+    ] {
+        for extra in [&["--dry-run"][..], &[]] {
+            let (out, log) = run(|s| s.replace(r#""isInMergeQueue":false,"#, field), extra);
+            read_only(&log);
+            assert_ne!(out.code, 0);
+            assert_eq!(
+                parse_envelope(&out.stdout)["error"]["code"],
+                "merge_policy_unavailable"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pinned_single_merge_is_confirmed_by_readback() {
+    let (out, log) = run(writes, &[]);
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    assert_single_attempt(&log);
+    let receipt = &parse_envelope(&out.stdout)["data"];
+    assert_receipt(receipt);
+    assert_eq!(receipt["merge_sha"], LANDING);
+    assert_eq!(receipt["outcome"], "merged");
+    assert_eq!(
+        receipt["follow_up"],
+        "forge-cli workflow dispatch <workflow> --ref main"
+    );
 }
 
 #[test]
@@ -423,4 +486,203 @@ fn rescue_requires_an_applicable_queue_and_complete_pr_evidence() {
         |s| s.replace(r#""hasNextPage":false"#, r#""hasNextPage":true"#),
         "rescue_approval_required",
     );
+}
+
+const LANDING: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+fn writes(script: String) -> String {
+    let script = script.replace("case \"$1 $2\" in\n  \"pr view\")",r#"case "$1 $2" in
+  "pr merge")
+    touch "$0.sent"
+    exit 0 ;;
+  "pr view")
+    if [ -f "$0.sent" ]; then
+      echo '{"number":7,"url":"https://github.com/acme/widgets/pull/7","state":"MERGED","baseRefName":"main","headRefOid":"@HEAD@","mergeCommit":{"oid":"@LANDING@"}}'
+      exit 0
+    fi"#);
+    script.replace("@HEAD@", HEAD).replace("@LANDING@", LANDING)
+}
+
+fn assert_single_attempt(log: &str) {
+    let mut calls = log.lines().filter(|line| line.starts_with("pr merge "));
+    let command = calls.next().expect("a merge attempt");
+    assert_eq!(calls.next(), None);
+    assert!(command.starts_with("pr merge 7 --rebase "));
+    assert!(command.contains(&format!("--match-head-commit {HEAD}")));
+    assert!(command.contains("--admin"));
+    assert!(!command.contains("--delete-branch"));
+    assert!(log.lines().last().unwrap().starts_with("pr view 7 "));
+    read_only(
+        &log.lines()
+            .filter(|line| *line != command)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+}
+
+fn assert_receipt(data: &serde_json::Value) {
+    assert_eq!(data["repository"], "acme/widgets");
+    assert_eq!(data["number"], 7);
+    assert_eq!(data["head_sha"], HEAD);
+    assert_eq!(data["base"], "main");
+    assert_eq!(data["method"], "rebase");
+    assert_eq!(
+        data["reason_digest"],
+        forge_cli::ops::review_state::sha256_digest(REASON.as_bytes())
+    );
+    assert!(
+        data["timestamp"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .is_ok()
+    );
+}
+
+#[test]
+fn fresh_readback_can_confirm_a_lost_acknowledgement() {
+    let (out, log) = run(
+        |s| writes(s).replace("touch \"$0.sent\"", "touch \"$0.sent\"; exit 1"),
+        &[],
+    );
+    assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
+    assert_single_attempt(&log);
+    let receipt = &parse_envelope(&out.stdout)["data"];
+    assert_receipt(receipt);
+    assert_eq!(receipt["acknowledged"], false);
+    assert_eq!(receipt["merge_sha"], LANDING);
+    assert_eq!(receipt["outcome"], "merged");
+}
+
+#[test]
+fn late_queue_admission_leaves_a_successful_gh_exit_unconfirmed() {
+    let (out, log) = run(
+        |s| writes(s).replace(r#"touch "$0.sent""#, "echo 'already queued to merge' >&2"),
+        &[],
+    );
+    assert_single_attempt(&log);
+    assert_ne!(out.code, 0);
+    let error = &parse_envelope(&out.stdout)["error"];
+    assert_eq!(error["code"], "rescue_outcome_unknown");
+    let receipt = &error["details"];
+    assert_receipt(receipt);
+    assert_eq!(receipt["acknowledged"], true);
+    assert_eq!(receipt["outcome"], "unknown");
+    assert_eq!(receipt.get("merge_sha"), Some(&serde_json::Value::Null));
+}
+
+#[test]
+fn unknown_result_never_replays_or_claims_a_merge() {
+    for (old, new) in [
+        (LANDING, ""),
+        (&format!("{HEAD}\",\"mergeCommit"), "other\",\"mergeCommit"),
+        ("MERGED", "OPEN"),
+        (
+            "baseRefName\":\"main\",\"headRefOid",
+            "baseRefName\":\"other\",\"headRefOid",
+        ),
+        (
+            "touch \"$0.sent\"",
+            &format!(
+                "echo 'rate limit exceeded {}' >&2; exit 1",
+                credential_marker()
+            ),
+        ),
+    ] {
+        let (out, log) = run(|s| writes(s).replace(old, new), &[]);
+        assert!(log.contains("api rate_limit"));
+        assert_ne!(out.code, 0);
+        assert_single_attempt(&log);
+        let error = &parse_envelope(&out.stdout)["error"];
+        assert_eq!(error["code"], "rescue_outcome_unknown");
+        let receipt = &error["details"];
+        assert_receipt(receipt);
+        assert_eq!(receipt["outcome"], "unknown");
+        assert!(receipt["merge_sha"].is_null());
+    }
+}
+
+#[test]
+fn documented_sequence_stops_after_refusal_or_unknown_result() {
+    let recipe = include_str!("../../README.md")
+        .split_once("rescue_queue() {")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    let recipe = format!("rescue_queue() {{{recipe}\n}}\nrescue_queue \"$@\"")
+        .replace("forge-cli pr merge", "\"$CLI\" pr merge");
+    for unknown in [false, true] {
+        let repo = make_github_repo(None);
+        let stub = StubEnv::new();
+        let reason = repo.path().join("reason");
+        fs::write(&reason, REASON).unwrap();
+        let script = writes(provider(&stub));
+        // Select distinct subjects without changing the provider's answer mid-read.
+        for number in ["7", "8", "9"] {
+            let mut reply = script
+                .replace("\"number\":7", &format!("\"number\":{number}"))
+                .replace("/pull/7", &format!("/pull/{number}"));
+            if number == "8" {
+                reply = if unknown {
+                    reply.replace(LANDING, "")
+                } else {
+                    reply.replace("MERGEABLE", "CONFLICTING")
+                };
+            }
+            stub.write_stub(&format!("pr{number}"), &reply);
+        }
+        let gh = stub.write_stub(
+            "gh",
+            r#"#!/bin/sh
+case "$1 $2" in
+  "pr view") echo "$3" > "$0.current" ;;
+esac
+exec "$(dirname "$0")/pr$(cat "$0.current")" "$@"
+"#,
+        );
+        let invoke = |last| {
+            let mut cmd = std::process::Command::new("sh");
+            let _home = nils_test_support::hermetic::isolate(&mut cmd);
+            cmd.env("CLI", super::support::forge_cli_bin())
+                .env("FORGE_CLI_GH_BIN", &gh)
+                .env("FORGE_CLI_RATE_LIMIT_GATE", "off")
+                .env("base", "main")
+                .env("reason_file", &reason)
+                .current_dir(repo.path().join("repo"))
+                .args(["-c", &recipe, "rescue"])
+                .args((7..=last).map(|n| format!("{n}={HEAD}")))
+                .output()
+                .unwrap()
+        };
+        assert_eq!(invoke(12).status.code(), Some(64));
+        assert!(!stub.tempdir.path().join("pr7.calls").exists());
+        let out = invoke(9);
+        assert!(!out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains(LANDING),
+            "{text} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(text.contains("forge-cli workflow dispatch <workflow> --ref main"));
+        assert!(!text.contains(REASON));
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains(if unknown {
+                "rescue_outcome_unknown"
+            } else {
+                "rescue_not_mergeable"
+            }),
+            "{error}"
+        );
+        if unknown {
+            assert!(error.contains("reason_digest") && error.contains(HEAD));
+        }
+        let second = fs::read_to_string(stub.tempdir.path().join("pr8.calls")).unwrap();
+        assert_eq!(second.matches("pr merge 8 ").count(), usize::from(unknown));
+        assert!(!stub.tempdir.path().join("pr9.calls").exists());
+        assert!(!second.contains("dispatches"));
+    }
 }

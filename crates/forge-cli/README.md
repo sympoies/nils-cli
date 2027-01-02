@@ -343,7 +343,7 @@ in repository or user-global config; the compatibility defaults always apply.
 The current provider base configuration is also read fresh at both gates,
 so a PR head cannot remove its configured hold names.
 
-For a blocked queue, see the [read-only rescue preview](docs/specs/forge-merge-v1.md#merge-queue-rescue).
+For a blocked queue, see [merge-queue rescue](#merge-queue-rescue).
 
 When the base branch requires a merge queue, ordinary `pr merge` still runs every gate.
 It then enqueues the verified head with `enqueuePullRequest` instead of calling
@@ -385,6 +385,58 @@ pending-only ownership guard. Threaded reviews first append an immutable
 add only the missing ordered inline-comment suffix, and submit after one final
 complete snapshot. Any interruption preserves the pending review; rerunning the
 same command resumes it, and an already-submitted run returns idempotent success.
+
+## Merge-queue rescue
+
+Use this only for a blocked GitHub queue with maintainer authorization.
+If the PR is queued, rescue refuses even in preview. To remove it, run
+[`forge-cli pr dequeue`](docs/specs/forge-merge-v1.md#pr-dequeue) separately
+with the reviewed 40-digit PR head and a non-sensitive reason. The dequeue
+receipt includes that reason.
+
+```sh
+forge-cli pr dequeue 42 --expected-head "$head42" --reason "Prepare for queue rescue"
+```
+
+Stop if dequeue fails. Check the receipt for `outcome=dequeued` before
+previewing rescue. GitHub can replace the entry between the head check
+and removal, and the PR can rejoin the queue. Rescue never dequeues a PR.
+
+Prepare a UTF-8 reason file outside the checkout. Preview each approved head
+with the same [admission checks](docs/specs/forge-merge-v1.md#merge-queue-rescue)
+used for the write. A preview grants no permission for a later invocation.
+
+```sh
+base=main
+reason_file=../rescue-reason.txt
+forge-cli pr merge 42 --bypass-queue --reason-file "$reason_file" \
+  --expected-head "$head42" --expected-base "$base" --dry-run
+```
+
+Set each head variable to its reviewed 40-digit SHA. Supply one to five
+distinct PRs in dependency order. Save the receipts outside the checkout.
+Each invocation handles one PR, and the loop stops on any nonzero exit.
+
+```sh
+rescue_queue() {
+  [ "$#" -ge 1 ] && [ "$#" -le 5 ] || return 64
+  for item do
+    forge-cli pr merge "${item%%=*}" --bypass-queue \
+      --reason-file "$reason_file" --expected-head "${item#*=}" \
+      --expected-base "$base" || return $?
+  done
+}
+rescue_queue "42=$head42" "43=$head43"
+```
+
+If a request returns `rescue_outcome_unknown`, stop. Inspect `forge-cli pr
+view <id>` and the base history for the expected head and merge commit
+before deciding what landed. Never rerun the sequence blindly.
+
+After the last confirmed merge, including a partial sequence, run full
+validation once. Substitute the repository's workflow in the printed
+template. Here the command is `forge-cli workflow dispatch ci.yml --ref main`.
+Verify that the run covers the last merged commit. Rescue never dispatches it.
 
 ## Inbox discovery
 

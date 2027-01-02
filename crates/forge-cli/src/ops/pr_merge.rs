@@ -190,7 +190,7 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             None,
         );
         let admission = call_budget::settle(runner, admission)?;
-        return rescue::finish(global, format, admission, digest);
+        return rescue::finish(runner, &ctx, global, format, admission, digest);
     }
 
     if global.dry_run {
@@ -985,6 +985,14 @@ fn apply_merge_policy<R: BackendRunner>(
         )?,
         None => configured,
     };
+    if args.bypass_queue && policy.in_queue {
+        return Err(ForgeError::validation(
+            schema_err(),
+            "rescue_pr_queued",
+            "PR is already queued. Use forge-cli pr dequeue <id> --expected-head <sha> --reason <text> and verify removal before rescue.",
+            None,
+        ));
+    }
     Ok((Some(policy), freeze_override, method))
 }
 
