@@ -9,7 +9,7 @@ the contract below describes implemented behavior.
 ## Authenticated writes and prompt submission
 
 - `POST /sessions` (create), `PATCH /sessions/{id}` (title update), `POST /sessions/{id}/send`,
-  `POST /sessions/{id}/prompt`,
+  `POST /sessions/{id}/prompt`, `POST /sessions/{id}/draft-clear/v1`,
   `POST /sessions/{id}/resume`,
   `PUT /sessions/{id}/account`,
   `PUT /sessions/{id}/auto-resume`, `DELETE /sessions/{id}/auto-resume`,
@@ -700,6 +700,78 @@ the contract below describes implemented behavior.
   two submissions within one incarnation. Clients MUST NOT automatically replay an arbitrary failed
   terminal send through this route because transport and busy failures can leave provider-delivery
   outcome unknown. Incarnation conflict and outcome-unknown handling retain the rules above.
+
+## Guarded live draft clear
+
+`POST /sessions/{id}/draft-clear/v1` requires bearer authentication. For
+example, to clear the exact three characters `abc` seen in the live buffer,
+send this JSON object with the observed launch incarnation and a fresh ID.
+
+```json
+{
+  "expected_session_incarnation": "launch-1",
+  "request_id": "clear-1",
+  "expected_draft_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  "keys": ["backspace"]
+}
+```
+
+All four fields are required. The incarnation is nonblank and at most 128
+bytes. The request ID uses 1–128 ASCII letters, digits, dots, hyphens or
+underscores. Hash the exact logical one-line draft as UTF-8 with SHA-256,
+including spaces, and encode it as 64 lowercase hexadecimal digits. The only
+selector is exactly `["backspace"]`. Text, overrides, extra fields, Ctrl+C,
+Enter and other key sequences are invalid (HTTP 400). The server chooses the
+navigation keys and sends at most one deletion command for up to 64 characters.
+
+Claude renders unstyled trailing ASCII spaces like terminal padding. The
+server cannot observe those spaces. For a draft ending in a space after
+visible text, hashing the full draft yields HTTP 409 `draft-changed`.
+Hashing just the visible text can start navigation, then fail the cursor
+check and return HTTP 500 `unknown` without deleting anything. A draft of
+only spaces looks empty and returns HTTP 200 `cleared` without input.
+Even with `composer_empty: true`, those spaces can remain in the composer.
+
+The server resolves the session and holds the same record lock as `prompt/v2`
+through admission, editing and bounded readback. It checks the launch, live pane,
+input permission, positive Claude or Codex idle evidence, pending provider events
+and attention again before input. An observed empty composer succeeds without
+input regardless of the valid hash. A different draft returns `draft-changed`
+before any key. Ambiguous, wrapped or placeholder content cannot authorize
+deletion. The server proves the cursor endpoint and rechecks the exact draft
+before Backspace. Human edits and redraws can race the final terminal read.
+This operation never submits input or discards a saved draft. Raw `/send`
+keeps its own input rules.
+
+HTTP 200 returns `data.receipt` in the serve envelope. An example receipt is
+
+```json
+{"session_id":"example","session_incarnation":"launch-1","request_id":"clear-1","outcome":"cleared","code":"cleared","composer_empty":true}
+```
+
+A keyed error carries the same fields in `error.details.receipt`. HTTP 409
+`refused` means no input was sent. Codes include `session-incarnation-conflict`,
+`agent-blocked`, `send-session-not-idle`, `send-provider-event-pending`,
+`send-idle-unobservable`, `composer-unobservable`, `draft-too-long` and
+`draft-changed`. After possible input, even navigation alone, a failed check
+stops the edit and returns HTTP 500 `unknown`. A missing durable result also
+means `unknown`.
+
+The final composer read determines `composer_empty`.
+An empty composer gives `true`, subject to the Claude limit above, and
+remaining text gives `false`. If the composer becomes empty at a pre-input
+recheck, the refusal can carry `draft-changed` and `true`. A failed recheck
+gives `composer-unobservable` and `null` before input. Unverified or
+unavailable evidence always gives `null`. Responses omit draft content and
+its hash.
+
+The durable key combines canonical session ID, expected incarnation and request
+ID in a separate namespace from prompt receipts. A claim precedes all input.
+Repeat the identical POST to read the original result after a disconnect or
+restart. A different fingerprint, including a changed draft hash, returns
+HTTP 409 `request-id-conflict`. A claim without a result stays consumed.
+Never repeat an uncertain edit with a new ID. Inspect the live session first.
+After a definite refusal, resolve its cause and use a fresh ID for a new attempt.
 
 ## Explicit resume
 

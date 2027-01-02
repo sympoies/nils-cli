@@ -65,6 +65,7 @@ comma-separated route segments below are exact alternatives, not wildcards.
 | `GET /sessions/{id}/buffer` | Open | [Observation](serve-observation-v1.md) |
 | `GET /sessions/{id}/drafts`, `GET /sessions/{id}/drafts/{draft_id}` and `POST /sessions/{id}/drafts/{draft_id}/discard` | Bearer | [Saved stale drafts](stale-drafts-v1.md) |
 | `GET and POST /sessions/{id}/permissions` | Operator bearer | [Claude permission answers](session-runtime-v1.md#claude-permission-answers-3687) |
+| `POST /sessions/{id}/draft-clear/v1` | Bearer | [Guarded live draft clear](serve-prompt-v1.md#guarded-live-draft-clear) |
 | `POST /sessions/{id}/{send,prompt,prompt/v2,resume}` | Bearer | [Prompt submission](serve-prompt-v1.md) and [idle-ready boundary](serve-prompt-v1.md#idle-ready-boundary) |
 | `POST /sessions/{id}/interrupt` | Operator bearer + incarnation body | [Codex turn interruption](serve-terminal-v1.md#codex-turn-interruption) |
 | `POST /sessions/{id}/shell/v1` | Bearer | [Managed agy](serve-prompt-v1.md#managed-agy-shell-execution) and [managed Codex](serve-prompt-v1.md#managed-codex-shell-execution) shell execution |

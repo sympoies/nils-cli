@@ -26,7 +26,7 @@ const CLEAR_SETTLE: Duration = Duration::from_millis(300);
 pub(super) struct Progress<'a> {
     pub(super) claude_row: std::cell::OnceCell<String>,
     pub(super) guard: Option<&'a dyn Fn() -> Result<(), CliError>>,
-    pub(super) refusal: std::cell::RefCell<Option<CliError>>,
+    pub(super) refusal: std::cell::RefCell<Option<super::live_draft::DraftRefusal>>,
     /// A tmux call of the current attempt used up its own timeout.
     pub(super) timed_out: Cell<bool>,
     /// An attempt may have moved the cursor away from the end of the paste.
@@ -338,6 +338,10 @@ impl Admission<'_> {
         // Recheck the rendered row before moving the caret. Count the
         // saved characters even when the rendered row has extra cells.
         if exact_draft && (!ready_to_delete || send_submit::cleanup_cursor_cells(text).is_none()) {
+            if progress.guard.is_some() {
+                // A failed recheck invalidates the earlier observation.
+                return recheck.map(|current| (current, false));
+            }
             return Some((input, false));
         }
         let forward = exact_draft

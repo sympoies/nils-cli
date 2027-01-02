@@ -7,6 +7,7 @@ mod agy_shell;
 mod bridge;
 mod client_message;
 pub(super) mod codex_shell;
+pub(in crate::serve) mod draft_clear;
 pub(crate) mod evidence;
 pub(in crate::serve) mod idle_boundary;
 #[cfg(test)]
