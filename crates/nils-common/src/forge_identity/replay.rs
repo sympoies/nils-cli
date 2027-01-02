@@ -172,10 +172,12 @@ pub fn execute_replay_commit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nils_test_support::GlobalStateLock;
     use pretty_assertions::assert_eq;
 
     #[test]
     fn replay_binding_refuses_another_branch_before_authorization() {
+        let _lock = GlobalStateLock::new();
         let repo = nils_test_support::git::init_repo_main_with_initial_commit();
         let mut command = Command::new("git");
         command
@@ -192,6 +194,7 @@ mod tests {
 
     #[test]
     fn replay_binding_refuses_forged_continuation_branch() {
+        let _lock = GlobalStateLock::new();
         let repo = nils_test_support::git::init_repo_main_with_initial_commit();
         nils_test_support::git::git(repo.path(), &["checkout", "--detach"]);
         let state = repo.path().join(".git/rebase-merge");
