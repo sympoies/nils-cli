@@ -37,11 +37,10 @@ fn clear_initial_prompt_submits_one_verified_collapsed_paste() {
         crate::send::input::send_conversation_input_unlocked(
             &context,
             &record,
-            Some(&text),
-            &[crate::SpecialKey::Enter],
+            &text,
             &root.join("tmux"),
             None,
-            (crate::PasteMode::Bracketed, None),
+            crate::PasteMode::Bracketed,
         )
         .unwrap();
         assert_eq!(

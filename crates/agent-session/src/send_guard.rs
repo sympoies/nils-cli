@@ -52,6 +52,9 @@ pub struct GuardArgs {
     /// An idle-only Codex terminal prompt must preserve any pre-existing draft.
     #[arg(skip)]
     pub(crate) codex_idle_prompt: bool,
+    /// Allow the Codex cursor proof for a known paste after clear admission.
+    #[arg(skip)]
+    pub(crate) codex_clear_prompt: bool,
     /// Structured Claude prompt with an empty composer admitted before paste.
     #[arg(skip)]
     pub(crate) claude_structured_prompt: bool,

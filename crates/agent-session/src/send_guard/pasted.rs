@@ -28,6 +28,26 @@ fn classify_wrapped_proof(expected: &str, observed: Option<String>) -> WrappedPr
 }
 
 impl Admission<'_> {
+    pub(crate) fn check_clear_submit(
+        &self,
+        text: &str,
+        placeholder: &mut Option<String>,
+    ) -> Result<(), crate::CliError> {
+        if self.record.agent != "claude" {
+            return self.check_first_submit(text, false);
+        }
+        let target = format!("{}:0.0", self.record.tmux_session);
+        let physical = super::capture_styled(self.tmux_bin, &target, self.timeout("submit")?);
+        // Clear has no later provider acknowledgement to resolve an unverified Enter.
+        if !self.verify_claude_submit(text, physical.as_deref(), true, placeholder)? {
+            return Err(
+                self.unobserved_composer(send_submit::Unobserved::PasteNotVerified, "submit")
+            );
+        }
+        self.refuse_seen_conflict("submit")?;
+        self.check_conversation("submit")
+    }
+
     pub(super) fn pasted_composer_input(
         &self,
         pane: &str,
@@ -81,6 +101,11 @@ impl Admission<'_> {
         }
         let text = pasted?;
         let agent = self.record.agent.as_str();
+        if self.args.codex_clear_prompt
+            && send_submit::codex_paste_cursor_path(pane, text).is_some()
+        {
+            return self.codex_paste_input(pane, text, stage);
+        }
         if let Some(layout) = self.paste_layout(pane, text, stage) {
             return self.prove_layout(text, stage, layout, false, &Cell::default());
         }

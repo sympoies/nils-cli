@@ -270,6 +270,15 @@ impl Attempt {
         Ok(())
     }
 
+    pub(super) fn admitting(&self) -> bool {
+        self.receipt.outcome == "admitting"
+    }
+
+    pub(super) fn refused_clear(&mut self) {
+        self.receipt.outcome = "refused";
+        self.receipt.clear_submitted_at = None;
+    }
+
     pub(super) fn submitted_clear(&mut self) -> Result<(), CliError> {
         self.receipt.outcome = "clear-submission-unknown";
         self.receipt.clear_submitted_at = Some(Timestamp::now().to_string());
@@ -352,13 +361,20 @@ impl Attempt {
             crate::send::input::send_conversation_input_unlocked(
                 context,
                 record,
-                Some(prompt),
-                &[SpecialKey::Enter],
+                prompt,
                 tmux,
                 Some(&mut manual),
-                (crate::PasteMode::Bracketed, None),
+                crate::PasteMode::Bracketed,
             )
-            .map_err(|_| unconfirmed())
+            .map_err(|err| match err {
+                ConversationInputError::Refused(err) => {
+                    self.receipt.outcome = "clear-confirmed";
+                    self.receipt.prompt_sent = Some(false);
+                    self.receipt.prompt_submitted_at = None;
+                    err
+                }
+                ConversationInputError::Unconfirmed(_) => unconfirmed(),
+            })
         };
         result?;
         self.receipt.prompt_sent = Some(true);

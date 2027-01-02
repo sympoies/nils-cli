@@ -33,6 +33,25 @@ struct Progress {
 }
 
 impl Admission<'_> {
+    pub(crate) fn report_preserved_input(
+        &self,
+        error: CliError,
+        text: &str,
+        observed: bool,
+    ) -> CliError {
+        let remaining = self.identity("submit").ok().and_then(|()| {
+            let target = format!("{}:0.0", self.record.tmux_session);
+            let pane = capture_styled(self.tmux_bin, &target, self.timeout("submit").ok()?)?;
+            send_submit::cleanup_composer_input(&self.record.agent, &pane, Some(text))
+        });
+        let mut error = self.report_cleared_input(error, text, observed, (remaining, false));
+        let details = error.details_mut().as_mut().expect("paste details");
+        details["paste_removed"] = json!(false);
+        details["submitted"] = json!(false);
+        details["safe_to_retry"] = json!(false);
+        error
+    }
+
     pub(super) fn report_cleared_input(
         &self,
         mut error: CliError,

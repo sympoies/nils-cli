@@ -521,13 +521,15 @@ fn terminal_exit_and_clear_cannot_write_to_the_bridge_pane() {
     let err = crate::send::input::send_conversation_input_unlocked(
         fake.context(),
         &record,
-        Some("/clear"),
-        &[crate::SpecialKey::Enter],
+        "/clear",
         &tmux,
         None,
-        (crate::PasteMode::Raw, None),
+        crate::PasteMode::Raw,
     )
     .unwrap_err();
+    let crate::send::input::ConversationInputError::Unconfirmed(err) = err else {
+        panic!("read-only bridge must refuse before paste");
+    };
     assert_eq!(err.code(), "session-terminal-input-read-only");
     assert!(!marker.exists());
     assert_eq!(fake.writes(), 0);

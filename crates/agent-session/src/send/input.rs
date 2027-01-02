@@ -12,19 +12,6 @@ pub(crate) fn send_input_unlocked(
 ) -> Result<(), CliError> {
     crate::conversation::ensure_input_available(context, record)?;
     send_guard::require_runtime_identity(context, record, tmux_bin)?;
-    send_conversation_input_unlocked(context, record, text, keys, tmux_bin, manual_input, paste)
-}
-
-/// The clear controller owns the conversation fence and the record lock.
-pub(crate) fn send_conversation_input_unlocked(
-    context: &CliContext,
-    record: &SessionRecord,
-    text: Option<&str>,
-    keys: &[SpecialKey],
-    tmux_bin: &Path,
-    manual_input: Option<&mut ManualInputSection>,
-    paste: (PasteMode, Option<&super::input_origin::Origin>),
-) -> Result<(), CliError> {
     let _permission_admission =
         crate::cli::permission::input_admission(context, record, tmux_bin, text, keys)?;
     crate::auth_incident::recovery::guard_input(context, record, text, keys)?;
@@ -37,6 +24,75 @@ pub(crate) fn send_conversation_input_unlocked(
         manual_input,
         paste,
     )
+}
+
+/// Only a refusal at the composer gate proves that we withheld Enter.
+#[derive(Debug)]
+pub(crate) enum ConversationInputError {
+    Refused(CliError),
+    Unconfirmed(CliError),
+}
+
+impl From<CliError> for ConversationInputError {
+    fn from(error: CliError) -> Self {
+        Self::Unconfirmed(error)
+    }
+}
+
+/// Clear already admitted an empty composer and owns the record lock. Never
+/// retry Enter or remove a paste here, even if part of it still looks owned.
+pub(crate) fn send_conversation_input_unlocked(
+    context: &CliContext,
+    record: &SessionRecord,
+    text: &str,
+    tmux_bin: &Path,
+    manual_input: Option<&mut ManualInputSection>,
+    paste: PasteMode,
+) -> Result<(), ConversationInputError> {
+    let keys = &[SpecialKey::Enter];
+    let _permission_admission =
+        crate::cli::permission::input_admission(context, record, tmux_bin, Some(text), keys)?;
+    crate::auth_incident::recovery::guard_input(context, record, Some(text), keys)?;
+    let target = format!("{}:0.0", record.tmux_session);
+    deliver_input_unlocked(
+        context,
+        record,
+        Some(text),
+        &[],
+        (tmux_bin, &target),
+        None,
+        (paste, None),
+    )?;
+    let admission = send_guard::Admission {
+        stopped_idle: &Default::default(),
+        context,
+        record,
+        args: &send_guard::GuardArgs {
+            require_empty_composer: true,
+            claude_structured_prompt: record.agent == "claude",
+            codex_clear_prompt: record.agent == "codex",
+            ..Default::default()
+        },
+        tmux_bin,
+        verify_composer: true,
+        deadline: std::time::Instant::now() + super::guarded_hold_budget(record, false),
+    };
+    let mut placeholder = None;
+    let observed = admission
+        .settle_paste(text, &mut placeholder)
+        .map_err(|err| {
+            ConversationInputError::Refused(admission.report_preserved_input(err, text, false))
+        })?;
+    if let Some(section) = manual_input {
+        section.arm(context, record)?;
+    }
+    admission
+        .check_clear_submit(text, &mut placeholder)
+        .map_err(|err| {
+            ConversationInputError::Refused(admission.report_preserved_input(err, text, observed))
+        })?;
+    send_tmux_key(tmux_bin, &target, SpecialKey::Enter)?;
+    Ok(())
 }
 
 /// The sealed command can only be constructed by the restart controller after

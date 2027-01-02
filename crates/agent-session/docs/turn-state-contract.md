@@ -390,6 +390,12 @@ confirmation and prompt submission. The provider callback may take the record
 lock to commit its new identity, but managed input remains excluded and mailbox
 wakes remain eligible for delivery after the fence releases.
 
+For Codex and Claude Code, clear checks the composer again after pasting the
+native command and again after pasting an initial prompt. If it cannot verify
+the paste, it withholds Enter and leaves the input in place. Inspect the
+composer before retrying. If the native clear already succeeded, the receipt
+keeps `clear-confirmed` with `prompt_sent: false` and the guard error code.
+
 Clear JSON includes `receipt` and `receipt_path` (under `error.details` on
 failure after receipt creation). Each private
 `sessions/<id>/clear-receipts/<clear-id>.json` file records the session and

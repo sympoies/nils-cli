@@ -97,7 +97,9 @@ fn install_fixture_tmux(
 root=${0%/*}
 case "$1" in
   has-session) printf '.\n' >> "$root/status-probes" ;;
-  capture-pane) cat "$root/pane" ;;
+  capture-pane)
+    cat "$root/pane"
+    case "$*" in *display-message*) cat "$root/cursor" ;; esac ;;
   show-environment)
     while [ "$#" -ge 4 ]; do
       cat "$root/$4"
@@ -116,6 +118,15 @@ case "$1" in
       printf '%s\n❯ %s\n%s\n' '────────────────────────────────' "$text" '────────────────────────────────' > "$root/pane"
     fi ;;
   send-keys)
+    # Codex cursor checkpoints for the two-line initial prompt.
+    if [ "$4" = -N ]; then
+      case "$5 $6" in
+        *Left) echo '2 0' ;;
+        '23 Right') echo '2 1' ;;
+        *Right) echo '13 1' ;;
+      esac > "$root/cursor"
+      exit
+    fi
     printf '%s\n' "$4" >> "$root/keys"
     cat "$root/buffer" >> "$root/submissions"
     printf '\n' >> "$root/submissions"
@@ -432,6 +443,7 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
     // Editors end a file with a newline; the provider records the prompt without it,
     // so the sent text and both receipts cover the trimmed prompt (#4560).
     fs::write(&prompt, format!("{PROMPT}\n")).unwrap();
+    fs::write(tmp.path().join("cursor"), "13 1\n").unwrap();
     install_fixture_tmux(&tmp, &context, &record, &tmux);
     let pane_before = pane(
         agent,
