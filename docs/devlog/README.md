@@ -174,6 +174,7 @@ bullet — is refused by `devlog check` before it can merge or fold.
 
 ## Months
 
+- [2027-01](2027-01.md)
 - [2026-12](2026-12.md)
 - [2026-11](2026-11.md)
 - [2026-10](2026-10.md)
@@ -191,15 +192,7 @@ bullet — is refused by `devlog check` before it can merge or fold.
 
 <!-- devlog-pending-index -->
 
-- [2026-12-31-codex-attention-lost-ack](pending/2026-12-31-codex-attention-lost-ack.md)
-- [2026-12-31-codex-attention-write-lifetime](pending/2026-12-31-codex-attention-write-lifetime.md)
-- [2026-12-31-fold-proof-coverage](pending/2026-12-31-fold-proof-coverage.md)
-- [2026-12-31-issue-4474-codex-attention](pending/2026-12-31-issue-4474-codex-attention.md)
-- [2026-12-31-issue-4600-cleanup-run-id](pending/2026-12-31-issue-4600-cleanup-run-id.md)
-- [2026-12-31-issue-4891-runtime-auth-health](pending/2026-12-31-issue-4891-runtime-auth-health.md)
-- [2026-12-31-issue-5469-claude-final-capture](pending/2026-12-31-issue-5469-claude-final-capture.md)
-- [2026-12-31-issue-5469-claude-fork-dialog-rules](pending/2026-12-31-issue-5469-claude-fork-dialog-rules.md)
-- [2026-12-31-issue-5587-unnumbered-tool-permissions](pending/2026-12-31-issue-5587-unnumbered-tool-permissions.md)
-- [2026-12-31-lifecycle-authority-fixture-timeout](pending/2026-12-31-lifecycle-authority-fixture-timeout.md)
-- [2026-12-31-prompt-marker-read-failure](pending/2026-12-31-prompt-marker-read-failure.md)
-- [2026-12-31-verify-review-enrollment-at-merge](pending/2026-12-31-verify-review-enrollment-at-merge.md)
+- [2027-01-03-raise-full-validation-timeouts-2693](pending/2027-01-03-raise-full-validation-timeouts-2693.md)
+- [2027-01-02-archive-dispatch-deadline](pending/2027-01-02-archive-dispatch-deadline.md)
+- [2027-01-02-claude-writer-keychain](pending/2027-01-02-claude-writer-keychain.md)
+- [2027-01-02-issue-4999-schema-protocol-bump-gate](pending/2027-01-02-issue-4999-schema-protocol-bump-gate.md)
