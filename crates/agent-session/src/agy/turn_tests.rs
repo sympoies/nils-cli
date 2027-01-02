@@ -132,6 +132,20 @@ fn harness() -> Harness {
     harness_with(PROVIDER)
 }
 
+/// The caller's user bus. tmux asks the systemd user manager for each pane's
+/// scope and looks for the bus in `XDG_RUNTIME_DIR` when no address is set.
+/// The harness replaces that directory, and the agy bridge starts its provider
+/// without either variable. A pane without its own scope cannot be deleted
+/// (#5705).
+fn user_bus_address() -> Option<String> {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| {
+        // SAFETY: geteuid has no preconditions.
+        format!("/run/user/{}", unsafe { libc::geteuid() }).into()
+    });
+    let bus = std::path::PathBuf::from(runtime_dir).join("bus");
+    bus.exists().then(|| format!("unix:path={}", bus.display()))
+}
+
 pub(crate) fn harness_with(provider: &str) -> Harness {
     let lock = GlobalStateLock::new();
     let (dir, tmux_socket) = nils_test_support::short_socket_path("tmux.sock");
@@ -149,7 +163,10 @@ pub(crate) fn harness_with(provider: &str) -> Harness {
     let provider_path = root.join("fake-agy");
     executable(&provider_path, provider);
     let settings = root.join(".gemini/antigravity-cli/settings.json");
-    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    // Launch admission refuses group-writable directories, whatever the umask.
+    std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700)
+        .create(settings.parent().unwrap())
+        .unwrap();
     fs::write(
         &settings,
         br#"{"agentMode":"plan","toolPermission":"strict","permissions":{"allow":[],"ask":["command(*)"]}}"#,
@@ -164,7 +181,8 @@ pub(crate) fn harness_with(provider: &str) -> Harness {
         std::os::unix::fs::PermissionsExt::from_mode(0o600),
     )
     .unwrap();
-    let env = vec![
+    let user_bus = user_bus_address();
+    let mut env = vec![
         EnvGuard::set(&lock, "HOME", root.to_str().unwrap()),
         EnvGuard::set(
             &lock,
@@ -181,6 +199,9 @@ pub(crate) fn harness_with(provider: &str) -> Harness {
         // limit so an expired login reaches the end of the wait quickly.
         EnvGuard::set(&lock, "NILS_AGENT_SESSION_TEST_AGY_RENEWAL_WAIT_MS", "2500"),
     ];
+    if let Some(address) = user_bus {
+        env.push(EnvGuard::set(&lock, "DBUS_SESSION_BUS_ADDRESS", &address));
+    }
     let context = CliContext {
         state_dir: root.join("state"),
         host: None,
