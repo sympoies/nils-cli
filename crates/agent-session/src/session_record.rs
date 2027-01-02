@@ -103,6 +103,7 @@ pub(crate) fn lock_for_relaunch(
         ));
     }
     crate::ensure_same_session_identity(observed, &record)?;
+    crate::coordination::handover::participant::manual_resume(context, &record)?;
     Ok((lock, record))
 }
 

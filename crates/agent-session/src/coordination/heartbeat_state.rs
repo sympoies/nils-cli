@@ -207,6 +207,7 @@ pub(super) fn persist(
     registry: &Registry,
     bytes: &[u8],
 ) -> Result<Option<StampRefresh>, CliError> {
+    super::handover::participant::registry_write(registry_path, registry)?;
     persist_with_commit(registry_path, registry, bytes, |bytes| {
         write_atomic(registry_path, bytes, SECRET_FILE_MODE).map_err(|_| store_unavailable())
     })

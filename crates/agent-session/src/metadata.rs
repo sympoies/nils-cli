@@ -814,6 +814,7 @@ fn read_exact_record(context: &CliContext, id: &str) -> Result<SessionRecord, Cl
 fn write_exact_record(context: &CliContext, record: &SessionRecord) -> Result<(), CliError> {
     let storage = open_exact_session_storage(context, &record.id)?;
     storage.validate()?;
+    crate::coordination::handover::participant::publishing(context, record)?;
     let bytes = render_session_document_for_write(record)?;
     write_private_file_at(
         &storage.session,

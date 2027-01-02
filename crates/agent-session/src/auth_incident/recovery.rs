@@ -277,6 +277,7 @@ pub(crate) fn tick(
     )?);
     let mut record = crate::load_session_record(context, &expected.id)?;
     crate::ensure_same_session_identity(expected, &record)?;
+    crate::coordination::handover::participant::unreserved(context, &record.id)?;
     let mut store = read(context, &record)?;
     // The body below serves only the last matching incident. A newer incident
     // (for example one opened by a failover during a verification read) must
@@ -476,6 +477,7 @@ pub(crate) fn tick(
                     Duration::from_millis(250),
                 )?);
                 let current = crate::load_session_record(context, &record.id)?;
+                crate::coordination::handover::participant::unreserved(context, &record.id)?;
                 if !runtime_matches(&record, &current)
                     || !account_matches(&current, account)
                     || conversation(&current) != Some(receipt.provider_session_id.as_str())

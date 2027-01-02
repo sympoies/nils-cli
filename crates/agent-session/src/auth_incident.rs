@@ -437,6 +437,20 @@ pub(crate) fn observe_activity(
     }
 }
 
+pub(crate) fn handover_idle(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<bool, CliError> {
+    Ok(!read(context, record)?.incidents.iter().any(|i| {
+        i.same_account_recovery
+            .as_ref()
+            .is_some_and(recovery::active)
+            || i.failover
+                .as_ref()
+                .is_some_and(failover::Receipt::in_flight)
+    }))
+}
+
 pub(crate) fn recovery_pending(context: &CliContext, record: &SessionRecord) -> bool {
     read(context, record).is_ok_and(|store| {
         store.incidents.last().is_some_and(|incident| {
@@ -938,8 +952,14 @@ pub(crate) fn tick(
         }
     }
     auto_settle::tick(context, record, jiff::Timestamp::now().as_second())?;
-    recovery::tick(context, record, tmux, jiff::Timestamp::now().as_second())?;
-    failover::tick(context, record, tmux, jiff::Timestamp::now().as_second())?;
+    // These workers check the reservation under the record lock. A
+    // reservation defers both workers, but leaves the alert outbox live.
+    for worker in [recovery::tick, failover::tick] {
+        match worker(context, record, tmux, jiff::Timestamp::now().as_second()) {
+            Err(e) if e.code() == "handover-reconcile-required" => break,
+            result => result?,
+        }
+    }
     recovery::deadline::tick(context, record, jiff::Timestamp::now().as_second())?;
     let discovered = read(context, record)?;
     if !discovered.incidents.iter().any(|incident| {

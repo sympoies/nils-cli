@@ -26,6 +26,14 @@ use super::{
 #[path = "owner_recovery.rs"]
 mod owner_recovery;
 
+#[cfg(test)]
+pub(crate) fn try_owner_recovery(
+    context: &crate::CliContext,
+    id: &str,
+) -> Result<(), crate::CliError> {
+    owner_recovery::recover(context, id, &mut "owner-capability-reissue").map(drop)
+}
+
 const STATUS_VERSION: &str = "agent-session.work-context-status.v1";
 const ADVISORY_VERSION: &str = "agent-session.work-context-advisory.v1";
 const ACK_VERSION: &str = "agent-session.work-context-acknowledgement.v1";

@@ -268,7 +268,7 @@ fn exact_record(context: &CliContext, id: &str) -> Result<SessionRecord, CliErro
     Ok(record)
 }
 
-fn require_live(
+pub(super) fn require_live(
     context: &CliContext,
     registry: &Registry,
     destination: &SessionRecord,

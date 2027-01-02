@@ -93,6 +93,7 @@ pub(crate) fn recover(
             }
         };
         let result = (|| -> Result<(), CliError> {
+            crate::coordination::handover::participant::unreserved(context, &id)?;
             let Some(mut record) = read_exact(context, &id)? else {
                 return Ok(());
             };
@@ -404,6 +405,7 @@ fn prepare(context: &CliContext, tmux: &std::path::Path) -> Result<serde_json::V
             let Some(mut record) = read_exact(context, &id)? else {
                 return Ok(None);
             };
+            crate::coordination::handover::participant::unreserved(context, &record.id)?;
             crate::restart::ensure_not_fenced(context, &record)?;
             // An interrupted or repeated preparation cannot leave an older mark armed.
             if let Some(entry) = record

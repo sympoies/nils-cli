@@ -149,3 +149,19 @@ fn structured_claude_consumes_the_marker_on_an_ambiguous_launch() {
     assert_eq!(error.code(), "tmux-runtime-identity-invalid");
     assert_eq!(fixture.attempt()["launch"], "consumed");
 }
+
+#[test]
+fn unreadable_handover_state_blocks_resume_before_publication() {
+    let f = Fixture::new();
+    let before = f.record_position();
+    let path = f.context.state_dir.join("handover.json");
+    nils_common::fs::write_atomic(&path, b"{", nils_common::fs::SECRET_FILE_MODE).unwrap();
+    let result = f.resume();
+    assert_eq!(
+        result.as_ref().err().map(CliError::code),
+        Some("handover-reconcile-required")
+    );
+    assert_eq!(f.record_position(), before);
+    assert_eq!(fs::read(path).unwrap(), b"{");
+}
+mod handover;

@@ -113,12 +113,14 @@ pub(super) fn record_move(
     }
 }
 
-/// Evidence must never push an admitted registry over its byte limit. Without
-/// its link a session reads as unproved, and everything else is unchanged.
+/// Only unreserved links may be dropped for space. The normal registry
+/// quota applies if the retained evidence still does not fit.
 pub(super) fn drop_links(registry: &mut Registry) -> bool {
     let mut dropped = false;
-    for broker in registry.brokers.values_mut() {
-        dropped |= broker.resume_evidence.take().is_some();
+    for (id, broker) in &mut registry.brokers {
+        if !registry.handover.brokers.contains(id) {
+            dropped |= broker.resume_evidence.take().is_some();
+        }
     }
     dropped
 }
@@ -201,4 +203,9 @@ pub(crate) fn move_for_test(
         super::now_epoch(),
     );
     record_move(registry, record, Some(&previous), Writer::OwnerRecovery);
+}
+
+#[cfg(test)]
+pub(crate) fn compact_for_test(registry: &mut Registry) -> bool {
+    drop_links(registry)
 }

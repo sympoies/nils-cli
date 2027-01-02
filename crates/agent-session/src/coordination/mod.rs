@@ -145,6 +145,8 @@ pub(crate) struct Registry {
     operations: Vec<claims::OperationLease>,
     completion_events: Vec<claims::CompletionEvent>,
     messages: Vec<mailbox::StoredMessage>,
+    #[serde(skip)]
+    handover: handover::participant::Retention,
     quota_rejections: Vec<mailbox_quota::Rejection>,
     cursors: BTreeMap<String, mailbox::InboxCursor>,
     receipts: BTreeMap<String, IdempotencyReceipt>,
@@ -1143,7 +1145,8 @@ fn prune_stale_stopped_brokers(context: &CliContext, registry: &mut Registry, no
     } = registry;
     let before = brokers.len();
     brokers.retain(|session_id, broker| {
-        let prunable = broker.state == "stopped"
+        let prunable = !registry.handover.brokers.contains(session_id)
+            && broker.state == "stopped"
             && broker.capability_digest.is_empty()
             && broker.heartbeat_epoch <= cutoff
             && !claims.iter().any(|claim| {
@@ -1196,28 +1199,8 @@ fn lock_registry_within(
     let holder = lock_holder::PublishedHolder::publish(&root, class);
     let path = root.join(REGISTRY_FILE);
     let now = now_epoch();
-    let mut registry = if let Some(snapshot) = registry_read::load(&path)? {
-        let mut registry = (*snapshot).clone();
-        registry.exclusion_coverage.get_or_insert_with(|| {
-            // Until a current writer saves coverage, use the last legacy write
-            // as the cutover. Observational requests must not extend it.
-            let last_write = path
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .ok()
-                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-                .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-                .unwrap_or(now);
-            remote_exclusion::Coverage::legacy(last_write)
-        });
-        registry
-    } else {
-        Registry {
-            schema_version: REGISTRY_VERSION.to_string(),
-            exclusion_coverage: Some(remote_exclusion::Coverage::default()),
-            ..Registry::default()
-        }
-    };
+    let mut registry = registry_read::locked(&path, now)?;
+    registry.handover = handover::participant::retention(&context.state_dir)?;
     wake_deferral::overlay(&root, &mut registry);
     let mut renewed = if maintenance == RegistryMaintenance::Full {
         notification::normalize_registry(&mut registry, now)

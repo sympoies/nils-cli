@@ -60,7 +60,7 @@ fn heartbeat_unavailable() -> CliError {
     error
 }
 
-fn recover(
+pub(super) fn recover(
     context: &CliContext,
     id: &str,
     kind: &mut &'static str,
@@ -68,6 +68,7 @@ fn recover(
     // This route cannot wait indefinitely behind an in-flight controller transition.
     let _session = crate::acquire_session_record_lock_timed(context, id, Duration::from_secs(2))
         .map_err(|_| refused("owner-recovery-session-busy"))?;
+    crate::coordination::handover::participant::unreserved(context, id)?;
     let record = crate::load_session_record(context, id)
         .map_err(|_| refused("owner-recovery-session-unavailable"))?;
     let current = incarnation(&record)?;

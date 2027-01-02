@@ -279,6 +279,7 @@ pub(crate) fn tick(
     )?;
     let mut record = crate::load_session_record(context, &expected.id)?;
     crate::ensure_same_session_identity(expected, &record)?;
+    crate::coordination::handover::participant::unreserved(context, &record.id)?;
     let mut store = read(context, &record)?;
     let Some(index) = store
         .incidents

@@ -265,6 +265,9 @@ fn read_state(context: &CliContext, id: &str, now: &str) -> Result<DurableAutoRe
 }
 
 fn write_state(context: &CliContext, id: &str, state: &DurableAutoResume) -> Result<(), CliError> {
+    if state.enabled {
+        crate::coordination::handover::participant::unreserved(context, id)?;
+    }
     let bytes = serde_json::to_vec_pretty(state).map_err(|err| {
         CliError::runtime(
             "auto-resume-render-failed",
@@ -385,6 +388,18 @@ pub(crate) fn set_enabled_with_policy(
     set_enabled_locked(context, &record, enabled, recovery_policy, now)
 }
 
+pub(crate) fn handover_idle(
+    context: &CliContext,
+    record: &SessionRecord,
+) -> Result<bool, CliError> {
+    let state = read_state(context, &record.id, &record.updated_at)?;
+    Ok(!state.enabled
+        && matches!(
+            state.state.as_str(),
+            "disabled" | "cancelled" | "terminal_failure"
+        ))
+}
+
 fn set_enabled_locked(
     context: &CliContext,
     record: &SessionRecord,
@@ -392,6 +407,9 @@ fn set_enabled_locked(
     recovery_policy: &str,
     now: &str,
 ) -> Result<AutoResumeView, CliError> {
+    if enabled {
+        crate::coordination::handover::participant::unreserved(context, &record.id)?;
+    }
     if enabled && crate::activity::runtime_is_unhealthy(context, record) {
         return Err(CliError::data(
             "auto-resume-state-unavailable",
@@ -516,6 +534,7 @@ pub fn rearm_usage_exhaustion_for_runtime(
         acquire_session_record_lock_timed(context, &canonical_id, PROTOCOL_STATE_LOCK_TIMEOUT)?;
     let record = load_session_record(context, &canonical_id)?;
     crate::ensure_same_session_identity(&observed, &record)?;
+    crate::coordination::handover::participant::unreserved(context, &record.id)?;
     if !runtime_matches(&record, Some(expected_launch_id)) {
         return Err(CliError::data(
             "auto-resume-runtime-changed",
@@ -1449,6 +1468,7 @@ where
     let observed = load_session_record(context, id)?;
     let canonical_id = observed.id.clone();
     let record_lock = acquire_session_record_lock(context, &canonical_id)?;
+    crate::coordination::handover::participant::unreserved(context, &canonical_id)?;
     let mut record = load_session_record(context, &canonical_id)?;
     crate::ensure_same_session_identity(&observed, &record)?;
     if !runtime_matches(&record, fences.launch_id) {

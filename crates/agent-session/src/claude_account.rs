@@ -514,6 +514,10 @@ pub(crate) fn queue_next(record: &mut SessionRecord, account: &str) -> Result<()
     Ok(())
 }
 
+pub(crate) fn queue_is_valid(record: &SessionRecord) -> bool {
+    !matches!(decode_next(record), Decoded::Invalid)
+}
+
 pub(crate) fn has_queued_next(record: &SessionRecord) -> bool {
     matches!(decode_next(record), Decoded::Valid(next) if next.state == "queued")
 }
