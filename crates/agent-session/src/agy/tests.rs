@@ -8,8 +8,22 @@ use pretty_assertions::{assert_eq, assert_ne};
 
 use super::*;
 
+#[path = "../../tests/common/cache.rs"]
+mod cache;
 #[path = "golden_tests.rs"]
 mod golden_tests;
+
+pub(super) fn agent_session_command(home: &Path) -> Command {
+    let mut command = Command::new(nils_test_support::bin::resolve("agent-session"));
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .env("AGENT_HOME", home.join("agent-home"))
+        .env("XDG_RUNTIME_DIR", home);
+    cache::isolate(&mut command);
+    command
+}
 
 pub(crate) struct Tmux(pub(crate) PathBuf);
 
@@ -558,12 +572,7 @@ pub(super) fn launch_serve_with_env(
         fs::remove_file(endpoint).unwrap();
     }
     let mut daemon = Daemon(
-        Command::new(nils_test_support::bin::resolve("agent-session"))
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", root)
-            .env("AGENT_HOME", root.join("agent-home"))
-            .env("XDG_RUNTIME_DIR", root)
+        agent_session_command(root)
             .env("AGENT_SESSION_TOKEN", BEARER)
             .envs(extra.iter().copied())
             .arg("--state-dir")

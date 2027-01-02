@@ -28,7 +28,54 @@ fn normalize_held_launch(arguments: &[String]) -> Vec<String> {
     normalized
 }
 
+struct LaunchCache<'a> {
+    path: &'a str,
+    socket: &'a str,
+    installed: bool,
+}
+
+impl LaunchCache<'_> {
+    fn expected(&self, mut args: Vec<String>) -> Vec<String> {
+        if self.installed {
+            let before_tmp = args
+                .iter()
+                .position(|arg| arg.starts_with("TMPDIR="))
+                .unwrap()
+                - 1;
+            args.splice(
+                before_tmp..before_tmp,
+                ["-e".into(), format!("SCCACHE_SERVER_UDS={}", self.socket)],
+            );
+        }
+        args
+    }
+}
+
+fn check_cache_states(check: fn(&LaunchCache<'_>)) {
+    let (bin, socket) = nils_test_support::short_socket_path("cache.sock");
+    crate::install_launch_tools(bin.path());
+    let cache = LaunchCache {
+        path: bin.path().to_str().unwrap(),
+        socket: socket.to_str().unwrap(),
+        installed: false,
+    };
+    check(&cache);
+    #[cfg(target_os = "linux")]
+    {
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        symlink("/bin/false", bin.path().join("sccache")).unwrap();
+        check(&LaunchCache {
+            installed: true,
+            ..cache
+        });
+    }
+}
+
 pub(super) fn start_creates_session_state_without_printing_prompt() {
+    check_cache_states(check_start);
+}
+
+fn check_start(cache: &LaunchCache<'_>) {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let state_dir = tmp.path().join("state");
     let cwd = tmp.path().join("repo with spaces");
@@ -75,6 +122,8 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
                 "AGENT_SESSION_FAKE_TMUX_LOG",
                 tmux_log.to_string_lossy().as_ref(),
             ),
+            ("PATH", cache.path),
+            ("SCCACHE_SERVER_UDS", cache.socket),
             ("CODEX_AUTH_PROFILE_NAMES", daemon_roster),
             ("AGENT_RUNTIME_TRUSTED_CLI_ROOT", "/fixture/daemon-root"),
         ],
@@ -135,7 +184,6 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
         .find(|call| call.first().is_some_and(|arg| arg == "new-session"))
         .expect("new-session call");
     let new_session = &normalize_held_launch(new_session);
-    let inherited_path = std::env::var("PATH").expect("test PATH");
     let tmp_arg = new_session
         .iter()
         .find(|arg| arg.starts_with("TMPDIR="))
@@ -143,7 +191,7 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
     assert_session_tmpdir(tmp_arg, &tmp.path().join("agent-home"), id);
     assert_eq!(
         new_session,
-        &vec![
+        &cache.expected(vec![
             "new-session".to_string(),
             "-d".to_string(),
             "-P".to_string(),
@@ -201,7 +249,7 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
             "-e".to_string(),
             "AGENT_SESSION_ATTENTION_AUTHORITY=hook".to_string(),
             "-e".to_string(),
-            format!("PATH={inherited_path}"),
+            format!("PATH={}", cache.path),
             "-e".to_string(),
             format!("CODEX_AUTH_PROFILE_NAMES={daemon_roster}"),
             "-e".to_string(),
@@ -251,7 +299,7 @@ pub(super) fn start_creates_session_state_without_printing_prompt() {
             "--no-alt-screen".to_string(),
             "--model".to_string(),
             "dangerous value; $(nope)".to_string(),
-        ]
+        ])
     );
     assert!(
         calls
@@ -416,6 +464,10 @@ pub(super) fn start_captures_stable_codex_session_meta_before_full_timeout() {
 }
 
 pub(super) fn resume_recreates_tmux_runtime_from_exact_provider_identity() {
+    check_cache_states(check_resume);
+}
+
+fn check_resume(cache: &LaunchCache<'_>) {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let state_dir = tmp.path().join("state");
     let cwd = tmp.path().join("repo");
@@ -498,6 +550,8 @@ pub(super) fn resume_recreates_tmux_runtime_from_exact_provider_identity() {
         ],
         &super::super::hermetic_provider_options(tmp.path())
             .with_env_remove("AGENT_RUNTIME_TRUSTED_CLI_ROOT")
+            .with_env("PATH", cache.path)
+            .with_env("SCCACHE_SERVER_UDS", cache.socket)
             .with_envs(&[
                 ("AGENT_SESSION_FAKE_TMUX_LOG", &tmux_log_arg),
                 ("AGENT_SESSION_FAKE_TMUX_HAS_SESSION", "0"),
@@ -526,7 +580,6 @@ pub(super) fn resume_recreates_tmux_runtime_from_exact_provider_identity() {
     let agent_session_bin = nils_test_support::bin::resolve("agent-session")
         .to_string_lossy()
         .to_string();
-    let inherited_path = std::env::var("PATH").expect("test PATH");
     let tmp_arg = new_session
         .iter()
         .find(|arg| arg.starts_with("TMPDIR="))
@@ -534,7 +587,7 @@ pub(super) fn resume_recreates_tmux_runtime_from_exact_provider_identity() {
     assert_session_tmpdir(tmp_arg, &tmp.path().join("agent-home"), "recoverable");
     assert_eq!(
         new_session,
-        &vec![
+        &cache.expected(vec![
             "new-session".to_string(),
             "-d".to_string(),
             "-P".to_string(),
@@ -591,7 +644,7 @@ pub(super) fn resume_recreates_tmux_runtime_from_exact_provider_identity() {
             "-e".to_string(),
             "AGENT_SESSION_ATTENTION_AUTHORITY=hook".to_string(),
             "-e".to_string(),
-            format!("PATH={inherited_path}"),
+            format!("PATH={}", cache.path),
             "-e".to_string(),
             format!("CODEX_AUTH_PROFILE_NAMES={daemon_roster}"),
             "-e".to_string(),
@@ -638,7 +691,7 @@ pub(super) fn resume_recreates_tmux_runtime_from_exact_provider_identity() {
             "--no-alt-screen".to_string(),
             "--model".to_string(),
             "fixture-model".to_string(),
-        ]
+        ])
     );
 
     assert_eq!(record["id"], "recoverable");

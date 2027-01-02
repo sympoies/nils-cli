@@ -114,6 +114,21 @@ mod tmp_sweep;
 #[path = "integration/work_context_admission.rs"]
 mod work_context_admission;
 
+/// Provide only the tools used by the fake tmux, even when the system
+/// tool directories also contain sccache.
+fn install_launch_tools(bin: &std::path::Path) {
+    for tool in [
+        "awk", "cat", "chmod", "cksum", "date", "dirname", "grep", "head", "mkdir", "ps",
+        "python3", "rm", "sed", "sh", "sleep", "tr",
+    ] {
+        std::os::unix::fs::symlink(
+            nils_common::process::find_in_path(tool).unwrap(),
+            bin.join(tool),
+        )
+        .unwrap();
+    }
+}
+
 // The serve fixture clears PATH before running private tmux wrappers.
 fn real_tmux_path() -> std::path::PathBuf {
     let tmux = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())

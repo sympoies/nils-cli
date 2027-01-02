@@ -1149,7 +1149,7 @@ fn scan_linux_processes(
         }
         let command =
             fs::read_to_string(entry.path().join("comm")).unwrap_or_else(|_| "unknown".into());
-        let shared_daemon = shared_daemons::linux_shared_daemon(&entry.path(), policy);
+        let shared_daemon = shared_daemons::linux_shared_daemon(&entry.path(), &bytes, policy);
         let cgroup = marker_cgroup_path(&entry.path());
         // Recheck incarnation after reading diagnostics; reused PIDs must not
         // acquire a former process's runtime marker or command.
@@ -1354,7 +1354,7 @@ fn macos_shared_daemon(
 ) -> Option<String> {
     let executable = bytes.get(4..)?.split(|byte| *byte == 0).next()?;
     let executable = Path::new(std::str::from_utf8(executable).ok()?);
-    if shared_daemons::macos_sccache_server(executable, environment) {
+    if shared_daemons::sccache_server(executable, environment) {
         return Some("sccache".to_string());
     }
     #[cfg(target_os = "macos")]
@@ -2227,11 +2227,12 @@ exit 1
             let pid = 41000 + index;
             let process = tmp.path().join(pid.to_string());
             fs::create_dir(&process).unwrap();
-            fs::write(
-                process.join("environ"),
-                b"AGENT_SESSION_ID=session\0AGENT_SESSION_RUNTIME_ID=runtime\0",
-            )
-            .unwrap();
+            let mut environment =
+                b"AGENT_SESSION_ID=session\0AGENT_SESSION_RUNTIME_ID=runtime\0".to_vec();
+            if *executable == "/opt/bin/sccache" {
+                environment.extend_from_slice(b"SCCACHE_START_SERVER=1\0");
+            }
+            fs::write(process.join("environ"), environment).unwrap();
             fs::write(
                 process.join("comm"),
                 std::path::Path::new(executable)
@@ -2437,6 +2438,7 @@ exit 1
                 b"unlisted-daemon\0".as_slice(),
             ),
             ("/usr/bin/dirmngr", 42, b"dirmngr\0".as_slice()),
+            ("/work/sccache", 1, b"sccache\0".as_slice()),
             ("/opt/bin/sccache", 42, b"sccache\0".as_slice()),
             ("/opt/bin/sccache", 1, b"sccache\0rustc\0".as_slice()),
         ] {

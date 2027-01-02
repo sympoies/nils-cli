@@ -1145,10 +1145,26 @@ Human success output reports the verified stopped state; the v1 JSON
 `killed: true` field remains stable for ordinary successful deletion.
 Its `termination_scope: "recorded-boundaries"` describes the verified recorded
 runtime boundary; it does not certify that no escaped process exists.
+
+On Linux, when the launcher finds `sccache` on PATH, it warms the cache before
+starting the pane. Plain Cargo builds in any repository can reuse the same
+socket as the CI warm-up (`/tmp/nils-cli-sccache-$UID/server.sock` by default).
+The launcher honors `SCCACHE_SERVER_UDS` and pins the endpoint in tmux.
+A cold start uses an allowlisted environment and a transient user service,
+or runs directly from the launcher on hosts without a user manager.
+If warm-up fails, the launcher disables Cargo's default wrapper for the pane
+unless another wrapper is explicitly selected in `RUSTC_WRAPPER`.
+Delete does not stop the cache or disconnect its clients.
+
+After upgrading, restart the session launcher and relaunch existing panes to
+apply the new environment. A clean shared server needs no restart. An older
+server keeps its original scope and environment until it exits. Let clients
+finish before retiring such a server and retrying deletion.
+
 Observed processes carrying both runtime markers block ordinary deletion and
 retain the session record, with narrow shared-daemon exemptions. Linux recognizes a shared `sccache`
-server whose executable basename is `sccache`, whose parent is PID 1, and whose
-command line has no work arguments. The executable is checked through `/proc`,
+server with executable basename `sccache`, parent PID 1, the server marker
+`SCCACHE_START_SERVER=1` and no work arguments. The executable is checked through `/proc`,
 not the process display name. Missing inspection data does not grant an exemption.
 Attached cache processes, compiler wrappers, and unproven survivors still block.
 Recorded process-boundary verification remains required before this exemption is

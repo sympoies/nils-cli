@@ -51,9 +51,10 @@ impl Fixture {
         let agy = root.join("agy");
         fs::write(&agy, format!("#!/bin/sh\n{agy_body}\n")).unwrap();
         fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
-        for name in ["state", "home", "tmp", "work", "home/.claude-work"] {
+        for name in ["bin", "state", "home", "tmp", "work", "home/.claude-work"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
+        crate::install_launch_tools(&root.join("bin"));
         Self {
             _dir: dir,
             root,
@@ -88,7 +89,7 @@ impl Fixture {
         let mut command = Command::new(nils_test_support::bin::resolve("agent-session"));
         command
             .env_clear()
-            .env("PATH", crate::serve_fixture::SYSTEM_PATH)
+            .env("PATH", self.root.join("bin"))
             .env("HOME", self.root.join("home"))
             .env("AGENT_HOME", self.root.join("agent-home"))
             .env("TMPDIR", self.root.join("tmp"))
@@ -568,7 +569,7 @@ const GOLDEN_CLAUDE_LAUNCH: &[&str] = &[
     "AGENT_SESSION_ATTENTION_AUTHORITY=hook",
     "CLAUDE_CONFIG_DIR=",
     "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1",
-    "PATH=/usr/bin:/bin",
+    "PATH=<root>/bin",
     "CODEX_AUTH_PROFILE_NAMES=",
     "AGENT_RUNTIME_TRUSTED_CLI_ROOT=",
     "AGENT_SESSION_BIN=<agent-session>",
