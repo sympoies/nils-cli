@@ -76,9 +76,23 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
     )?;
 
     if global.dry_run {
-        let call = build_call(&ctx);
+        let mut metadata = DryRunPayload::new(ctx.provider, &build_call(&ctx));
+        if ctx.provider == Provider::GitLab
+            && let Some((target, _)) = crate::identity::current_scope()
+        {
+            let url = target
+                .gitlab_project_url()
+                .map_err(|_| missing("project"))?;
+            metadata.plan = vec![
+                "curl".into(),
+                "--header".into(),
+                "@-".into(),
+                "--url".into(),
+                url,
+            ];
+        }
         let payload = RepoViewDryRun {
-            metadata: DryRunPayload::new(ctx.provider, &call),
+            metadata,
             follow_up: (ctx.provider == Provider::GitHub).then(|| {
                 DryRunPayload::new(
                     ctx.provider,
@@ -105,7 +119,10 @@ pub fn run_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
         ));
     }
 
-    let mut payload = compute(runner, &ctx)?;
+    let mut payload = match crate::identity::gitlab::project(&ctx)? {
+        Some(project) => project,
+        None => compute(runner, &ctx)?,
+    };
     if ctx.provider == Provider::GitHub {
         let branch: String = payload
             .default_branch
@@ -274,6 +291,13 @@ fn parse_gitlab(stdout: &str, ctx: &ProviderContext) -> Result<RepoViewPayload, 
             Some(e.to_string()),
         )
     })?;
+    gitlab_payload(&value, ctx)
+}
+
+pub(crate) fn gitlab_payload(
+    value: &serde_json::Value,
+    ctx: &ProviderContext,
+) -> Result<RepoViewPayload, ForgeError> {
     let owner = value
         .get("namespace")
         .and_then(|n| n.get("full_path").or_else(|| n.get("path")))

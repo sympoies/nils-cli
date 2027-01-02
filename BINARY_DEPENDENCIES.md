@@ -33,7 +33,7 @@ These tools are required for common command paths. Each row is anchored to at le
 | `ssh` | `codex-cli auth remote pull`; `claude-cli auth remote pull`; `macos-agent --host` fixed-command JSON transport; `remote-cli exec` and `shell` | Required for those remote flows | Usually preinstalled (`brew install openssh`) |
 | `ssh-keyscan` | `remote-cli exec` and `shell` with `--via crew`: scans the crew route's host key and checks its SHA256 fingerprint | Required for `--via crew`; a missing scanner refuses before ssh starts (`crew-host-key-scan-failed`). The default ssh path does not use it | Usually preinstalled (`brew install openssh`) |
 | `ssh-keygen` | `agent-session` cross-host resume evidence verification with pinned Ed25519 allowed signers | Required for SSHSIG evidence; the configured absolute executable must support OpenSSH `-Y` operations or verification refuses | Usually preinstalled (`brew install openssh`) |
-| `curl` | locked Peekaboo asset download for `macos-agent backend install`; the forge identity `github_app` credential token exchange (`nils-common`, JWT on stdin) | Required for those flows | Usually preinstalled (`brew install curl`) |
+| `curl` | locked Peekaboo asset download for `macos-agent backend install`; the forge identity `github_app` credential token exchange (`nils-common`, JWT on stdin) and GitLab actor and project reads (bearer header on stdin, system trust store) | Required for those flows | Usually preinstalled (`brew install curl`) |
 | `/bin/ps` | `claude-cli` nested CLI usage-probe timeout cleanup on non-Linux Unix | Required for reliable descendant cleanup on macOS/BSD; Linux reads `/proc` directly | Usually preinstalled |
 | `zstd` | `agent-memory` monthly close, compressed reads and late appends | Required for compressed months. Live writes to an unavailable compressed month spool for retry | `brew install zstd` |
 | `tmux` >= 3.4 | `agent-session` start/run/resume/attach/glance/send/delete/serve flows | Required for tmux-backed `agent-session` runtime; older versions are unsupported | `brew install tmux` (or `brew upgrade tmux`); verify `tmux -V` reports 3.4 or newer |
@@ -49,7 +49,7 @@ These tools are required for common command paths. Each row is anchored to at le
 | `agent-session` | `forge-cli pr review-handoff recover --reason coordinator-retired` lifecycle proof | Coordinator takeover requires fresh session-board evidence from an available source. Oversized views use machine and live filters. Executable override `FORGE_CLI_AGENT_SESSION_BIN` | Install the matching `nils-agent-session` package |
 | `gh` | `git-cli open *` GitHub helpers, `forge-cli` GitHub backend | Required for GitHub-facing flows | `brew install gh` |
 | `gpg` | Policy-enabled shared Git commits and `forge-cli identity doctor` | Required only for configured OpenPGP signing; missing or unmatched secret signing keys refuse | Install GnuPG through the platform package manager |
-| `glab` | `forge-cli` GitLab backend, including `glab api` for MR checks/wait/merge and inbox reads | Required for GitLab-facing `forge-cli` flows | `brew install glab` |
+| `glab` | `forge-cli` GitLab backend without identity enforcement, plus stored token lookup for `glab_session` on SSH remotes, signing and protected project reads | Required for these GitLab flows | `brew install glab` |
 | `direnv` | `agent-run exec` project environment activation for applicable `.envrc` / `.env` files | Required when a project env file applies and `--direnv` is not `off` | `brew install direnv` |
 
 ### 1.1 `image-processing` runtime policy

@@ -106,6 +106,7 @@ pub(super) fn key(auth: &Authorization) -> Key {
     let mut digest = Sha256::new();
     for part in [
         "forge-identity-actor-verification-v1",
+        if auth.gitlab { "gitlab" } else { "github" },
         &auth.token,
         &state.to_string_lossy(),
         &auth.selection.principal,
@@ -182,6 +183,10 @@ impl Authorization {
         if output.status.success() || !(rejected(&output.stderr) || rejected(&output.stdout)) {
             return;
         }
+        self.invalidate_verification();
+    }
+
+    pub(super) fn invalidate_verification(&self) {
         let key = key(self);
         CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         if let Some(store) = Store::open(false) {
@@ -228,6 +233,7 @@ mod tests {
     ) -> Authorization {
         use super::super::{Operation, Profile, Selection, Target};
         Authorization {
+            gitlab: false,
             selection: Selection {
                 principal: "fixture".to_owned(),
                 target: Target::new(host, repo).unwrap(),

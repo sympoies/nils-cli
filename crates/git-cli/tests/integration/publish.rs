@@ -1253,3 +1253,82 @@ fn sync_branch_dry_run_reports_fast_forward_without_moving_head() {
     assert_eq!(json["data"]["new_head"], advanced);
     assert_eq!(rev_parse(repo.path(), "HEAD"), previous);
 }
+
+#[test]
+fn publish_gitlab_branch_uses_the_verified_session() {
+    let harness = GitCliHarness::new();
+    let (repo, _remote) = repo_with_published_main();
+    publish_branch(repo.path(), "feat/topic");
+    git(
+        repo.path(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@code.example.invalid:group/sub/project.git",
+        ],
+    );
+    let config = harness.xdg_config_home().join("forge-cli");
+    std::fs::create_dir_all(&config).unwrap();
+    let policy = include_str!("../../../nils-common/tests/fixtures/identity/policy.toml")
+        .replace(
+            "version = 1",
+            "version = 1\ngitlab_hosts=['code.example.invalid']",
+        )
+        .replace(
+            "kind = \"env\"\nname = \"FIXTURE_ACCOUNT_A_CREDENTIAL\"",
+            "kind='glab_session'\nhost='code.example.invalid'",
+        )
+        .replace(
+            "github.com/sandbox/widget",
+            "code.example.invalid/group/sub/project",
+        );
+    std::fs::write(config.join("identity.toml"), policy).unwrap();
+    let bins = nils_test_support::StubBinDir::new();
+    bins.write_exe("gh", "#!/bin/sh\necho gh >> \"$CALLS\"\nexit 1\n");
+    bins.write_exe(
+        "glab",
+        r#"#!/bin/sh
+test "$*" = 'config get token --host code.example.invalid' || exit 1
+echo session >> "$CALLS"
+echo synthetic-publish
+"#,
+    );
+    bins.write_exe(
+        "curl",
+        r#"#!/bin/sh
+test "$(cat)" = 'Authorization: Bearer synthetic-publish' || exit 1
+case " $* " in *" https://code.example.invalid/api/v4/user "*) ;; *) exit 2;; esac
+echo probe >> "$CALLS"
+printf 'HTTP/2 200\r\n\r\n{"username":"account-a"}'
+"#,
+    );
+    bins.write_exe("git",r#"#!/bin/sh
+if test "$1" = push; then
+  test "$FORGE_IDENTITY_TOKEN" = synthetic-publish || exit 1
+  test "$FORGE_IDENTITY_HOST/$FORGE_IDENTITY_PATH" = code.example.invalid/group/sub/project.git || exit 2
+  test "$*" = 'push --quiet origin refs/heads/feat/topic:refs/heads/feat/topic' || exit 3
+  echo push >> "$CALLS"
+  exit 0
+fi
+PATH=$ORIGINAL_PATH exec git "$@"
+"#);
+    let calls = bins.path().join("calls");
+    let options = harness
+        .cmd_options(repo.path())
+        .with_path_prepend(bins.path())
+        .with_env("ORIGINAL_PATH", &std::env::var("PATH").unwrap())
+        .with_env("CALLS", calls.to_str().unwrap())
+        .with_env("FORGE_IDENTITY_PRINCIPAL", "contributor");
+    let out = run_with(
+        &harness.git_cli_bin(),
+        &["push", "--format", "json"],
+        &options,
+    );
+    assert_eq!(out.code, 0, "{} {}", out.stdout_text(), out.stderr_text());
+    assert_eq!(parse_json(&out)["data"]["pushed"], true);
+    assert_eq!(
+        std::fs::read_to_string(calls).unwrap(),
+        "session\nprobe\npush\n"
+    );
+}

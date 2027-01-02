@@ -25,6 +25,19 @@ Git behavior remain unchanged. The policy contains metadata and credential
 reference names only; session binding and environment-specific installation are
 separate phases.
 
+For a configured self-hosted GitLab remote, specify `--provider gitlab --host HOST`.
+A matching `glab_session` profile enables `repo view` and the metadata read in
+`repo push-default`. Both require `api_read` for the full project path. Delivery
+also needs Git read and push permissions. The actor and project reads use curl
+over HTTPS without following redirects. Other protected GitLab API commands and
+GitLab `identity doctor` remain unsupported. Without enforcement the GitLab
+backend continues to use glab.
+
+`identity explain` reports the selected GitLab profile and adds `actor_probe`
+(`GET /api/v4/user (curl)`) and `api_scope` (`project metadata only`) in JSON
+and text. It reads no credential, sends no probe and writes no identity audit.
+An API write explanation refuses with `identity_provider_unsupported`.
+
 ## Bootstrap recovery
 
 Explicit `repo bootstrap --file` inputs are staged even when ignored by Git.

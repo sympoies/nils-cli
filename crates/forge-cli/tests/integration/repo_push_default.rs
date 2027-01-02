@@ -1,5 +1,7 @@
 //! End-to-end contract coverage for the governed default-branch push.
 
+mod identity_gitlab;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

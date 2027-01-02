@@ -7,6 +7,7 @@ mod disk_cache;
 mod fallback;
 mod git;
 mod github_app;
+mod gitlab;
 mod https;
 mod policy;
 mod policy_parse;
@@ -260,6 +261,7 @@ impl LoadedPolicy {
             .get(&selection.profile.credential)
             .unwrap();
         match credential {
+            Credential::GlabSession { host } => return gitlab::session(host),
             Credential::Env { name } => std::env::var(name).ok(),
             Credential::GithubApp(app) => {
                 return app
@@ -306,6 +308,9 @@ impl LoadedPolicy {
         op: Operation,
         gh: &std::ffi::OsStr,
     ) -> Option<QuotaScope> {
+        if self.policy.is_gitlab(&target.host) {
+            return None;
+        }
         probe::with_deadline(None, || {
             let selection = self.select(target, path, op).ok()?;
             let token = self.credential_token(&selection, gh).ok()?;
@@ -327,6 +332,7 @@ impl LoadedPolicy {
             return Err(Error::new("identity_credential_missing"));
         }
         let mut auth = Authorization {
+            gitlab: self.policy.is_gitlab(&selection.target.host),
             selection: selection.clone(),
             actor: String::new(),
             token,
@@ -342,8 +348,12 @@ impl LoadedPolicy {
             return Ok((auth, verification));
         }
         let actor = if let Some(expected) = &selection.profile.expected_login {
-            let data = auth.probe(gh, &["api", "user"])?;
-            let login = data["login"]
+            let (data, field) = if auth.gitlab {
+                (auth.gitlab_actor()?, "username")
+            } else {
+                (auth.probe(gh, &["api", "user"])?, "login")
+            };
+            let login = data[field]
                 .as_str()
                 .ok_or(Error::new("identity_actor_mismatch"))?;
             if !login.eq_ignore_ascii_case(expected) {
@@ -563,12 +573,14 @@ pub fn audit_guard_bypass(
 
 /// Holds a credential only in memory. It deliberately has no Debug/Serialize implementation.
 pub struct Authorization {
+    gitlab: bool,
     pub selection: Selection,
     pub actor: String,
     token: String,
     policy_digest: String,
 }
 pub fn clean_gh(cmd: &mut Command) {
+    gitlab::clean(cmd);
     for name in [
         "GH_TOKEN",
         "GITHUB_TOKEN",
@@ -613,6 +625,10 @@ impl Authorization {
 
     pub fn apply_api(&self, cmd: &mut Command) {
         clean_gh(cmd);
+        if self.gitlab {
+            // GitLab credentials are only supplied to our pinned HTTPS request.
+            return;
+        }
         let key = if self.selection.target.host == "github.com" {
             "GH_TOKEN"
         } else {
@@ -1104,6 +1120,7 @@ esac
         std::fs::write(&script, body).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let authorization = Authorization {
+            gitlab: false,
             selection: Selection {
                 principal: "fixture".to_owned(),
                 target: Target::new("github.com", "org/repo").unwrap(),

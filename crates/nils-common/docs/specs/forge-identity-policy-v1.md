@@ -87,6 +87,44 @@ credential owner supplies that reference through the existing credential backend
 Neither kind changes credential storage, mints tokens, or switches gh accounts;
 `kind = "github_app"` is the one credential that mints its own token (below).
 
+### GitLab sessions
+
+Declare the self-hosted server in the root `gitlab_hosts` list. Bind the human
+profile to a credential for that exact host and set its `expected_login` to the
+GitLab username. For example, add the following credential to the policy above
+and reference `lab` from a separate profile for the GitLab project.
+
+```toml
+[credentials.lab]
+kind = "glab_session"
+host = "gitlab.example.invalid"
+```
+
+The required `host` is canonical and must be listed or equal to `gitlab.com`.
+Selection rejects `env`, `gh_user` and `github_app` on GitLab and rejects a
+`glab_session` on GitHub or a different GitLab host before reading credentials.
+A provider or session host mismatch returns `identity_credential_host_mismatch`.
+A GitHub App on the wrong host retains `identity_app_host_mismatch`.
+
+For SSH-shaped remotes, commits and project metadata, the resolver reads
+`glab config get token --host HOST` through a private pipe with inherited host
+and token overrides removed. A missing or expired session requires authenticating
+the expected account with `glab auth login --hostname HOST`. There is no automatic
+refresh or fallback. HTTPS Git remotes require the same profile binding and use
+the trusted Git credential helper's token for both verification and transport.
+SSH remotes use the verified session over HTTPS in the Git child only. The pinned
+helper supplies `oauth2` as the Git username. Stored remotes and signing
+requirements stay unchanged. Use the canonical HTTPS clone URL ending in
+`.git` when the server redirects shorter remote URLs. Protected Git transport
+refuses redirects.
+
+The actor probe compares `username` from `GET https://HOST/api/v4/user` with
+`expected_login`. It uses curl with a bearer header on standard input, a shared
+deadline, bounded output and the system trust store. A missing curl, TLS failure,
+redirect, invalid response or mismatched actor refuses the operation. There is
+no custom CA setting or insecure mode. Only audited verification can be reused,
+and the cache distinguishes providers.
+
 ### Credential kind forward compatibility
 
 A policy is shared by every toolchain version on a host, so a credential whose `kind`
@@ -451,9 +489,22 @@ writes are disabled under managed identity because existing snapshots have no
 principal/profile binding. Repository bootstrap
 continues to refuse under policy; it has no root-bootstrap identity contract. An explicit API target may be used outside a checkout. If Git
 checkout metadata is present but cannot resolve, the operation refuses rather than
-ignoring managed-path rules. GitLab target resolution is supported for Git-based
-identity selection, including nested project paths; protected API operations remain
-limited to GitHub. The local file-backed provider remains local.
+ignoring managed-path rules. The local file-backed provider remains local.
+
+On GitLab, `repo view` and `repo push-default` may read project metadata with
+`api_read` permission. The only repository request is
+`GET https://HOST/api/v4/projects/<encoded-full-path>`, using the actor probe's
+verified credential and bounded HTTPS transport. The resolver builds the URL
+from the policy target and ignores glab API host and protocol settings. It
+rejects redirects and checks the returned project URL and full namespace,
+including nested groups, before delivery. Failed project requests such as
+redirects return `identity_gitlab_project_unavailable`. The push separately
+requires `git_push`.
+
+Other protected GitLab API calls, including merge requests, issues,
+labels, pipelines, GraphQL and bootstrap, refuse with `identity_provider_unsupported`.
+No protected API request runs through glab. GitHub rate-limit fallback and
+queued writes do not apply to GitLab.
 
 Git transport resolves the actual selected remote or explicit URL and uses
 `pushurl` for pushes. Multiple URLs refuse with candidate repository coordinates
@@ -643,7 +694,7 @@ patrols that start many short processes) probe the actor once instead of before
 every managed `gh` call.
 
 - **What is cached:** the verified actor and the time it was verified, keyed by a
-  one-way SHA-256 digest of the credential, host, principal, expected login (for
+  one-way SHA-256 digest of the provider, credential, host, principal, expected login (for
   an App profile also the app slug, app id and the repository whose installation
   coverage was checked) and the audit state root. The credential itself is never
   stored or logged.
@@ -660,9 +711,9 @@ every managed `gh` call.
   the next call probes again.
 - **Invalidation:** an in-memory entry expires after 10 minutes and a disk entry
   after 5 minutes; a different credential, host, principal, expected identity or
-  state root is a different key and verifies again; and a managed `gh` call that
-  fails with HTTP 401 or 403 drops the entry from both so the next call
-  re-verifies.
+  state root is a different key and verifies again. A managed `gh` call or a
+  protected GitLab project read that receives HTTP 401 or 403 drops the entry
+  from both caches so the next call re-verifies.
 - **Single flight:** concurrent managed calls with the same key, in one process or
   several, share one probe: a process that misses waits (up to 20 seconds) for the
   lock held by the verifying process and then reads its result. The first byte of
