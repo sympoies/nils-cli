@@ -682,6 +682,51 @@ by its exact prompt digest, including when Claude wraps the prompt in a single
 paste envelope. Keep `/compact` and other control actions in their existing
 command paths.
 
+Only the first eligible user message can match. Skip provider context,
+including typed Codex context. A different first input rules out later
+copies, even if the text matches. Codex must carry the exact submitted text
+in one text input. Do not discard images or join items to manufacture a
+match. Only an immediately adjacent matching `user_message` can be its echo.
+Claude accepts the exact bytes or one complete paste envelope with matching
+four-digit hexadecimal IDs. Inside that envelope only, Claude may append
+one LF if the submitted text had none. Preserve all other whitespace.
+Verify the same logical bytes and physical JSONL row on every projection.
+
+### Initial prompt origin contract for #2156
+
+The second change in #2156 adds the following private receipt lifecycle.
+Fresh terminal starts use one receipt in the managed session directory,
+`initial-prompt.json` for ordinary prompts or `launch-notice.json` for
+explicit notices. Both use the same schema and matcher.
+
+- `schema_version` is `agent-session.initial-prompt.v1`. The `launch` object
+  contains `session_id`, `incarnation`, `generation` and nullable `profile`.
+  `provider` is `claude` or `codex`. Claude requires an explicit
+  `provider_session_id`. Codex pins the first verified conversation for
+  this launch once, possibly after submission. Resume and clear never
+  transfer a receipt to a new conversation.
+- `bytes` and `sha256` describe the staged UTF-8 bytes. Only notice receipts
+  carry `kind` and `source`. No prompt body is stored in the receipt.
+- `state` starts as `prepared` before release. Only successful paste and
+  Enter permit `submitted`. Refusal, failure or an unknown result leaves
+  no claim. Neither pane changes nor input classification prove delivery.
+- A bounded history or preview lookup verifies the first eligible frame
+  under the rules above. Incomplete reads can retry. A mismatch ends the
+  claim as `rejected`. Only `accepted` records carry `offset` (zero-based
+  byte position) and `row_sha256` (SHA-256 of the original JSONL bytes
+  excluding LF or CRLF). All digests use lowercase hexadecimal.
+- Consumers must verify the launch, profile, provider, pinned conversation,
+  offset and payload digest before attributing a frame. Conflicting evidence
+  or a changed row cannot move the claim. Ordinary prompts keep their user
+  presentation. Later identical human input remains eligible for previews.
+  Receipts live with the managed session. There is no historical backfill.
+
+No independent provider acknowledgement is required. If the terminal
+reports success but the provider drops the prompt, a person submitting
+identical bytes as the first eligible frame is indistinguishable.
+
+### Launch notice response
+
 Successful fresh start JSON includes `launch_notice`: `written` when the
 private launch receipt was saved, `not-requested` when no notice kind
 was supplied, or `unavailable` when the provider launch cannot bind that receipt.
