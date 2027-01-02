@@ -258,3 +258,148 @@ fn identity_diagnostics_are_not_gated_under_deny() {
     }
     assert!(!f.audit().contains("unasserted_noninteractive"));
 }
+
+fn gitlab_view(f: &Fixture) -> Output {
+    let glab = f.home.path().join("glab");
+    fs::write(
+        &glab,
+        r#"#!/bin/sh
+test "$GITLAB_HOST" = code.example.invalid || exit 2
+echo '{"iid":1,"web_url":"https://code.example.invalid/group/project/-/issues/1","state":"opened","title":"Example","description":"","labels":[],"assignees":[]}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&glab, fs::Permissions::from_mode(0o700)).unwrap();
+    let repo = nils_test_support::git::init_repo_main();
+    nils_test_support::git::git(
+        repo.path(),
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@code.example.invalid:group/project.git",
+        ],
+    );
+    let base = f.base();
+    Command::new(base.get_program())
+        .current_dir(repo.path())
+        .args([
+            "--format",
+            "json",
+            "--provider",
+            "gitlab",
+            "--host",
+            "code.example.invalid",
+            "issue",
+            "view",
+            "1",
+        ])
+        .envs(
+            base.get_envs()
+                .filter_map(|(key, value)| value.map(|v| (key, v))),
+        )
+        .env_remove("FORGE_IDENTITY_PRINCIPAL")
+        .env("FORGE_CLI_GLAB_BIN", glab)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn unasserted_gitlab_host_warns_only_for_a_declared_host() {
+    for kind in ["none", "repo", "org", "path", "default"] {
+        let f = Fixture::new("gitlab_hosts=['code.example.invalid']\n");
+        let path = f.home.path().join("forge-cli/identity.toml");
+        let policy = fs::read_to_string(&path).unwrap();
+        let key = "code.example.invalid/group/other";
+        let rule = match kind {
+            "repo" => format!("repo='{key}'"),
+            "org" => "org='code.example.invalid/group'".into(),
+            "path" => format!(
+                "path='{}'\nrepositories=['{key}']",
+                f.home.path().canonicalize().unwrap().display()
+            ),
+            _ => String::new(),
+        };
+        let policy = if kind == "default" {
+            policy.replace("github.com/sandbox/default", key)
+        } else if !rule.is_empty() {
+            format!(
+                "{policy}\n[[rules]]\nid='covered'\nprincipal='coordinator'\nprofile='account-b'\n{rule}\n"
+            )
+        } else {
+            policy
+        };
+        fs::write(path, policy).unwrap();
+        let declared = kind != "none";
+        let out = gitlab_view(&f);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{} {}",
+            stderr(&out),
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert_eq!(
+            stderr(&out).matches("no principal asserted").count(),
+            usize::from(declared)
+        );
+        assert_eq!(
+            f.audit()
+                .matches("unasserted_noninteractive_warned")
+                .count(),
+            usize::from(declared)
+        );
+    }
+}
+
+#[test]
+fn unasserted_deny_still_refuses_an_unmatched_gitlab_host() {
+    let f = Fixture::new("unasserted_noninteractive='deny'\n");
+    let out = gitlab_view(&f);
+    assert_eq!(out.status.code(), Some(65));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("identity_unasserted_noninteractive"));
+    assert!(f.audit().contains("unasserted_noninteractive_denied"));
+}
+
+#[test]
+fn unasserted_covered_hostname_warns_on_a_nondefault_port() {
+    let f = Fixture::new("");
+    let policy = f.home.path().join("forge-cli/identity.toml");
+    let text = fs::read_to_string(&policy).unwrap();
+    fs::write(
+        policy,
+        text.replace("github.com/sandbox\"", "code.example.invalid/sandbox\""),
+    )
+    .unwrap();
+    let glab = f.home.path().join("glab");
+    fs::write(&glab,r#"#!/bin/sh
+test "$GITLAB_HOST" = code.example.invalid:8443 || exit 2
+echo '{"iid":1,"web_url":"https://code.example.invalid:8443/sandbox/widget/-/issues/1","state":"opened","title":"Example","description":"","labels":[],"assignees":[]}'
+"#).unwrap();
+    fs::set_permissions(&glab, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = f
+        .base()
+        .args([
+            "--provider",
+            "gitlab",
+            "--host",
+            "code.example.invalid:8443",
+        ])
+        .env("FORGE_CLI_GLAB_BIN", glab)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{} {}",
+        stderr(&out),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(stderr(&out).matches("no principal asserted").count(), 1);
+    assert_eq!(
+        f.audit()
+            .matches("unasserted_noninteractive_warned")
+            .count(),
+        1
+    );
+}

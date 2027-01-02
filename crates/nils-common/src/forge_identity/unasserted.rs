@@ -114,8 +114,13 @@ fn argv0() -> String {
     )
 }
 
-pub(super) fn gate(mode: Mode) -> Result<()> {
+pub(super) fn gate(policy: &super::Policy, host: impl FnOnce() -> Option<String>) -> Result<()> {
+    let mode = policy.unasserted_noninteractive;
     if mode == Mode::Allow || !is_noninteractive() {
+        return Ok(());
+    }
+    // An uncovered host must consume neither the process notice nor the audit window.
+    if mode == Mode::Warn && host().is_some_and(|host| !policy.declares_host(&host)) {
         return Ok(());
     }
     let outcome = if mode == Mode::Deny {

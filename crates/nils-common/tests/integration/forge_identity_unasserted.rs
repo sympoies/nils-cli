@@ -190,3 +190,21 @@ fn distinct_callers_each_get_a_record() {
     assert!(identity::load().unwrap().is_none());
     assert_eq!(env.audit().unwrap().lines().count(), 2);
 }
+
+#[test]
+fn unmatched_remote_leaves_the_notice_and_audit_window_for_the_next_host() {
+    let env = Env::new(None);
+    let fixture = nils_test_support::fixture::Fixture::new();
+    let repo = nils_test_support::git::init_repo_main();
+    for (remote, url) in [
+        ("other", "git@code.example.invalid:group/sub/project.git"),
+        ("covered", "git@github.com:sandbox/widget.git"),
+    ] {
+        nils_test_support::git::git(repo.path(), &["remote", "add", remote, url]);
+        let mut command = fixture.git_command(repo.path());
+        let result = identity::prepare_git(&mut command, Some(repo.path()), &["fetch", remote]);
+        assert!(result.unwrap().is_none());
+        assert_eq!(env.audit().is_some(), remote == "covered");
+    }
+    assert_eq!(env.audit().unwrap().lines().count(), 1);
+}

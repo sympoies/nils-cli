@@ -292,6 +292,10 @@ pass-through, where no principal is asserted.
   or set `unasserted_noninteractive = "allow"` to keep the shared default account
   on purpose), an audit record is appended, and the run continues. A failed audit
   append does not fail the run; a typed, secret-free warning reports the audit error.
+  A resolved host outside every principal's repository, organization, path
+  allowlist and default repository declarations stays silent and consumes no
+  audit window. Listing a provider in `gitlab_hosts` alone does not trigger a
+  warning. An unresolved host retains the warning.
 - `deny`: the audit record is appended and the run refuses with
   `identity_unasserted_noninteractive` (DATA, exit 65) carrying the same fix text.
 - `allow`: silent.
