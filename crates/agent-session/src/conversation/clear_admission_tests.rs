@@ -106,7 +106,14 @@ case "$1" in
   load-buffer)
     if [ -e "$root/fail-paste" ] && grep -q 'Synthetic first prompt' "$4"; then exit 1; fi
     cat "$4" > "$root/buffer" ;;
-  paste-buffer) cat "$root/buffer" >> "$root/pane" ;;
+  paste-buffer)
+    text=$(cat "$root/buffer")
+    if [ -f "$root/typed" ]; then text="$text$(cat "$root/typed")"; fi
+    if grep -q '^›' "$root/pane"; then
+      printf '› %s\n\n  synthetic footer\n' "$text" > "$root/pane"
+    else
+      printf '%s\n❯ %s\n%s\n' '────────────────────────────────' "$text" '────────────────────────────────' > "$root/pane"
+    fi ;;
   send-keys)
     printf '%s\n' "$4" >> "$root/keys"
     cat "$root/buffer" >> "$root/submissions"
@@ -663,6 +670,42 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
 async fn clear_initial_prompt_refuses_and_preserves_a_draft() {
     for agent in [AgentKind::Codex, AgentKind::Claude] {
         check_initial_prompt(agent, InitialPrompt::Draft).await;
+    }
+}
+
+#[test]
+fn clear_initial_prompt_preserves_text_typed_after_paste() {
+    let lock = GlobalStateLock::new();
+    let _broker = EnvGuard::remove(&lock, "AGENT_SESSION_CODEX_ACCOUNT_BROKER");
+    for agent in [AgentKind::Claude, AgentKind::Codex] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (context, record, tmux) = tests::fixture(&tmp, agent);
+        install_fixture_tmux(&tmp, &context, &record, &tmux);
+        let prompt = tmp.path().join("prompt");
+        fs::write(&prompt, "Synthetic prompt").unwrap();
+        let pane_file = tmp.path().join("pane");
+        fs::write(&pane_file, pane(agent, Scenario::Clean)).unwrap();
+        fs::write(tmp.path().join("typed"), format!(" {DRAFT}")).unwrap();
+        let options = ClearOptions {
+            initial_prompt_file: Some(prompt),
+            ..Default::default()
+        };
+        let mut attempt = clear::Attempt::start(&context, &record, &options).unwrap();
+        attempt.confirmed_clear("new-conversation").unwrap();
+        let lock = acquire_session_record_lock(&context, &record.id).unwrap();
+        let result = attempt.submit_prompt(&context, &record, &tmux, lock);
+        assert!(!tmp.path().join("keys").exists());
+        let err = attempt.finish(Err(result.unwrap_err())).unwrap_err();
+        assert_eq!(err.code(), "send-composer-mismatch");
+        let details = err.details().unwrap();
+        assert_eq!(details["receipt"]["prompt_sent"], false);
+        assert_eq!(details["receipt"]["outcome"], "clear-confirmed");
+        assert_eq!(details["pasted"], true);
+        assert_eq!(details["cleared"], false);
+        assert_eq!(
+            fs::read_to_string(&pane_file).unwrap(),
+            pane(agent, Scenario::Draft).replace(DRAFT, &format!("Synthetic prompt {DRAFT}"))
+        );
     }
 }
 
