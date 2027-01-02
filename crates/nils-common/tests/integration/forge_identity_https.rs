@@ -8,6 +8,15 @@ const POLICY: &str = include_str!("../fixtures/identity/policy.toml");
 const SECRET: &str = "FIXTURE_HTTPS_HELPER_CANARY";
 
 fn scenario(actor: &str, rewrite: bool, local_kind: &str) {
+    scenario_with_helper(actor, rewrite, local_kind, false);
+}
+
+#[test]
+fn github_https_helper_can_read_the_inherited_gh_token() {
+    scenario_with_helper("account-a", false, "", true);
+}
+
+fn scenario_with_helper(actor: &str, rewrite: bool, local_kind: &str, use_gh_token: bool) {
     let untrusted_local = !local_kind.is_empty();
     let lock = GlobalStateLock::new();
     let home = tempfile::tempdir().unwrap();
@@ -53,6 +62,14 @@ fn scenario(actor: &str, rewrite: bool, local_kind: &str) {
             "!f() { test \"$1\" = get || exit 0; request=$(cat); if test \"$FIXTURE_HTTPS_ACTOR\" = account-a; then printf \"%s\\n\" \"$request\" | grep -qx \"username=account-a\" || exit 1; fi; printf 'username=fixture\\npassword=%s\\n' \"$FIXTURE_HTTPS_TOKEN\"; }; f",
         ],
     );
+    let _gh_token = use_gh_token.then(|| {
+        raw_git(repo.path(), &[
+            "config", "--file", global.to_str().unwrap(), "--replace-all",
+            "credential.helper",
+            "!f() { cat >/dev/null; test -n \"$GH_TOKEN\" && printf 'username=fixture\\npassword=%s\\n' \"$GH_TOKEN\"; }; f",
+        ]);
+        EnvGuard::set(&lock, "GH_TOKEN", SECRET)
+    });
     if untrusted_local {
         let helper_key = if local_kind == "scoped" {
             "credential.https://github.com.helper"
@@ -187,6 +204,9 @@ esac
                 );
             }
         } else {
+            if use_gh_token {
+                assert!(result.is_ok());
+            }
             let output = result.unwrap();
             assert!(
                 output.status.success(),

@@ -101,6 +101,7 @@ impl Credential {
     /// What the credential authenticates as, independent of the id it is declared under.
     fn identity(&self) -> String {
         match self {
+            Credential::GlabSession { host } => format!("glab_session:{host}"),
             Credential::GhUser { user } => format!("gh_user:{user}"),
             Credential::Env { name } => format!("env:{name}"),
             Credential::GithubApp(app) => format!("github_app:{}:{}", app.host, app.app_id),
@@ -112,6 +113,9 @@ impl Credential {
 /// `Unsupported` so that only selecting it fails.
 #[derive(Debug, Clone)]
 pub enum Credential {
+    GlabSession {
+        host: String,
+    },
     GhUser {
         user: String,
     },
@@ -314,6 +318,7 @@ impl Policy {
                 return Err(invalid());
             }
             match credential {
+                Credential::GlabSession { host } if !self.is_gitlab(host) => return Err(invalid()),
                 Credential::GhUser { user } if !identifier(user) => return Err(invalid()),
                 Credential::Env { name }
                     if name.is_empty()
@@ -458,16 +463,19 @@ impl Policy {
         }
         Ok(())
     }
-    fn target_from_key(&self, key: &str) -> Result<Target> {
-        let (host, repo) = key
-            .split_once('/')
-            .ok_or(Error::new("identity_target_invalid"))?;
-        if host == "gitlab.com"
+    pub fn is_gitlab(&self, host: &str) -> bool {
+        host == "gitlab.com"
             || self
                 .gitlab_hosts
                 .iter()
                 .any(|configured| configured == host)
-        {
+    }
+
+    fn target_from_key(&self, key: &str) -> Result<Target> {
+        let (host, repo) = key
+            .split_once('/')
+            .ok_or(Error::new("identity_target_invalid"))?;
+        if self.is_gitlab(host) {
             Target::new_gitlab(host, repo)
         } else {
             Target::new(host, repo)
@@ -485,7 +493,17 @@ impl Policy {
                 ),
             ));
         }
-        let Some(Credential::GithubApp(app)) = self.credentials.get(&profile.credential) else {
+        let credential = &self.credentials[&profile.credential];
+        if let Credential::GlabSession { host } = credential {
+            if host != &target.host || profile.expected_login.is_none() {
+                return Err(Error::new("identity_credential_host_mismatch"));
+            }
+            return Ok(());
+        }
+        let Credential::GithubApp(app) = credential else {
+            if self.is_gitlab(&target.host) {
+                return Err(Error::new("identity_credential_host_mismatch"));
+            }
             return Ok(());
         };
         if target.host != app.host {

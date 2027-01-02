@@ -1206,11 +1206,16 @@ printf '{"iid":1,"web_url":"https://gitlab.example.invalid/example/project/-/iss
     fn identity_explain_accepts_configured_self_hosted_gitlab_nested_target() {
         let policy = format!(
             "{}\n\n[[rules]]\nid='nested-project'\nprincipal='contributor'\nrepo='gitlab.example.invalid/group/subgroup/project'\nprofile='account-a'\n\n[[rules]]\nid='gitlab-com-project'\nprincipal='contributor'\nrepo='gitlab.com/group/subgroup/project'\nprofile='account-a'\n",
-            POLICY.replacen(
-                "version = 1",
-                "version = 1\ngitlab_hosts = ['gitlab.example.invalid']",
-                1
-            )
+            POLICY
+                .replace(
+                    "kind = \"env\"\nname = \"FIXTURE_ACCOUNT_A_CREDENTIAL\"",
+                    "kind='glab_session'\nhost='gitlab.example.invalid'"
+                )
+                .replacen(
+                    "version = 1",
+                    "version = 1\ngitlab_hosts = ['gitlab.example.invalid']",
+                    1
+                )
         );
         let f = Fixture::new(&policy);
         let out = f
@@ -1245,11 +1250,16 @@ printf '{"iid":1,"web_url":"https://gitlab.example.invalid/example/project/-/iss
     fn identity_explain_resolves_nested_gitlab_from_authoring_remote() {
         let policy = format!(
             "{}\n\n[[rules]]\nid='nested-project'\nprincipal='contributor'\nrepo='gitlab.example.invalid/group/subgroup/project'\nprofile='account-a'\n\n[[rules]]\nid='gitlab-com-project'\nprincipal='contributor'\nrepo='gitlab.com/group/subgroup/project'\nprofile='account-a'\n",
-            POLICY.replacen(
-                "version = 1",
-                "version = 1\ngitlab_hosts = ['gitlab.example.invalid']",
-                1
-            )
+            POLICY
+                .replace(
+                    "kind = \"env\"\nname = \"FIXTURE_ACCOUNT_A_CREDENTIAL\"",
+                    "kind='glab_session'\nhost='gitlab.com'"
+                )
+                .replacen(
+                    "version = 1",
+                    "version = 1\ngitlab_hosts = ['gitlab.example.invalid']",
+                    1
+                )
         );
         let f = Fixture::new(&policy);
         let repo = tempfile::tempdir().unwrap();

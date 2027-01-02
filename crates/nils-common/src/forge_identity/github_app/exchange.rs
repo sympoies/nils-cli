@@ -6,7 +6,6 @@
 use super::super::{Error, Profile, Result, probe, rate_limit};
 use super::GithubApp;
 use serde_json::{Value, json};
-use std::process::Command;
 
 pub(super) struct Minted {
     pub token: String,
@@ -79,33 +78,8 @@ fn request(
             Value::String(body.to_string())
         ));
     }
-    let mut command = Command::new("curl");
-    // The JWT is a bearer secret: do not let the environment swap the trust store,
-    // log TLS session keys, or relocate curl's configuration. Proxies stay operator-owned.
-    for name in [
-        "SSLKEYLOGFILE",
-        "CURL_CA_BUNDLE",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "CURL_HOME",
-    ] {
-        command.env_remove(name);
-    }
-    // `-q` first: ignore any curlrc. Only HTTPS, no redirects.
-    command.args([
-        "-q",
-        "-sS",
-        "--include",
-        "--max-time",
-        "20",
-        "--proto",
-        "=https",
-        "--max-redirs",
-        "0",
-        "--suppress-connect-headers",
-        "--config",
-        "-",
-    ]);
+    let mut command = probe::https_curl();
+    command.args(["--config", "-"]);
     let output = probe::run_with_stdin(&mut command, config.as_bytes()).map_err(|error| {
         if error.code == "identity_probe_unavailable" {
             unavailable("curl_unavailable", None, false)

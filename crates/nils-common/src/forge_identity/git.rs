@@ -460,6 +460,9 @@ fn prepare_git_inner(
     } else {
         policy.authorize(&target, Some(&path), op, std::ffi::OsStr::new("gh"))?
     };
+    if auth.gitlab {
+        super::clean_gh(command);
+    }
     let mut config: Vec<(String, String)> = Vec::new();
     if op == Operation::Commit {
         // History-producing commands require dedicated contracts; do not let rebase,
@@ -537,7 +540,14 @@ fn prepare_git_inner(
             (String::from("core.fsmonitor"), String::from("false")),
             (String::from("core.alternateRefsCommand"), String::new()),
             (String::from("credential.helper"), String::new()),
-            (String::from("credential.helper"), HELPER.to_string()),
+            (
+                String::from("credential.helper"),
+                if auth.gitlab {
+                    HELPER.replace("x-access-token", "oauth2")
+                } else {
+                    HELPER.to_string()
+                },
+            ),
             (String::from("credential.useHttpPath"), String::from("true")),
             (String::from("http.followRedirects"), String::from("false")),
             (String::from("http.sslVerify"), String::from("true")),

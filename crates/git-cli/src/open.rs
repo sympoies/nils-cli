@@ -575,6 +575,11 @@ fn open_pr_with_identity(
                 "identity_target_unknown",
             ))?;
         let target = Target::new(&remote.host, &remote.path)?;
+        if policy.policy.is_gitlab(&target.host) {
+            return Err(nils_common::forge_identity::Error::new(
+                "identity_provider_unsupported",
+            ));
+        }
         let path = managed_path(None)?;
         let identity = policy.authorize(
             &target,

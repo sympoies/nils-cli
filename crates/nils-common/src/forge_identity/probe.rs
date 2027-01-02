@@ -46,6 +46,35 @@ pub fn sleep_within_deadline(delay: Duration) -> bool {
     now() < deadline
 }
 
+pub(super) fn https_curl() -> Command {
+    let mut command = Command::new("curl");
+    // The authorization header is secret: do not let the environment swap the trust store,
+    // log TLS session keys, or relocate curl's configuration. Proxies stay operator-owned.
+    for name in [
+        "SSLKEYLOGFILE",
+        "CURL_CA_BUNDLE",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CURL_HOME",
+    ] {
+        command.env_remove(name);
+    }
+    // `-q` first: ignore any curlrc. Only HTTPS, no redirects.
+    command.args([
+        "-q",
+        "-sS",
+        "--include",
+        "--max-time",
+        "20",
+        "--proto",
+        "=https",
+        "--max-redirs",
+        "0",
+        "--suppress-connect-headers",
+    ]);
+    command
+}
+
 pub fn run(command: &mut Command) -> Result<Output> {
     run_with_input(command, None)
 }

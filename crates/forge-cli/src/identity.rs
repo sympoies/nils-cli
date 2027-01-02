@@ -435,7 +435,11 @@ fn api_authority(call: &BackendCall) -> Result<Option<ApiAuthority>, ForgeError>
     else {
         return Ok(None);
     };
-    if call.program != BackendProgram::Gh {
+    if call.program != BackendProgram::Gh
+        || call
+            .resolved_host()
+            .is_some_and(|host| policy.policy.is_gitlab(host))
+    {
         return Err(error(identity::Error::new("identity_provider_unsupported")));
     }
     let scope = current_scope();
