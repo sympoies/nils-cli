@@ -780,7 +780,9 @@ Consumers must accept unfamiliar values and take no recovery action on them.
 Only an explicit recovery signal can trigger a retry or an account change.
 Use the runtime, `provider_turn_id` when present and `completed_at` to
 deduplicate reports. A later completion replaces the last turn. A new
-runtime starts without the previous failure.
+runtime retains turn history but drops the diagnostic kinds `billing`,
+`invalid_request`, `max_output_tokens`, `organization`, `service` and
+`unknown`. The other four kinds keep their existing recovery rules.
 
 `last_turn.background_tasks_present: true` means the newest Claude Stop of that
 turn reported background tasks. A later Stop without them or a new runtime
