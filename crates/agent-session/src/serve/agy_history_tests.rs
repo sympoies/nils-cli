@@ -586,6 +586,65 @@ async fn agy_transcript_refuses_replaced_and_truncated_cursors() {
 }
 
 #[tokio::test]
+async fn agy_unverified_envelope_is_visible_user_input() {
+    let fixture = Fixture::new();
+    let envelope =
+        "<!-- agent-notice:v1 kind=mailbox.wake source=agent-session -->\n\nRead inbox.\n";
+    fixture.write(ID, &format!("{}\n", user(envelope)));
+    for query in ["parts=v1", "direction=latest&parts=v1"] {
+        let page = fixture.page(ID, query).await;
+        let messages = page["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        let message = &messages[0];
+        assert_eq!(message["role"], "user");
+        assert_eq!(message["text"], envelope);
+        assert_eq!(message["author"], "unknown");
+        assert!(message.get("row_class").is_none());
+        assert_eq!(message["parts"][0]["author"], "unknown");
+        assert_eq!(message["parts"][0]["text"], envelope);
+    }
+    let sessions = exact_sessions(&fixture, ID, "").await;
+    assert_eq!(sessions[0]["last_user_prompt_preview"], envelope);
+}
+
+#[tokio::test]
+async fn agy_literal_notice_examples_and_plain_wakes_keep_their_authors() {
+    let fixture = Fixture::new();
+    let header = "<!-- agent-notice:v1 kind=mailbox.wake source=agent-session -->";
+    let envelope = format!("{header}\n\nRead inbox.");
+    let prompts = [
+        envelope.replace(":v1", ":v2"),
+        header.to_owned(),
+        format!("{header}\n\n{envelope}"),
+        format!(" {envelope}"),
+        format!("> {envelope}"),
+        format!("Explain {header}"),
+        "Unread mailbox messages; run agent-session message inbox".to_owned(),
+    ];
+    let mut transcript = String::new();
+    for prompt in &prompts {
+        transcript.push_str(&format!("{}\n", user(prompt)));
+    }
+    transcript.push_str(&format!("{}\n", assistant(&envelope)));
+    fixture.write(ID, &transcript);
+    let page = fixture.page(ID, "parts=v1").await;
+    let rows = page["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), prompts.len() + 1);
+    for (row, prompt) in rows.iter().zip(prompts) {
+        assert_eq!(row["role"], "user");
+        assert_eq!(row["text"], prompt.trim());
+        assert_eq!(row["author"], "person");
+        assert_eq!(row["parts"][0]["author"], "person");
+        assert!(row.get("row_class").is_none());
+    }
+    let echo = rows.last().unwrap();
+    assert_eq!(echo["role"], "assistant");
+    assert_eq!(echo["text"], envelope);
+    assert!(echo.get("author").is_none());
+    assert!(echo.get("row_class").is_none());
+}
+
+#[tokio::test]
 async fn agy_transcript_privacy_canaries_stay_outside_the_projection() {
     let fixture = Fixture::new();
     let mut visible = assistant("visible answer");
@@ -609,9 +668,8 @@ async fn agy_transcript_privacy_canaries_stay_outside_the_projection() {
     tool_only["tool_calls"] = visible["tool_calls"].clone();
     let mut unsupported = user("unused");
     unsupported["content"] = json!({"text":"private-unsupported"});
-    let wake = user(
-        "<!-- agent-notice:v1 kind=mailbox.wake source=agent-session -->\n\nprivate-wake-envelope",
-    );
+    let wake =
+        user("<!-- agent-notice:v1 kind=mailbox.wake source=agent-session -->\n\nvisible wake");
     fixture.write(
         ID,
         &format!(
@@ -622,11 +680,12 @@ async fn agy_transcript_privacy_canaries_stay_outside_the_projection() {
         ),
     );
     let page = fixture.page(ID, "parts=v1").await;
-    assert_eq!(page["messages"].as_array().unwrap().len(), 3);
-    assert_eq!(page["messages"][0]["text"], "visible prompt");
-    assert_eq!(page["messages"][1]["text"], "visible answer");
-    assert_eq!(page["messages"][2]["role"], "notice");
-    assert_eq!(page["messages"][2]["parts"][0]["kind"], "notice");
+    assert_eq!(page["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(page["messages"][0]["author"], "unknown");
+    assert_eq!(page["messages"][1]["text"], "visible prompt");
+    assert_eq!(page["messages"][2]["text"], "visible answer");
+    assert_eq!(page["messages"][3]["role"], "notice");
+    assert_eq!(page["messages"][3]["parts"][0]["kind"], "notice");
     assert!(!page.to_string().contains("private-"));
 
     let (status, list) = fixture
@@ -635,8 +694,7 @@ async fn agy_transcript_privacy_canaries_stay_outside_the_projection() {
     assert_eq!(status, StatusCode::OK);
     let sessions = list["data"]["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 1);
-    // The list preview is the latest projected user request. The wake
-    // envelope, assistant replies and every private row stay out of it.
+    // The latest user request takes precedence over the earlier envelope.
     assert_eq!(sessions[0]["last_user_prompt_preview"], "visible prompt");
     assert!(!list.to_string().contains("visible answer"));
     assert!(!list.to_string().contains("private-"));
