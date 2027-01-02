@@ -375,8 +375,7 @@ fn emit_failure_with_hint(
     };
     match format {
         OutputFormat::Json => {
-            let serialized =
-                serde_json::to_string(&envelope).unwrap_or_else(|_| String::from("{\"ok\":false}"));
+            let serialized = crate::envelope::json_or_failure(&envelope);
             println!("{serialized}");
         }
         OutputFormat::Text => {

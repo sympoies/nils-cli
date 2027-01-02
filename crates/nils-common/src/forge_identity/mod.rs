@@ -11,10 +11,12 @@ mod https;
 mod policy;
 mod policy_parse;
 mod probe;
+pub mod provider_calls;
 mod queue_audit;
 mod quota_cache;
 mod rate_limit;
 mod replay;
+pub mod responses;
 pub mod session;
 mod unasserted;
 pub mod usage;
@@ -583,17 +585,29 @@ pub fn clean_gh(cmd: &mut Command) {
 }
 impl Authorization {
     pub fn finish(&self, success: bool, object: Option<&str>) -> Result<()> {
-        self.finish_execution(success, object, None)
+        self.finish_execution(
+            if success {
+                "execution_succeeded"
+            } else {
+                "execution_failed"
+            },
+            object,
+            None,
+        )
     }
 
     /// Record a throttled execution without implying a fallback or queued write.
     pub fn finish_rate_limited(&self) -> Result<()> {
-        self.finish_execution(false, None, Some("backend_rate_limited"))
+        self.finish_execution("execution_failed", None, Some("backend_rate_limited"))
+    }
+
+    pub fn finish_not_modified(&self) -> Result<()> {
+        self.finish_execution("not_modified", None, None)
     }
 
     fn finish_execution(
         &self,
-        success: bool,
+        outcome: &str,
         object: Option<&str>,
         reason: Option<&str>,
     ) -> Result<()> {
@@ -603,7 +617,7 @@ impl Authorization {
             "target":self.selection.target,"operation":self.selection.operation,"profile_id":self.selection.profile_id,
             "matched_rule":self.selection.matched_rule,"actor":self.actor,"session_binding":self.selection.session_binding,
             "signer":(self.selection.operation == Operation::Commit).then_some(&self.selection.profile.signing_fingerprint),
-            "outcome":if success {"execution_succeeded"} else {"execution_failed"},"object":object
+            "outcome":outcome,"object":object
         });
         if let Some(reason) = reason {
             record["reason"] = reason.into();
@@ -628,7 +642,12 @@ impl Authorization {
             cmd.args(args)
                 .args(["--hostname", &self.selection.target.host]);
             cmd.arg("--include");
-            let output = probe::run(&mut cmd).map_err(|probe_error| {
+            let api = if args.get(1) == Some(&"graphql") {
+                provider_calls::Api::Graphql
+            } else {
+                provider_calls::Api::Rest
+            };
+            let output = probe::run_provider(&mut cmd, api, None).map_err(|probe_error| {
                 let classification = match probe_error.code {
                     "identity_probe_timeout" => "probe_timeout",
                     "identity_probe_output_limit" => "probe_output_limit",
@@ -755,6 +774,11 @@ fn parse_paginated_actor_probe_response_with_profile(
         }
         if remaining.is_empty() {
             break;
+        }
+        // The first page was counted on spawn. Each further included response
+        // is another REST request made by gh --paginate.
+        if !pages.is_empty() && remaining.starts_with(b"HTTP/") {
+            provider_calls::Api::Rest.record();
         }
         if let Some(error) = profile.and_then(|profile| rate_limit::classify(remaining, profile)) {
             return Err(error);

@@ -5,9 +5,9 @@ use std::{ffi::OsString, path::PathBuf, str::FromStr, time::Duration};
 use clap::builder::{PossibleValue, TypedValueParser};
 use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
-use nils_common::cli_contract::{OutputFormat, emit_parse_error, exit, schema_version_for};
+use nils_common::cli_contract::{OutputFormat, exit, schema_version_for};
 
-use crate::envelope::emit_success;
+use crate::envelope::{emit_parse_error, emit_success};
 use crate::error::ForgeError;
 use crate::ops;
 use crate::provider::ProviderHint;

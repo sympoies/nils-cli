@@ -204,6 +204,7 @@ pub struct RateLimitedRunner<R, C> {
     /// Per-invocation call ceiling and core floor, for ops that opt in.
     budget: Option<CallBudget>,
     allow_read_fallback: bool,
+    revalidate: bool,
 }
 
 /// The live runner [`default_runner`] builds.
@@ -237,7 +238,14 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
             quota_scope: |_| None,
             budget: None,
             allow_read_fallback: true,
+            revalidate: false,
         }
+    }
+
+    /// Only standalone reads opt in. A write's preflight uses the default runner.
+    pub(crate) fn with_conditional_reads(mut self) -> Self {
+        self.revalidate = true;
+        self
     }
 
     /// Keep viewer-dependent reads on one identity, including concurrent reads.
@@ -477,6 +485,20 @@ impl<R: BackendRunner, C: Clock> RateLimitedRunner<R, C> {
         let inner = run;
         let run = |call: &BackendCall, timeout: Option<Duration>| {
             admit(call)?;
+            if self.revalidate && !call.single_attempt && call.program == BackendProgram::Gh {
+                let mut request = call.clone();
+                request.revalidate = true;
+                match inner(&request, timeout) {
+                    Err(err) if err.kind() == crate::backend::conditional::MISS => {
+                        // An ambiguous 304 cannot answer this request. Admit a
+                        // fresh attempt against the same call and time budgets.
+                        admit(call)?;
+                        let left = require_remaining_budget(self.clock.now(), started, timeout)?;
+                        return inner(call, left);
+                    }
+                    result => return result,
+                }
+            }
             inner(call, timeout)
         };
         if !self.should_gate(call) {

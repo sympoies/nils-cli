@@ -35,7 +35,7 @@ pub(super) fn run(format: OutputFormat) -> Result<i32, ForgeError> {
             OutputFormat::Json => {
                 let envelope =
                     Envelope::<()>::failure(schema, error).with_warnings(config.warnings);
-                println!("{}", serde_json::json!(envelope));
+                println!("{}", crate::envelope::json_or_failure(&envelope));
             }
             OutputFormat::Text => {
                 for warning in config.warnings {

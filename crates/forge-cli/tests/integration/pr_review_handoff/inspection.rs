@@ -1,6 +1,31 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+pub(super) fn assert_counts(envelope: &Value, calls: &str) {
+    let rest = calls
+        .lines()
+        .filter(|line| line.starts_with("api ") && !line.starts_with("api graphql"))
+        .count();
+    let graphql = calls
+        .lines()
+        .filter(|line| line.starts_with("api graphql") || line.starts_with("pr view"))
+        .count();
+    assert_eq!(rest + graphql, calls.lines().count());
+
+    std::assert_eq!(
+        envelope["provider_calls"],
+        json!({"rest":rest,"graphql":graphql,"not_modified":0})
+    );
+}
+
+pub(super) fn without_counts(stub: &StubEnv, stdout: &str) -> String {
+    let envelope = parse_envelope(stdout);
+    let calls = fs::read_to_string(stub.tempdir.path().join("calls.log")).unwrap();
+    assert_counts(&envelope, &calls);
+    let suffix = format!(",\"provider_calls\":{}}}\n", envelope["provider_calls"]);
+    stdout.strip_suffix(&suffix).unwrap().to_owned()
+}
+
 pub(super) fn assert_pending(stub: &StubEnv) {
     let out = inspect_handoff(stub);
     assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
@@ -173,6 +198,7 @@ fn ownership_only_skips_approval_reads_on_an_approved_pr() {
     assert!(full["data"].get("approval_evaluated").is_none());
     let calls = fs::read_to_string(&log).unwrap();
     assert_eq!(calls.lines().count(), 8);
+    assert_counts(&full, &calls);
     assert_eq!(calls.matches("reviews(first:").count(), 1);
     assert_eq!(calls.matches("pulls/7/reviews/1").count(), 1);
 
@@ -194,6 +220,7 @@ fn ownership_only_skips_approval_reads_on_an_approved_pr() {
     assert!(data.get("approval").is_none());
     let calls = fs::read_to_string(log).unwrap();
     assert_eq!(calls.lines().count(), 3);
+    assert_counts(&parse_envelope(&out.stdout), &calls);
     assert_eq!(calls.matches("comments(first:").count(), 1);
     assert_eq!(calls.matches("reviews(first:").count(), 0);
     assert_eq!(calls.matches("pulls/7/reviews").count(), 0);

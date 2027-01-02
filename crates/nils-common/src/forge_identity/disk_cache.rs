@@ -27,13 +27,13 @@ struct Envelope<T> {
 }
 
 pub(super) struct Store {
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
 }
 
 /// An advisory lock that is released when dropped.
 pub(super) struct Lock(#[allow(dead_code)] File);
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
@@ -60,8 +60,12 @@ impl Store {
     /// The cache directory, created when `create` is set. `None` when it is
     /// absent, or is not a `0700` directory owned by the current user.
     pub(super) fn open(create: bool) -> Option<Self> {
+        Self::open_dir(DIR_NAME, create)
+    }
+
+    pub(super) fn open_dir(name: &str, create: bool) -> Option<Self> {
         let parent = super::state_home()?.join("forge-cli");
-        let dir = parent.join(DIR_NAME);
+        let dir = parent.join(name);
         if create {
             fs::create_dir_all(&parent).ok()?;
             match fs::DirBuilder::new().mode(0o700).create(&dir) {
@@ -74,7 +78,7 @@ impl Store {
             .then_some(Self { dir })
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{name}.json"))
     }
 
@@ -83,7 +87,16 @@ impl Store {
     }
 
     fn read_at<T: DeserializeOwned>(&self, name: &str, ttl: Duration, now: i64) -> Option<T> {
-        let mut file = OpenOptions::new()
+        let bytes = self.read_private(name, MAX_ENTRY_BYTES)?;
+        let entry: Envelope<T> = serde_json::from_slice(&bytes).ok()?;
+        let age = now.checked_sub(entry.stored_at)?;
+        (0..ttl.as_secs() as i64)
+            .contains(&age)
+            .then_some(entry.value)
+    }
+
+    pub(super) fn read_private(&self, name: &str, limit: u64) -> Option<Vec<u8>> {
+        let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(self.path(name))
@@ -92,17 +105,13 @@ impl Store {
         if !metadata.is_file()
             || metadata.uid() != euid()
             || metadata.mode() & 0o777 != 0o600
-            || metadata.len() > MAX_ENTRY_BYTES
+            || metadata.len() > limit
         {
             return None;
         }
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).ok()?;
-        let entry: Envelope<T> = serde_json::from_slice(&bytes).ok()?;
-        let age = now.checked_sub(entry.stored_at)?;
-        (0..ttl.as_secs() as i64)
-            .contains(&age)
-            .then_some(entry.value)
+        file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= limit).then_some(bytes)
     }
 
     pub(super) fn write<T: Serialize>(&self, name: &str, value: &T) {
@@ -116,15 +125,20 @@ impl Store {
         })
         .map_err(io::Error::other)?;
         let _lock = self.lock("cache", WRITE_LOCK_TIMEOUT)?;
+        let published = self.publish(name, &bytes);
+        self.prune();
+        published
+    }
+
+    pub(super) fn publish(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let temporary = self.dir.join(format!("{name}.{}.tmp", std::process::id()));
         let _ = fs::remove_file(&temporary);
         let published = open_private(&temporary, true)
-            .and_then(|mut file| file.write_all(&bytes))
+            .and_then(|mut file| file.write_all(bytes))
             .and_then(|()| fs::rename(&temporary, self.path(name)));
         if published.is_err() {
             let _ = fs::remove_file(&temporary);
         }
-        self.prune();
         published
     }
 

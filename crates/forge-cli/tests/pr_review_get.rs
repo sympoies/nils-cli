@@ -11,12 +11,16 @@ struct Fixture {
     view: Value,
     snapshot: Value,
     review: Value,
+    principal: Option<&'static str>,
+    response: &'static str,
 }
 
 impl Fixture {
     fn new(body: &str) -> Self {
         Self {
             temp: tempfile::tempdir().unwrap(),
+            principal: None,
+            response: "unchanged",
             view: json!({"number":42,"url":"https://github.com/acme/widgets/pull/42",
                 "state":"OPEN","isDraft":false,"baseRefName":"main",
                 "headRefName":"feat/example","headRefOid":HEAD,"title":"Example","body":""}),
@@ -50,9 +54,25 @@ impl Fixture {
 set -eu
 printf '%s\n' "$*" >> "$FIXTURE_ROOT/calls"
 case "$1 $2" in
+  'api user') echo '{"login":"reader"}' ;;
   'pr view') cat "$FIXTURE_ROOT/view.json" ;;
   'api graphql') cat "$FIXTURE_ROOT/snapshot.json" ;;
-  'api repos/acme/widgets/pulls/42/reviews/102') cat "$FIXTURE_ROOT/review.json" ;;
+  'api repos/acme/widgets/pulls/42/reviews/102')
+    case "$*" in
+      *'If-None-Match: "review-1"'*|*'If-None-Match: W/"review-1"'*)
+        case "$FIXTURE_RESPONSE" in
+          changed) printf 'HTTP/2 200 OK\r\nETag: "review-2"\r\n\r\n' ;;
+          refused) printf 'HTTP/2 403 Forbidden\r\n\r\n{}'; exit 1 ;;
+          ambiguous) printf 'HTTP/2 304 Not Modified\r\nETag: "other"\r\n\r\n'; exit 0 ;;
+          unchanged) printf 'HTTP/2 304 Not Modified\nEtag: "review-1"\r\n\r\n'; echo 'gh: HTTP 304' >&2; exit 1 ;;
+        esac ;;
+      *--include*)
+        case "$FIXTURE_RESPONSE" in
+          weak) printf 'HTTP/2 200 OK\r\nETag: W/"review-1"\r\n\r\n' ;;
+          *) printf 'HTTP/2 200 OK\r\nETag: "review-1"\r\n\r\n' ;;
+        esac ;;
+    esac
+    cat "$FIXTURE_ROOT/review.json" ;;
   *) echo unexpected-provider-call >&2; exit 99 ;;
 esac
 "#,
@@ -79,6 +99,12 @@ esac
                 "--format",
                 "json",
             ]);
+        command.env("FIXTURE_RESPONSE", self.response);
+        if let Some(principal) = self.principal {
+            command
+                .env("FORGE_IDENTITY_PRINCIPAL", principal)
+                .env("FIXTURE_READER", "fixture-read-only");
+        }
         if dry_run {
             command.arg("--dry-run");
         }
@@ -97,6 +123,180 @@ esac
             fs::read_to_string(root.join("calls")).unwrap(),
         )
     }
+}
+
+fn managed_review() -> Fixture {
+    let mut fixture = Fixture::new("Complete report.");
+    fixture.principal = Some("one");
+    let config = fixture.temp.path().join("config/forge-cli");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("identity.toml"),
+        r#"version = 1
+[credentials.reader]
+kind = "env"
+name = "FIXTURE_READER"
+[profiles.reader]
+expected_login = "reader"
+credential = "reader"
+commit_name = "Example"
+commit_email = "reader@example.invalid"
+signing_fingerprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+operations = ["api_read"]
+[principals.one]
+profiles = ["reader"]
+[principals.two]
+profiles = ["reader"]
+[[rules]]
+id = "second"
+principal = "two"
+repo = "github.com/acme/widgets"
+profile = "reader"
+[[rules]]
+id = "reader"
+principal = "one"
+repo = "github.com/acme/widgets"
+profile = "reader"
+"#,
+    )
+    .unwrap();
+    fixture
+}
+
+#[test]
+fn managed_review_revalidates_only_the_native_get_and_audits_each_attempt() {
+    let fixture = managed_review();
+    let (code, first, _) = fixture.run(true, false);
+    assert_eq!(code, 0, "{first}");
+    assert_eq!(
+        first["provider_calls"],
+        json!({"rest":2,"graphql":2,"not_modified":0})
+    );
+    let (code, second, calls) = fixture.run(true, false);
+    assert_eq!(code, 0, "{second}");
+    std::assert_eq!(
+        second["provider_calls"],
+        json!({"rest":1,"graphql":2,"not_modified":1})
+    );
+    assert_eq!(calls.matches("If-None-Match").count(), 1);
+    assert_eq!(second["data"]["body"], first["data"]["body"]);
+    let audit = fs::read_to_string(
+        fixture
+            .temp
+            .path()
+            .join("state/forge-cli/identity-audit.jsonl"),
+    )
+    .unwrap();
+    let rows: Vec<Value> = audit
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        rows.iter().filter(|r| r["outcome"] == "authorized").count(),
+        6
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["outcome"] == "not_modified" && r["operation"] == "api_read")
+            .count(),
+        1
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["outcome"] == "execution_succeeded")
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn weak_etag_revalidates_against_the_same_strong_tag() {
+    let mut fixture = managed_review();
+    fixture.response = "weak";
+    let (code, first, _) = fixture.run(true, false);
+    assert_eq!(code, 0, "{first}");
+    fixture.response = "unchanged";
+    let started = jiff::Timestamp::now();
+    let (code, second, calls) = fixture.run(true, false);
+    assert_eq!(code, 0, "{second}");
+    assert!(calls.contains("If-None-Match: W/\"review-1\""));
+    std::assert_eq!(second["provider_calls"]["rest"], 1);
+    assert_eq!(second["provider_calls"]["not_modified"], 1);
+    // A new observation must carry its own timestamp even on a 304.
+    let observed = second["data"]["observed_at"]
+        .as_str()
+        .unwrap()
+        .parse::<jiff::Timestamp>()
+        .unwrap();
+    assert!((started..=jiff::Timestamp::now()).contains(&observed));
+    let mut expected = first["data"].clone();
+    expected["observed_at"] = json!(observed.to_string());
+    assert_eq!(second["data"], expected);
+}
+
+#[test]
+fn shared_profile_does_not_share_a_native_review_across_principals() {
+    let mut fixture = managed_review();
+    assert_eq!(fixture.run(true, false).0, 0);
+    fixture.principal = Some("two");
+    fixture.review["body"] = json!("Second reader.");
+    let (code, envelope, calls) = fixture.run(true, false);
+    assert_eq!(code, 0, "{envelope}");
+    assert!(!calls.contains("If-None-Match"));
+    assert_eq!(envelope["data"]["body"], "Second reader.");
+}
+
+#[test]
+fn native_review_changes_and_refusals_never_replay_the_prior_body() {
+    for response in ["changed", "ambiguous", "refused"] {
+        let mut fixture = managed_review();
+        assert_eq!(fixture.run(true, false).0, 0);
+        fixture.response = response;
+        fixture.review["body"] = json!("New report.");
+        let (code, envelope, calls) = fixture.run(true, false);
+        assert_eq!(calls.matches("If-None-Match").count(), 1);
+        assert!(!envelope.to_string().contains("Complete report."));
+        if response == "refused" {
+            assert_ne!(code, 0);
+        } else {
+            assert_eq!(code, 0, "{envelope}");
+            assert_eq!(envelope["data"]["body"], "New report.");
+        }
+        let ambiguous = response == "ambiguous";
+        assert_eq!(
+            envelope["provider_calls"]["rest"],
+            if ambiguous { 2 } else { 1 }
+        );
+        assert_eq!(
+            envelope["provider_calls"]["not_modified"],
+            u64::from(ambiguous)
+        );
+    }
+}
+
+#[test]
+fn damaged_private_response_requires_an_unconditional_read() {
+    use std::os::unix::fs::MetadataExt;
+    let mut fixture = managed_review();
+    assert_eq!(fixture.run(true, false).0, 0);
+    let dir = fixture.temp.path().join("state/forge-cli/responses");
+    assert_eq!(dir.metadata().unwrap().mode() & 0o777, 0o700);
+    let path = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .unwrap();
+    assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+    let stored = fs::read_to_string(&path).unwrap();
+    assert!(!stored.contains("fixture-read-only"));
+    assert!(!stored.contains("Authorization"));
+    assert!(stored.contains("Complete report."));
+    fs::write(&path, stored.replace("Complete report.", "Altered report.")).unwrap();
+    fixture.review["body"] = json!("Fresh report.");
+    let (code, envelope, calls) = fixture.run(true, false);
+    assert_eq!(code, 0, "{envelope}");
+    assert!(!calls.contains("If-None-Match"));
+    assert_eq!(envelope["data"]["body"], "Fresh report.");
 }
 
 #[test]

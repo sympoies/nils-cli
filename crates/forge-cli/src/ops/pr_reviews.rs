@@ -175,7 +175,7 @@ pub fn run(
     args: PrReviewsArgs,
     format: OutputFormat,
 ) -> Result<i32, ForgeError> {
-    let runner = default_runner();
+    let runner = default_runner().with_conditional_reads();
     run_with(&runner, global, args, format, git_remote_url)
 }
 

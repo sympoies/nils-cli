@@ -52,6 +52,7 @@ struct DescriptorEnvelope {
     #[serde(default)]
     warnings: Vec<String>,
     error: Option<Value>,
+    provider_calls: Option<nils_common::forge_identity::provider_calls::Snapshot>,
 }
 
 pub(crate) fn candidate(raw: &[u8], request: &NormalizedRequest) -> Result<Candidate, HookError> {
@@ -239,6 +240,9 @@ fn verify_output_at(
         || !envelope.ok
         || !envelope.warnings.is_empty()
         || envelope.error.is_some()
+        || envelope
+            .provider_calls
+            .is_some_and(|counts| candidate.tool != "forge-cli" || counts != Default::default())
     {
         return Err(rejected(
             "read-only-descriptor-malformed",
@@ -618,6 +622,18 @@ mod tests {
     }
 
     #[test]
+    fn verifies_the_forge_cli_operation_effect_envelope() {
+        let (_temp, mut candidate, _) = fixture();
+        candidate.executable =
+            nils_test_support::bin::required_sibling("forge-cli", "nils-forge-cli");
+        let mut command = candidate.descriptor_command();
+        let _home = nils_test_support::hermetic::isolate(&mut command);
+        let output = command.output().expect("forge-cli operation-effect");
+        let result = super::verify_output(&candidate, &output);
+        assert_eq!(result.err().map(|error| error.code), None);
+    }
+
+    #[test]
     fn strict_envelope_parser_rejects_additive_or_nonclean_evidence() {
         let (temp, candidate, descriptor) = fixture();
         let now = descriptor.issued_at_epoch;
@@ -633,6 +649,25 @@ mod tests {
             stderr: Vec::new(),
         };
         verify_output_at(&candidate, &output, temp.path(), now).expect("exact envelope");
+
+        for counts in [
+            serde_json::json!({"rest":0,"graphql":0,"not_modified":0,"extra":true}),
+            serde_json::json!({"rest":1,"graphql":0,"not_modified":0}),
+        ] {
+            let mut invalid = exact.clone();
+            invalid["provider_calls"] = counts;
+            let output = Output {
+                status: ExitStatus::from_raw(0),
+                stdout: serde_json::to_vec(&invalid).expect("descriptor JSON"),
+                stderr: Vec::new(),
+            };
+            assert_eq!(
+                verify_output_at(&candidate, &output, temp.path(), now)
+                    .expect_err("invalid counts on offline descriptor")
+                    .code,
+                "read-only-descriptor-malformed"
+            );
+        }
 
         let mut additive = exact;
         additive["untrusted"] = serde_json::json!(true);

@@ -682,6 +682,25 @@ the same checks, and skips `gh api rate_limit` in other processes of that identi
 A reading at or below the minimum is never shared, and a `backend_rate_limited`
 response drops the stored reading.
 
+## Conditional response storage
+
+Selected standalone GitHub reads store private response bodies and ETags under
+`$XDG_STATE_HOME/forge-cli/responses`. This uses the same state root as the
+audit log. The directory must be owned by the current user with mode `0700`.
+Files are owner-only (`0600`) and published by atomic rename. Each serialized
+entry is at most 1 MiB. Writers prune entries aged one hour or more and evict
+the oldest entries first to stay within 32 MiB. The identity cache retains its
+separate 4 KiB entry limit.
+
+A digest binds each representation to the authorized principal, profile,
+credential identifier, actor, policy, host with port, method, URL with query
+and output projection. The key contains no token. Reuse requires a fresh
+matching HTTP 304 after authorization. Expiry prevents reuse immediately.
+The next read of an expired entry or a subsequent write removes the file.
+An idle store has no background cleanup.
+The audit records `not_modified` for each 304 execution. Neither headers carrying
+credentials nor response bodies are added to audit rows.
+
 ## Diagnostics and audit
 
 ```text
@@ -730,7 +749,7 @@ never a guess. The label is not part of any cache key.
 groups records in the window `[since, until)` by `principal`, `caller_site`, and `command`. It
 never writes an audit record. Per group, `calls` counts `authorized` records (each is
 one allowed provider call) and `refused` counts every other record except the
-`execution_succeeded`, `execution_failed` and `read_fallback` records that accompany an
+`execution_succeeded`, `execution_failed`, `not_modified` and `read_fallback` records that accompany an
 already counted call. `unparsed_records` counts lines that are not a record with a valid `timestamp`. The
 `since` and `until` bounds accept an RFC 3339 timestamp or an age (`30m`, `24h`, `7d`,
 counted back from now); an invalid bound or `since >= until` is refused with the

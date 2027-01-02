@@ -252,6 +252,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn response_keys_isolate_hosts_profiles_pages_and_projections() {
+        use super::super::{Operation, responses::Key};
+        let mut auth = auth(
+            "fixture",
+            "github.com",
+            "example/widget",
+            Some("reader"),
+            None,
+        );
+        let page = "repos/example/widget/pulls/1/files?page=1";
+        let key = Key::get(&auth, page, ".name").unwrap();
+        assert!(key != Key::get(&auth, page, ".sha").unwrap());
+        assert!(
+            key != Key::get(&auth, "repos/example/widget/pulls/1/files?page=2", ".name").unwrap()
+        );
+        auth.selection.target.host = "example.invalid:8443".into();
+        assert!(key != Key::get(&auth, page, ".name").unwrap());
+        auth.selection.target.host = "github.com".into();
+        auth.selection.profile_id = "other".into();
+        assert!(key != Key::get(&auth, page, ".name").unwrap());
+        auth.selection.operation = Operation::ApiWrite;
+        assert!(Key::get(&auth, page, ".name").is_none());
+    }
+
     /// Keep the on-disk cache of these tests out of the real state directory.
     fn isolated_state(lock: &nils_test_support::GlobalStateLock) -> (tempfile::TempDir, EnvGuard) {
         let state = tempfile::tempdir().unwrap();

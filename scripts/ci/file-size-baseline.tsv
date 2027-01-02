@@ -20,7 +20,7 @@ crates/agent-workflow-primitives/src/review_specialists.rs	impl	2635
 crates/agent-workflow-primitives/tests/integration/cli.rs	test	3656
 crates/codex-cli/src/agent/capsule.rs	impl	2626
 crates/codex-cli/tests/integration/execution_capsule.rs	test	3083
-crates/forge-cli/src/ops/inbox.rs	impl	2371
+crates/forge-cli/src/ops/inbox.rs	impl	2368
 crates/forge-cli/src/ops/pr_review.rs	impl	3345
 crates/forge-cli/src/ops/repo_bootstrap.rs	impl	2361
 crates/forge-cli/tests/integration/pr_deliver_chain.rs	test	3024

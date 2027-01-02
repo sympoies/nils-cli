@@ -127,6 +127,14 @@ fn ok(out: &Output) {
     );
 }
 
+fn assert_calls(out: &Output, rest: usize, graphql: usize) {
+    let envelope: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        envelope["provider_calls"],
+        serde_json::json!({"rest":rest,"graphql":graphql,"not_modified":0})
+    );
+}
+
 fn files(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -143,8 +151,10 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn sequential_processes_share_one_actor_check_and_one_rate_limit_reading() {
     let f = Fixture::new();
-    for _ in 0..3 {
-        ok(&f.run("one", CANARY, &[]));
+    for rest in [2, 0, 0] {
+        let out = f.run("one", CANARY, &[]);
+        ok(&out);
+        assert_calls(&out, rest, 1);
     }
     assert_eq!(f.count("user"), 1);
     assert_eq!(f.count("rate_limit"), 1);
@@ -213,14 +223,16 @@ fn a_rate_limited_response_drops_the_cached_reading() {
     ok(&f.run("one", CANARY, &[]));
     assert_eq!(f.count("rate_limit"), 1);
     let throttle = f.home.path().join("throttled");
-    ok(&f.run(
+    let retried = f.run(
         "one",
         CANARY,
         &[
             ("FIXTURE_THROTTLE_ONCE", throttle.to_str().unwrap()),
             ("FORGE_CLI_RATE_LIMIT_POLL_SECS", "1"),
         ],
-    ));
+    );
+    ok(&retried);
+    assert_calls(&retried, 1, 2);
     // The throttled call invalidated the reading, so the retry measured again.
     assert_eq!(f.count("rate_limit"), 2);
     ok(&f.run("one", CANARY, &[]));
