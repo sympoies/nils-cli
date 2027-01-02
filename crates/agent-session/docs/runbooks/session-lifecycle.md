@@ -939,8 +939,9 @@ Never clear a reservation locally.
 1. Disable [quota auto-resume](../specs/serve-mailbox-automation-v1.md#mailbox-delivery-and-automatic-recovery)
    on both sessions. Exclude both from [boot recovery](serve-daemon.md#recovery-after-a-host-reboot)
    and pause automatic restarts and account switches. Check that no such
-   work is in flight. Keep automation off until verified predecessor
-   deletion or completed rollback, including after forward completion.
+   work is in flight. Keep automation off until the
+   [pair is released](../specs/domain-handover-v1.md#closing-the-pair),
+   including after forward completion.
    Verify the successor is ready. Have the predecessor handle ordinary
    mail from the successor before stopping it under existing authority.
    Retain its record. Preview `message transfer` and check the pair,
@@ -956,15 +957,22 @@ Never clear a reservation locally.
 4. To undo before deletion, have the successor handle ordinary mail from
    the predecessor, stop the successor, verify broker revocation and
    reconcile outstanding deliveries.
-   Resume the original predecessor and verify its new incarnation. Swap
+   **Rollback is not available yet.** Resuming the predecessor under
+   this handover prevents another forward final pass, even after a
+   new stop. Keep the predecessor. Only rollback can then release the
+   pair. Until it ships, keep the handover open and retain both sessions.
+
+   When rollback is available, resume the original predecessor and
+   verify its new incarnation. Swap
    endpoints, keep the handover ID, apply `message transfer --rollback`
    once logically and use `lineage set-parent --rollback` for the listed
    children. Replay the reverse pass to check both completion conditions.
    After a restart continue the same reversal with only outstanding work.
 
 Decide on rollback **before resuming a stopped successor**. If rollback
-is likely, leave it stopped and use its last successful launch. A failed
-step cannot be an endpoint, even when the old record was restored.
+is likely, leave it stopped. Its last successful launch suffices only
+with [proved broker revocation](../specs/domain-handover-v1.md#rollback-before-deletion).
+A failed step cannot be an endpoint, even when the old record was restored.
 After any failed step, including a record-only failure, repair the original successor,
 resume it successfully under existing authority and stop it again before
 rollback. If the predecessor fails to resume during rollback, repair and
@@ -974,8 +982,9 @@ Keep the handover open and retain both sessions, mail, journal and fences.
 If the successor cannot start and settlement is proved, the operator can
 [reactivate the predecessor](#reactivate-the-predecessor-without-rollback).
 
-Before deleting the predecessor, the operator must pause placement changes
-and competing writes across participants and have the current coordinator
+While the pair is reserved, never delete the predecessor after rollback
+begins. Before deletion the operator must pause placement changes and
+competing writes across participants and have the current coordinator
 [repeat the final apply](../specs/domain-handover-v1.md#before-deleting-p)
 with a new request ID. Require a complete, empty result and keep writes
 paused through [guarded deletion](#delete-only-an-already-stopped-session)
@@ -985,8 +994,10 @@ If changes cannot be paused or the result is uncertain, keep the predecessor.
 
 For `handover-evidence-unavailable` use the verified `machine` and `cause`
 to restore the peer, align policy or repair scan coverage. Check `scan_error`
-even on success. A null `children` value proves nothing. Keep the predecessor
-and retry the same request after repair if the selectors are unchanged.
+even on success. A null `children` value proves nothing. While the
+predecessor is present and the pair is open, keep the predecessor and
+retry the same request after repair if the selectors are unchanged. [Replay after close](../specs/domain-handover-v1.md#replay-after-close)
+cannot refresh a scan.
 A delivery can already be committed.
 For ordinary mail blocked by `message-forward-loop` follow the
 [recipient recovery steps](../specs/domain-handover-v1.md#carries-and-blocked-mail).
@@ -1001,6 +1012,10 @@ remote delivery status and send a new message to `forwarding.original_sender`
 instead of replying to the copy.
 
 ### Reactivate the predecessor without rollback
+
+Resuming the predecessor prevents another forward final pass under this
+handover. Only rollback can then release the pair. Rollback is not yet
+available. Keep both sessions.
 
 Use this only after the successor's failed attempt has settled as
 `failed-restored`, `failed-kept` or `failed-record-only`. One authorized operator coordinates

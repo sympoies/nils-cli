@@ -131,6 +131,9 @@ The proposed [domain handover](domain-handover-v1.md#mutation-and-recovery)
 keeps the authenticated coordinator as actor for `Transfer`. The child
 writer verifies a remote successor through its owning daemon. Disabling
 enforcement leaves the handover and revision checks in force.
+For a [handover parent change](domain-handover-v1.md#parent-decisions)
+the second preparation is the last authority check. Once the relay
+decides commit, later policy changes or expiry cannot cancel the write.
 
 The [operator policy](../runbooks/session-lifecycle.md#lifecycle-enforcement)
 controls enforcement for start, parent change, close and destructive

@@ -221,6 +221,9 @@ including verified successor replies. A retired broker refuses new ones.
 For rollback stop the successor, resume the same predecessor and use the
 [one-use return](domain-handover-v1.md#rollback-before-deletion) before
 returning children. Ordinary forwarding keeps its loop check.
+The proposed [existing-copy check](domain-handover-v1.md#already-forwarded-copies)
+will also exclude copies older than the destination session in the
+operator form.
 
 ```text
 agent-session message transfer --from <id> --from-incarnation <incarnation> \
