@@ -690,7 +690,9 @@ audit log. The directory must be owned by the current user with mode `0700`.
 Files are owner-only (`0600`) and published by atomic rename. Each serialized
 entry is at most 1 MiB. Writers prune entries aged one hour or more and evict
 the oldest entries first to stay within 32 MiB. The identity cache retains its
-separate 4 KiB entry limit.
+separate 4 KiB entry limit. Readers take no lock, while writers wait up to
+one second for the exclusive pruning and publication lock and skip the save
+on timeout.
 
 A digest binds each representation to the authorized principal, profile,
 credential identifier, actor, policy, host with port, method, URL with query

@@ -150,11 +150,21 @@ means a full GET. Send the original ETag in `If-None-Match`. Ignore the optional
 or different tag on a 304 requires a full GET within the existing budget.
 Authentication errors and timeouts never use stored data.
 
-`pr review-handoff inspect` uses the same managed reader for eligible single-page
-GETs, including the base recheck, integrity metadata, full reports and individual
-reply pages. Separate projections of one URL revalidate independently. The PR
-view, ledger and review summaries stay fresh. No approval decision is stored.
-`check`, ownership changes and merge preflights keep unconditional reads.
+`pr review-handoff inspect` revalidates eligible single-page REST GETs under
+the same managed identity. Each URL and projection has its own validator.
+These reads cover the PR base SHA and ref, including the base recheck, full
+native review reports and review reply pages. When a publisher policy applies,
+inspection also revalidates the issue comment pages that supply the actor ID
+and GitHub App attribution for ledger records.
+
+Test integrity checks can revalidate PR metadata, changed-file and patch
+pages, the merge base, file contents, Git blobs and upstream commits and trees.
+
+Each inspection reads the head through `gh pr view` and the ledger comments
+through GraphQL. It fetches review summaries through GraphQL whenever it
+evaluates published reviews. None of these reads reuse stored responses.
+Inspection recomputes the decision. `check`, assignment, surrender, recovery
+and merge preflights keep unconditional reads.
 
 The [identity policy](../../../nils-common/docs/specs/forge-identity-policy-v1.md#conditional-response-storage)
 describes storage, expiry and audit outcomes.
