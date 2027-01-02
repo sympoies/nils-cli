@@ -346,6 +346,67 @@ The normal unit/integration suite must consume the corpus without live accounts
 or an opt-in manual test flag. Existing corpus coverage is already delivered
 by #3216; extend it only for a valid new distinction.
 
+## Guarded live draft clear contract for #2691
+
+The editor and HTTP route ship in separate changes. This section specifies the
+route for the second change.
+
+`POST /sessions/{id}/draft-clear/v1` requires bearer authentication. For
+example, to clear the exact three characters `abc` seen in the live buffer,
+send this JSON object with the observed launch incarnation and a fresh ID.
+
+```json
+{
+  "expected_session_incarnation": "launch-1",
+  "request_id": "clear-1",
+  "expected_draft_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  "keys": ["backspace"]
+}
+```
+
+All four fields are required. The incarnation is nonblank and at most 128
+bytes. The request ID uses 1–128 ASCII letters, digits, dots, hyphens or
+underscores. Hash the exact logical one-line draft as UTF-8 with SHA-256,
+including spaces, and encode it as 64 lowercase hexadecimal digits. The only
+selector is exactly `["backspace"]`. Text, overrides, extra fields, Ctrl+C,
+Enter and other key sequences are invalid (HTTP 400). The server chooses the
+navigation keys and sends at most one deletion command for up to 64 characters.
+
+The server resolves the session and holds the same record lock as `prompt/v2`
+through admission, editing and bounded readback. It checks the launch, live pane,
+input permission, positive Claude or Codex idle evidence, pending provider events
+and attention again before input. An observed empty composer succeeds without
+input regardless of the valid hash. A different draft returns `draft-changed`
+before any key. Ambiguous, wrapped or placeholder content cannot authorize
+deletion. The server proves the cursor endpoint and rechecks the exact draft
+before Backspace. Human edits and redraws can race the final terminal read.
+This operation never submits input or discards a saved draft. Raw `/send`
+keeps its own input rules.
+
+HTTP 200 returns `data.receipt` in the serve envelope. An example receipt is
+
+```json
+{"session_id":"example","session_incarnation":"launch-1","request_id":"clear-1","outcome":"cleared","code":"cleared","composer_empty":true}
+```
+
+A keyed error carries the same fields in `error.details.receipt`. HTTP 409
+`refused` means no input was sent. Codes include `session-incarnation-conflict`,
+`agent-blocked`, `send-session-not-idle`, `send-provider-event-pending`,
+`send-idle-unobservable`, `composer-unobservable`, `draft-too-long` and
+`draft-changed`. After possible input, even navigation alone, a failed check
+stops the edit and returns HTTP 500 `unknown`. A missing durable result also
+means `unknown`. Only verified empty content gives `composer_empty: true`.
+Verified remaining text gives `false`. Unverified or unavailable evidence gives
+`null`. Responses omit draft content and its hash.
+
+The durable key combines canonical session ID, expected incarnation and request
+ID in a separate namespace from prompt receipts. A claim precedes all input.
+Repeat the identical POST to read the original result after a disconnect or
+restart. A different fingerprint, including a changed draft hash, returns
+HTTP 409 `request-id-conflict`. A claim without a result stays consumed.
+Never repeat an uncertain edit with a new ID. Inspect the live session first.
+After a definite refusal, resolve its cause and use a fresh ID for a new attempt.
+
 ## Affected modules and migration boundary
 
 Paths here are relative to `crates/agent-session` unless otherwise stated.

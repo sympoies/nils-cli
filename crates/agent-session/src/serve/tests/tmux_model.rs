@@ -291,7 +291,9 @@ impl Terminal {
                 }
                 0
             }
-            "send-keys" if self.on("codex-draft") => {
+            "send-keys"
+                if self.on("codex-draft") || (self.on("live-draft") && !self.has("Enter")) =>
+            {
                 if self.on("append-on-home") && self.nth_back(1) == "C-a" {
                     self.append("composer", " ");
                 }
@@ -431,6 +433,10 @@ impl Terminal {
             self.line(format!("› {text}\n\n  status"));
         } else {
             self.line(format!("{RULE}\n❯ {text}\n{RULE}"));
+        }
+        if self.on("live-draft") && self.has("display-message") {
+            let row = if record["agent"] == "codex" { 0 } else { 1 };
+            self.line(format!("{} {row}", self.number("cursor-x", 2)));
         }
         if self.on("collapse-paste") && self.has("display-message") {
             let mut at_end = self.number("cursor", 0) != 0;

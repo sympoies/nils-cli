@@ -23,13 +23,15 @@ const CLEAR_SETTLE: Duration = Duration::from_millis(300);
 
 /// What the attempts of one cleanup did so far.
 #[derive(Default)]
-struct Progress {
+pub(super) struct Progress<'a> {
+    pub(super) guard: Option<&'a dyn Fn() -> Result<(), CliError>>,
+    pub(super) refusal: std::cell::RefCell<Option<CliError>>,
     /// A tmux call of the current attempt used up its own timeout.
-    timed_out: Cell<bool>,
+    pub(super) timed_out: Cell<bool>,
     /// An attempt may have moved the cursor away from the end of the paste.
-    moved: Cell<bool>,
+    pub(super) moved: Cell<bool>,
     /// The delete key may have reached the pane.
-    deleting: Cell<bool>,
+    pub(super) deleting: Cell<bool>,
 }
 
 impl Admission<'_> {
@@ -185,8 +187,8 @@ impl Admission<'_> {
     /// Preserve the shared cleanup keys but never remove a prefix or accept
     /// whitespace-normalized ownership for a saved owner draft.
     pub(super) fn clear_saved_draft(&self, text: &str) -> bool {
-        self.clear(text, false, true, &mut false, &Progress::default())
-            .is_some_and(|(remaining, cleared)| cleared && remaining.is_empty())
+        self.clear_live_draft(text, None)
+            .is_ok_and(|edit| edit.cleared && edit.composer_empty == Some(true))
     }
 
     /// Run one tmux call within the remaining budget and note when it used up
@@ -206,13 +208,13 @@ impl Admission<'_> {
         answer
     }
 
-    fn clear(
+    pub(super) fn clear(
         &self,
         text: &str,
         observed_paste: bool,
         exact_draft: bool,
         removed: &mut bool,
-        progress: &Progress,
+        progress: &Progress<'_>,
     ) -> Option<(String, bool)> {
         let target = format!("{}:0.0", self.record.tmux_session);
         let timed_out = &progress.timed_out;
@@ -229,6 +231,12 @@ impl Admission<'_> {
             }
             let pane = capture(stage)?;
             self.check_fork(&pane, stage).ok()?;
+            if progress.guard.is_some() {
+                return Some((
+                    send_submit::exact_composer_input(&self.record.agent, &pane)?,
+                    false,
+                ));
+            }
             if self.args.codex_idle_prompt {
                 // Joining unproven rows must not authorize Backspace.
                 return Some((send_submit::exact_composer_input("codex", &pane)?, false));
@@ -333,6 +341,7 @@ impl Admission<'_> {
         if !ready_to_delete && !forward && (moved || self.record.agent == "claude") {
             return Some((recheck.unwrap_or(input), false));
         }
+        let mut proven_end = None;
         if forward {
             // A missing exact recheck requires a cursor proof. Establish
             // focus independently before its first navigation key.
@@ -351,6 +360,7 @@ impl Admission<'_> {
             self.check_conversation("cleanup").ok()?;
             let mut home = std::process::Command::new(self.tmux_bin);
             home.args(["send-keys", "-t", &target, "C-a"]);
+            self.before_edit_key(progress, text, None).ok()?;
             progress.moved.set(true);
             self.bounded_call("cleanup", timed_out, |timeout| {
                 run_status_with_timeout(home, "tmux send-keys", timeout).ok()
@@ -397,6 +407,7 @@ impl Admission<'_> {
                                 [(&["Right", "Left"][..], before), (&["Right"][..], end)]
                             {
                                 self.identity("cleanup").ok()?;
+                                self.before_edit_key(progress, text, None).ok()?;
                                 let mut navigate = std::process::Command::new(self.tmux_bin);
                                 navigate
                                     .args(["send-keys", "-t", &target, "-N", "1"])
@@ -433,6 +444,7 @@ impl Admission<'_> {
                                 }
                             }
                         }
+                        proven_end = Some(end);
                         break;
                     }
                     endpoint = Some(if exact_draft {
@@ -444,6 +456,7 @@ impl Admission<'_> {
                         send_submit::cleanup_prefix_end(&pane, text)?
                     });
                     self.check_conversation("cleanup").ok()?;
+                    self.before_edit_key(progress, text, None).ok()?;
                     let mut right = std::process::Command::new(self.tmux_bin);
                     right.args([
                         "send-keys",
@@ -485,7 +498,9 @@ impl Admission<'_> {
             "BSpace",
         ]);
         let timeout = self.timeout("cleanup").ok()?;
-        progress.deleting.set(true);
+        if progress.guard.is_none() {
+            progress.deleting.set(true);
+        }
         let sent = super::response::watch(
             self.context,
             self.record,
@@ -493,10 +508,15 @@ impl Admission<'_> {
             super::response::Operation::Clear,
             || {
                 self.check_conversation("cleanup")?;
+                self.before_edit_key(progress, text, proven_end)?;
+                progress.deleting.set(true);
                 run_status_with_timeout(command, "tmux send-keys", timeout)
             },
         )
         .is_ok();
+        if !progress.deleting.get() {
+            return None;
+        }
         // Rendering can be transiently unobservable while repeated keys are
         // processed. Poll without issuing more keys; only a post-key read can
         // establish restoration, including when tmux timed out.

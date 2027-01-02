@@ -30,6 +30,7 @@ mod clear;
 mod codex_notice;
 mod composer;
 pub(crate) mod drafts;
+mod live_draft;
 pub(crate) mod response;
 pub(crate) use composer::require_empty_composer;
 #[cfg(test)]

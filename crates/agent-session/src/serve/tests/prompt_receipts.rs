@@ -18,6 +18,8 @@ pub(super) mod tmux_model;
 #[path = "native_busy_reply.rs"]
 mod native_busy_reply;
 
+#[path = "prompt_receipts/live_draft.rs"]
+mod live_draft;
 #[path = "prompt_receipts/rebind_history.rs"]
 mod rebind_history;
 #[path = "prompt_receipts/transcript.rs"]
