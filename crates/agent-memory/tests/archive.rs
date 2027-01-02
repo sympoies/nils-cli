@@ -262,6 +262,24 @@ fn codex_inputs(count: usize) -> Vec<agent_memory::Row> {
     capture::codex_notify(&ctx, &payload, 0)
 }
 
+/// A hook can stop during the month scan, so its rows must be safe by then.
+#[test]
+fn rows_are_in_the_spool_before_the_month_is_touched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("archive");
+    let rows = codex_inputs(2);
+    let receipts: Vec<_> = rows
+        .iter()
+        .map(|row| tmp.path().join(format!("archive.spool/{}.json", row.id)))
+        .collect();
+    let outcomes = Archive::new(config(&root)).append_turn(rows, || {
+        assert!(receipts.iter().all(|receipt| receipt.is_file()));
+        // Taking the lock of the month creates its directory.
+        assert!(!root.join("role-a").exists());
+    });
+    assert_eq!(outcomes, vec![Outcome::Written; 2]);
+}
+
 #[test]
 fn a_new_row_is_spooled_while_other_writers_hold_both_locks() {
     let tmp = tempfile::tempdir().unwrap();
