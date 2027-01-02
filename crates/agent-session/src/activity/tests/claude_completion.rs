@@ -1,6 +1,6 @@
 use super::test_clock::TestClock;
 use super::*;
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 
 #[test]
 fn completion_candidate_requires_observed_claude_stop_hook() {
@@ -89,6 +89,133 @@ fn claude_stop_qualifiers_and_failure_remain_structured() {
             assert!(state.current_turn.is_none());
         }
     }
+}
+
+fn ingest_claude_hook(
+    context: &CliContext,
+    record: &SessionRecord,
+    turn: &str,
+    mut raw: Value,
+) -> TurnState {
+    let runtime = &record.runtime.as_ref().unwrap().launch_id;
+    raw["session_id"] = json!("session-1");
+    raw["prompt_id"] = json!(turn);
+    let event = normalize_provider_hook(AgentKind::Claude, None, runtime, &raw)
+        .unwrap()
+        .unwrap();
+    ingest_event(context, &record.id, event).unwrap().turn_state
+}
+
+#[test]
+fn claude_stop_failure_kind_survives_list_and_board_until_replaced() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, created) = test_session_for_agent(&tmp, AgentKind::Claude);
+    let record = &created.record;
+    activate_runtime(&context, record).unwrap();
+    crate::auto_resume::set_enabled(&context, &record.id, true, &now()).unwrap();
+    let send = |turn: &str, raw| ingest_claude_hook(&context, record, turn, raw);
+    let views = |record: &SessionRecord| {
+        let list = serde_json::to_value(crate::session_view(
+            &context,
+            record,
+            Some("running".into()),
+            Some(&tmp.path().join("fixture-tmux")),
+        ))
+        .unwrap();
+        let board = crate::board::project_record(&list, "fixture-machine", None, false).unwrap();
+        [list, board]
+    };
+    for (error, kind) in [
+        ("server_error", "service"),
+        ("oauth_org_not_allowed", "organization"),
+        ("billing_error", "billing"),
+        ("invalid_request", "invalid_request"),
+        ("max_output_tokens", "max_output_tokens"),
+        ("unknown", "unknown"),
+    ] {
+        send(kind, json!({"hook_event_name":"UserPromptSubmit"}));
+        send(
+            kind,
+            json!({
+                "hook_event_name": "StopFailure", "error": error,
+                "error_details": "private-canary", "last_assistant_message": "private-canary"
+            }),
+        );
+        let [list, board] = views(record);
+        let last = &list["turn_state"]["last_turn"];
+        assert!(last["provider_turn_id"].is_string());
+        assert!(last["completed_at"].is_string());
+        assert_eq!(list["auto_resume"]["state"], "enabled");
+        for view in [&list, &board] {
+            let projected = &view["turn_state"]["last_turn"];
+            assert_eq!(projected["provider_turn_id"], last["provider_turn_id"]);
+            assert_eq!(projected["completed_at"], last["completed_at"]);
+            assert_eq!(projected["outcome"], "failed");
+            assert_eq!(projected["provider_failure_kind"], kind);
+            assert!(view["auth_incident"].is_null());
+            assert!(!view.to_string().contains("private-canary"));
+        }
+        let success = format!("success-{kind}");
+        send(&success, json!({"hook_event_name":"UserPromptSubmit"}));
+        send(
+            &success,
+            json!({"hook_event_name":"Notification","notification_type":"idle_prompt"}),
+        );
+        for view in views(record) {
+            let next = &view["turn_state"]["last_turn"];
+            assert_eq!(next["outcome"], "completed");
+            assert_ne!(next["provider_turn_id"], last["provider_turn_id"]);
+            assert!(next.get("provider_failure_kind").is_none());
+        }
+    }
+}
+
+#[test]
+fn claude_forbidden_follows_the_typed_error_across_runtime_replacement() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (context, created) = test_session_for_agent(&tmp, AgentKind::Claude);
+    let mut record = created.record.clone();
+    activate_runtime(&context, &record).unwrap();
+    let fail = |record: &SessionRecord, error: &str| {
+        let send = |raw| ingest_claude_hook(&context, record, "failed", raw);
+        send(json!({"hook_event_name": "UserPromptSubmit"}));
+        send(json!({
+            "hook_event_name": "StopFailure", "error": error,
+            "last_assistant_message": "API Error: 403 Forbidden"
+        }))
+        .last_turn
+        .unwrap()
+    };
+    let last = fail(&record, "unknown");
+    assert_eq!(last.outcome, "failed");
+    assert_eq!(last.provider_failure_kind(), Some("unknown"));
+    assert!(crate::auth_incident::view(&context, &record).is_none());
+    assert!(crate::auth_incident::recovery::ensure_input_allowed(&context, &record).is_ok());
+    let dir = session_dir(&context, &record.id);
+    for file in [ACTIVITY_FILE, ACTIVITY_JOURNAL_FILE] {
+        assert!(
+            !fs::read_to_string(dir.join(file))
+                .unwrap()
+                .contains("Forbidden")
+        );
+    }
+
+    let runtime = record.runtime.as_mut().unwrap();
+    runtime.launch_id = "replacement-runtime".into();
+    runtime.generation += 1;
+    write_session_record(&context, &record).unwrap();
+    activate_runtime(&context, &record).unwrap();
+    let previous = state_for_view(&context, &record)
+        .unwrap()
+        .last_turn
+        .unwrap();
+    assert_eq!(previous.completed_at, last.completed_at);
+    assert_eq!(previous.outcome, "failed");
+    assert_eq!(previous.provider_failure_kind(), None);
+    // Claude Code 2.1.354 reports this typed error for a proxy 403.
+    let last = fail(&record, "authentication_failed");
+    assert_eq!(last.provider_failure_kind(), Some("authentication"));
+    assert!(crate::auth_incident::view(&context, &record).is_some());
 }
 
 #[test]

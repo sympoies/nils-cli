@@ -104,6 +104,13 @@ failure even if it follows a transient edge rejection. An HTTP 403 alone does
 not establish revocation, but also does not authorize recovery. No 403 text
 matching or blanket quarantine clearing is used.
 
+Claude Code 2.1.354 reported `StopFailure.error=authentication_failed` for
+a proxy HTTP 403 in a loopback test. The hook supplied no separate status
+field. This event therefore follows the authentication policy even when the
+proxy rejected the request. The same text with `error=unknown` leaves the
+failure unclassified and does not trigger quarantine or recovery.
+See [provider authentication incidents](../turn-state-contract.md#provider-authentication-incidents).
+
 After materialization, an exactly unchanged, complete publication in the failed
 launch's account, host, authority, epoch, generation and snapshot domain returns
 `claude-account-recheck-refused` with `reason: provider_verification_required`

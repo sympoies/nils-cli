@@ -1545,7 +1545,7 @@ pub(crate) fn activate_runtime_in_dir(
         .as_ref()
         .map(|document| document.state.revision.saturating_add(1))
         .unwrap_or(1);
-    let mut state = starting_state(at, revision, last_turn);
+    let mut state = starting_state(at, revision, last_turn.map(LastTurn::into_runtime_history));
     if let Some(document) = existing.as_ref() {
         state.extra = document.state.extra.clone();
         state.source.extra = document.state.source.extra.clone();

@@ -640,10 +640,10 @@ fn project_turn_state(turn_state: &Map<String, Value>, live: bool) -> Value {
                 "completed_at": pick(&last, "completed_at"),
                 "outcome": pick(&last, "outcome"),
             });
-            if let Some(
-                kind @ ("agy_login_expired" | "authentication" | "provider_capacity"
-                | "usage_exhausted"),
-            ) = last.get("provider_failure_kind").and_then(Value::as_str)
+            if let Some(kind) = last
+                .get("provider_failure_kind")
+                .and_then(Value::as_str)
+                .filter(|kind| crate::activity::LastTurn::is_provider_failure_kind(kind))
             {
                 projected["provider_failure_kind"] = json!(kind);
             }
