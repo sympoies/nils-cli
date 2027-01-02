@@ -132,12 +132,17 @@ fn harness() -> Harness {
     harness_with(PROVIDER)
 }
 
-/// The user bus below the caller's runtime directory. tmux asks the systemd
-/// user manager for each pane's scope and looks for the bus there when no
-/// address is set. The harness replaces that directory, and a pane without its
-/// own scope cannot be deleted (#5705).
+/// The caller's user bus. tmux asks the systemd user manager for each pane's
+/// scope and looks for the bus in `XDG_RUNTIME_DIR` when no address is set.
+/// The harness replaces that directory, and the agy bridge starts its provider
+/// without either variable. A pane without its own scope cannot be deleted
+/// (#5705).
 fn user_bus_address() -> Option<String> {
-    let bus = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("bus");
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| {
+        // SAFETY: geteuid has no preconditions.
+        format!("/run/user/{}", unsafe { libc::geteuid() }).into()
+    });
+    let bus = std::path::PathBuf::from(runtime_dir).join("bus");
     bus.exists().then(|| format!("unix:path={}", bus.display()))
 }
 
