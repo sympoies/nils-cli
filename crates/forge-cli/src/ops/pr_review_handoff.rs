@@ -1246,7 +1246,10 @@ pub fn run(
     // ceiling and core floor (sympoies/nils-cli#4568).
     let runner = match &args.command {
         PrReviewHandoffCommand::Check(_) => runner.with_call_budget(),
-        PrReviewHandoffCommand::Inspect(_) => runner.with_call_budget().without_read_fallback(),
+        PrReviewHandoffCommand::Inspect(_) => runner
+            .with_call_budget()
+            .without_read_fallback()
+            .with_conditional_reads(),
         _ => runner,
     };
     let outcome = execute(&runner, global, args, format);

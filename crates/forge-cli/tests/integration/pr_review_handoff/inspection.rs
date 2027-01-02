@@ -1,6 +1,9 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+#[path = "inspection/conditional.rs"]
+mod conditional;
+
 pub(super) fn assert_counts(envelope: &Value, calls: &str) {
     let rest = calls
         .lines()

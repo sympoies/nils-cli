@@ -150,6 +150,12 @@ means a full GET. Send the original ETag in `If-None-Match`. Ignore the optional
 or different tag on a 304 requires a full GET within the existing budget.
 Authentication errors and timeouts never use stored data.
 
+`pr review-handoff inspect` uses the same managed reader for eligible single-page
+GETs, including the base recheck, integrity metadata, full reports and individual
+reply pages. Separate projections of one URL revalidate independently. The PR
+view, ledger and review summaries stay fresh. No approval decision is stored.
+`check`, ownership changes and merge preflights keep unconditional reads.
+
 The [identity policy](../../../nils-common/docs/specs/forge-identity-policy-v1.md#conditional-response-storage)
 describes storage, expiry and audit outcomes.
 
