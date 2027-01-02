@@ -416,6 +416,79 @@ async fn a_later_identical_paste_cannot_lend_its_turn_to_the_lost_attempt() {
     assert_eq!(attempt.input_calls(), (2, 2));
 }
 
+#[tokio::test]
+async fn claude_transcript_confirms_when_evidence_mtime_lags_across_second_boundary() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    let calls = attempt.input_calls();
+    let evidence_path = fs::read_dir(session_dir(&attempt.state.context, ID))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "claude"))
+        .unwrap();
+    let evidence: Value = serde_json::from_slice(&fs::read(&evidence_path).unwrap()).unwrap();
+    let dispatched_at = evidence["dispatched_at"].as_i64().unwrap();
+    let recorded = jiff::Timestamp::from_second(dispatched_at).unwrap();
+    let lagged_mtime = std::time::SystemTime::UNIX_EPOCH
+        + Duration::from_secs(dispatched_at as u64)
+        - Duration::from_millis(2);
+    fs::File::open(&evidence_path)
+        .unwrap()
+        .set_modified(lagged_mtime)
+        .unwrap();
+
+    // A queue entry timestamped between the lagged mtime and the recorded
+    // dispatch second must still be rejected as stale.
+    let stale_queue_time = recorded
+        .checked_sub(jiff::SignedDuration::from_millis(1))
+        .unwrap()
+        .to_string();
+    attempt.append(&json!({
+        "type": "queue-operation",
+        "operation": "enqueue",
+        "sessionId": CONVERSATION,
+        "timestamp": stale_queue_time,
+        "content": "ok"
+    }));
+    assert_eq!(
+        attempt.lookup(attempt.state.clone()).await["outcome"],
+        "unknown"
+    );
+
+    attempt.append(&attempt.row("whole", CONVERSATION, json!("ok")));
+    let receipt = attempt.lookup(attempt.state.clone()).await;
+    assert_eq!(receipt["outcome"], "submitted");
+    assert_eq!(receipt["delivery_proof"], "transcript_match");
+    assert_eq!(attempt.input_calls(), calls);
+}
+
+#[tokio::test]
+async fn claude_transcript_rejects_evidence_mtime_clearly_older_than_dispatch() {
+    let attempt = Attempt::new();
+    attempt.send_without_ack(false).await;
+    let calls = attempt.input_calls();
+    let evidence_path = fs::read_dir(session_dir(&attempt.state.context, ID))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "claude"))
+        .unwrap();
+    let evidence: Value = serde_json::from_slice(&fs::read(&evidence_path).unwrap()).unwrap();
+    let dispatched_at = evidence["dispatched_at"].as_u64().unwrap();
+    let old_mtime = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(dispatched_at)
+        - Duration::from_millis(200);
+    fs::File::open(&evidence_path)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+
+    attempt.append(&attempt.row("whole", CONVERSATION, json!("ok")));
+    assert_eq!(
+        attempt.lookup(attempt.state.clone()).await["outcome"],
+        "unknown"
+    );
+    assert_eq!(attempt.input_calls(), calls);
+}
+
 #[path = "ownership.rs"]
 mod ownership;
 
