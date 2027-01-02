@@ -11,6 +11,7 @@ const DRAFT: &str = "synthetic human draft";
 #[derive(Clone, Copy, Debug)]
 enum Scenario {
     Draft,
+    EditAfterPaste,
     VisibleDialog,
     ReportedDialog,
     Unread,
@@ -151,6 +152,9 @@ async fn check_clear(
     let pane_before = pane(agent, scenario);
     fs::write(&pane_path, &pane_before).unwrap();
     install_fixture_tmux(&tmp, &context, &record, &tmux);
+    if matches!(scenario, Scenario::EditAfterPaste) {
+        fs::write(tmp.path().join("typed"), format!(" {DRAFT}")).unwrap();
+    }
 
     let dir = session_dir(&context, &record.id);
     let activity_path = dir.join("activity.json");
@@ -230,8 +234,23 @@ async fn check_clear(
             Some(code),
             "{agent:?} {scenario:?}: {result:?}"
         );
-        assert_eq!(fs::read_to_string(&pane_path).unwrap(), pane_before);
-        assert!(!tmp.path().join("buffer").exists());
+        if matches!(scenario, Scenario::EditAfterPaste) {
+            let slash = if agent == AgentKind::Claude {
+                "/clear"
+            } else {
+                "/new"
+            };
+            assert_eq!(
+                fs::read_to_string(&pane_path).unwrap(),
+                pane(agent, Scenario::Draft).replace(DRAFT, &format!("{slash} {DRAFT}"))
+            );
+            let receipt = &result.as_ref().unwrap_err().details().unwrap()["receipt"];
+            assert_eq!(receipt["outcome"], "refused");
+            assert!(receipt["clear_submitted_at"].is_null());
+        } else {
+            assert_eq!(fs::read_to_string(&pane_path).unwrap(), pane_before);
+            assert!(!tmp.path().join("buffer").exists());
+        }
         assert!(!tmp.path().join("keys").exists());
         assert!(live(&context, &record).unwrap().is_none());
         for (path, bytes) in protected.iter().zip(before) {
@@ -263,6 +282,19 @@ async fn check_clear(
             fs::read_to_string(tmp.path().join("buffer")).unwrap(),
             slash_command
         );
+    }
+}
+
+#[tokio::test]
+async fn clear_admission_preserves_text_typed_after_native_command_paste() {
+    for agent in [AgentKind::Codex, AgentKind::Claude] {
+        check_clear(
+            agent,
+            Scenario::EditAfterPaste,
+            false,
+            Some("send-composer-mismatch"),
+        )
+        .await;
     }
 }
 
@@ -702,6 +734,18 @@ fn clear_initial_prompt_preserves_text_typed_after_paste() {
         assert_eq!(details["receipt"]["outcome"], "clear-confirmed");
         assert_eq!(details["pasted"], true);
         assert_eq!(details["cleared"], false);
+        assert_eq!(details["submitted"], false);
+        assert_eq!(details["safe_to_retry"], false);
+        let mut retry = clear::Attempt::start(&context, &record, &options).unwrap();
+        let lock = acquire_session_record_lock(&context, &record.id).unwrap();
+        assert_eq!(
+            retry
+                .submit_prompt(&context, &record, &tmux, lock)
+                .unwrap_err()
+                .code(),
+            "send-composer-not-empty"
+        );
+        assert!(!tmp.path().join("keys").exists());
         assert_eq!(
             fs::read_to_string(&pane_file).unwrap(),
             pane(agent, Scenario::Draft).replace(DRAFT, &format!("Synthetic prompt {DRAFT}"))

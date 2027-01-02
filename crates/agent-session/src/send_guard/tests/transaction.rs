@@ -18,6 +18,48 @@ mod tmux_model;
 mod cleanup_budget;
 mod retained_claims;
 
+#[test]
+fn clear_initial_prompt_submits_one_verified_collapsed_paste() {
+    let _budget = Budget::enter();
+    for (agent, marker) in [
+        ("claude", "collapse-paste"),
+        ("codex", "codex-collapse-paste"),
+    ] {
+        let fixture = Fixture::new(agent);
+        let root = fixture.root();
+        fs::write(root.join(marker), "").unwrap();
+        let context = crate::CliContext {
+            state_dir: root.join("state"),
+            host: None,
+        };
+        let record = crate::load_session_record(&context, "guarded").unwrap();
+        let text = "x".repeat(1100);
+        crate::send::input::send_conversation_input_unlocked(
+            &context,
+            &record,
+            Some(&text),
+            &[crate::SpecialKey::Enter],
+            &root.join("tmux"),
+            None,
+            (crate::PasteMode::Bracketed, None),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("submissions"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!(
+            fixture
+                .calls()
+                .iter()
+                .any(|call| call.last().is_some_and(|key| key == "Right"))
+        );
+    }
+}
+
 struct Budget {
     _scope: crate::send::test_budget::Scope,
     retry: Duration,
