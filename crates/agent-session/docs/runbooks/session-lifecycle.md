@@ -836,6 +836,9 @@ agent-session restart <id> --force --stop-timeout 30 --ready-timeout 60
   `agent-session resume <id>` when the session is stopped
   (`restart-relaunch-failed`, `restart-prior-incarnation-live`, or a
   relaunched provider that exited).
+  For `relaunch-exited`, use the receipt’s new generation and incarnation to
+  find the launch stage in the [lifecycle journal](lifecycle-journal.md),
+  even after a successful resume.
 - A `restart-stop-failed` with a `session-termination-failed` cause includes the
   stop probe's survivor diagnostics. The JSON error includes the underlying
   reason, retryability, and action in `error.details.termination`.

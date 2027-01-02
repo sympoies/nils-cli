@@ -97,6 +97,8 @@ mod owner_capability_recovery;
 mod readiness;
 #[path = "integration/reply_deadline.rs"]
 mod reply_deadline;
+#[path = "integration/restart_diagnostic.rs"]
+mod restart_diagnostic;
 #[path = "integration/resume_contention.rs"]
 mod resume_contention;
 #[path = "integration/resume_mail.rs"]

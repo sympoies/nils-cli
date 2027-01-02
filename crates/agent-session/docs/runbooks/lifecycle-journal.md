@@ -36,6 +36,19 @@ receipt uses caller kind `controller` and a null `exit`, because it records a
 failed TUI request before the launcher has an exit status. The additive cause
 fields preserve details without changing the common record shape.
 
+When a replacement exits before restart observes readiness, find the
+`startup-cause` row for the generation and incarnation in the restart receipt.
+Its `result.cause` contains only `operation` (`restart`), `stage` and `code`.
+For plain tmux, `runtime` with `agent-binary-unavailable` means the launcher
+could not resolve the provider. Other launch failures, such as a missing
+interpreter, report `runtime` with `startup-exited`. A provider that ran and
+exited reports `provider_client` with `provider-client-exited`. Codex app-server
+keeps its own startup stages, including `app_server` and `proxy`.
+
+Read the matching `exit-observed` row for the wrapper status. Status 127 alone
+does not identify a missing executable. Manual resume replaces the startup
+files and leaves earlier journal rows in place until rotation.
+
 Start/run, provider-history import, resume, delete/archive, account switch,
 broker adopt/reconcile and broker stop attempts are recorded. Serve records the final HTTP outcome for
 create, import, resume, history resume, account switch, archive, delete and

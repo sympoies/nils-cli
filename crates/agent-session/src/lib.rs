@@ -3038,7 +3038,7 @@ fn linux_cgroup_absence_is_trusted(identity: &TmuxRuntimeIdentity, root: &Path) 
     root == Path::new("/sys/fs/cgroup") && linux_cgroup_mount_identity_matches(identity)
 }
 
-fn add_interactive_agent_environment(command: &mut ProcessCommand) {
+fn add_interactive_agent_environment(command: &mut ProcessCommand, restart: bool) {
     // The daemon is often launched from an automation/controller process that
     // deliberately sets NO_COLOR for machine-readable logs. A tmux server keeps
     // that environment and otherwise passes it into every later interactive
@@ -3048,7 +3048,7 @@ fn add_interactive_agent_environment(command: &mut ProcessCommand) {
     command
         .arg("sh")
         .arg("-c")
-        .arg("unset NO_COLOR AGENT_SESSION_TOKEN AGENT_SESSION_RELAY_URL AGENT_SESSION_RELAY_TOKEN AGENT_SESSION_RELAY_INGRESS_TOKEN AGENT_CONSOLE_COORDINATION_RELAYS AGENT_SESSION_CONSOLE_ATTESTED_CREATE_TOKEN; exec \"$@\"")
+        .arg(startup::interactive_script(restart))
         .arg("agent-session-interactive");
 }
 
@@ -17046,7 +17046,7 @@ mod federation_child_environment_tests {
         ] {
             command.env(key, "synthetic-private-fixture-value");
         }
-        super::add_interactive_agent_environment(&mut command);
+        super::add_interactive_agent_environment(&mut command, false);
         command.args(["sh", "-c", "test -z \"${NO_COLOR+x}\" && test -z \"${AGENT_SESSION_TOKEN+x}\" && test -z \"${AGENT_SESSION_RELAY_URL+x}\" && test -z \"${AGENT_SESSION_RELAY_TOKEN+x}\" && test -z \"${AGENT_SESSION_RELAY_INGRESS_TOKEN+x}\" && test -z \"${AGENT_CONSOLE_COORDINATION_RELAYS+x}\""]);
         assert!(command.status().expect("provider shell fixture").success());
     }
