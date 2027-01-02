@@ -12,6 +12,7 @@ mod evidence;
 mod movement;
 pub(crate) use evidence::{Images, Inspection};
 mod scopes;
+mod shell;
 mod skip_calls;
 mod syntax;
 
@@ -43,7 +44,10 @@ pub(super) fn head_image(path: &str, source: String) -> evidence::Image {
     evidence::Image::read(source, Language::of(path), test_path(path)).0
 }
 
-pub(super) fn enabled_table(image: &evidence::Image, key: &str) -> bool {
+pub(super) fn enabled_table(path: &str, image: &evidence::Image, key: &str) -> bool {
+    if !movement::collected(path, image.language) {
+        return false;
+    }
     let mut matches = image
         .cases
         .iter()
@@ -67,6 +71,11 @@ pub(super) fn enabled_table(image: &evidence::Image, key: &str) -> bool {
 
 pub(crate) fn scoped_source(path: &str) -> bool {
     Language::of(path).has_scopes()
+}
+
+/// Tests without scoped keys whose complete images are still compared.
+pub(super) fn unscoped_test(path: &str) -> bool {
+    path.ends_with("_test.go") || (Language::of(path) == Language::Shell && test_path(path))
 }
 
 pub(super) fn paths(patch: &str) -> Result<Vec<String>, ForgeError> {
@@ -93,16 +102,61 @@ pub(super) fn detect_with_images(
     Ok(inspection)
 }
 
+fn fixture_path(path: &str) -> bool {
+    path.split('/')
+        .any(|part| matches!(part, "fixture" | "fixtures" | "__fixtures__"))
+}
+
+/// A helper needs a new case that pytest runs. An existing file gains only
+/// top-level functions here, because other insertions do not add coverage.
+fn collected_case(file: &File) -> bool {
+    if !movement::collected(&file.new, Language::Python) {
+        return false;
+    }
+    let lines = file.additions.iter().filter(|line| *line != cases::HUNK);
+    let text = lines.map(|line| format!("{line}\n")).collect();
+    let (image, ..) = evidence::Image::read(text, Language::Python, true);
+    let source = body::Source::new(&image);
+    image.cases.iter().any(|case| source.collects(case))
+}
+
 pub(crate) fn additive_coverage(
     patch: &str,
     fixture_review: impl Fn(&str) -> bool,
+    in_test_root: impl Fn(&str) -> bool,
 ) -> Result<bool, ForgeError> {
     let mut all_additive = !patch.trim().is_empty();
     let mut findings = BTreeSet::new();
+    let mut case_roots = BTreeSet::new();
+    let mut helper_roots = BTreeSet::new();
     inspect(patch, |file| {
+        let coverage = coverage::file_adds_coverage(file);
+        let mut helper = false;
+        if file.new.ends_with(".py")
+            && let Some(root) = file
+                .new
+                .match_indices('/')
+                .map(|(at, _)| &file.new[..=at])
+                .find(|dir| in_test_root(dir))
+        {
+            let (cases, _, _) = signals(
+                file.additions.iter().map(String::as_str),
+                Language::Python,
+                true,
+            );
+            if coverage && collected_case(file) && !fixture_path(&file.new) {
+                case_roots.insert(root.to_owned());
+            } else if file.old == "/dev/null" && cases.is_empty() {
+                helper_roots.insert(root.to_owned());
+                helper = true;
+            }
+        }
         all_additive &= !file.change_is_non_additive
-            && (coverage::file_adds_coverage(file)
-                || (fixture_review(&file.new) && coverage::file_adds_fixture_coverage(file)));
+            && (helper
+                || (!fixture_path(&file.new)
+                    && (coverage
+                        || (fixture_review(&file.new)
+                            && coverage::file_adds_fixture_coverage(file)))));
         finish(
             file,
             Images::PatchOnly,
@@ -111,7 +165,7 @@ pub(crate) fn additive_coverage(
         );
         Ok(())
     })?;
-    Ok(all_additive && findings.is_empty())
+    Ok(all_additive && helper_roots.is_subset(&case_roots) && findings.is_empty())
 }
 
 fn inspect(
@@ -252,10 +306,20 @@ fn test_path(path: &str) -> bool {
     path.split('/')
         .any(|p| matches!(p, "test" | "tests" | "__tests__"))
         || name.starts_with("test_")
+        || (Language::of(path) == Language::Shell && shell_test_name(name))
         || name.ends_with("_test.go")
         || name.contains(".test.")
         || name.contains(".spec.")
         || name.ends_with("Test.java")
+}
+
+/// `test-api.sh`, `api_test.sh`, `run-tests.sh` and `test.sh`, but not a
+/// tool whose name only mentions tests, such as `stale-test-audit.sh`.
+fn shell_test_name(name: &str) -> bool {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let word = |part: Option<&str>| matches!(part, Some("test" | "tests"));
+    let mut parts = stem.split(['-', '_', '.']);
+    word(parts.next()) || word(parts.next_back())
 }
 
 pub(crate) const SOURCE_EXTENSIONS: &[&str] = &[
@@ -289,14 +353,15 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
     let test = test_path(&file.old) || test_path(&file.new);
     let old_language = Language::of(&file.old);
     let new_language = Language::of(&file.new);
-    let before = signals(file.before.iter().map(String::as_str), old_language, test);
-    let after = signals(file.after.iter().map(String::as_str), new_language, test);
+    let mut before = signals(file.before.iter().map(String::as_str), old_language, test);
+    let mut after = signals(file.after.iter().map(String::as_str), new_language, test);
     let mut old_cases = before.0;
     let mut new_cases = after.0;
     let mut old_skips = before.2;
     let mut new_skips = after.2;
     // Compare scoped identities only when both complete images are present.
-    let scoped = (old_language.has_scopes() || new_language.has_scopes())
+    let shell = old_language == Language::Shell && new_language == Language::Shell;
+    let scoped = (old_language.has_scopes() || new_language.has_scopes() || shell)
         && !file.before.is_empty()
         && matches!(images, Images::Both(..));
     let (old, new) = match images {
@@ -305,6 +370,11 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
         Images::Removed(text) => (Some(text), None),
         Images::PatchOnly => (None, None),
     };
+    // Shell statements cannot be delimited from the middle of a file.
+    if shell && scoped {
+        before.1.clear();
+        after.1.clear();
+    }
     // A diff hunk can begin inside a literal, past its assertion and opener.
     // Keep the hunk findings and check the complete comparison when available.
     let mut assertion_change = removed(&before.1, &after.1);
@@ -315,6 +385,9 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
         if scoped {
             old_cases = cases;
             old_skips = skips;
+            if shell {
+                before.1 = old_assertions.clone();
+            }
         }
         inspection.before.insert(file.old.clone(), image);
     }
@@ -323,6 +396,9 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
         assertion_change |= removed(&old_assertions, &assertions);
         if scoped {
             new_cases = cases;
+            if shell {
+                after.1 = assertions;
+            }
             if new_language == Language::Rust
                 && let Some(before) = inspection.before.get(&file.old)
             {
@@ -335,6 +411,22 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
     if !source(path) {
         return;
     }
+    if !file.deleted {
+        let mut note = |kind: &str| {
+            inspection.optional.push(Finding {
+                path: path.clone(),
+                kind: kind.into(),
+            })
+        };
+        if removed(&new_cases, &old_cases) || removed(&after.1, &before.1) {
+            note("test-addition");
+        }
+        if (!file.before.is_empty() || !file.after.is_empty())
+            && (fixture_path(path) || (test && new_cases == old_cases && before.1 == after.1))
+        {
+            note("fixture-change");
+        }
+    }
     let mut add = |kind: String| {
         found.insert(Finding {
             path: path.clone(),
@@ -345,7 +437,9 @@ fn finish(file: &File, images: Images, found: &mut BTreeSet<Finding>, inspection
         add("deleted-test".into());
     } else {
         // One row per removed test, so a declaration cannot cover its siblings.
+        // A shell key also names the kind of call after a NUL.
         for key in removed_keys(&old_cases, &new_cases) {
+            let key = key.split('\0').next().unwrap_or_default();
             add(format!("deleted-test:{key}"));
         }
     }
@@ -408,6 +502,12 @@ fn scan<'a>(
     test_path: bool,
     mut record: impl FnMut(&str, &str, usize, usize, usize, context::Registration),
 ) -> (Counts, Counts, Counts) {
+    if language == Language::Shell {
+        return shell::scan(lines, test_path, false, |name, occurrence, line| {
+            let unknown = context::Registration::Unknown;
+            record(name, name, occurrence, line, 0, unknown);
+        });
+    }
     let mut tests = Counts::new();
     let mut begin = (0, 0, context::Registration::Unknown);
     let mut rust = context::Rust::default();
@@ -434,6 +534,14 @@ fn scan<'a>(
             lexical = syntax::LexicalState::default();
             rust = context::Rust::default();
             test_attribute = false;
+            // An assertion left open by a hunk does not contain the next one.
+            // Languages with scopes are also compared as complete images.
+            if language.has_scopes() && !assertion.is_empty() {
+                *assertions
+                    .entry(std::mem::take(&mut assertion))
+                    .or_default() += 1;
+                depth = 0;
+            }
             continue;
         }
         let in_literal = lexical.in_literal();
@@ -647,12 +755,19 @@ fn skip_marker(code: &str, compact: &str, language: Language) -> bool {
             "unittest.skip",
             ".skipTest(",
             "unittest.expectedFailure",
+            "importorskip(",
+            "SkipTest",
+            // Pytest settings and hooks that drop tests from collection.
+            "__test__=False",
+            "collect_ignore",
+            "pytest_ignore_collect",
+            "pytest_collection_modifyitems",
         ]
         .iter()
         .any(|marker| compact.contains(marker)),
         Language::JavaScript => skip_calls::contains(code),
         Language::Java => compact.starts_with("@Ignore") || compact.starts_with("@Disabled"),
         Language::Go => compact.contains(".Skip("),
-        Language::Other => false,
+        Language::Shell | Language::Other => false,
     }
 }

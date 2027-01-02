@@ -212,3 +212,309 @@ fn accepted_forms_text_lists_every_accepted_form() {
     );
     assert!(detail.contains("12 characters"), "{detail}");
 }
+
+#[test]
+fn shell_declarations_follow_changed_assertions_and_test_functions() {
+    for (before, after, expected) in [
+        ("", "[[ $actual == expected ]] || exit 1", vec![]),
+        (
+            "[[ $actual == expected ]] || exit 1",
+            "[[ -n $actual ]] || exit 1",
+            vec!["assertion-change"],
+        ),
+        (r#"[ "$result" = expected ]"#, "", vec!["assertion-change"]),
+        (
+            "test_case() { check_result; }",
+            "",
+            vec!["deleted-test:test_case"],
+        ),
+        ("", "# skip if unavailable\necho 'skip condition'", vec![]),
+        (
+            r#"test "$actual" = expected"#,
+            "skip 'pending'",
+            vec!["assertion-change", "new-skip"],
+        ),
+    ] {
+        let diff = patch("scripts/test-api.sh", before, after);
+        assert_eq!(kinds(&diff), expected, "{before} -> {after}");
+        let inspection = diff::detect_with_images(&diff, |_| Ok(diff::Images::PatchOnly)).unwrap();
+        let body = expected_declaration(&inspection.findings)
+            .replace("<reason>", "Replacement keeps this behavior.");
+        let metadata = subject(HEAD, BASE, &body);
+        assert!(row_warnings(&inspection, &declared_rows(&declarations(&body))).is_empty());
+        admit(
+            metadata.clone(),
+            metadata,
+            &diff,
+            &confirmation(&diff, BASE, HEAD, &body),
+        )
+        .unwrap();
+    }
+}
+
+/// Kinds from the complete comparison, where both file images are available.
+fn compared(path: &str, before: &str, after: &str) -> Vec<String> {
+    let metadata = subject(HEAD, BASE, "");
+    let runner = ComparisonRunner::new(&patch(path, before, after), [metadata.clone(), metadata]);
+    let (_, _, inspected) = comparison(&runner, &context(), 7, HEAD).unwrap();
+    inspected.findings.into_iter().map(|f| f.kind).collect()
+}
+
+#[test]
+fn shell_syntax_does_not_hide_lost_tests_or_make_additions_cost_a_row() {
+    const ASSERTION: &[&str] = &["assertion-change"];
+    const DELETED: &[&str] = &["deleted-test:test_case"];
+    const SKIP: &[&str] = &["new-skip"];
+    let nested = |levels, text: &str| {
+        let (open, close) = ("\"$(python3 ".repeat(levels), ")\"".repeat(levels));
+        format!("python3 {open}{text}{close}")
+    };
+    let deep = nested(40, "x");
+    let repeated = nested(10, &"x".repeat(1000));
+    let long = format!("{} test_case", "x".repeat(100));
+    let mut wrong = Vec::new();
+    for (label, before, after, expected) in [
+        (
+            "a glob is not a block comment",
+            "for f in lib/*; do load \"$f\"; done\n[[ $a == 1 ]] || exit 1",
+            "for f in lib/*; do load \"$f\"; done",
+            ASSERTION,
+        ),
+        (
+            "a URL is not a line comment",
+            "fetch http://host/a; [[ $a == 1 ]]",
+            "fetch http://host/a; [[ -n $a ]]",
+            ASSERTION,
+        ),
+        (
+            "an array length is not a comment",
+            "[[ ${#items[@]} -eq 2 ]]",
+            "[[ ${#items[@]} -ge 0 ]]",
+            ASSERTION,
+        ),
+        (
+            "a quoted value spans lines",
+            "[[ $out == \"first\nsecond\" ]]",
+            "[[ $out == \"first\nother\" ]]",
+            ASSERTION,
+        ),
+        (
+            "whitespace in a quoted value is data",
+            "[ \"$a\" = 'b c' ]",
+            "[ \"$a\" = 'bc' ]",
+            ASSERTION,
+        ),
+        (
+            "a command continues after a backslash",
+            "assert_contains \"$out\" \\\n  'expected'",
+            "assert_contains \"$out\" \\\n  ''",
+            ASSERTION,
+        ),
+        (
+            "a condition continues after an operator",
+            "[[ $a == 1 &&\n  $b == 2 ]]",
+            "[[ $a == 1 &&\n  -n $b ]]",
+            ASSERTION,
+        ),
+        (
+            "a here-document carries the expected value",
+            "assert_output <<'EOF'\nexpected\nEOF",
+            "assert_output <<'EOF'\nother\nEOF",
+            ASSERTION,
+        ),
+        (
+            "an embedded program asserts",
+            "python3 - <<'PY'\nassert value == 42\nPY",
+            "python3 - <<'PY'\nassert value\nPY",
+            ASSERTION,
+        ),
+        (
+            "an if condition",
+            "if [[ $code -ne 0 ]]; then\n  fail code\nfi",
+            "if [[ $code -gt 9 ]]; then\n  fail code\nfi",
+            ASSERTION,
+        ),
+        (
+            "a command as the if condition",
+            "if ! run_guard; then\n  fail guard\nfi",
+            "if false; then\n  fail guard\nfi",
+            ASSERTION,
+        ),
+        (
+            "the failing branch",
+            "if [[ $code -ne 0 ]]; then\n  exit 1\nfi",
+            "if [[ $code -ne 0 ]]; then\n  echo ignored\nfi",
+            ASSERTION,
+        ),
+        (
+            "the failing command",
+            "run_guard || fail guard",
+            "run_guard || true",
+            ASSERTION,
+        ),
+        ("a search", "grep -qx expected out", "", ASSERTION),
+        ("arithmetic", "(( count == 2 ))", "(( count ))", ASSERTION),
+        (
+            "exit on error",
+            "set -euo pipefail",
+            "set -uo pipefail",
+            ASSERTION,
+        ),
+        (
+            "the final status",
+            "exit \"$failures\"",
+            "exit 0",
+            ASSERTION,
+        ),
+        (
+            "a grouped condition",
+            "{ [[ $a == 1 ]]; }",
+            "{ [[ -n $a ]]; }",
+            ASSERTION,
+        ),
+        (
+            "a test that is no longer called",
+            "test_case() {\n  run\n}\ntest_case",
+            "test_case() {\n  run\n}",
+            DELETED,
+        ),
+        (
+            "a printed name that is removed",
+            "test_case() { run; }\ntest_case\necho test_case",
+            "test_case() { run; }\ntest_case",
+            &[],
+        ),
+        (
+            "a commented call",
+            "test_case() {\n  run\n}\nrun_test test_case",
+            "test_case() {\n  run\n}\n# run_test test_case",
+            DELETED,
+        ),
+        (
+            "a test dropped from a list",
+            "for name in test_kept test_case; do \"$name\"; done",
+            "for name in test_kept; do \"$name\"; done",
+            DELETED,
+        ),
+        (
+            "a definition with its brace on the next line",
+            "function test_case\n{\n  run\n}",
+            "",
+            DELETED,
+        ),
+        (
+            "the second definition on a line",
+            "test_kept() { run; }; test_case() { run; }",
+            "test_kept() { run; }",
+            DELETED,
+        ),
+        (
+            "a call replaced by its name as text",
+            "test_case() { run; }\ntest_case",
+            "test_case() { run; }\necho test_case",
+            DELETED,
+        ),
+        (
+            "a name passed to a command that does not run it",
+            "test_case() { run; }\nrun_test test_case",
+            "test_case() { run; }\nnote test_case",
+            DELETED,
+        ),
+        (
+            "a call after a declaration",
+            "test_case() { run; }\nlocal x\ntest_case",
+            "test_case() { run; }\nlocal x",
+            DELETED,
+        ),
+        (
+            "a definition replaced by a second call",
+            "test_case() { run; }\ntest_case",
+            "test_case\ntest_case",
+            DELETED,
+        ),
+        ("a conditional skip", "", "have jq || skip 'no jq'", SKIP),
+        ("a skip split across lines", "", "sk\\\nip 'later'", SKIP),
+        ("a quoted skip split across lines", "", "\"sk\\\nip\"", SKIP),
+        ("an escaped skip", "", "\\skip", SKIP),
+        (
+            "a condition split across lines",
+            "[\\\n[ $a == 1 ]]",
+            "",
+            ASSERTION,
+        ),
+        (
+            "an operator split across lines",
+            "check |\\\n| stop",
+            "check",
+            ASSERTION,
+        ),
+        ("nesting past the limit", "", &deep, SKIP),
+        ("a command name past the limit", "", &long, SKIP),
+        ("repeated program text past the limit", "", &repeated, SKIP),
+        (
+            "a skip inside a one-line if",
+            "",
+            "if missing; then exit 77; fi",
+            SKIP,
+        ),
+        (
+            "a new call and assertion",
+            "test_case() {\n  run\n}\ntest_case",
+            "test_case() {\n  run\n  [[ $a == 1 ]]\n}\ntest_new() { run; }\ntest_case\ntest_new",
+            &[],
+        ),
+        (
+            "text written by a here-document",
+            "cat >stub <<'EOF'\nif busy; then exit 1; fi\nskip\nEOF",
+            "cat >stub <<'EOF'\nif busy; then exit 2; fi\nskip\nskip\nEOF",
+            &[],
+        ),
+        (
+            "comments and layout",
+            "# it's old\n[[ $a == 1 ]] \\\n  || exit 1 # don't",
+            "# it isn't\n[[ $a == 1 ]]   || exit 1 # can't",
+            &[],
+        ),
+        (
+            "helper code",
+            "run() {\n  case $1 in\n    a) echo $((1 << 2)) ;;\n  esac\n}",
+            "run() {\n  case $1 in\n    b) echo $((1 << 3)) ;;\n  esac\n}",
+            &[],
+        ),
+    ] {
+        let found = compared("tests/runner.sh", before, after);
+        if found != expected {
+            wrong.push(format!("{label}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn optional_rows_describe_additions_and_helpers_without_covering_removals() {
+    let diff = added_and_modified_tests()
+        + &patch("tests/helper.py", "VALUE = 1", "VALUE = 2")
+        + "diff --git a/tests/gone.rs b/tests/gone.rs\ndeleted file mode 100644\n--- a/tests/gone.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-#[test] fn gone() {}\n";
+    let body = "## Test changes\n- tests/new.rs | test-addition | Exercise new input.\n- tests/old.rs | test-addition | Exercise extra input.\n- tests/helper.py | fixture-change | Update the expected value.\n- tests/gone.rs | test-addition | This row is stale.";
+    let inspection = diff::detect_with_images(&diff, |_| Ok(diff::Images::PatchOnly)).unwrap();
+    assert_eq!(
+        expected_declaration(&inspection.findings),
+        "## Test changes\n\n- tests/gone.rs | deleted-test | <reason>"
+    );
+    let metadata = subject(HEAD, BASE, body);
+    assert!(
+        admit(
+            metadata.clone(),
+            metadata,
+            &diff,
+            &confirmation(&diff, BASE, HEAD, body)
+        )
+        .is_err()
+    );
+    let warnings = row_warnings(&inspection, &declared_rows(&declarations(body)));
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(
+        warnings[0].lines().skip(1).collect::<Vec<_>>(),
+        vec!["- tests/gone.rs | test-addition"]
+    );
+}
