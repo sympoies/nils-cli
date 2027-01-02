@@ -421,6 +421,17 @@ epoch. Binding revisions, timestamps, successful materialization and an old
 `last_published` receipt do not substitute for that evidence. Unknown broker
 fields are not copied into checkpoints or recovery receipts.
 
+With a launch checkpoint, neither automatic recovery nor account recheck
+adopts a publication from a different authority epoch. A verified receipt
+proves delivery but cannot establish which epoch came first. Generation
+numbers are comparable only within one epoch.
+
+To recover manually, preserve any draft, wait for an idle session with an
+empty composer, and run `agent-session restart <session>` on the same account.
+The guarded restart records the verified publication as the new runtime's
+checkpoint. Readiness admits input. Only a successful provider turn confirms
+model health.
+
 Compatibility launches remain supported without this capability. A runtime
 without a launch checkpoint cannot tell which generation it holds, so it has
 no baseline to compare against. Its receipt records no baseline and, on its

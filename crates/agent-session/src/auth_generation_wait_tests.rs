@@ -1,6 +1,6 @@
 //! Elapsed-time publication wait; controller cadence must not consume it early.
 use super::*;
-use pretty_assertions::assert_eq;
+use pretty_assertions::{assert_eq, assert_ne};
 
 #[test]
 fn credential_wait_delayed_publication_survives_rapid_ticks_and_restarts_once() {
@@ -185,6 +185,111 @@ fn credential_wait_adopts_a_generation_delivered_before_the_revoke() {
     let effects = log(tmp.path());
     assert_eq!(effects.matches("new-session").count(), 2);
     assert!(!effects.contains("send-keys"));
+}
+
+#[test]
+fn credential_wait_changed_epoch_delivered_before_oauth_revoke() {
+    use crate::auth_incident::{auto_settle, failover, recovery};
+    use crate::claude_account::generation;
+
+    let lock = GlobalStateLock::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let _broker = broker(root, &lock);
+    let context = context(root);
+    let tmux = fake_tmux(root);
+    let record = launched_runtime(&context, root, &tmux, true);
+    let baseline = generation::baseline(&record).unwrap();
+
+    // All stores agree on the delivered snapshot. The receipt does not
+    // establish which epoch follows the other.
+    publish(root, 2);
+    let mut publication = generation::tests::envelope(2);
+    for pointer in [
+        "/state/authority/version",
+        "/state/publication/target",
+        "/state/publication/last_published/version",
+    ] {
+        publication.pointer_mut(pointer).unwrap()["authority_epoch"] =
+            json!("20000000-0000-4000-8000-000000000002");
+    }
+    fs::write(root.join("credential-state.json"), publication.to_string()).unwrap();
+    let delivered = generation::published("alpha").unwrap().unwrap();
+    assert_eq!(delivered.host_id, baseline.host_id);
+    assert_eq!(delivered.account, baseline.account);
+    assert_eq!(
+        delivered.version.authority_id,
+        baseline.version.authority_id
+    );
+    assert_ne!(
+        delivered.version.authority_epoch,
+        baseline.version.authority_epoch
+    );
+
+    claude_hook(
+        &context,
+        &launch_id(&record).unwrap(),
+        json!({"hook_event_name": "StopFailure", "error": "authentication_failed",
+            "last_assistant_message": "OAuth access token has been revoked",
+            "session_id": CONVERSATION}),
+    );
+    let incident = crate::auth_incident::view(&context, &record).unwrap();
+    assert!(incident.oauth_revoked);
+    let start = incident
+        .observed_at
+        .parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_second();
+    let before = log(root);
+    for age in [0, 30, 119, 120, 600] {
+        let now = start + age;
+        auto_settle::tick(&context, &record, now).unwrap();
+        tick(&context, &record, &tmux, now);
+        failover::tick(&context, &record, &tmux, now).unwrap();
+        let receipt = recovery_receipt(&context);
+        if age < 120 {
+            assert_eq!(receipt["state"], "waiting_generation");
+            assert_eq!(receipt["last_reason"], "newer_publication_pending");
+        } else {
+            assert_eq!(receipt["state"], "blocked");
+            assert_eq!(receipt["last_reason"], "publication_deadline");
+        }
+        assert!(receipt["replacement"].is_null());
+        assert!(receipt["continuation"].is_null());
+        assert_eq!(receipt["replayed"], false);
+    }
+    let incident = crate::auth_incident::view(&context, &record).unwrap();
+    let schedule = serde_json::to_value(incident.auto_settle).unwrap();
+    assert_eq!(schedule["state"], "exhausted");
+    assert_eq!(
+        schedule["attempts"][2]["result"],
+        "credentials_not_republished"
+    );
+    assert_eq!(
+        recovery::ensure_input_allowed(&context, &record)
+            .unwrap_err()
+            .code(),
+        "auth-quarantined"
+    );
+    assert_eq!(provider_probes(root), 0);
+    assert_only_focus_checks(root, &record, &before, 1);
+
+    // An explicit same-account restart captures a fresh launch checkpoint.
+    let _observations = tmux.synchronous_observations();
+    let launch = launch_id(&record).unwrap();
+    let exited = tmux.observe_provider_exit(&context, &launch);
+    let watcher = on_relaunched_prompt(&context, root, &launch);
+    restart(&context, &restart_args(&tmux, false, 10)).unwrap();
+    exited.join().unwrap();
+    watcher.join().unwrap();
+    let current = load_session_record(&context, ID).unwrap();
+    assert_eq!(generation::baseline(&current), Some(delivered));
+    assert!(recovery::ensure_input_allowed(&context, &current).is_ok());
+    assert_eq!(log(root)[before.len()..].matches("new-session").count(), 1);
+    assert_eq!(
+        fs::read_to_string(root.join("pasted-input")).unwrap(),
+        "/exit"
+    );
 }
 
 #[test]
