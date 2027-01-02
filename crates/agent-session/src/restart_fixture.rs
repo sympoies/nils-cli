@@ -109,13 +109,16 @@ impl Drop for FakeTmux {
 /// marker makes the next launch fail, a `stall` marker stalls pane identity
 /// observations and a `stall-status` marker stalls `has-session`. An
 /// `echo-paste` marker instead models a composer accepting a fresh prompt and
-/// clearing it on Enter.
+/// clearing it on Enter. A pending `clear-requested` does this for one command.
 pub(super) fn fake_tmux(root: &Path) -> FakeTmux {
     let script = format!(
         r#"#!/bin/sh
 root={root}
 printf '%s\n' "$*" >> "$root/tmux.log"
 stop_pane() {{ kill -- "-$(cat "$root/pane")" 2>/dev/null; rm -f "$root/running"; }}
+show_composer() {{
+  printf '%s\n' '────────────────────' "❯$(printf '\302\240')$1" '────────────────────' '  status' > "$root/screen"
+}}
 if [ -f "$root/exit-on-probe" ] && [ "$1" = display-message ]; then
   stop_pane
   rm -f "$root/exit-on-probe"
@@ -190,13 +193,22 @@ case "$1" in
     done
     [ "$#" -eq 0 ] || exit 1 ;;
   capture-pane) cat "$root/screen" ;;
-  load-buffer) cat "$4" >> "$root/pasted-input" ;;
-  paste-buffer) [ -f "$root/echo-paste" ] && printf '%s\n' '────────────────────' "❯$(printf '\302\240')$(tail -n 1 "$root/pasted-input")" '────────────────────' '  status' > "$root/screen" ;;
+  load-buffer) tee "$root/buffer" < "$4" >> "$root/pasted-input" ;;
+  paste-buffer)
+    if [ -f "$root/clear-requested" ]; then
+      show_composer "$(cat "$root/buffer")"
+    elif [ -f "$root/echo-paste" ]; then
+      show_composer "$(tail -n 1 "$root/pasted-input")"
+    fi ;;
   send-keys) case " $* " in *" Enter "*)
-    if [ -f "$root/clear-requested" ]; then rm -f "$root/clear-requested"; exit 0; fi
+    if [ -f "$root/clear-requested" ]; then
+      rm -f "$root/clear-requested"
+      show_composer ""
+      exit 0
+    fi
     if [ -f "$root/exit-dialog" ]; then cp "$root/exit-dialog" "$root/screen"; exit 0; fi
     if [ -f "$root/echo-paste" ]; then
-      printf '%s\n' '────────────────────' "❯$(printf '\302\240')" '────────────────────' '  status' > "$root/screen"
+      show_composer ""
     else [ -f "$root/hold-exit" ] || stop_pane; fi ;;
     *" Escape "*)
       if [ -f "$root/exit-dialog" ] && cmp -s "$root/screen" "$root/exit-dialog"; then

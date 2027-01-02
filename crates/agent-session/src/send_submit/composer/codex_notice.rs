@@ -1,5 +1,5 @@
-//! Logical checkpoints for a Codex notice candidate, including hidden blank cells.
-use super::{DIALOG_HINTS, codex_composer, known_multiline_input, styled_text};
+//! Logical checkpoints for a Codex paste, including hidden blank cells.
+use super::{DIALOG_HINTS, codex_composer, known_multiline_prompt_input, styled_text};
 use unicode_width::UnicodeWidthChar;
 
 pub(crate) struct NoticeCursorPath {
@@ -14,6 +14,11 @@ pub(crate) struct NoticeCursorPath {
 /// Normal captures retain physical cursor coordinates. A row that cannot be
 /// reconstructed exactly (including an unsupported wrap) cannot authorize keys.
 pub(crate) fn codex_notice_cursor_path(pane: &str, text: &str) -> Option<NoticeCursorPath> {
+    crate::notice::parse_notice(text)?;
+    codex_paste_cursor_path(pane, text)
+}
+
+pub(crate) fn codex_paste_cursor_path(pane: &str, text: &str) -> Option<NoticeCursorPath> {
     let (plain, _) = styled_text(pane)?;
     let lines: Vec<_> = plain.lines().collect();
     let start = lines.iter().rposition(|row| row.starts_with('›'))?;
@@ -57,7 +62,7 @@ pub(crate) fn codex_notice_cursor_path(pane: &str, text: &str) -> Option<NoticeC
     }
     logical_pane.push_str(&format!("› {header}\n"));
     logical_pane.push_str(&lines[header_end + 1..].join("\n"));
-    if known_multiline_input("codex", &logical_pane, text).as_deref() != Some(text) {
+    if known_multiline_prompt_input("codex", &logical_pane, text).as_deref() != Some(text) {
         return None;
     }
     let mut rows = Vec::with_capacity(logical_rows.len());
@@ -86,7 +91,6 @@ pub(crate) fn codex_notice_cursor_path(pane: &str, text: &str) -> Option<NoticeC
 }
 
 fn collapsed_notice_label(lines: &[&str], text: &str) -> Option<String> {
-    crate::notice::parse_notice(text)?;
     // Codex 0.162.1 apply_paste normalizes line endings, counts Unicode
     // scalars and collapses pastes exceeding 1000 characters into one element.
     let characters = text

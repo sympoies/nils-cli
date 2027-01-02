@@ -11,6 +11,7 @@ const DRAFT: &str = "synthetic human draft";
 #[derive(Clone, Copy, Debug)]
 enum Scenario {
     Draft,
+    EditAfterPaste,
     VisibleDialog,
     ReportedDialog,
     Unread,
@@ -96,7 +97,9 @@ fn install_fixture_tmux(
 root=${0%/*}
 case "$1" in
   has-session) printf '.\n' >> "$root/status-probes" ;;
-  capture-pane) cat "$root/pane" ;;
+  capture-pane)
+    cat "$root/pane"
+    case "$*" in *display-message*) cat "$root/cursor" ;; esac ;;
   show-environment)
     while [ "$#" -ge 4 ]; do
       cat "$root/$4"
@@ -106,8 +109,24 @@ case "$1" in
   load-buffer)
     if [ -e "$root/fail-paste" ] && grep -q 'Synthetic first prompt' "$4"; then exit 1; fi
     cat "$4" > "$root/buffer" ;;
-  paste-buffer) cat "$root/buffer" >> "$root/pane" ;;
+  paste-buffer)
+    text=$(cat "$root/buffer")
+    if [ -f "$root/typed" ]; then text="$text$(cat "$root/typed")"; fi
+    if grep -q '^›' "$root/pane"; then
+      printf '› %s\n\n  synthetic footer\n' "$text" > "$root/pane"
+    else
+      printf '%s\n❯ %s\n%s\n' '────────────────────────────────' "$text" '────────────────────────────────' > "$root/pane"
+    fi ;;
   send-keys)
+    # Codex cursor checkpoints for the two-line initial prompt.
+    if [ "$4" = -N ]; then
+      case "$5 $6" in
+        *Left) echo '2 0' ;;
+        '23 Right') echo '2 1' ;;
+        *Right) echo '13 1' ;;
+      esac > "$root/cursor"
+      exit
+    fi
     printf '%s\n' "$4" >> "$root/keys"
     cat "$root/buffer" >> "$root/submissions"
     printf '\n' >> "$root/submissions"
@@ -144,6 +163,9 @@ async fn check_clear(
     let pane_before = pane(agent, scenario);
     fs::write(&pane_path, &pane_before).unwrap();
     install_fixture_tmux(&tmp, &context, &record, &tmux);
+    if matches!(scenario, Scenario::EditAfterPaste) {
+        fs::write(tmp.path().join("typed"), format!(" {DRAFT}")).unwrap();
+    }
 
     let dir = session_dir(&context, &record.id);
     let activity_path = dir.join("activity.json");
@@ -223,8 +245,23 @@ async fn check_clear(
             Some(code),
             "{agent:?} {scenario:?}: {result:?}"
         );
-        assert_eq!(fs::read_to_string(&pane_path).unwrap(), pane_before);
-        assert!(!tmp.path().join("buffer").exists());
+        if matches!(scenario, Scenario::EditAfterPaste) {
+            let slash = if agent == AgentKind::Claude {
+                "/clear"
+            } else {
+                "/new"
+            };
+            assert_eq!(
+                fs::read_to_string(&pane_path).unwrap(),
+                pane(agent, Scenario::Draft).replace(DRAFT, &format!("{slash} {DRAFT}"))
+            );
+            let receipt = &result.as_ref().unwrap_err().details().unwrap()["receipt"];
+            assert_eq!(receipt["outcome"], "refused");
+            assert!(receipt["clear_submitted_at"].is_null());
+        } else {
+            assert_eq!(fs::read_to_string(&pane_path).unwrap(), pane_before);
+            assert!(!tmp.path().join("buffer").exists());
+        }
         assert!(!tmp.path().join("keys").exists());
         assert!(live(&context, &record).unwrap().is_none());
         for (path, bytes) in protected.iter().zip(before) {
@@ -256,6 +293,19 @@ async fn check_clear(
             fs::read_to_string(tmp.path().join("buffer")).unwrap(),
             slash_command
         );
+    }
+}
+
+#[tokio::test]
+async fn clear_admission_preserves_text_typed_after_native_command_paste() {
+    for agent in [AgentKind::Codex, AgentKind::Claude] {
+        check_clear(
+            agent,
+            Scenario::EditAfterPaste,
+            false,
+            Some("send-composer-mismatch"),
+        )
+        .await;
     }
 }
 
@@ -393,6 +443,7 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
     // Editors end a file with a newline; the provider records the prompt without it,
     // so the sent text and both receipts cover the trimmed prompt (#4560).
     fs::write(&prompt, format!("{PROMPT}\n")).unwrap();
+    fs::write(tmp.path().join("cursor"), "13 1\n").unwrap();
     install_fixture_tmux(&tmp, &context, &record, &tmux);
     let pane_before = pane(
         agent,
@@ -663,6 +714,54 @@ async fn check_initial_prompt(agent: AgentKind, scenario: InitialPrompt) {
 async fn clear_initial_prompt_refuses_and_preserves_a_draft() {
     for agent in [AgentKind::Codex, AgentKind::Claude] {
         check_initial_prompt(agent, InitialPrompt::Draft).await;
+    }
+}
+
+#[test]
+fn clear_initial_prompt_preserves_text_typed_after_paste() {
+    let lock = GlobalStateLock::new();
+    let _broker = EnvGuard::remove(&lock, "AGENT_SESSION_CODEX_ACCOUNT_BROKER");
+    for agent in [AgentKind::Claude, AgentKind::Codex] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (context, record, tmux) = tests::fixture(&tmp, agent);
+        install_fixture_tmux(&tmp, &context, &record, &tmux);
+        let prompt = tmp.path().join("prompt");
+        fs::write(&prompt, "Synthetic prompt").unwrap();
+        let pane_file = tmp.path().join("pane");
+        fs::write(&pane_file, pane(agent, Scenario::Clean)).unwrap();
+        fs::write(tmp.path().join("typed"), format!(" {DRAFT}")).unwrap();
+        let options = ClearOptions {
+            initial_prompt_file: Some(prompt),
+            ..Default::default()
+        };
+        let mut attempt = clear::Attempt::start(&context, &record, &options).unwrap();
+        attempt.confirmed_clear("new-conversation").unwrap();
+        let lock = acquire_session_record_lock(&context, &record.id).unwrap();
+        let result = attempt.submit_prompt(&context, &record, &tmux, lock);
+        assert!(!tmp.path().join("keys").exists());
+        let err = attempt.finish(Err(result.unwrap_err())).unwrap_err();
+        assert_eq!(err.code(), "send-composer-mismatch");
+        let details = err.details().unwrap();
+        assert_eq!(details["receipt"]["prompt_sent"], false);
+        assert_eq!(details["receipt"]["outcome"], "clear-confirmed");
+        assert_eq!(details["pasted"], true);
+        assert_eq!(details["cleared"], false);
+        assert_eq!(details["submitted"], false);
+        assert_eq!(details["safe_to_retry"], false);
+        let mut retry = clear::Attempt::start(&context, &record, &options).unwrap();
+        let lock = acquire_session_record_lock(&context, &record.id).unwrap();
+        assert_eq!(
+            retry
+                .submit_prompt(&context, &record, &tmux, lock)
+                .unwrap_err()
+                .code(),
+            "send-composer-not-empty"
+        );
+        assert!(!tmp.path().join("keys").exists());
+        assert_eq!(
+            fs::read_to_string(&pane_file).unwrap(),
+            pane(agent, Scenario::Draft).replace(DRAFT, &format!("Synthetic prompt {DRAFT}"))
+        );
     }
 }
 

@@ -6,7 +6,7 @@ use super::{
 use unicode_width::UnicodeWidthChar;
 
 mod codex_notice;
-pub(crate) use codex_notice::codex_notice_cursor_path;
+pub(crate) use codex_notice::{codex_notice_cursor_path, codex_paste_cursor_path};
 mod command_ui;
 pub(super) mod placeholder;
 pub(super) mod terminal_wrap;

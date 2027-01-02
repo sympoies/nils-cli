@@ -32,7 +32,7 @@ pub(crate) use composer::{
     known_multiline_cursor_holds, known_multiline_input, known_multiline_prompt_input,
     wrapped_composer_occupied,
 };
-pub(crate) use composer::{codex_notice_cursor_path, command_ui_observed};
+pub(crate) use composer::{codex_notice_cursor_path, codex_paste_cursor_path, command_ui_observed};
 
 /// Leading non-whitespace characters used to find the text again. Short enough
 /// to stay ahead of any provider rewriting further into a long text, long enough

@@ -38,9 +38,10 @@ use serde_json::json;
 use crate::{
     CliContext, CliError, ProviderResume, SessionRecord, acquire_session_record_lock, activity,
     canonical_provider_resume_args,
-    cli::{AgentKind, ClearOptions, ConversationArgs, SpecialKey},
-    codex_app_server, coordination, ensure_same_session_identity, load_session_record, send_guard,
-    session_dir, write_private_file, write_session_record,
+    cli::{AgentKind, ClearOptions, ConversationArgs},
+    codex_app_server, coordination, ensure_same_session_identity, load_session_record,
+    send::input::ConversationInputError,
+    send_guard, session_dir, write_private_file, write_session_record,
 };
 
 const LIVE_FILE: &str = "provider-conversation.json";
@@ -628,7 +629,7 @@ fn transition(
                 admit_clear(context, &current, &tmux, deadline, options, attempt)
             })();
             match result {
-                Err(err) if deadline.is_some() && waitable(&err) => {
+                Err(err) if deadline.is_some() && attempt.admitting() && waitable(&err) => {
                     let remaining = deadline
                         .expect("wait requested")
                         .saturating_duration_since(Instant::now());
@@ -978,14 +979,18 @@ fn admit_clear(
     // The provider observer needs the record lock to commit the new identity.
     // The enhanced clear's input fence remains held while that lock is released.
     crate::send::input::send_conversation_input_unlocked(
-        context, current, Some(if codex { "/new" } else { "/clear" }),
-        &[SpecialKey::Enter], tmux, None, (crate::PasteMode::Raw, None),
+        context, current, if codex { "/new" } else { "/clear" },
+        tmux, None, crate::PasteMode::Raw,
     )
-    .map_err(|err| {
-        if enhanced {
+    .map_err(|err| match err {
+        ConversationInputError::Refused(err) => {
+            attempt.refused_clear();
+            err
+        }
+        ConversationInputError::Unconfirmed(_) if enhanced =>
             error("conversation-clear-submission-unconfirmed",
-                  "native clear submission is unconfirmed; inspect the provider and use rebind before retrying clear", current)
-        } else { err }
+                  "native clear submission is unconfirmed; inspect the provider and use rebind before retrying clear", current),
+        ConversationInputError::Unconfirmed(err) => err,
     })
 }
 
@@ -1365,7 +1370,10 @@ mod tests {
                 r#"#!/bin/sh
 printf '%s\n' "$@" >> {calls}
 case "$1" in
-  capture-pane) printf '%s\n' '────────────────────' '❯ ' '────────────────────' ;;
+  load-buffer) cat "$4" > "$0.buffer" ;;
+  paste-buffer) cat "$0.buffer" > "$0.input" ;;
+  capture-pane) printf '%s\n' '────────────────────' "❯ $(cat "$0.input" 2>/dev/null)" '────────────────────' ;;
+  send-keys) : > "$0.input" ;;
   show-environment)
     while [ "$#" -ge 4 ]; do
       case "$4" in

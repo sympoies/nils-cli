@@ -1,4 +1,4 @@
-//! Prove Codex's logical notice text before submitting or deleting its paste.
+//! Prove Codex's logical paste before submitting a clear prompt or handling a notice.
 use super::{Admission, observation};
 use crate::{POST_PASTE_KEY_SETTLE_DELAY, run_status_with_timeout, send_submit};
 use std::{process::Command, thread, time::Instant};
@@ -16,7 +16,13 @@ impl Admission<'_> {
         } else {
             send_submit::known_multiline_input("codex", &pane, text)?
         };
-        let path = send_submit::codex_notice_cursor_path(&pane, &input)?;
+        crate::notice::parse_notice(&input)?;
+        self.codex_paste_input(&pane, &input, stage)
+    }
+
+    pub(super) fn codex_paste_input(&self, pane: &str, input: &str, stage: &str) -> Option<String> {
+        let target = format!("{}:0.0", self.record.tmux_session);
+        let path = send_submit::codex_paste_cursor_path(pane, input)?;
         let navigate = |key: &str, count: usize, endpoint: (usize, usize)| -> Option<()> {
             self.identity(stage).ok()?;
             if count > 0 {
@@ -32,7 +38,7 @@ impl Admission<'_> {
                     &target,
                     self.timeout(stage).ok()?,
                 )?;
-                send_submit::codex_notice_cursor_path(&current, &input)?;
+                send_submit::codex_paste_cursor_path(&current, input)?;
                 if cursor == endpoint {
                     return Some(());
                 }
@@ -61,6 +67,6 @@ impl Admission<'_> {
             navigate("Right", count, endpoint)?;
         }
         self.identity(stage).ok()?;
-        Some(input)
+        Some(input.to_owned())
     }
 }
