@@ -15,40 +15,44 @@ authority. The GUI grant does not prove that a daemon's CLI grant is ready.
 macOS tracks signed code using its designated requirement, including signing
 identifier and signer. See Apple's
 [code identity reference](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
-Official v4.4.0, v4.8.0, and v4.9.6 assets use team `FWJYW4S8P8`; the app identifier is
-unchanged. The strict lock and installed signatures still need verification.
-The v4.9.6 CLI requires the archive's `libswiftCompatibilitySpan.dylib` beside
+Official v4.4.0, v4.8.0, v4.9.6, and v4.11.1 assets use team `FWJYW4S8P8`; the app
+identifier is unchanged. The strict lock and installed signatures still need verification.
+The v4.11.1 CLI requires the archive's `libswiftCompatibilitySpan.dylib` beside
 the executable. The lock binds its exact digest, signing authority/team and all
 locked architectures (arm64 and x86_64). Install, verification, execution and rollback assess the
 complete CLI runtime; copying the executable alone is insufficient.
 Do not re-sign assets, edit TCC databases, reset grants, or disable trust gates.
 
-## v4.9.6 review and typing expectations
+## v4.11.1 review and interaction expectations
 
-The [official release](https://github.com/openclaw/Peekaboo/releases/tag/v4.9.6)
-was published on 2026-10-20. Archive digests and signing metadata come from
-its `ASSET-INVENTORY.json` and `SIGNING-MANIFEST.json`; executable and sidecar
-digests are computed from the downloaded archives. Both app and CLI now contain
-arm64 and x86_64 slices. The sidecar no longer contains an arm64e slice.
-Native signature, notarization, permission continuity, and interaction checks
-remain resident acceptance responsibilities.
+The [official release](https://github.com/openclaw/Peekaboo/releases/tag/v4.11.1)
+was published on 2026-12-23. Archive digests and signing metadata come from its
+`ASSET-INVENTORY.json` and `SIGNING-MANIFEST.json`; executable and sidecar digests
+are computed from the downloaded archives. App, CLI and sidecar contain arm64
+and x86_64 slices. Native signature, notarization, permission continuity, and
+interaction checks remain resident acceptance responsibilities.
 
-The [v4.8.0 to v4.9.6 changelog](https://github.com/openclaw/Peekaboo/blob/v4.9.6/CHANGELOG.md)
-contains relevant improvements:
+The [v4.9.6 to v4.11.1 changelog](https://github.com/openclaw/Peekaboo/blob/v4.11.1/CHANGELOG.md)
+changes how some admitted commands behave:
 
-- v4.9.0 fixes signed typing receipts for already-empty clears and already-satisfied
-  caret moves, aligns native/Bridge literal replacement eligibility, and updates
-  AXorcist modifier handling. Foreground file dialogs retain parent-window ownership.
-- v4.9.0 preserves accepted dispatch evidence after unchanged readback and keeps
-  response-loss/pending-operation outcomes indeterminate and unsafe to retry.
-- v4.9.4–v4.9.5 improve granted app-host selection and declare route-specific
-  typing/paste/key permission needs.
+- `click --foreground` stays in the selected window and no longer adds clicks
+  while trying to focus a text field.
+- `menu click` with a window selector now needs `--foreground`, and a disabled
+  item is an error.
+- `scroll --on` needs an exact element ID and refuses OCR text.
+- `type` can confirm an insertion in an exact window instead of exiting 1.
+- A blank or missing option value fails before anything runs.
+- Capture autoclean and snapshot cleanup no longer remove unrelated files.
+- MCP `app` refuses a bulk quit without foreground authority and refuses
+  conflicting targets.
+- `mcp serve` can also serve HTTP. The adapter always selects stdio.
+- MCP `click` and `press` accept `accept_dispatched`, which reports an
+  unverified dispatch as success. The adapter refuses it.
 
-These changes may improve typing reliability and receipt accuracy, but the
-changelog does not claim a general fix for stale focused-element refusals or
+The changelog does not claim a general fix for stale focused-element refusals or
 foreground typing that lands while returning indeterminate/exit 70. Do not treat
-this upgrade as proof that either symptom is resolved. Existing stale-focus
-and uncertain-mutation guards remain in force pending native acceptance.
+this upgrade as proof that either symptom is resolved. Existing stale-focus and
+uncertain-mutation guards remain in force pending native acceptance.
 
 ## Establish the accepted baseline
 
@@ -63,8 +67,8 @@ candidate_bin="$candidate_target_dir/release/macos-agent"
 "$candidate_bin" doctor --strict --format json
 ```
 
-The candidate lock authorizes the exact v4.8.0 predecessor and retains the
-v4.4.0 rollback tuple. Before installing v4.9.6, confirm that the current receipt
+The candidate lock authorizes the exact v4.9.6 predecessor and retains the
+v4.8.0 and v4.4.0 rollback tuples. Before installing v4.11.1, confirm that the current receipt
 is still the intended authenticated predecessor. `backend verify`
 establishes the stable CLI from that authenticated receipt when migrating a
 version-specific CLI layout, and restarts one owned app. It does not
@@ -97,9 +101,8 @@ probe. GUI doctor readiness alone does not establish CLI permission readiness.
 ```
 
 Maintenance follows the latest stable upstream release through an exact-lock
-PR. The maintainer schedules native acceptance after release; merging a lock
-update does not establish native interaction acceptance. The resident tester
-checks the following before accepting the installed candidate:
+PR. That PR merges only after the resident tester has accepted the candidate,
+built from the PR's own commit, by checking the following:
 
 - With unchanged signing identity and stable paths, no new permission prompt
   appears during upgrade, restart, or interaction, and strict doctor is ready.
@@ -112,6 +115,14 @@ checks the following before accepting the installed candidate:
 - Explicitly recheck `BRIDGE_UNAVAILABLE` for app runtime and `CAPTURE_FAILED`
   for daemon runtime. Use `exec --runtime app` or `exec --runtime daemon`;
   `doctor` and `capabilities` have no `--runtime` option.
+- In disposable directories, `capture live` and `capture video` leave unrelated
+  files alone, and a blank `--path` is refused without writing anything.
+- With two disposable windows of one app, `click --foreground` reaches only the
+  selected window.
+- MCP `app` refuses a bulk quit and quits no unrelated application.
+- `see` and `see --mode multi --json` without an output path are refused, and
+  `see --app <app> --json` leaves the Desktop unchanged.
+- While `macos-agent mcp` runs, the backend holds no listening TCP socket.
 - Test rollback with the authenticated predecessor; permission readiness and
   the single-app invariant survive the rollback too.
 

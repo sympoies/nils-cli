@@ -8,7 +8,7 @@ use tempfile::TempDir;
 
 use crate::common::MacosAgentHarness;
 
-/// Saves like Peekaboo 4.9.6: to `--path` when given, otherwise to the Desktop,
+/// Saves like Peekaboo 4.11.1: to `--path` when given, otherwise to the Desktop,
 /// while the JSON result reports null paths.
 const FAKE_PEEKABOO: &str = r#"#!/bin/sh
 case " $* " in *" see "*) ;; *) echo '{"success":true}'; exit 0 ;; esac

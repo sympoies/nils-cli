@@ -74,8 +74,8 @@ fn repository_contains_a_complete_immutable_peekaboo_lock() {
 
     assert_eq!(lock["schema_version"], 2);
     assert_eq!(lock["repository"], "https://github.com/openclaw/Peekaboo");
-    assert_eq!(lock["tag"], "v4.9.6");
-    assert_eq!(lock["commit"], "e08807d08c956471012b595a4d2bddb4dc8031ea");
+    assert_eq!(lock["tag"], "v4.11.1");
+    assert_eq!(lock["commit"], "587d099aebfad9b5b8764858f3b301d0fe800632");
     assert_eq!(lock["minimum_macos"], "15.0");
     assert_eq!(lock["assets"].as_array().map(Vec::len), Some(2));
     assert_eq!(lock["assets"][0]["notarization"]["policy"], "required");
@@ -84,11 +84,11 @@ fn repository_contains_a_complete_immutable_peekaboo_lock() {
         lock["assets"][0]["runtime_libraries"],
         serde_json::json!([{
             "name":"libswiftCompatibilitySpan.dylib",
-            "sha256":"1494ac3b87798ace618b601779624c43a85cc9644fa9f2f35554aa06cd3bdf42",
+            "sha256":"158dcbbd2908621c8639f20136368c367ea38fa316ba979ee5c1903379c97c6b",
             "architectures":["arm64", "x86_64"]
         }])
     );
-    assert_eq!(lock["rollback_releases"].as_array().map(Vec::len), Some(2));
+    assert_eq!(lock["rollback_releases"].as_array().map(Vec::len), Some(3));
     assert_eq!(lock["rollback_releases"][0]["tag"], "v4.4.0");
     assert_eq!(
         lock["rollback_releases"][0]["commit"],
@@ -99,6 +99,11 @@ fn repository_contains_a_complete_immutable_peekaboo_lock() {
         lock["rollback_releases"][1]["commit"],
         "4d43dc9d80cd2aa3787a27f54b76d692db1dcf8f"
     );
+    assert_eq!(lock["rollback_releases"][2]["tag"], "v4.9.6");
+    assert_eq!(
+        lock["rollback_releases"][2]["commit"],
+        "e08807d08c956471012b595a4d2bddb4dc8031ea"
+    );
     for asset in lock["assets"].as_array().expect("assets") {
         assert_eq!(
             asset["architectures"],
@@ -108,13 +113,13 @@ fn repository_contains_a_complete_immutable_peekaboo_lock() {
     for (index, archive, executable) in [
         (
             0,
-            "01bdd139b7b010630378bbf0e31f54f38fde4501a5805b2bf66b64521b7ceca2",
-            "8905299aabe23649dc259a30863f11a02ea66d4e90024260a12c5ceb1fdf8e01",
+            "12dcda62c5120eaabef1343e52ce5f0491110c5eaf759b7b58bb88bcb8883517",
+            "0f398eb4a8be3d907b82be2d4d9b1d6965f550f87e5ca2681e94824eb00f1e7f",
         ),
         (
             1,
-            "eab12d6ffa348de3b74e4f69ea420a63611ceab198a4aea81e1c166e7089eaed",
-            "5d22f2f67befcea9b48cd1ce7dbb6bd9aad7addb648a1cb459ddb20b0412c5ae",
+            "01bb2b6c7ecec784c146a7b832f24549235c6aa05397e1e24205b882add697ee",
+            "68ccf8d170d6fc0c22eff3fd84a2a754113fccc69592d7b0d51c8f47dd454bb2",
         ),
     ] {
         assert_eq!(lock["assets"][index]["sha256"], archive);

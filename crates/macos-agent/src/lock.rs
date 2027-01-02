@@ -447,10 +447,10 @@ mod tests {
     #[test]
     fn embedded_lock_is_complete_and_immutable() {
         let lock = PeekabooLock::embedded().expect("embedded lock");
-        assert_eq!(lock.tag, "v4.9.6");
+        assert_eq!(lock.tag, "v4.11.1");
         assert_eq!(lock.assets.len(), 2);
         assert_eq!(lock.cli_asset().architectures, ["arm64", "x86_64"]);
-        assert_eq!(lock.cli_asset().bridge_build, "4.9.6 (4.9.6)");
+        assert_eq!(lock.cli_asset().bridge_build, "4.11.1 (4.11.1)");
         assert_eq!(
             lock.cli_asset().notarization.policy,
             NotarizationPolicy::Required
@@ -459,12 +459,23 @@ mod tests {
             lock.app_asset().notarization.policy,
             NotarizationPolicy::Required
         );
-        assert_eq!(lock.app_asset().bridge_build, "4.9.6 (4090699)");
+        assert_eq!(lock.app_asset().bridge_build, "4.11.1 (4110199)");
         assert_eq!(
             lock.app_asset().bundle_id.as_deref(),
             Some("boo.peekaboo.mac")
         );
-        assert_eq!(lock.rollback_releases.len(), 2);
+        assert_eq!(lock.rollback_releases.len(), 3);
+        let predecessor = lock
+            .rollback_release("v4.9.6", "e08807d08c956471012b595a4d2bddb4dc8031ea")
+            .expect("previous backend remains available for rollback");
+        assert_eq!(
+            predecessor.cli_asset().sha256,
+            "01bdd139b7b010630378bbf0e31f54f38fde4501a5805b2bf66b64521b7ceca2"
+        );
+        assert_eq!(
+            predecessor.app_asset().sha256,
+            "eab12d6ffa348de3b74e4f69ea420a63611ceab198a4aea81e1c166e7089eaed"
+        );
         let accepted = lock
             .rollback_release("v4.4.0", "d82dbd88832688252cbed2254af6433ed9699abd")
             .expect("accepted backend remains available for rollback");

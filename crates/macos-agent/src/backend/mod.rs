@@ -2140,7 +2140,15 @@ mod tests {
         };
 
         let contracts = obsolete_runtime_contracts(&lock, &receipt);
-        assert_eq!(contracts.len(), 5);
+        assert_eq!(contracts.len(), 6);
+        assert!(contracts.iter().any(|contract| {
+            contract.identity() == "ab94c06b2251765f" && contract.bridge_build() == "4.9.6 (4.9.6)"
+        }));
+        assert!(
+            contracts
+                .iter()
+                .all(|contract| contract.identity() != cli_runtime_identity(lock.cli_asset()))
+        );
         assert!(contracts.iter().any(|contract| {
             contract.identity() == "adc07d5064647251" && contract.bridge_build() == "4.4.0 (4.4.0)"
         }));

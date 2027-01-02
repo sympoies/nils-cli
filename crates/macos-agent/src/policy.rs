@@ -177,7 +177,7 @@ pub fn validate_exec_argv(argv: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Without an output path, Peekaboo 4.9.6 saves pixel-only captures in its
+/// Without an output path, Peekaboo 4.11.1 saves pixel-only captures in its
 /// default directory (`~/Desktop`) and reports null paths. Other captures go
 /// there too unless JSON output selects a temporary file.
 ///
@@ -317,6 +317,15 @@ pub fn mcp_call_allowed(profile: ToolProfile, tool: &str, request: &Value) -> bo
     let normalized = normalize_tool(tool);
     tool_allowed(profile, &normalized)
         && (normalized != "permissions" || !contains_permission_mutation(request))
+        && !accepts_unverified_dispatch(request)
+}
+
+/// Peekaboo 4.11.1 MCP `click` and `press` can report an unverified dispatch as
+/// success. Only the strict default stays admitted.
+fn accepts_unverified_dispatch(request: &Value) -> bool {
+    request
+        .pointer("/params/arguments/accept_dispatched")
+        .is_some_and(|value| value != &Value::Bool(false))
 }
 
 fn contains_permission_mutation(value: &Value) -> bool {
@@ -603,6 +612,30 @@ mod tests {
                 admitted(line),
                 "capture without a Desktop write refused: {line}"
             );
+        }
+    }
+
+    #[test]
+    fn mcp_click_and_press_cannot_accept_an_unverified_dispatch() {
+        for tool in ["click", "press"] {
+            let admitted = |arguments: serde_json::Value| {
+                mcp_call_allowed(
+                    ToolProfile::Interact,
+                    tool,
+                    &json!({"params":{"name":tool,"arguments":arguments}}),
+                )
+            };
+            assert!(admitted(json!({})), "{tool} must stay admitted");
+            assert!(
+                admitted(json!({"accept_dispatched":false})),
+                "{tool} strict default must stay admitted"
+            );
+            for value in [json!(true), json!("true"), json!(1)] {
+                assert!(
+                    !admitted(json!({"accept_dispatched":value})),
+                    "{tool} accepted an unverified dispatch: {value}"
+                );
+            }
         }
     }
 
