@@ -46,10 +46,10 @@ the next daily run after a merge, subject to GitHub schedule and runner delays;
 the schedule is not a hard deadline. Check the tracker and scheduled run when
 the expected run is missing or delayed.
 
-Budget 120 hosted macOS runner minutes per day for the scheduled partitions
-(two jobs, each limited to 60 minutes), excluding optional manual and release
-runs. The successful scheduled run 41835167531 used about 55 runner minutes
-across its two partitions.
+Budget 150 hosted macOS runner minutes per day for the scheduled partitions
+(partition 1 limited to 90 minutes and partition 2 limited to 60 minutes),
+excluding optional manual and release runs. The successful scheduled run
+41835167531 used about 55 runner minutes across its two partitions.
 
 The planner loads accepted policy from the immutable base, binds the source
 head, combined candidate and tested tree, and records selected packages,
@@ -127,7 +127,7 @@ plans and runner availability before requeueing.
 The first plan of a run with Linux lanes (release candidate, nightly, manual or
 tag) still waits for `test`, `test_containment`, `cargo_deny` and, when
 selected, the isolation guard. A run that already failed on Linux cannot pass,
-so it gets no second macOS job. `test` can run for up to 66 minutes. An ordinary
+so it gets no second macOS job. `test` can run for up to 90 minutes. An ordinary
 merge group skips these lanes and does not wait.
 
 Full validation on `main` and on a stable release tag (`vMAJOR.MINOR.PATCH`)
@@ -415,8 +415,9 @@ Before opening a version-bump PR, the release owner must:
    gate](#schemaprotocol-bump-gate) before opening the PR.
 
 The additional full run costs about 55 hosted macOS runner minutes per release
-based on scheduled run 41835167531, with a 120-minute maximum from the two job
-timeouts. A matching green nightly avoids that additional run. This is an owner
+based on scheduled run 41835167531, with a 150-minute maximum from the two job
+timeouts (90 minutes for partition 1 and 60 minutes for partition 2). A matching
+green nightly avoids that additional run. This is an owner
 checklist: the release broker opens the PR outside this repository, so the
 preparation workflow cannot enforce the check at PR creation. The release queue
 still validates its combined candidate independently.
@@ -677,10 +678,10 @@ older run can overwrite a newer version. After resolving the problem, use
 | Change detection | 60 minutes |
 | Linux CI validation (`test_suite` in `ci.yml`) | 220 minutes |
 | Required `test` check (`ci.yml`) | 5 minutes |
-| Linux full validation (`full-validation.yml`) | 66 minutes |
+| Linux full validation (`full-validation.yml`) | 90 minutes |
 | Linux containment | 25 minutes |
 | Dependency policy | 15 minutes |
-| Full macOS test partition (two run in parallel) | 60 minutes; 90 for partition 1 in a merge group, which also runs Clippy |
+| Full macOS test partition (two run in parallel) | 90 minutes for partition 1 (which also runs Clippy in a merge group); 60 minutes for partition 2 |
 | Full macOS coverage merge and floor | 15 minutes |
 | Coverage report / nightly issue update | 10 minutes each |
 | Final full-validation gate | 5 minutes |
@@ -717,14 +718,16 @@ critical path at 28.5 minutes; the macOS partitions took 26.1 and 17.7 minutes,
 and the required `test` job added about 2 minutes. Before the split, the single
 macOS job took about 60 minutes and set the entry's length.
 
-The Linux full-validation ceiling rounds up 65m14s to 66 minutes. That adds
-10 minutes of headroom to 18m58s from job start to nextest start in a
-[nightly run](https://github.com/sympoies/nils-cli/actions/runs/50809569270)
-and 36m16s from nextest start through job completion in the
-[v1.47.14 queue run](https://github.com/sympoies/nils-cli/actions/runs/51158762084).
-Both are the slowest of 34 passed jobs from 15 to 22 December 2026.
-The release PR's 60-minute check wait does not cover this job, because it never
-runs on a pull request. The ceiling stays below the gate wait.
+The Linux full-validation ceiling is 90 minutes. Recent runs passed in 62m38s
+in a [daily run](https://github.com/sympoies/nils-cli/actions/runs/53297249719)
+and 62m13s in a [release-candidate queue run](https://github.com/sympoies/nils-cli/actions/runs/53308681354),
+while [daily run 53147426684](https://github.com/sympoies/nils-cli/actions/runs/53147426684)
+and [release-candidate queue run 53316717236](https://github.com/sympoies/nils-cli/actions/runs/53316717236)
+(13,022 of 14,385 tests passed, 0 failed) hit the previous 66-minute limit.
+At that pace the job would have needed about 71 minutes, so 90 minutes covers
+the estimated runtime with room to spare. The release PR's 60-minute check wait
+does not cover this job, because it never runs on a pull request. The ceiling
+stays below the 210-minute gate wait.
 
 The nextest CI profile terminates an individual test after its configured
 10-minute slow-test bound; job limits also catch hung builds or tool installs.

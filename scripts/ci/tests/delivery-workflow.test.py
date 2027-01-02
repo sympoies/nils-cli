@@ -258,8 +258,7 @@ class DeliveryTests(unittest.TestCase):
             for partition in (1, 2):
                 body = job(full, f'test_macos_partition{wave}_p{partition}')
                 self.assertEqual(re.search(r'(?m)^    (runs-on: .*)$', body).group(1), partition_runner(on_seat))
-                self.assertIn("timeout-minutes: ${{ github.event_name == 'merge_group' && "
-                              "matrix.partition == 1 && 90 || 60 }}", body)
+                self.assertIn("timeout-minutes: ${{ matrix.partition == 1 && 90 || 60 }}", body)
 
     def test_macos_jobs_are_unreachable_from_pull_requests(self):
         full = workflow('full-validation.yml')

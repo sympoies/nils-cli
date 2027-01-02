@@ -63,13 +63,15 @@ jobs:
     runs-on: ubuntu-24.04
     # Backstop for stuck setup, builds, audits, or tests. Per-test limits
     # remain in the nextest ci profile.
-    # 18m58s from job start to nextest start (run 50809569270) + 36m16s from
-    # nextest start to job completion (run 51158762084) + 10m headroom =
-    # 65m14s, rounded up. Both are the slowest of 34 passed jobs from 15 to 22
-    # December 2026. The release PR's 60-minute check wait does not cover this
-    # job, which never runs on a pull request. The ceiling stays below the gate
-    # wait in ci.yml.
-    timeout-minutes: 66
+    # Recent runs passed in 62m38s (daily run 53297249719, 2027-01-02) and
+    # 62m13s (release candidate run 53308681354, 2027-01-02), and hit the old
+    # 66-minute limit in daily run 53147426684 (2027-01-01) and release
+    # candidate run 53316717236 (2027-01-02; 13,022 of 14,385 tests passed, 0
+    # failed, ~71 minutes estimated at that pace). 90 minutes covers the
+    # estimated 71 minutes with room to spare. The release PR's 60-minute check
+    # wait does not cover this job, which never runs on a pull request. The
+    # ceiling stays below the 210-minute gate wait in ci.yml.
+    timeout-minutes: 90
     permissions:
       contents: read
       checks: write
@@ -417,7 +419,7 @@ jobs:
     if: ${{ !inputs.queue_docs_only && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     name: test_macos_partition (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
+    timeout-minutes: ${{ matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -580,7 +582,7 @@ jobs:
     if: ${{ !inputs.queue_docs_only && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     name: test_macos_partition (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
+    timeout-minutes: ${{ matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -633,7 +635,7 @@ jobs:
     if: ${{ !cancelled() && needs.macos_retry_plan_p1.result == 'success' && needs.macos_retry_plan_p1.outputs.retry_partitions != '' && needs.macos_retry_plan_p1.outputs.retry_partitions != '[]' && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     name: test_macos_partition_retry (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && '"macos-15"' || vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
+    timeout-minutes: ${{ matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -684,7 +686,7 @@ jobs:
     if: ${{ !cancelled() && needs.macos_retry_plan2_p1.result == 'success' && needs.macos_retry_plan2_p1.outputs.retry_partitions != '' && needs.macos_retry_plan2_p1.outputs.retry_partitions != '[]' }}
     name: test_macos_partition_retry2 (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
+    timeout-minutes: ${{ matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -715,7 +717,7 @@ jobs:
     if: ${{ !cancelled() && needs.macos_retry_plan3_p1.result == 'success' && needs.macos_retry_plan3_p1.outputs.retry_partitions != '' && needs.macos_retry_plan3_p1.outputs.retry_partitions != '[]' }}
     name: test_macos_partition_retry3 (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && '"macos-15"' || vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
+    timeout-minutes: ${{ matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -745,7 +747,7 @@ jobs:
     if: ${{ !cancelled() && needs.macos_retry_plan_p2.result == 'success' && needs.macos_retry_plan_p2.outputs.retry_partitions != '' && needs.macos_retry_plan_p2.outputs.retry_partitions != '[]' && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     name: test_macos_partition_retry (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && '"macos-15"' || vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
+    timeout-minutes: ${{ matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -776,7 +778,7 @@ jobs:
     if: ${{ !cancelled() && needs.macos_retry_plan2_p2.result == 'success' && needs.macos_retry_plan2_p2.outputs.retry_partitions != '' && needs.macos_retry_plan2_p2.outputs.retry_partitions != '[]' }}
     name: test_macos_partition_retry2 (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
+    timeout-minutes: ${{ matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -807,7 +809,7 @@ jobs:
     if: ${{ !cancelled() && needs.macos_retry_plan3_p2.result == 'success' && needs.macos_retry_plan3_p2.outputs.retry_partitions != '' && needs.macos_retry_plan3_p2.outputs.retry_partitions != '[]' }}
     name: test_macos_partition_retry3 (${{ matrix.partition }}/2)
     runs-on: ${{ fromJSON(matrix.partition == 2 && '"macos-15"' || vars.NILS_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: ${{ github.event_name == 'merge_group' && matrix.partition == 1 && 90 || 60 }}
+    timeout-minutes: ${{ matrix.partition == 1 && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
