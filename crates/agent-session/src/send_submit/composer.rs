@@ -14,6 +14,17 @@ pub(crate) use command_ui::observed as command_ui_observed;
 mod unobserved;
 pub(crate) use unobserved::Unobserved;
 
+/// Retain written padding as a change signal across cursor navigation.
+/// This row alone cannot establish logical text or authorize deletion.
+pub(crate) fn claude_edit_row(pane: &str) -> Option<String> {
+    let (plain, _) = styled_text(pane)?;
+    let lines: Vec<_> = plain.lines().collect();
+    let ([row], _) = claude_composer(&lines)? else {
+        return None;
+    };
+    Some((*row).to_owned())
+}
+
 pub(crate) fn exact_composer_input(agent: &str, pane: &str) -> Option<String> {
     exact_composer_observation(agent, pane).ok()
 }
