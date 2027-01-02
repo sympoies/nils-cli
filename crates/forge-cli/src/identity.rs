@@ -336,9 +336,12 @@ pub fn scope(cli: &Cli, global: &GlobalFlags) -> Result<Scope, ForgeError> {
     } else if matches!(
         &cli.command,
         Some(Command::Repo(RepoArgs {
-            command: Some(RepoCommand::Ruleset(
-                crate::cli::RulesetCommand::Replace { .. }
-            ))
+            command: Some(
+                RepoCommand::Ruleset(crate::cli::RulesetCommand::Replace { .. })
+                    | RepoCommand::BranchProtection(
+                        crate::cli::BranchProtectionCommand::Replace { .. }
+                    )
+            )
         }))
     ) {
         Operation::ProtectionWrite

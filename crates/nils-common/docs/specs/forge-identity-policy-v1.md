@@ -685,8 +685,8 @@ response drops the stored reading.
 ## Repository protection
 
 A user profile must explicitly list `protection_write` to replace a repository
-ruleset. The default is off. Existing profiles load unchanged and gain no
-permission. Neither `api_write` nor `protection_write` implies the other.
+ruleset or branch protection rule. The default is off. Existing profiles
+load unchanged and gain no permission. Neither `api_write` nor `protection_write` implies the other.
 Inspection, dry runs, unchanged plans and verification reads use `api_read`.
 A changed plan requires both read access and the separate write grant.
 A missing grant returns `identity_operation_denied` before the provider write.

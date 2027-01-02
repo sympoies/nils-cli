@@ -355,8 +355,11 @@ forge-cli repo branch-protection replace "$rule_id" --file rule.json --dry-run -
 
 To apply, replace `--dry-run` with `--expected-digest` and the current
 digest. The ruleset preview, digest guard, race, single-attempt and
-verification outcomes above also apply here. The selected principal needs
-`api_read` and, to write, `api_write`. GitHub requires
+verification outcomes above also apply here. Preview, an unchanged plan and
+verification use only `api_read`. A changed plan also requires the explicit
+`protection_write` grant described under ruleset replacement. The CLI refuses
+a missing grant with `identity_operation_denied` before the GraphQL mutation.
+The audit records the mutation as `protection_write`. GitHub requires
 [repository administration or edit repository rules permission](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule).
 Use Administration write for a fine-grained credential and verify the
 effective GraphQL grants in isolated acceptance. Existing GitHub App

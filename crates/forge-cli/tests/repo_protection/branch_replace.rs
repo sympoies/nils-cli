@@ -38,7 +38,7 @@ fn apply(stub: &StubEnv, digest: &str) -> CmdOutput {
 }
 #[test]
 fn pattern_missing_fields_context_only_checks_and_unknowns_never_write() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let (input, digest) = change(&stub);
     for (field, value) in [
         ("pattern", Some(json!("main"))),
@@ -67,7 +67,7 @@ fn pattern_missing_fields_context_only_checks_and_unknowns_never_write() {
 }
 #[test]
 fn stale_or_unreadable_node_never_writes() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let (_, digest) = change(&stub);
     let mut before = node();
     before["isAdminEnforced"] = json!(false);
@@ -120,8 +120,14 @@ fn preview_noop_and_missing_write_scope() {
 }
 #[test]
 fn mismatch_and_unknown_outcomes_are_never_replayed() {
-    for mode in ["mismatch", "lost", "partial", "unverified"] {
-        let stub = fixture(POLICY, "writer-a").env("ACK", mode);
+    for mode in ["mismatch", "lost", "partial", "unverified", "throttle"] {
+        let policy = with_protection().replace(
+            "[principals.writer-a]",
+            "[principals.writer-a]\nread_fallback='writer-b'",
+        );
+        let stub = fixture(&policy, "writer-a")
+            .env("ACK", mode)
+            .env("FORGE_CLI_RATE_LIMIT_GATE", "on");
         let (_, digest) = change(&stub);
         let expected = match mode {
             "mismatch" => {
@@ -143,6 +149,15 @@ fn mismatch_and_unknown_outcomes_are_never_replayed() {
         assert!(out.stdout.contains(&digest) && out.stdout.contains("desired_digest"));
         assert!(!out.stdout.contains("do not expose"));
         assert_eq!(calls(&stub).matches("--input").count(), 1);
+        assert!(!calls(&stub).contains("account-b"));
+        let audit = fs::read_to_string(
+            stub.tempdir
+                .path()
+                .join("xdg-state/forge-cli/identity-audit.jsonl"),
+        )
+        .unwrap();
+        assert!(!audit.contains("write_queued"));
+        assert!(!audit.contains("read_fallback"));
     }
 }
 #[test]
@@ -152,7 +167,11 @@ fn simultaneous_principals_bind_every_request_payload_and_audit() {
         for (principal, actor) in [("writer-a", "account-a"), ("writer-b", "account-b")] {
             let barrier = &barrier;
             scope.spawn(move || {
-                let stub = fixture(POLICY, principal).env("FORGE_CLI_RATE_LIMIT_GATE", "on");
+                let stub = fixture(
+                    &POLICY.replace("'api_write'", "'protection_write'"),
+                    principal,
+                )
+                .env("FORGE_CLI_RATE_LIMIT_GATE", "on");
                 barrier.wait();
                 let (mut input, digest) = change(&stub);
                 let out = apply(&stub, &digest);
@@ -196,7 +215,7 @@ fn simultaneous_principals_bind_every_request_payload_and_audit() {
                     assert_eq!(
                         record["operation"],
                         if line.contains("--input") {
-                            "api_write"
+                            "protection_write"
                         } else {
                             "api_read"
                         }
@@ -212,7 +231,7 @@ fn simultaneous_principals_bind_every_request_payload_and_audit() {
 
 #[test]
 fn duplicate_pattern_or_app_fields_never_reach_github() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let (input, digest) = change(&stub);
     for key in ["pattern", "appId"] {
         let name = format!(r#""{key}":"#);
@@ -233,7 +252,7 @@ fn nullable_state_survives_noop_and_verified_change() {
         "requiredApprovingReviewCount",
         "requiredDeploymentEnvironments",
     ] {
-        let stub = fixture(POLICY, "writer-a");
+        let stub = fixture(&with_protection(), "writer-a");
         let mut current = node();
         match field {
             "requiredStatusChecks" => {
@@ -275,7 +294,7 @@ fn nullable_state_survives_noop_and_verified_change() {
 }
 #[test]
 fn hidden_actors_and_null_enabled_settings_cannot_be_written() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let (input, digest) = change(&stub);
     for permission in [json!(false), Value::Null] {
         let mut hidden = node();
@@ -308,7 +327,7 @@ fn hidden_actors_and_null_enabled_settings_cannot_be_written() {
 
 #[test]
 fn explicit_null_check_list_needs_disabled_status_checks() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let (mut input, digest) = setup(&stub);
     input["requiredStatusChecks"] = Value::Null;
     input["requiresStatusChecks"] = json!(false);
@@ -348,7 +367,7 @@ fn explicit_null_check_list_needs_disabled_status_checks() {
 
 #[test]
 fn null_check_app_blocks_preview_noop_and_unrelated_changes() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let mut current = node();
     current["requiredStatusChecks"][0]["app"] = Value::Null;
     write(&stub, "node", json!({"data":{"node":current}}));
@@ -387,7 +406,7 @@ fn null_check_app_blocks_preview_noop_and_unrelated_changes() {
 
 #[test]
 fn null_check_app_cannot_verify_a_write_even_for_any_source() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let (mut plan, digest) = setup(&stub);
     plan["requiredStatusChecks"][0]["appId"] = json!("any");
     write(&stub, "plan", plan);
@@ -399,4 +418,15 @@ fn null_check_app_cannot_verify_a_write_even_for_any_source() {
     assert_ne!(out.code, 0);
     assert!(out.stdout.contains(&digest) && out.stdout.contains("desired_digest"));
     assert_eq!(calls(&stub).matches("--input").count(), 1);
+}
+
+#[test]
+fn ordinary_writes_do_not_grant_replacement() {
+    let stub = fixture(POLICY, "writer-a");
+    let (_, digest) = change(&stub);
+    let out = apply(&stub, &digest);
+    assert!(out.stdout.contains("identity_operation_denied"));
+    assert_ne!(out.code, 0);
+    assert!(!calls(&stub).contains("--input"));
+    assert!(!stub.tempdir.path().join("sent").exists());
 }

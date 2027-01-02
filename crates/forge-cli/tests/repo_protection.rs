@@ -62,6 +62,7 @@ case "$2" in
      cat "$4" > sent
      case "$ACK" in
       lost) exit 1;;
+      throttle) echo 'API rate limit exceeded' >&2; exit 1;;
       partial) echo '{"data":{"updateBranchProtectionRule":{"branchProtectionRule":{"id":"RULE"}}},"errors":[{"message":"do not expose"}]}';;
       *) echo '{"data":{"updateBranchProtectionRule":{"branchProtectionRule":{"id":"RULE"}}}}';;
      esac;;
