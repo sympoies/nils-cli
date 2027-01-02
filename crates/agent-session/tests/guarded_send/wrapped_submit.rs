@@ -544,3 +544,87 @@ fn long_wrapped_prompt_with_real_footer_submits_once() {
         );
     }
 }
+
+#[test]
+fn claude_compact_submits_once_across_cjk_wrap_boundaries() {
+    use crate::long_paste::enter_count;
+    use std::fs;
+    use unicode_width::UnicodeWidthStr;
+
+    let focus = "請整理測試結果並列出尚未完成的工作與下一步需要確認的項目";
+    // Including the prompt, the long command uses 80 cells. At 79 the
+    // final two-cell character must move whole, leaving one padding cell.
+    for (width, topic, continuation) in [
+        (79, "tests", ""),
+        (64, focus, "項目 請用中文回答"),
+        (77, focus, "回答"),
+        (78, focus, "答"),
+        (79, focus, "答"),
+        (80, focus, ""),
+        (81, focus, ""),
+    ] {
+        let text = format!("/compact {topic} 請用中文回答");
+        let fixture = Fixture::new("claude");
+        live(&fixture, &["bare-composer"]);
+        fs::write(fixture.root().join("pane-width"), width.to_string()).unwrap();
+        let border = "─".repeat(width);
+        let first = text.strip_suffix(continuation).unwrap();
+        let padding = " ".repeat(width - 2 - first.width());
+        let mut pane = format!("{border}\n❯ {first}{padding}\n");
+        let (end, row) = if continuation.is_empty() {
+            (2 + first.width(), 1)
+        } else {
+            assert!(padding.len() < 2);
+            let end = 2 + continuation.width();
+            pane.push_str(&format!("  {continuation}{}\n", " ".repeat(width - end)));
+            (end, 2)
+        };
+        pane.push_str(&format!("{border}\n  status"));
+        let layout = serde_json::json!({
+            "input": text, "pane": pane, "start": [2, 1],
+            "before_end": [end - 2, row], "prefix_end": [end, row]
+        });
+        fs::write(fixture.root().join("captured-layout"), layout.to_string()).unwrap();
+        let output = fixture.send_text(
+            Some(&text),
+            &[
+                "--require-idle",
+                "--require-empty-composer",
+                "--expect-runtime",
+                "runtime-one",
+                "--expect-provider-session",
+                "provider-one",
+                "--idempotency-key",
+                "compact",
+            ],
+        );
+        assert_eq!(output.code, 0, "width {width}: {}", output.stdout_text());
+        assert_eq!(enter_count(&fixture), 1, "width {width}");
+        let sent = submissions(&fixture);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(serde_json::from_str::<String>(&sent[0]).unwrap(), text);
+        assert_eq!(composer(&fixture), "");
+    }
+}
+
+#[test]
+fn claude_compact_preserves_a_same_width_edit_on_the_wrapped_row() {
+    use crate::long_paste::enter_count;
+
+    let text = format!("/compact {} 請用中文回答", "測試結果".repeat(8));
+    // The edit changes the content without moving either cursor endpoint.
+    let changed = text.replace("中文", "英文");
+    let (fixture, draft) = wide_wrapped_fixture_with(changed, "", 2);
+    std::fs::write(fixture.root().join("paste-replacement"), &draft).unwrap();
+    let output = guarded_text(&fixture, &text);
+    let receipt = details(&output, "send-composer-unobservable");
+    assert_eq!(receipt["stage"], "submit");
+    assert_eq!(receipt["observation"], "region-not-single-row");
+    assert_eq!(receipt["pasted"], true);
+    assert_eq!(receipt["submitted"], false);
+    assert_eq!(receipt["cleared"], false);
+    assert_eq!(receipt["remaining_input"], "unobservable");
+    assert_eq!(enter_count(&fixture), 0);
+    assert!(submissions(&fixture).is_empty());
+    assert_eq!(composer(&fixture), draft);
+}
