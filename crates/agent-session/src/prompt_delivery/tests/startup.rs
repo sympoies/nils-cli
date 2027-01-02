@@ -38,7 +38,12 @@ case "$1" in
     cat "$root/buffer" >> "$root/pending"
     {paste_result}
     ;;
-  send-keys) cp "$root/pending" "$root/first-turn" ;;
+  send-keys)
+    cp "$root/pending" "$root/first-turn"
+    if [ -f "$root/damage-receipt" ]; then
+      printf 'interrupted' > "$root/state/sessions/startup-fixture/launch-notice.json"
+    fi
+    [ ! -f "$root/fail-enter" ] ;;
 esac
 "#,
                 root = shell_words::quote(&root.to_string_lossy()),
@@ -146,4 +151,64 @@ fn startup_notice_is_recorded_for_exact_prompt_once() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn initial_prompt_failure_cannot_claim_an_identical_first_row() {
+    let prompt = "<!-- agent-notice:v1 kind=dispatch.bootstrap source=scheduler -->\n\nTask";
+    for step in ["unsubmitted", "paste", "enter", "receipt"] {
+        let mut fixture = Fixture::new("changed", step == "paste");
+        let root = fixture.dir.path();
+        let mut value = serde_json::to_value(&fixture.record).unwrap();
+        value["runtime"] = json!({"kind":"tmux","tmux_session":"startup-fixture","generation":1,
+            "started_at":"2030-01-01T00:00:00Z","launch_id":"launch-startup"});
+        value["provider_resume"] = json!({"provider":"claude","session_id":"thread",
+            "capture_method":"claude-explicit-session-id","captured_at":"2030-01-01T00:00:00Z","resume_args":["--resume","thread"]});
+        fixture.record = serde_json::from_value(value).unwrap();
+        let context = CliContext {
+            state_dir: root.join("state"),
+            host: None,
+        };
+        crate::ensure_private_dir(&crate::session_dir(&context, &fixture.record.id)).unwrap();
+        crate::write_session_record(&context, &fixture.record).unwrap();
+        fs::write(root.join("prompt.md"), prompt).unwrap();
+        crate::notice::initial_prompt::prepare(&context, &fixture.record, prompt, true).unwrap();
+        if step != "unsubmitted" {
+            if step == "receipt" {
+                fs::write(root.join("damage-receipt"), "").unwrap();
+            }
+            if step == "enter" {
+                fs::write(root.join("fail-enter"), "").unwrap();
+            }
+            let notice = crate::notice::StartNoticeArgs {
+                notice_kind: Some("dispatch.bootstrap".into()),
+                notice_source: Some("scheduler".into()),
+                notice_id: None,
+            };
+            let err = crate::notice::paste_start(&context, &fixture.tmux, &fixture.record, &notice)
+                .unwrap_err();
+            assert_eq!(
+                err.code(),
+                if step == "receipt" {
+                    "launch-notice-invalid"
+                } else {
+                    "command-failed"
+                }
+            );
+            assert_eq!(fixture.calls("paste-buffer"), 1);
+            assert_eq!(fixture.calls("send-keys"), usize::from(step != "paste"));
+        }
+        let path = root.join("thread.jsonl");
+        let row = json!({"type":"user","sessionId":"thread","isSidechain":false,"message":{"role":"user","content":prompt}});
+        fs::write(&path, format!("{row}\n")).unwrap();
+        let binding = crate::notice::launch::binding_for_source(
+            &context.state_dir,
+            "claude",
+            "thread",
+            None,
+            &path,
+            std::time::Instant::now() + Duration::from_secs(2),
+        );
+        assert_eq!(binding, crate::notice::launch::Lookup::Missing);
+    }
 }

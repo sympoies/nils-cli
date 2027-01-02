@@ -10,6 +10,23 @@ and machine notices, with a public schema fixture for consumer coordination.
 It is design-only; the behavior below describes the currently implemented
 history projection until its implementation slices merge.
 
+### Initial prompt identity
+
+History and prompt preview reads resolve the private
+[initial prompt receipt](session-notices-v1.md#initial-prompt-origin)
+for the pinned Claude or Codex conversation. A consumer that needs origin
+can request the first page, then read the session's private receipt on
+the target host. A submitted receipt can remain pending until a complete
+first input is available within the bounded scan.
+
+For example, when two user rows contain identical prompts, use only the
+accepted byte offset and SHA-256 of that JSONL payload after verifying the
+launch and conversation. A different payload at that offset invalidates
+the match. Never search forward for another copy. An ordinary launch
+still has a user row, including when its text contains a notice header.
+Only a verified notice launch receives notice presentation. Message IDs,
+cursors, typed parts and authorization are unchanged.
+
 ### Provider session history
 
 `GET /history/sessions` returns a bounded, cursor-paged catalog of Codex, Claude and bound agy provider

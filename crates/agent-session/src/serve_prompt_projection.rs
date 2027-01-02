@@ -344,15 +344,15 @@ fn rebind_late_launch(
     let unbound_header = open.has_unbound_header_prompt();
     let current_stamp = crate::provider_prompt::NoticeEvidenceStamp::read(state, record);
     let evidence_changed = open.evidence_stamp() != Some(&current_stamp);
+    let launch_changed = open
+        .evidence_stamp()
+        .is_some_and(|previous| current_stamp.launch_changed(previous));
     let launch_ready = incomplete
         || pending_pair
+        || launch_changed
         || (unbound_header && evidence_changed)
         || (open.awaiting_launch_growth()
-            && state
-                .join("sessions")
-                .join(&record.id)
-                .join("launch-notice.json")
-                .is_file());
+            && current_stamp.needs_first_frame(&state.join("sessions").join(&record.id)));
     if !launch_ready && !card_appeared {
         return;
     }
@@ -370,6 +370,10 @@ fn rebind_late_launch(
         && matches!(binding, crate::notice::launch::Lookup::Missing)
         && !card_appeared
     {
+        // An ordinary submission can settle its origin without changing the preview.
+        if launch_changed && let Some(open) = tracker.as_mut() {
+            open.set_evidence_stamp(Some(current_stamp));
+        }
         return;
     }
     if incomplete && !unbound_header && binding.is_incomplete() {
@@ -385,4 +389,55 @@ fn rebind_late_launch(
     if let Some(open) = tracker.as_mut() {
         open.set_evidence_stamp(Some(current_stamp));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn initial_prompt_submission_rechecks_a_stationary_transcript() {
+    use crate::notice::{initial_prompt, launch::Lookup};
+    use crate::provider_prompt::{NoticeEvidenceStamp, ProviderKind};
+    use pretty_assertions::assert_eq;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let context = crate::CliContext {
+        state_dir: tmp.path().join("state"),
+        host: None,
+    };
+    let record =
+        crate::serve::tests::provider_discovery_record("early", "early-pane", "early-launch", 1);
+    let dir = crate::session_dir(&context, &record.id);
+    crate::ensure_private_dir(&dir).unwrap();
+    crate::write_session_record(&context, &record).unwrap();
+    let id = &record.provider_resume.as_ref().unwrap().session_id;
+    let path = tmp.path().join("prompt.jsonl");
+    let prompt = "ordinary initial task";
+    let row = serde_json::json!({"type":"user","sessionId":id,"isSidechain":false,"message":{"role":"user","content":prompt}});
+    std::fs::write(&path, format!("{row}\n")).unwrap();
+    initial_prompt::prepare(&context, &record, prompt, false).unwrap();
+    let source = ProviderPromptSource::test_path(ProviderKind::Claude, id, path);
+    let opener: Arc<ProviderLastPromptTrackerOpener> =
+        Arc::new(ProviderLastPromptTracker::open_source_unvalidated);
+    let mut tracker = opener(
+        source.clone(),
+        Lookup::Missing,
+        None,
+        Some(context.state_dir.clone()),
+        None,
+    );
+    tracker
+        .as_mut()
+        .unwrap()
+        .set_evidence_stamp(Some(NoticeEvidenceStamp::read(&context.state_dir, &record)));
+    let marker = dir.join(initial_prompt::ORDINARY);
+    let read =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker).unwrap()).unwrap();
+    initial_prompt::submitted(&context, &record, prompt, false).unwrap();
+    rebind_late_launch(
+        &mut tracker,
+        Some(&context.state_dir),
+        &record,
+        &source,
+        &opener,
+    );
+    assert_eq!(read()["state"], "accepted");
 }

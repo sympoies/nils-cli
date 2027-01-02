@@ -57,11 +57,21 @@ pub(crate) struct NoticeEvidenceStamp {
     ledger_dir: Option<PathStamp>,
     ledger: Option<PathStamp>,
     launch: Option<PathStamp>,
+    initial: Option<PathStamp>,
     terminal: Option<PathStamp>,
     clear_card: Option<PathStamp>,
 }
 
 impl NoticeEvidenceStamp {
+    pub(crate) fn launch_changed(&self, previous: &Self) -> bool {
+        self.launch != previous.launch || self.initial != previous.initial
+    }
+
+    pub(crate) fn needs_first_frame(&self, dir: &Path) -> bool {
+        self.launch.is_some()
+            || (self.initial.is_some() && crate::notice::initial_prompt::pending(dir))
+    }
+
     pub(crate) fn read(state: &Path, record: &SessionRecord) -> Self {
         let session_dir = state.join("sessions").join(&record.id);
         let provider_session_id = record
@@ -71,7 +81,8 @@ impl NoticeEvidenceStamp {
         Self {
             ledger_dir: PathStamp::read(&state.join("history/claude-notices")),
             ledger: PathStamp::read(&state.join("history/claude-notices/ledger.jsonl")),
-            launch: PathStamp::read(&session_dir.join("launch-notice.json")),
+            launch: PathStamp::read(&session_dir.join(crate::notice::initial_prompt::NOTICE)),
+            initial: PathStamp::read(&session_dir.join(crate::notice::initial_prompt::ORDINARY)),
             terminal: provider_session_id.and_then(|id| {
                 PathStamp::read(
                     &session_dir

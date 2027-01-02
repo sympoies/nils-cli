@@ -1255,7 +1255,8 @@ async fn t1_mismatched_launch_receipt_without_growth_skips_lookup() {
     crate::write_private_file(
         &session_dir.join("launch-notice.json"),
         json!({
-            "launch": {
+            "schema_version":"agent-session.initial-prompt.v1","state":"submitted","provider":"claude",
+        "launch": {
                 "session_id": record.id,
                 "incarnation": "launch-t1",
                 "generation": 1,

@@ -23,5 +23,9 @@ pub(crate) fn paste_start(
         crate::send::input_origin::Kind::Send
     };
     crate::send::input_origin::record(context, record, &text, kind)?;
-    crate::paste_prompt(tmux, record)
+    let observation = crate::paste_prompt(tmux, record)?;
+    if super::initial_prompt::supported(record) {
+        super::initial_prompt::submitted(context, record, &text, notice.notice_kind.is_some())?;
+    }
+    Ok(observation)
 }
