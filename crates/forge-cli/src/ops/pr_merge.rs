@@ -424,8 +424,23 @@ pub(crate) fn declared_no_checks_reason_on_base(
         .map(str::to_string)
 }
 
+/// Read-only gate result. Only the mutation path may release the call budget.
+struct MergeAdmission {
+    pr: PrView,
+    repo: RepoViewPayload,
+    policy: Option<merge_policy::MergePolicy>,
+    method: MergeMethod,
+    merge_freeze_override: Option<merge_policy::FreezeOverride>,
+    no_checks: NoChecksAllowance,
+    review_loop: Option<super::pr_merge_review::MergeReviewGate>,
+    review_snapshot: Option<ReviewConvergenceSnapshot>,
+    stale_thread_dispositions: Vec<pr_review_threads::StaleThreadDisposition>,
+    branch_cleanup: Option<super::stacked_branch::BranchCleanup>,
+    delete_branch: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn run_lockdown_chain<R: BackendRunner, C: Clock>(
+fn admit<R: BackendRunner, C: Clock>(
     runner: &R,
     clock: &C,
     global: &GlobalFlags,
@@ -434,16 +449,7 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
     workdir: &std::path::Path,
     settings: ResolvedMergeSettings<'_>,
     carried: Option<super::pr_review_handoff::test_integrity::Comparison>,
-) -> Result<PrMergePayload, ForgeError> {
-    super::pr_review_handoff::ensure_provider(ctx)?;
-    if global.dry_run {
-        return Err(ForgeError::software(
-            schema_err(),
-            "merge compute invoked with --dry-run; caller must use the preview path",
-            None,
-        ));
-    }
-
+) -> Result<MergeAdmission, ForgeError> {
     // Rule 4 — clean worktree.
     worktree_clean(workdir, git_status_porcelain)?;
 
@@ -657,7 +663,6 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
     let (policy, merge_freeze_override, method) =
         apply_merge_policy(runner, ctx, &repo, &pr, args, settings.method)?;
     enforce_method_supported(method, &repo)?;
-    let queue = policy.as_ref().and_then(|policy| policy.queue.as_ref());
 
     // Fresh, complete label read after the other gates, shared by direct merge
     // and queue enqueue. A new head never clears a provider hold.
@@ -715,6 +720,56 @@ fn run_lockdown_chain<R: BackendRunner, C: Clock>(
             &mut admitted,
         )?);
     }
+
+    Ok(MergeAdmission {
+        pr,
+        repo,
+        policy,
+        method,
+        merge_freeze_override,
+        no_checks,
+        review_loop,
+        review_snapshot,
+        stale_thread_dispositions,
+        branch_cleanup,
+        delete_branch,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_lockdown_chain<R: BackendRunner, C: Clock>(
+    runner: &R,
+    clock: &C,
+    global: &GlobalFlags,
+    ctx: &ProviderContext,
+    args: &PrMergeArgs,
+    workdir: &std::path::Path,
+    settings: ResolvedMergeSettings<'_>,
+    carried: Option<super::pr_review_handoff::test_integrity::Comparison>,
+) -> Result<PrMergePayload, ForgeError> {
+    super::pr_review_handoff::ensure_provider(ctx)?;
+    if global.dry_run {
+        return Err(ForgeError::software(
+            schema_err(),
+            "merge compute invoked with --dry-run; caller must use the preview path",
+            None,
+        ));
+    }
+
+    let MergeAdmission {
+        pr,
+        repo,
+        policy,
+        method,
+        merge_freeze_override,
+        no_checks,
+        review_loop,
+        review_snapshot,
+        stale_thread_dispositions,
+        branch_cleanup,
+        delete_branch,
+    } = admit(runner, clock, global, ctx, args, workdir, settings, carried)?;
+    let queue = policy.as_ref().and_then(|policy| policy.queue.as_ref());
 
     // All gates clear — invoke the backend, or hand the verified head to the
     // required merge queue and wait for it to land. The call budget bounded
