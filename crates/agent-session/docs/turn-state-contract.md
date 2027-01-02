@@ -282,7 +282,9 @@ check. For Claude, either option also requires fresh native idle observations
 and checks the composer again before sending input. A
 `--wait-idle` clear that finds a Claude Stop without a post-Stop idle sample
 takes its own bounded sample, reused for one sampler interval, because serve
-samples only while a client polls.
+samples only while a client polls. It also samples when a matching
+`idle_prompt` has completed the stopped turn with calls still open and the
+activity record retains proof of the qualifying Stop.
 
 - A reported approval or question returns `agent-blocked`. Pending provider
   event ingestion returns `send-provider-event-pending`.
@@ -1167,8 +1169,17 @@ qualifying Stop or Interrupt, a later revision-bound native idle observation rec
 `closed-at-turn-end` and closes every call still recorded, including calls left
 by earlier turns. Calls stay recorded without both: an interrupt, StopFailure
 or idle_prompt completion alone, a Stop with background tasks or an active Stop
-hook, and a busy or waiting native status. An
-oversized Claude `PostToolUse` or `PostToolUseFailure` result replaces its
+hook, and a busy or waiting native status.
+
+If a matching `idle_prompt` arrives first, the reducer retains the completion
+revision only when the latest accepted event was a qualifying Stop for that
+turn. The Stop must report no background tasks and no active Stop hook.
+The listing must start after both events and report unambiguous idle for the
+same provider conversation, runtime and generation. Later work or attention
+invalidates the revision. Missing Stop evidence leaves the calls open.
+Verified closure records `closed-at-turn-end` without completing the turn twice.
+
+An oversized Claude `PostToolUse` or `PostToolUseFailure` result replaces its
 `tool_response` or `error` with `[oversized tool result]` before dispatch; the
 remaining metadata is limited to 1 MiB. A valid oversized result that formerly
 returned exit 65 can return 0 and finish its call.

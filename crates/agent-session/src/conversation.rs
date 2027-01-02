@@ -936,10 +936,7 @@ fn admit_clear(
         // Nothing else samples while no client polls serve, so a waiting clear
         // takes its own bounded sample, reused for one sampler interval.
         if deadline.is_some()
-            && matches!(
-                activity::pending::claude_unsettled(context, current),
-                Some(Some(activity::pending::ClaudeUnsettled::CompletionEvidence))
-            )
+            && activity::pending::clear_needs_claude_sample(context, current)
             && activity::shadow::sample_claude_idle(context, current)
         {
             return Err(CliError::runtime(

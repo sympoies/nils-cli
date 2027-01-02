@@ -247,3 +247,52 @@ fn claude_interrupt_can_be_confirmed_by_idle_prompt_before_sampling() {
         Some(false)
     );
 }
+
+#[test]
+fn tool_closure_needs_a_listing_started_after_idle_prompt_on_the_same_revision() {
+    let f = Fixture::new();
+    f.hook("UserPromptSubmit", "A", json!({}));
+    f.hook(
+        "PreToolUse",
+        "A",
+        json!({"tool_name":"Bash", "tool_use_id":"call","tool_input":{}}),
+    );
+    let before_stop = now();
+    f.stop("A");
+    let before_prompt = now();
+    f._clock.advance(Duration::from_millis(100));
+    f.hook(
+        "Notification",
+        "A",
+        json!({"notification_type":"idle_prompt"}),
+    );
+    let completed = f.state();
+    let open = || pending::open_claude_tools(&f.context, &f.record);
+    assert_eq!(open(), Some(true));
+    f.observe_idle_with_closure(true);
+    let path = session_dir(&f.context, &f.record.id).join("activity.shadow.json");
+    let valid: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (key, value) in [
+        ("/observation/observed_at", json!(before_stop)),
+        ("/observation/observed_at", json!(before_prompt)),
+        (
+            "/observation/observed_at",
+            json!(completed.last_turn.unwrap().completed_at),
+        ),
+        ("/runtime_id", json!("replacement")),
+        (
+            "/runtime_generation",
+            json!(f.record.runtime.as_ref().unwrap().generation + 1),
+        ),
+        ("/activity_revision", json!(completed.revision - 1)),
+    ] {
+        let mut changed = valid.clone();
+        *changed.pointer_mut(key).unwrap() = value;
+        fs::write(&path, changed.to_string()).unwrap();
+        assert_eq!(open(), Some(true), "{key}");
+    }
+    fs::write(&path, valid.to_string()).unwrap();
+    f._clock.advance(Duration::from_secs(60));
+    assert_eq!(open(), Some(false));
+    assert_eq!(f.state().revision, completed.revision);
+}

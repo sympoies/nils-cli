@@ -106,6 +106,7 @@ pub(super) fn reconciles_claude_idle(
 }
 
 pub(super) fn close_turn(document: &mut ActivityDocument, event: &TurnEvent, at: &str) {
+    claude_completion::remember_stop_before_idle(document, event, at);
     let pending = document.pending_completion.take();
     let current = document.state.current_turn.take();
     document.finished_tool_calls.clear();
