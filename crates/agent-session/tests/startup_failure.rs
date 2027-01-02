@@ -197,7 +197,19 @@ fn trust_prompt_fails_without_leaving_a_live_orphan() {
     let fixture = Fixture::new(
         "printf '%s\\n' 'Trust this folder?' '1. Yes, proceed' '2. No, exit'\nsleep 60",
     );
-    let output = fixture.start();
+    let output = fixture
+        .start_command()
+        .args(["--prompt", "synthetic initial task"])
+        .output()
+        .unwrap();
+    let receipt = fixture
+        .dir
+        .path()
+        .join("state/sessions/startup-fixture/initial-prompt.json");
+    if receipt.exists() {
+        let value: Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
+        assert_eq!(value["state"], "prepared");
+    }
     let body: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(body["error"]["code"], "start-failed", "{body}");
     let details = &body["error"]["details"];

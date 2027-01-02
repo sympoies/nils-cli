@@ -175,6 +175,11 @@ fn console_target_notice_start_writes_launch_receipt() {
         "not-requested"
     );
     assert!(!state.join("sessions/plain/launch-notice.json").exists());
+    assert_submitted(
+        &state.join("sessions/plain/initial-prompt.json"),
+        "claude",
+        "Task",
+    );
 }
 
 #[test]
@@ -526,6 +531,7 @@ fn notice_start_stages_exact_encoded_stdin_for_both_providers() {
         assert_eq!(output.stdout_json()["data"]["launch_notice"], "written");
         let receipt_json: serde_json::Value =
             serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        assert_submitted(&receipt, provider, &expected);
         assert_eq!(receipt_json["launch"]["session_id"], "synthetic");
         assert_eq!(receipt_json["kind"], "dispatch.bootstrap");
         assert_eq!(receipt_json["source"], "scheduler");
@@ -782,6 +788,7 @@ fn recovery_f1_resume_pins_late_first_capture_before_generation_change() {
     let text = "<!-- agent-notice:v1 kind=runtime.resume source=fixture -->\n\nLaunch\n";
     let receipt = session.join("launch-notice.json");
     fs::write(&receipt, json!({
+        "schema_version":"agent-session.initial-prompt.v1","state":"submitted","provider":"codex",
         "launch":{"session_id":"late","incarnation":record["runtime"]["launch_id"],"generation":1,"profile":null},
         "kind":"runtime.resume","source":"fixture","bytes":text.len(),"sha256":super::coordination::digest(text)
     }).to_string()).unwrap();
@@ -813,4 +820,74 @@ fn recovery_f1_resume_pins_late_first_capture_before_generation_change() {
     assert_eq!(resumed["runtime"]["generation"], 2);
     assert_eq!(resumed["provider_resume"]["session_id"], "late-thread");
     assert_eq!(read(&receipt)["provider_session_id"], "late-thread");
+}
+
+fn assert_submitted(path: &Path, provider: &str, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    assert!(path.is_file());
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let raw = fs::read_to_string(path).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(value["schema_version"], "agent-session.initial-prompt.v1");
+    assert_eq!(value["provider"], provider);
+    assert_eq!(value["state"], "submitted");
+    assert_eq!(value["sha256"], super::coordination::digest(text));
+    assert_eq!(value["bytes"], text.len());
+    assert!(value.get("offset").is_none());
+    assert!(value.get("row_sha256").is_none());
+    assert!(!raw.contains(text));
+}
+
+#[test]
+fn ordinary_initial_prompt_records_the_staged_bytes_without_notice_intent() {
+    let prompt =
+        "<!-- agent-notice:v1 kind=dispatch.bootstrap source=fixture -->\n\nOrdinary input";
+    for provider in ["claude", "codex"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let state = root.join("state");
+        let (tmux, log) = super::cli::fake_tmux(root);
+        let agent = super::cli::fake_agent(root, provider);
+        let output = run_resolved(
+            "agent-session",
+            &[
+                "--state-dir",
+                state.to_str().unwrap(),
+                "--host",
+                "example.invalid",
+                "start",
+                "--agent",
+                provider,
+                "--cwd",
+                root.to_str().unwrap(),
+                "--id",
+                "plain",
+                "--prompt-stdin",
+                "--tmux-bin",
+                tmux.to_str().unwrap(),
+                "--agent-bin",
+                agent.to_str().unwrap(),
+                "--paste-delay-ms",
+                "0",
+                "--format",
+                "json",
+            ],
+            &super::hermetic_provider_options(root)
+                .with_env_remove_prefix("AGENT_SESSION_")
+                .with_env("AGENT_SESSION_FAKE_TMUX_LOG", log.to_str().unwrap())
+                .with_env("PYTHONDONTWRITEBYTECODE", "1")
+                .with_stdin_str(prompt),
+        );
+        assert_eq!(output.code, 0, "{}", output.stderr_text());
+        assert_eq!(
+            output.stdout_json()["data"]["launch_notice"],
+            "not-requested"
+        );
+        let dir = state.join("sessions/plain");
+        assert!(!dir.join("launch-notice.json").exists());
+        assert_submitted(&dir.join("initial-prompt.json"), provider, prompt);
+    }
 }

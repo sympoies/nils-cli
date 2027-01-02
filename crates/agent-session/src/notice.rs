@@ -2,6 +2,7 @@
 pub(crate) mod batch;
 mod envelope;
 pub(crate) mod generated;
+pub(crate) mod initial_prompt;
 pub mod labels;
 pub(crate) mod launch;
 pub(crate) mod start;
@@ -27,11 +28,7 @@ pub(crate) fn release_start(
     record: &crate::SessionRecord,
     kind: crate::LaunchKind,
 ) -> Result<(), CliError> {
-    if notice.notice_kind.is_some()
-        && (record.provider_resume.as_ref().is_some_and(|p| {
-            p.provider == "claude" && p.capture_method == "claude-explicit-session-id"
-        }) || (record.agent == "codex" && record.provider_resume.is_none()))
-    {
+    if record.prompt_file.is_some() && initial_prompt::supported(record) {
         let text =
             std::fs::read_to_string(record.prompt_file.as_deref().unwrap_or("")).map_err(|_| {
                 CliError::runtime(
@@ -40,7 +37,7 @@ pub(crate) fn release_start(
                     None,
                 )
             })?;
-        launch::save(context, record, &text)?;
+        initial_prompt::prepare(context, record, &text, notice.notice_kind.is_some())?;
     }
     crate::release_held_runtime(context, record, kind)
 }

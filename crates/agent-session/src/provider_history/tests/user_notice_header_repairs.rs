@@ -129,7 +129,7 @@ fn f1_unpinned_codex_launch_receipt_does_not_follow_new_conversation() {
     let mut record = codex_record("f1-codex", "launch-1", 1, None);
     crate::ensure_private_dir(&crate::session_dir(&context, &record.id)).unwrap();
     crate::write_session_record(&context, &record).unwrap();
-    crate::notice::launch::save(&context, &record, REPAIR_HEADER).unwrap();
+    crate::notice::launch::submitted_notice(&context, &record, REPAIR_HEADER).unwrap();
 
     // Simulate `/new` without a card moving provider_resume to conversation B while receipt was never pinned.
     record.provider_resume = Some(crate::ProviderResume {
@@ -180,7 +180,7 @@ fn f2_pinned_launch_receipt_survives_resume_and_clear() {
     let mut codex = codex_record("f2-codex", "launch-1", 1, None);
     crate::ensure_private_dir(&crate::session_dir(&context, &codex.id)).unwrap();
     crate::write_session_record(&context, &codex).unwrap();
-    crate::notice::launch::save(&context, &codex, REPAIR_HEADER).unwrap();
+    crate::notice::launch::submitted_notice(&context, &codex, REPAIR_HEADER).unwrap();
     crate::notice::launch::bind_codex_session(&context, &codex, "codex-conv-a").unwrap();
     codex = codex_record("f2-codex", "launch-2", 2, Some("codex-conv-b"));
     crate::write_session_record(&context, &codex).unwrap();
@@ -225,7 +225,7 @@ fn f2_pinned_launch_receipt_survives_resume_and_clear() {
     let mut claude = claude_record("f2-claude", "launch-1", 1, "claude-conv-a");
     crate::ensure_private_dir(&crate::session_dir(&context, &claude.id)).unwrap();
     crate::write_session_record(&context, &claude).unwrap();
-    crate::notice::launch::save(&context, &claude, REPAIR_HEADER).unwrap();
+    crate::notice::launch::submitted_notice(&context, &claude, REPAIR_HEADER).unwrap();
     claude = claude_record("f2-claude", "launch-2", 2, "claude-conv-b");
     crate::write_session_record(&context, &claude).unwrap();
 
@@ -279,7 +279,7 @@ fn f3_codex_launch_pair_excluded_from_last_prompt_until_typed_copy() {
     let record = codex_record("f3-codex", "launch-1", 1, None);
     crate::ensure_private_dir(&crate::session_dir(&context, &record.id)).unwrap();
     crate::write_session_record(&context, &record).unwrap();
-    crate::notice::launch::save(&context, &record, REPAIR_HEADER).unwrap();
+    crate::notice::launch::submitted_notice(&context, &record, REPAIR_HEADER).unwrap();
     crate::notice::launch::bind_codex_session(&context, &record, "f3-thread").unwrap();
 
     let transcript = root.join("provider/project/rollout-f3.jsonl");
@@ -497,7 +497,7 @@ fn f8_exhausted_launch_scan_bound_returns_incomplete_not_missing() {
     let record = claude_record("f8-claude", "launch-1", 1, "f8-thread");
     crate::ensure_private_dir(&crate::session_dir(&context, &record.id)).unwrap();
     crate::write_session_record(&context, &record).unwrap();
-    crate::notice::launch::save(&context, &record, REPAIR_HEADER).unwrap();
+    crate::notice::launch::submitted_notice(&context, &record, REPAIR_HEADER).unwrap();
 
     // Write > 1 MiB of non-user records before the real launch row.
     let transcript = root.join("provider/project/f8-thread.jsonl");
@@ -729,7 +729,7 @@ fn r2_codex_paired_event_appended_after_initial_lookup_is_bound_and_excluded() {
     let record = codex_record("r2-codex", "launch-1", 1, None);
     crate::ensure_private_dir(&crate::session_dir(&context, &record.id)).unwrap();
     crate::write_session_record(&context, &record).unwrap();
-    crate::notice::launch::save(&context, &record, REPAIR_HEADER).unwrap();
+    crate::notice::launch::submitted_notice(&context, &record, REPAIR_HEADER).unwrap();
     crate::notice::launch::bind_codex_session(&context, &record, thread_id).unwrap();
 
     // Write response_item ONLY (no paired event_msg yet).

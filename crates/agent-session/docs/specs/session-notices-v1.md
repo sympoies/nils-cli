@@ -692,9 +692,8 @@ four-digit hexadecimal IDs. Inside that envelope only, Claude may append
 one LF if the submitted text had none. Preserve all other whitespace.
 Verify the same logical bytes and physical JSONL row on every projection.
 
-### Initial prompt origin contract for #2156
+### Initial prompt origin
 
-The second change in #2156 adds the following private receipt lifecycle.
 Fresh terminal starts use one receipt in the managed session directory,
 `initial-prompt.json` for ordinary prompts or `launch-notice.json` for
 explicit notices. Both use the same schema and matcher.

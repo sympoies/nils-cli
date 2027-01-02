@@ -353,7 +353,7 @@ fn codex_start_launch_notice_binds_first_user_row_only() {
     crate::ensure_private_dir(&crate::session_dir(&context, &record.id)).unwrap();
     crate::write_session_record(&context, &record).unwrap();
     crate::notice::launch::bind_codex_session(&context, &record, launch_thread).unwrap();
-    crate::notice::launch::save(&context, &record, SYNTHETIC_HEADER_TEXT).unwrap();
+    crate::notice::launch::submitted_notice(&context, &record, SYNTHETIC_HEADER_TEXT).unwrap();
 
     // Later, the Codex thread id arrives via hook/app-server and binds provider_resume.
     record.provider_resume = Some(crate::ProviderResume {
