@@ -20,7 +20,7 @@
 
 ### Evidence
 
-- cargo test -p nils-agent-session --test integration resume_ passes 106 tests
+- cargo test -p nils-agent-session --test integration resume_ passes 107 tests
   with 0 failures; the new test was first recorded red on origin/main 447753f2
   with message-not-found where message-handled-before-restart was expected.
 
