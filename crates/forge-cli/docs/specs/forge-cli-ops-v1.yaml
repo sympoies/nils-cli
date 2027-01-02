@@ -2436,7 +2436,32 @@ operations:
         id: string
         rule: object
         digest: string
-    notes: "Require repository ownership and viewerCanAdminister on each page. Explicit null app means any. Preserve null review count and deployment environments only for disabled features."
+    notes: "Require repository ownership and viewerCanAdminister on each page. Get displays a null app as any for inspection only. Preserve null review count, deployment environments and status check list only for disabled features."
+
+  - id: repo.branch-protection.replace
+    schema_version: cli.forge-cli.repo.branch-protection.replace.v1
+    summary: Replace one GitHub branch protection rule by GraphQL node ID.
+    inputs:
+      - { name: "<id>", type: string, required: true }
+      - { name: "--file", type: string, required: true }
+      - { name: "--expected-digest", type: string, required: false }
+    backends:
+      github: { program: gh, argv: [[api, graphql, -f, "query={rule}", -f, "id={id}"], [api, graphql, --input, "{payload}"], [api, graphql, -f, "query={rule}", -f, "id={id}"]] , env: { GH_HOST: "{resolved_authority}" } }
+      gitlab: provider_unsupported
+    output:
+      data:
+        provider: enum<github>
+        host: string
+        repo: string
+        id: string
+        digest: string
+        desired_digest: string
+        observed_digest: optional<string>
+        before: object
+        after: object
+        changed: bool
+        dry_run: bool
+    notes: "Expected digest required for application. Read-only preview and identical plans send no mutation. A null check app blocks replacement and prevents readback verification."
 
   - id: repo.settings.view
     schema_version: cli.forge-cli.repo.settings.view.v1

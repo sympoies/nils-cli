@@ -259,3 +259,45 @@ fn branch_protection_inspection_is_an_identity_bound_read() {
         assert_eq!(data["provider_effect"], "network_read");
     }
 }
+
+#[test]
+fn branch_protection_replacement_classifies_preview_as_read_only() {
+    let stub = StubEnv::new();
+    for preview in [true, false] {
+        let mut args = vec![
+            "operation-effect",
+            "--format",
+            "json",
+            "--",
+            "repo",
+            "branch-protection",
+            "replace",
+            "RULE",
+            "--file",
+            "file",
+            "--repo",
+            "example/widget",
+        ];
+        if preview {
+            args.push("--dry-run");
+        } else {
+            args.extend(["--expected-digest", "abc"]);
+        }
+        let out = run_forge_cli(&stub, &args);
+        assert_eq!(out.code, 0, "{out:?}");
+        let data = &parse_envelope(&out.stdout)["data"];
+        assert_eq!(data["operation"], "repo.branch-protection.replace");
+        assert_eq!(
+            data["effect"],
+            if preview { "read_only" } else { "mutation" }
+        );
+        assert_eq!(
+            data["provider_effect"],
+            if preview {
+                "network_read"
+            } else {
+                "network_write"
+            }
+        );
+    }
+}

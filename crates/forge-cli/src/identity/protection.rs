@@ -65,6 +65,11 @@ pub(super) fn is_replacement(call: &super::BackendCall, target: &Target, args: &
         ["--hostname", host, rest @ ..] if *host == target.host => rest,
         other => other,
     };
+    // Only the pinned replace command constructs this single-attempt request.
+    // Its file holds the fixed mutation and validated variables, never a caller document.
+    if *endpoint == "graphql" {
+        return matches!(options, ["--input", _]);
+    }
     matches!(options, ["--method", "PUT", "--input", _])
         && endpoint
             .to_ascii_lowercase()

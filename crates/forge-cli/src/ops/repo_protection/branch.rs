@@ -1,5 +1,6 @@
 //! GitHub GraphQL BranchProtectionRule reads, including every allowance page.
 use super::*;
+mod update;
 use crate::cli::BranchProtectionCommand;
 use crate::ops::merge_policy::graphql_call;
 use std::collections::HashSet;
@@ -77,15 +78,15 @@ fn valid(rule: &Value) -> bool {
                 (environments.is_null() && rule["requiresDeployments"] == false)
                     || strings(environments)
             })
-        && rule["requiredStatusChecks"]
-            .as_array()
-            .is_some_and(|checks| {
-                checks.iter().all(|check| {
-                    check.as_object().is_some_and(|obj| obj.len() == 2)
-                        && nonempty(&check["context"])
-                        && nonempty(&check["appId"])
-                })
-            })
+        && match rule.get("requiredStatusChecks") {
+            Some(Value::Null) => rule["requiresStatusChecks"] == false,
+            Some(Value::Array(checks)) => checks.iter().all(|check| {
+                check.as_object().is_some_and(|obj| obj.len() == 2)
+                    && nonempty(&check["context"])
+                    && nonempty(&check["appId"])
+            }),
+            _ => false,
+        }
 }
 
 fn query(
@@ -182,19 +183,30 @@ fn get(ctx: &ProviderContext, repo: &str, id: &str, op: &str) -> Result<Value, F
     for k in ["id", "__typename", "repository"] {
         fields.remove(k);
     }
-    let checks = fields
-        .get_mut("requiredStatusChecks")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| unknown(op))?;
-    for check in checks {
-        // Omitting appId on update lets GitHub infer a recent app. Keep an
-        // explicitly unbound check distinct from a missing response field.
-        let app_id = match check.get("app") {
-            Some(Value::Null) => "any",
-            Some(app) => string(&app["id"], op)?,
-            None => return Err(unknown(op)),
-        };
-        *check = json!({"context":string(&check["context"],op)?,"appId":app_id});
+    // Preserve an explicit null for disabled checks. valid() below enforces
+    // presence, type and the corresponding feature flag for every setting.
+    if let Some(Value::Array(checks)) = fields.get_mut("requiredStatusChecks") {
+        for check in checks {
+            let context = string(&check["context"], op)?;
+            // The display value cannot establish the binding for either
+            // preflight or readback when the provider cannot resolve the app.
+            let app_id = match check.get("app") {
+                Some(Value::Null) if op == "repo.branch-protection.get" => "any",
+                Some(Value::Null) => {
+                    return Err(ForgeError::unavailable(
+                        schema_version_for(BINARY, op, 1),
+                        "protection_check_app_unknown",
+                        format!(
+                            "The provider did not state which app the required check {context:?} is bound to."
+                        ),
+                        None,
+                    ));
+                }
+                Some(app) => string(&app["id"], op)?,
+                None => return Err(unknown(op)),
+            };
+            *check = json!({"context":context,"appId":app_id});
+        }
     }
     for (connection, key) in ALLOWANCES {
         let mut ids = Vec::new();
@@ -239,6 +251,9 @@ pub fn run(
     let mut data = json!({"provider":"github","host":ctx.host,"repo":repo});
     match cmd {
         BranchProtectionCommand::List => data["rules"] = list(&ctx, repo, op)?,
+        BranchProtectionCommand::Replace { id, input } => {
+            update::run(&ctx, repo, &id, input, global.dry_run, &mut data)?;
+        }
         BranchProtectionCommand::Get { id } => {
             let rule = get(&ctx, repo, &id, op)?;
             data["id"] = json!(id);

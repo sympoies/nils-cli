@@ -205,6 +205,7 @@ Parity matrix (v1):
 | `repo ruleset` (list, get)                                              | GitHub repository rulesets REST API                                                                                                                                           | `provider_unsupported`                                                 | Selected identity required. Includes inherited policy.                                                                                                                   |
 | `repo ruleset` (replace)                                                | GitHub ruleset PUT                                                                                                                                                            | `provider_unsupported`                                                 | Complete JSON file, digest guard and verified readback.                                                                                                                  |
 | `repo branch-protection` (list, get)                                    | GitHub GraphQL BranchProtectionRule                                                                                                                                           | `provider_unsupported`                                                 | Paginated rule IDs and patterns, allowance IDs and check bindings.                                                                                                       |
+| `repo branch-protection` (replace)                                      | GitHub GraphQL updateBranchProtectionRule                                                                                                                                     | `provider_unsupported`                                                 | Complete JSON file, digest guard and verified readback.                                                                                                                  |
 | `repo settings` (view, diff, apply)                                     | read + `gh api repos/<slug>`; `apply` PATCHes only the differing keys and reads back; vulnerability alerts, security updates and CodeQL default setup use their own endpoints | `provider_unsupported`                                                 | GitHub-only; the baseline TOML drives drift detection (`diff` exits `10` on drift, `--org` scans non-archived non-fork repos); booleans transmit typed, never as strings |
 | `repo hook`, `org hook` (list, set-url, set-active, batch; org: create) | `gh api repos/<slug>/hooks…` and `gh api orgs/<org>/hooks…` (reads; `PATCH` of only `url` or only `active`; `POST` for create)                                                | `provider_unsupported`                                                 | GitHub-only; the secret is never output, and only `create` sends one (from an environment variable)                                                                      |
 | `inbox list`                                                            | `gh search prs/issues --json …`                                                                                                                                               | `glab api --hostname <host> …`                                         | normalized aggregation                                                                                                                                                   |
@@ -320,8 +321,9 @@ dismissal and both bypass allowances into actor ID lists. Incomplete actor
 references return `protection_unknown`.
 
 Each required check retains its context and app node ID as `appId`.
-The CLI maps an explicit null `app` to `appId: "any"` for an unrestricted
-source. An omitted app or an app object without an ID is unreadable.
+For inspection, `get` displays an explicit null `app` as `appId: "any"`.
+That display value cannot establish the binding for replacement.
+An omitted app or an app object without an ID is unreadable.
 Omitting `appId` on update would allow GitHub to infer a recent app.
 The legacy `requiredStatusCheckContexts` is excluded because it loses
 the app binding. The rule ID supplies `branchProtectionRuleId` separately
@@ -329,14 +331,68 @@ and the optional correlation field `clientMutationId` is unused.
 
 An explicit null `requiredApprovingReviewCount` is preserved only when
 `requiresApprovingReviews` is false. A null `requiredDeploymentEnvironments`
-likewise requires `requiresDeployments` to be false. Omission of either
-field is unreadable. Confirm the null representations in isolated acceptance.
+likewise requires `requiresDeployments` to be false. A null `requiredStatusChecks`
+list requires `requiresStatusChecks` to be false. Omission of any of these
+fields is unreadable. Confirm the null representations in isolated acceptance.
 
 These [GitHub GraphQL operations](https://docs.github.com/en/graphql/reference/branches)
 require a selected principal with `api_read` and access to the repository,
 rules and referenced actors. Use a credential with repository Administration
 read access. The GraphQL reference does not establish the minimum token
 permissions for every nested field. Confirm them during isolated acceptance.
+
+### GitHub branch protection replacement
+
+Use the complete `data.rule` object from get as the file, retaining all
+26 settings. For example, edit only the review count in a local copy,
+then preview the replacement.
+
+```bash
+forge-cli repo branch-protection get "$rule_id" --format json |
+  jq '.data.rule | .requiredApprovingReviewCount = 2' > rule.json
+forge-cli repo branch-protection replace "$rule_id" --file rule.json --dry-run --format json
+```
+
+To apply, replace `--dry-run` with `--expected-digest` and the current
+digest. The ruleset preview, digest guard, race, single-attempt and
+verification outcomes above also apply here. Preview, an unchanged plan and
+verification use only `api_read`. A changed plan also requires the explicit
+`protection_write` grant described under ruleset replacement. The CLI refuses
+a missing grant with `identity_operation_denied` before the GraphQL mutation.
+The audit records the mutation as `protection_write`. GitHub requires
+[repository administration or edit repository rules permission](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule).
+Use Administration write for a fine-grained credential and verify the
+effective GraphQL grants in isolated acceptance. Existing GitHub App
+mutation restrictions remain in effect.
+
+The CLI rechecks the node type, ID and owning repository. The file must
+keep the exact pattern, including wildcards (`protection_pattern_changed`
+on drift). Missing, unknown, duplicate and unexpected null fields fail with
+`protection_invalid`. Explicit empty lists clear the corresponding values.
+The three nullable settings described under inspection retain their nulls
+when disabled. Every check includes `appId`, including `"any"` for checks
+that accept any source.
+
+If GitHub returns a null `app` for a current required check, preview and
+apply refuse with `protection_check_app_unknown` and name the check.
+This applies even to an unchanged file. A null app on readback after an
+acknowledged update yields `protection_readback_unverified` without retry,
+even when the file requested `"any"`. Keep this refusal until isolated
+readback distinguishes an unbound check from one bound to a hidden or
+uninstalled app.
+
+The [GraphQL update](https://docs.github.com/en/graphql/reference/branches#updatebranchprotectionrule)
+sends every setting, including all four actor ID lists and each required
+check's `context` and `appId`. The selector supplies `branchProtectionRuleId`.
+The optional client correlation field `clientMutationId` is unused.
+The legacy `requiredStatusCheckContexts` representation is excluded because
+`requiredStatusChecks` already carries the contexts and app bindings.
+
+Only the writable projection and node ID enter the digest. Repository and
+type metadata establish ownership. Creator, database ID, matching refs,
+conflicts and pagination metadata are provider output. A mutation error,
+partial acknowledgement or lost response remains uncertain even when the
+fresh read shows the requested state.
 
 "emulated" means the backend's native command differs in shape, but
 `forge-cli` normalises both into the same `cli.forge-cli.pr.checks.v1`
