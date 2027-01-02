@@ -1,3 +1,6 @@
+#[path = "active_guard.rs"]
+mod active_guard;
+
 use crate::support::*;
 use nils_test_support::cmd::CmdOptions;
 use pretty_assertions::assert_eq;
