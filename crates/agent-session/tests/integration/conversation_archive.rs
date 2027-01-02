@@ -4,6 +4,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
 
 use nils_test_support::cmd::{CmdOutput, run_resolved};
 use pretty_assertions::assert_eq;
@@ -162,6 +163,50 @@ impl Session {
             ],
             &options,
         )
+    }
+
+    /// The same call, left running so that the test can stop it. Keep the
+    /// returned home until the child has exited.
+    fn spawn_archive_hook(
+        &self,
+        agent: &str,
+        payload: &Value,
+    ) -> (Child, nils_test_support::hermetic::HermeticHome) {
+        use std::io::Write;
+        let (mut command, home) =
+            nils_test_support::hermetic::command(nils_test_support::bin::resolve("agent-session"));
+        let mut child = command
+            .args(["activity", "hook", "--agent", agent])
+            .args(["--event", "ConversationArchive"])
+            .current_dir(self.tmp.path())
+            .env("AGENT_SESSION_ID", &self.id)
+            .env("AGENT_SESSION_RUNTIME_ID", &self.runtime_id)
+            .env("AGENT_SESSION_STATE_DIR", &self.state_arg)
+            .env("AGENT_SESSION_ARCHIVE_DIR", &self.archive)
+            .env("AGENT_SESSION_ARCHIVE_ROLES", "aide")
+            .env(WAIT_FOR_ARCHIVE.0, WAIT_FOR_ARCHIVE.1)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(payload.to_string().as_bytes()).unwrap();
+        (child, home)
+    }
+
+    /// Finished rows in the spool, without the temporary file of a row that is
+    /// still being written.
+    fn receipts(&self) -> usize {
+        fs::read_dir(self.tmp.path().join("archive.spool"))
+            .into_iter()
+            .flatten()
+            .filter(|entry| {
+                let path = entry.as_ref().unwrap().path();
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .count()
     }
 
     fn spooled(&self) -> usize {
@@ -644,11 +689,22 @@ fn large_month_keeps_the_row_on_append_or_in_the_spool() {
     let before = month.metadata().unwrap().len();
     drop(lock);
     let event = json!({"hook_event_name":"UserPromptSubmit","session_id":session.provider_id,"prompt_id":"t","prompt":"synthetic"});
+    let kept = || month.metadata().unwrap().len() > before || session.receipts() == 1;
+
+    // A deadline can end the hook anywhere in the month scan. Stop it there by
+    // hand: on a slow host the clock can end it before it has saved the row,
+    // and such a loss is allowed. The turn file appears between the two steps.
+    let (mut hook, _home) = session.spawn_archive_hook("claude", &event);
+    while !session.turn_file().exists() && hook.try_wait().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    hook.kill().unwrap();
+    hook.wait().unwrap();
+    assert!(kept(), "a deadline must not drop the row");
+
+    // A replay under the real deadline succeeds and keeps the row as well.
     assert_eq!(session.archive_hook("claude", &event, &[]).code, 0);
-    assert!(
-        month.metadata().unwrap().len() > before || session.spooled() == 1,
-        "a deadline must not drop the row"
-    );
+    assert!(kept(), "a replay must not drop the row");
     let turn: Value = serde_json::from_slice(&fs::read(session.turn_file()).unwrap()).unwrap();
     assert_eq!(turn["turn_id"], "t", "mail must join the running turn");
 }
