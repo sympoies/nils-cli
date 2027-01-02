@@ -74,6 +74,25 @@ impl DecisionAction<HandoffIdentity> for HandoffAction {
             HandoffOperation::Surrender => &self.reviewer,
             HandoffOperation::Assign | HandoffOperation::Recover => &self.coordinator,
         };
+        let Some(Rule::Equals(generation)) = stage.checks.get(&Field::AssignmentGeneration) else {
+            return false;
+        };
+        let Some(Rule::Equals(revision)) = stage.checks.get(&Field::LedgerRevision) else {
+            return false;
+        };
+        // Review observations can precede the first assignment. Surrender
+        // and recovery always operate on a retained assignment.
+        let valid_predecessor = match &self.predecessor {
+            None => {
+                self.operation == HandoffOperation::Assign && *generation == 0 && *revision == 0
+            }
+            Some(tip) => {
+                digest(tip)
+                    && *revision > 0
+                    && (*generation > 0
+                        || (self.operation == HandoffOperation::Assign && *generation == 0))
+            }
+        };
         actor == owner
             && target == &self.reviewer
             && self.coordinator != self.reviewer
@@ -81,13 +100,10 @@ impl DecisionAction<HandoffIdentity> for HandoffAction {
             && self.number > 0
             && self.head.len() == 40
             && self.head.bytes().all(|c| c.is_ascii_hexdigit())
-            && self.predecessor.as_deref().is_none_or(digest)
+            && valid_predecessor
             && digest(&policy.intent.request_id)
             && stage.step == self.operation.step()
             && policy.exceptions.is_empty()
-            && [Field::AssignmentGeneration, Field::LedgerRevision]
-                .iter()
-                .all(|f| matches!(stage.checks.get(f), Some(Rule::Equals(n)) if *n >= 0))
     }
 
     fn identity(id: &HandoffIdentity) -> Value {
