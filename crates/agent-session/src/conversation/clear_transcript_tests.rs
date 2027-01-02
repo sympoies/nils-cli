@@ -411,3 +411,29 @@ fn verified_idle_after_prompt_preserves_clear_guards() {
     write_private_file(&registry, b"invalid registry").unwrap();
     assert_eq!(f.refusal().code(), "session-mailbox-unknown");
 }
+
+#[test]
+fn an_unanswered_question_still_blocks_a_stop_with_native_idle() {
+    let lock = GlobalStateLock::new();
+    let f = Fixture::new(&lock);
+    f.start(true);
+    f.event(
+        "question",
+        "turn",
+        "attention_requested",
+        json!({"attention_id":"request", "attention_kind":"clarification"}),
+    );
+    f.stop("turn", "candidate");
+    activity::shadow::sample_claude_idle(&f.context, &f.record);
+    assert_eq!(
+        activity::pending::claude_unsettled(&f.context, &f.record),
+        Some(Some(activity::pending::ClaudeUnsettled::ProviderEvent))
+    );
+    assert!(!activity::pending::clear_needs_claude_sample(
+        &f.context, &f.record
+    ));
+    assert_eq!(
+        f.refusal().details().unwrap()["state"],
+        "provider-event-pending"
+    );
+}

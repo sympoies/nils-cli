@@ -157,6 +157,12 @@ pub(crate) enum ClaudeUnsettled {
     CompletionEvidence,
 }
 
+fn provider_event_pending(document: &super::ActivityDocument) -> bool {
+    document.pending_journal.is_some()
+        || !document.pending_attention.is_empty()
+        || document.overflow_attention.is_some()
+}
+
 fn claude_activity(
     context: &CliContext,
     record: &crate::SessionRecord,
@@ -166,7 +172,11 @@ fn claude_activity(
     if !super::activity_matches_runtime(&document, record) {
         return None;
     }
-    super::claude_completion::settle_claude_completion(context, record, &mut document);
+    // Completion clears attention. Check the durable transaction first so
+    // projecting a Stop cannot erase a question that still blocks admission.
+    if !provider_event_pending(&document) {
+        super::claude_completion::settle_claude_completion(context, record, &mut document);
+    }
     Some(document)
 }
 
@@ -175,9 +185,7 @@ pub(crate) fn clear_needs_claude_sample(
     record: &crate::SessionRecord,
 ) -> bool {
     claude_activity(context, record).is_some_and(|document| {
-        document.pending_journal.is_none()
-            && document.pending_attention.is_empty()
-            && document.overflow_attention.is_none()
+        !provider_event_pending(&document)
             && (document.pending_completion.is_some()
                 || super::claude_completion::idle_after_stop(&document).is_some())
     })
@@ -192,10 +200,7 @@ pub(crate) fn claude_unsettled(
     record: &crate::SessionRecord,
 ) -> Option<Option<ClaudeUnsettled>> {
     let document = claude_activity(context, record)?;
-    if document.pending_journal.is_some()
-        || !document.pending_attention.is_empty()
-        || document.overflow_attention.is_some()
-    {
+    if provider_event_pending(&document) {
         return Some(Some(ClaudeUnsettled::ProviderEvent));
     }
     Some(
