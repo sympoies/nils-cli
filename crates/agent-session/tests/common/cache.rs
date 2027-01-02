@@ -7,6 +7,7 @@ pub fn isolate(command: &mut std::process::Command) {
         use std::os::unix::net::UnixListener;
 
         thread_local! {
+            // tempdir-leak-audit: allow — the test thread drops its thread-local cache on exit.
             static CACHE: (ScopedTempDir, UnixListener) = {
                 let (dir, socket) = nils_test_support::short_socket_path("cache.sock");
                 let listener = UnixListener::bind(socket).expect("bind private test cache");
