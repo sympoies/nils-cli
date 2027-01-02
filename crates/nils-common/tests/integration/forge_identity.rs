@@ -171,6 +171,13 @@ fn identity_strict_policy_errors_never_echo_source_canary() {
     assert!(Target::new("github.com", "sandbox/../widget").is_err());
 }
 
+fn gitlab_policy() -> String {
+    FIXTURE.replace(
+        "kind = \"env\"\nname = \"FIXTURE_ACCOUNT_A_CREDENTIAL\"",
+        "kind='glab_session'\nhost='gitlab.example.invalid'",
+    )
+}
+
 #[test]
 fn gitlab_targets_allow_nested_groups_but_github_targets_remain_two_components() {
     for hosts in [
@@ -208,7 +215,7 @@ fn gitlab_targets_allow_nested_groups_but_github_targets_remain_two_components()
     );
     let policy = Policy::parse(&format!(
         "{}\n\n[[rules]]\nid='gitlab-project'\nprincipal='contributor'\nrepo='gitlab.example.invalid/group/subgroup/project'\nprofile='account-a'\n",
-        FIXTURE.replacen("version = 1", "version = 1\ngitlab_hosts = ['gitlab.example.invalid']", 1)
+        gitlab_policy().replacen("version = 1", "version = 1\ngitlab_hosts = ['gitlab.example.invalid']", 1)
     )).unwrap();
     assert_eq!(
         policy
@@ -226,7 +233,7 @@ fn gitlab_targets_allow_nested_groups_but_github_targets_remain_two_components()
 
 #[test]
 fn nested_gitlab_organization_rules_match_only_their_namespace() {
-    let text = FIXTURE
+    let text = gitlab_policy()
         .replacen(
             "version = 1",
             "version = 1\ngitlab_hosts = ['gitlab.example.invalid']",
@@ -702,6 +709,8 @@ mod execution {
         let repo = init_repo();
         let bins = StubBinDir::new();
         bins.write_exe("gh", "#!/bin/sh\nprintf '{\"login\":\"account-a\"}'\n");
+        bins.write_exe("glab", "#!/bin/sh\ntest \"$*\" = 'config get token --host gitlab.example.invalid' || exit 1\necho synthetic-signing\n");
+        bins.write_exe("curl", "#!/bin/sh\ntest \"$(cat)\" = 'Authorization: Bearer synthetic-signing' || exit 1\nprintf 'HTTP/2 200\\r\\n\\r\\n{\"username\":\"account-a\"}'\n");
         fs::create_dir(&keyhome).unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&keyhome, fs::Permissions::from_mode(0o700)).unwrap();
@@ -782,11 +791,20 @@ mod execution {
             .unwrap()
             .to_string();
         let fixture = format!(
-            "{}\n\n[[rules]]\nid='nested-gitlab-project'\nprincipal='contributor'\nrepo='gitlab.example.invalid/group/subgroup/project'\nprofile='account-a'\n",
+            "{}\n\n[credentials.lab]\nkind='glab_session'\nhost='gitlab.example.invalid'\n\
+             [profiles.lab]\nexpected_login='account-a'\ncredential='lab'\n\
+             commit_name='Example Contributor A'\ncommit_email='contributor-a@example.invalid'\n\
+             signing_fingerprint='{fingerprint}'\noperations=['commit']\n\
+             [[rules]]\nid='nested-gitlab-project'\nprincipal='contributor'\n\
+             repo='gitlab.example.invalid/group/subgroup/project'\nprofile='lab'\n",
             FIXTURE
                 .replace(
                     "version = 1",
                     "version = 1\ngitlab_hosts = ['gitlab.example.invalid']"
+                )
+                .replace(
+                    "profiles = [\"account-a\", \"account-b\"]",
+                    "profiles = [\"account-a\", \"account-b\", \"lab\"]"
                 )
                 .replace("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", &fingerprint)
         );
