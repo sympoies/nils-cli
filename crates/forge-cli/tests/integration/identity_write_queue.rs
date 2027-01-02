@@ -333,39 +333,7 @@ fn a_session_bound_to_another_principal_skips_the_job() {
         "-f",
         "body=x",
     ];
-    // The id is the digest of the job content, as the store derives it.
-    let id = {
-        use sha2::{Digest, Sha256};
-        let content = serde_json::json!({
-            "schema": "forge-cli.write-queue.job.v1", "principal": "contributor",
-            "host": "github.com", "repo": "sandbox/widget", "program": "gh", "argv": argv,
-        });
-        let digest = Sha256::digest(content.to_string().as_bytes());
-        digest
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()[..32]
-            .to_string()
-    };
-    let id = id.as_str();
-    let root = home.path().join("state/forge-cli/write-queue");
-    for dir in ["pending", "payloads", "running", "done"] {
-        fs::create_dir_all(root.join(dir)).unwrap();
-        fs::set_permissions(root.join(dir), fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    for dir in [root.clone(), home.path().join("state/forge-cli")] {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let job = serde_json::json!({
-        "schema_version": "forge-cli.write-queue.job.v1", "id": id, "principal": "contributor",
-        "host": "github.com", "repo": "sandbox/widget", "operation": "api_write",
-        "command": null, "caller_site": null, "program": "gh",
-        "argv": argv,
-        "payloads": [], "not_before": 0, "created_at": 0, "attempts": 0
-    });
-    let path = root.join(format!("pending/{id}.json"));
-    fs::write(&path, job.to_string()).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let path = pending_job(home.path(), "contributor", &argv);
 
     let out = Command::new(resolve("forge-cli"))
         .current_dir(home.path())
@@ -478,5 +446,81 @@ test -z "$FIXTURE_SLOW""#);
                 ["api_read", "api_write", "api_read"]
             );
         }
+    }
+}
+
+fn pending_job(home: &std::path::Path, principal: &str, argv: &[&str]) -> std::path::PathBuf {
+    // The id is the digest of the job content, as the store derives it.
+    let id = {
+        use sha2::{Digest, Sha256};
+        let content = serde_json::json!({
+            "schema": "forge-cli.write-queue.job.v1", "principal": principal,
+            "host": "github.com", "repo": "sandbox/widget", "program": "gh", "argv": argv,
+        });
+        let digest = Sha256::digest(content.to_string().as_bytes());
+        digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()[..32]
+            .to_string()
+    };
+    let id = id.as_str();
+    let root = home.join("state/forge-cli/write-queue");
+    for dir in ["pending", "payloads", "running", "done"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+        fs::set_permissions(root.join(dir), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for dir in [root.clone(), home.join("state/forge-cli")] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let job = serde_json::json!({
+        "schema_version": "forge-cli.write-queue.job.v1", "id": id, "principal": principal,
+        "host": "github.com", "repo": "sandbox/widget", "operation": "api_write",
+        "command": null, "caller_site": null, "program": "gh",
+        "argv": argv,
+        "payloads": [], "not_before": 0, "created_at": 0, "attempts": 0
+    });
+    let path = root.join(format!("pending/{id}.json"));
+    fs::write(&path, job.to_string()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    path
+}
+
+#[test]
+fn replay_refuses_raw_protection_writes_and_opaque_graphql() {
+    for argv in [
+        &["api", "-X", "PUT", "repos/sandbox/widget/rulesets/7"][..],
+        &[
+            "api",
+            "repos/sandbox/widget/branches/main/protection",
+            "-X",
+            "PUT",
+        ],
+        &["api", "graphql", "--input", "plan"],
+        &[
+            "api",
+            "graphql",
+            "-f",
+            "query=mutation M { edit: updateBranchProtectionRule(input:$input){clientMutationId} }",
+        ],
+        &[
+            "api",
+            "graphql",
+            "-f",
+            "query=mutation M { updateRepositoryRuleset(input:$input){clientMutationId} }",
+        ],
+        &["api", "graphql", "-f", "query=unknown"],
+    ] {
+        let f = Fixture::new(true, "widget");
+        pending_job(f.home.path(), "worker", argv);
+        let out = f.run("", RUN, &[]);
+        let result = &error_json(&out)["data"]["results"][0];
+        assert_eq!(
+            result["error_kind"], "identity_operation_denied",
+            "{argv:?}"
+        );
+        assert_eq!(result["result"], "failed");
+        assert!(f.calls().is_empty());
     }
 }

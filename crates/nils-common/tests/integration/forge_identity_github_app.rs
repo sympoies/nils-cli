@@ -217,7 +217,7 @@ fn github_app_operations_refuse_general_writes() {
             "identity_policy_invalid"
         )
     };
-    for write in ["api_write", "git_push", "commit"] {
+    for write in ["api_write", "protection_write", "git_push", "commit"] {
         refused(policy_text(
             &key,
             &format!("operations = [\"api_read\", \"{write}\"]"),

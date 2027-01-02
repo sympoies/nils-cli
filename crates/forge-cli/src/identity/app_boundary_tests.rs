@@ -68,6 +68,15 @@ fn comment_write_denies_other_writes_and_unknown_calls_before_exchange() {
         &["api", "graphql", "-f", "query=unknown"],
         &[
             "api",
+            "repos/acme/widgets/rulesets/7",
+            "--method",
+            "PUT",
+            "--input",
+            "plan",
+        ],
+        &["api", "graphql", "--input", "plan"],
+        &[
+            "api",
             "graphql",
             "-f",
             "query={viewer{login}}",
