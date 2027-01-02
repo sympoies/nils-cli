@@ -5,7 +5,7 @@ use super::{
 };
 use crate::backend::BackendRunner;
 use crate::error::ForgeError;
-use crate::ops::review_state;
+use crate::ops::{pr_review_handoff::lifecycle, review_state};
 use crate::provider::ProviderContext;
 
 mod handoff_persistence;
@@ -17,7 +17,7 @@ pub(crate) struct ReviewStateAppend<'a> {
     pub expected_tip: Option<&'a str>,
     pub payload: review_state::ReviewStatePayload,
     pub visible_outcome: Option<&'a str>,
-    pub policy_remote: Option<&'a str>,
+    pub handoff_guard: Option<&'a lifecycle::Guard<'a>>,
 }
 
 pub(crate) fn append_review_state_payload<R: BackendRunner>(
@@ -41,7 +41,7 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
         expected_tip,
         payload,
         visible_outcome,
-        policy_remote,
+        handoff_guard,
     } = append;
     let before = read_review_state_snapshot(runner, ctx, repository, number)?;
     if before.chain.tip_digest.as_deref() != expected_tip {
@@ -65,39 +65,7 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
             "the delivery actor changed before publishing the exemption",
         ));
     }
-    if let review_state::ReviewStatePayload::ReviewHandoff { handoff } = &payload {
-        // Assignment and recovery bind a new interval to the provider scope;
-        // surrender deliberately retains the old scope for recovery.
-        if !handoff.surrendered {
-            let current = super::super::pr_view::compute(runner, ctx, number)?;
-            if current.head_sha.as_deref() != Some(expected_head) {
-                return Err(ForgeError::validation(
-                    schema_err(),
-                    "review_state_conflict",
-                    "provider head changed before review handoff",
-                    None,
-                ));
-            }
-            if super::super::pr_review_handoff::provider_base(runner, ctx, number)?
-                != handoff.base_sha
-            {
-                return Err(ForgeError::validation(
-                    schema_err(),
-                    "review_scope_changed",
-                    "provider base changed before review handoff",
-                    None,
-                ));
-            }
-        }
-        // Remote scope reads can outlive the supervisor's runtime incarnation.
-        // Check ownership after them, immediately before constructing the append.
-        super::super::pr_review_handoff::ensure_handoff_append(
-            &before.chain,
-            handoff,
-            ctx,
-            policy_remote.unwrap_or("origin"),
-        )?;
-    } else if let Some(grant) = review_state::grant::new_grant(&before.chain.records, &payload) {
+    if let Some(grant) = review_state::grant::new_grant(&before.chain.records, &payload) {
         super::super::pr_review_handoff::ensure_grant_writer(
             &before.chain,
             Some(grant),
@@ -128,7 +96,10 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
                 "approval policy moved before append",
             ));
         }
-    } else {
+    } else if !matches!(
+        payload,
+        review_state::ReviewStatePayload::ReviewHandoff { .. }
+    ) {
         super::super::pr_review_handoff::ensure_payload_writer(&before.chain, &payload)?;
     }
     let assignment_generation = match &payload {
@@ -163,15 +134,28 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
     review_state::grant::validate_record(&before.chain.records, &record)?;
     let marker = record.marker()?;
     let body = review_state::render_state_comment_body(&record, visible_outcome)?;
-    let append_result = runner.run(&build_issue_comment_call(ctx, number, &body));
+    let mut call = build_issue_comment_call(ctx, number, &body);
+    if let review_state::ReviewStatePayload::ReviewHandoff { handoff } = &record.payload {
+        handoff_guard.ok_or_else(lifecycle::conflict)?.authorize(
+            runner,
+            ctx,
+            &before.chain,
+            &before.viewer_login,
+            &record,
+            handoff,
+        )?;
+        // A retry or queued job would reuse stale handoff authorization.
+        call = call.single_attempt();
+    }
+    let append_result = runner.run(&call);
     let after = read_review_state_snapshot(runner, ctx, repository, number).map_err(|error| {
         handoff_persistence::verification_error(&record, append_result.is_ok(), error)
     })?;
-    if after
+    if let Some(retained) = after
         .chain
         .records
         .iter()
-        .any(|observed| observed.record_digest == record.record_digest)
+        .find(|observed| observed.record_digest == record.record_digest)
     {
         // The record is durable. When an outcome shares the comment, confirm the
         // outcome itself is visible too: another session may have made the
@@ -196,7 +180,14 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
                 true
             }
         };
+        let handoff_created_at = if let Some(guard) = handoff_guard {
+            guard.confirm(&before.chain, retained)?;
+            after.record_times().remove(&record.record_digest)
+        } else {
+            None
+        };
         return Ok(ReviewLoopAppendResult {
+            handoff_created_at,
             chain: after.chain,
             outcome_posted,
         });
@@ -209,7 +200,10 @@ pub(crate) fn append_with_tier<R: BackendRunner>(
             "the review-loop state was not visible after provider write",
             Some(format!("record_digest={}", record.record_digest)),
         ),
-        Err(error) => error,
+        // The snapshot succeeded without the event. Preserve typed POST
+        // refusals here, never by classifying a failed snapshot as a refusal.
+        Err(error @ ForgeError::BackendError { .. }) => error,
+        Err(error) => return Err(error),
     };
     Err(handoff_persistence::verification_error(
         &record,

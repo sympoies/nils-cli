@@ -2075,7 +2075,7 @@ fn ensure_review_run_receipt<R: BackendRunner>(
                     receipt: receipt.clone(),
                 },
                 visible_outcome: None,
-                policy_remote: None,
+                handoff_guard: None,
             },
         )?;
         return Ok(());
@@ -2170,10 +2170,9 @@ pub(crate) struct ReviewLoopAppend<'a> {
 pub(crate) struct ReviewLoopAppendResult {
     pub chain: review_state::ReviewStateChain,
     /// Whether a supplied delivery outcome is confirmed visible on the provider.
-    /// Never inferred from the request: the chain deduplicates by record, and a
-    /// record digest excludes presentation, so a digest-only read-back can be
-    /// satisfied by another session's comment for the same record.
+    /// A matching digest alone cannot verify presentation in the same comment.
     pub outcome_posted: bool,
+    pub handoff_created_at: Option<String>,
 }
 
 /// Appends one review-loop generation with head and tip compare-and-swap.
@@ -2200,7 +2199,7 @@ pub(crate) fn append_review_loop_state<R: BackendRunner>(
             expected_tip,
             payload: review_state::ReviewStatePayload::ReviewLoop { state },
             visible_outcome,
-            policy_remote: None,
+            handoff_guard: None,
         },
     )
 }

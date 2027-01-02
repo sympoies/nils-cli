@@ -232,8 +232,32 @@ GitHub's trusted provider ledger; other providers fail closed when assigned.
   reviewer-owned observation and publication; old-generation writes and old
   reports never satisfy the new interval. A different reviewer or author still
   requires surrender or explicit recovery, as does reassignment at the same base.
-  Validation and scope/tip checks run before persistence. A successful live
-  assignment returns its verified `handoff_digest` and `state_tip_digest`.
+- `assign`, `surrender` and `recover` each require an eligible lifecycle decision.
+  Immediately before posting, the writer checks the provider viewer, repository,
+  PR number, full head, retained tip, assignment generation, participants and
+  applicable base and policy evidence again. Native authorization still applies.
+  Each live result pairs `handoff_digest` with the original UTC RFC 3339
+  `handoff_created_at` of the first trusted comment for that verified record.
+  `state_tip_digest` can point to a later observation. An unavailable time is
+  null with `handoff_created_at_reason: unavailable`. A dry run returns a
+  prospective digest and null time with reason `dry_run`. It never posts.
+
+  If a reply is lost, read back the verified chain. An identical command with
+  the original predecessor can confirm the latest ownership event even after
+  later observations. The writer checks current authority and reconstructs the
+  entire record, including the original aged-out attestation time. A different
+  event cannot satisfy the retry. If a complete snapshot lacks the event, the
+  writer preserves typed POST refusals. If the POST outcome is ambiguous and
+  the writer cannot confirm the event, it returns UNAVAILABLE 69
+  `review_handoff_unconfirmed` with `candidate_digest`, `persisted: null` and
+  `retryable: false`. If read-back fails, `cause.code` contains the read-back
+  error code alone, even for a partial snapshot. Inspect the ledger before
+  taking another action.
+
+  The writer never retries or queues a handoff POST. If the provider throttles
+  the POST and a complete read-back lacks the event, the writer returns
+  `backend_rate_limited`. A failed read-back still leaves no pending job.
+
   If the provider acknowledges a handoff write but read-back fails or does not
   expose its record, DATA 65 `review_handoff_persisted_verification_failed`
   explicitly reports `persisted: true`, the written tip in both digest fields,
@@ -268,7 +292,7 @@ GitHub's trusted provider ledger; other providers fail closed when assigned.
   handoff record or its creation time cannot be read; neither the current time
   nor the tip time is ever substituted. The latest record can be a surrender or
   a return, so this is the assignment time only while that record is an
-  assignment. The field is inspect-only; other operations omit it.
+  assignment. The `check` operation omits it.
 
   Base drift returns success with `status: review-scope-changed`, the current
   provider `base_sha`, and the unchanged persisted `handoff`, `handoff_digest`,
@@ -429,10 +453,9 @@ gate, and commands outside this budget keep their existing behaviour.
   assigned head only when that head belongs to the current assignment and no
   observation exists in that interval; prior-assignment observations do not
   block it, and a current-assignment observation requires naming the current
-  head. The surrendered record stores the provider-head snapshot read before
-  append without rechecking it there, so a second advance during append leaves
-  the earlier snapshot recorded; the ledger-tip compare-and-swap still guards
-  the state chain, and a later assignment must match the then-current head.
+  head. Surrender retains the prior base scope. The writer checks the resolved
+  provider head again before append. A second advance refuses the write with
+  `review_state_conflict`.
 - `recover <id> --expected-head <sha> --expected-state <digest> --reason
   <reviewer-unreachable|reviewer-closed|reviewer-declined|reviewer-timeout>` is
   an explicit original-coordinator revocation that advances the assignment

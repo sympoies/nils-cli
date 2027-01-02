@@ -384,3 +384,48 @@ fn surrender_after_observed_head_advance_requires_current_head() {
         "provider head differs from the handoff head"
     );
 }
+
+#[test]
+fn surrender_refuses_a_second_head_advance_or_a_different_target_before_post() {
+    let seeded = records(handoff(None), None);
+    for field in ["headRefOid", "number", "url", "viewer"] {
+        let stub = writable_ledger(fixture(CURRENT_HEAD, &seeded, vec![]), &seeded)
+            .env("AGENT_SESSION_ID", "reviewer-session")
+            .env("DRIFT", field);
+        let root = stub.tempdir.path();
+        let before = fs::read(root.join("ledger.json")).unwrap();
+        fs::rename(root.join("gh"), root.join("provider")).unwrap();
+        let stub = stub.gh_stub(r#"#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+root = pathlib.Path(__file__).parent
+args = sys.argv[1:]
+key = os.environ['DRIFT']
+if args[:2] == ['api', 'repos/acme/widgets/issues/7/comments']:
+    (root / 'posted').touch()
+cmd = [str(root / 'provider')] + args
+if (key == 'viewer' and args[:2] == ['api','graphql']) or (key != 'viewer' and args[:2] == ['pr','view']):
+    data = json.loads(subprocess.check_output(cmd))
+    seen = root / 'seen'
+    if seen.exists():
+        if key == 'viewer':
+            data['data']['viewer']['login'] = 'another-viewer'
+        else:
+            data[key] = {'headRefOid': 'd'*40, 'number': 9, 'url': 'https://github.com/acme/other/pull/7'}[key]
+    seen.touch()
+    print(json.dumps(data))
+else:
+    os.execv(cmd[0], cmd)
+"#);
+        let out = surrender(&stub, ASSIGNED_HEAD, &seeded[0].record_digest, false);
+        assert_eq!(out.code, 65, "{field} {}", out.stdout);
+        assert_eq!(
+            parse_envelope(&out.stdout)["error"]["code"],
+            "review_state_conflict"
+        );
+        assert!(!stub.tempdir.path().join("posted").exists());
+        assert_eq!(
+            fs::read(stub.tempdir.path().join("ledger.json")).unwrap(),
+            before
+        );
+    }
+}

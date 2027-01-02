@@ -100,7 +100,7 @@ fn publish<R: BackendRunner>(
             expected_tip: None,
             payload: ReviewStatePayload::ReviewLoop { state },
             visible_outcome: Some(&outcome),
-            policy_remote: None,
+            handoff_guard: None,
         },
         Some(evidence),
     )?;

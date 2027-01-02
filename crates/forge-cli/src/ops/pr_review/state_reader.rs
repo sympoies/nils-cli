@@ -61,14 +61,7 @@ fn review_loop_state_view<R: BackendRunner>(
 ) -> Result<ReviewLoopStateView, ForgeError> {
     let snapshot =
         read_review_state_after(runner, ctx, repository, number, None, inspecting_handoff)?;
-    let mut created_at = std::collections::BTreeMap::new();
-    for comment in &snapshot.trusted_comments {
-        if let Ok(Some(record)) = review_state::parse_state_marker(&comment.body) {
-            created_at
-                .entry(record.record_digest)
-                .or_insert_with(|| comment.created_at.clone());
-        }
-    }
+    let created_at = snapshot.record_times();
     let tip_created_at = snapshot
         .chain
         .tip_digest
@@ -102,6 +95,21 @@ fn review_loop_state_view<R: BackendRunner>(
         handoff_created_at,
         trusted_comment_bodies,
     })
+}
+
+impl ReviewStateSnapshot {
+    /// Only callers that verified membership in the retained chain may use these times.
+    pub(super) fn record_times(&self) -> std::collections::BTreeMap<String, String> {
+        let mut created_at = std::collections::BTreeMap::new();
+        for comment in &self.trusted_comments {
+            if let Ok(Some(record)) = review_state::parse_state_marker(&comment.body) {
+                created_at
+                    .entry(record.record_digest)
+                    .or_insert_with(|| comment.created_at.clone());
+            }
+        }
+        created_at
+    }
 }
 
 #[derive(Debug, Clone)]
