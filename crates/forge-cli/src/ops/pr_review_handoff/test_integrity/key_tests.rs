@@ -166,6 +166,9 @@ fn module_nesting_does_not_continue_across_hunks() {
     // The first hunk ends inside `mod first {`; the second removes a top-level test.
     let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n mod first {\n-    const A: u8 = 1;\n+    const A: u8 = 2;\n@@ -50,2 +50,0 @@\n-#[test]\n-fn same() {}\n";
     assert_eq!(kinds(patch), vec!["deleted-test:same"]);
+    // The first hunk ends inside an assertion helper; the second only adds a line.
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,2 @@\n+const A: u8 = 1;\n fn assert_ready(value: &Value) {\n@@ -50,1 +51,2 @@\n let b = 1;\n+let c = 2;\n";
+    assert_eq!(kinds(patch), Vec::<String>::new());
 }
 
 #[test]
@@ -184,8 +187,8 @@ fn stale_and_retired_rows_warn_even_when_every_finding_is_covered() {
         &confirmation(&patch, BASE, HEAD, body),
     )
     .unwrap();
-    let findings = diff::detect(&patch).unwrap();
-    let warnings = row_warnings(&findings, &declared_rows(&declarations(body)));
+    let inspection = diff::detect_with_images(&patch, |_| Ok(diff::Images::PatchOnly)).unwrap();
+    let warnings = row_warnings(&inspection, &declared_rows(&declarations(body)));
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(
         warnings[0].starts_with("Retired file-level form"),
@@ -343,9 +346,9 @@ fn multi_hunk_deletions_use_both_immutable_images() {
             "describe('first'::test('same::name'",
         ),
         (
-            "api.py",
+            "test_api.py",
             "class First(\n    Parent,\n):",
-            "class Second:",
+            "class TestSecond:",
             "",
             "def test_same(self): pass",
             "First::test_same",

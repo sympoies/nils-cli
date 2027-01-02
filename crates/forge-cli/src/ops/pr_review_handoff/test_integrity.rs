@@ -13,6 +13,7 @@ mod declaration_file;
 mod detector_version;
 pub(crate) mod diff;
 mod provenance;
+pub(super) mod writer;
 pub(crate) use provenance::inventory;
 #[cfg(test)]
 mod tests;
@@ -168,14 +169,8 @@ pub(super) fn preview<R: BackendRunner>(
 ) -> Result<i32, ForgeError> {
     let (subject, patch, inspection) = comparison(runner, ctx, number, head)?;
     let findings = &inspection.findings;
-    let declaration = expected_declaration(findings);
     if emit_declaration {
-        return Ok(crate::envelope::emit_success(
-            super::schema(),
-            serde_json::json!({"declaration": declaration}),
-            format,
-            |p| println!("{}", p["declaration"].as_str().unwrap()),
-        ));
+        return Ok(emit(expected_declaration(findings), format));
     }
     validate_subject(&subject, findings)?;
     let digest = digest(&subject, &patch);
@@ -186,9 +181,10 @@ pub(super) fn preview<R: BackendRunner>(
     let reproduce = test_only_evidence(&subject.body).is_some();
     let combined = combined_declarations(&subject);
     let rows = declared_rows(&combined);
-    let warnings = row_warnings(findings, &rows);
+    let warnings = row_warnings(&inspection, &rows);
     let coverage = consolidation::coverage(&rows, findings);
-    let payload = serde_json::json!({"consolidations": coverage, "warnings": warnings, "number": number, "head_sha": head, "base_sha": subject.base, "findings": findings, "digest": digest, "confirmation": confirmation, "provenance_import": provenance::summary(&patch)});
+    let additions = diff::nearest::new_tests(&inspection);
+    let payload = serde_json::json!({"new_tests": additions, "consolidations": coverage, "warnings": warnings, "number": number, "head_sha": head, "base_sha": subject.base, "findings": findings, "digest": digest, "confirmation": confirmation, "provenance_import": provenance::summary(&patch)});
     Ok(crate::envelope::emit_success(
         super::schema(),
         payload,
@@ -209,6 +205,18 @@ pub(super) fn preview<R: BackendRunner>(
                         finding["kind"].as_str().unwrap()
                     )
                 );
+            }
+            for item in additions {
+                let test = item.test;
+                print!(
+                    "New test {}:{} {} — nearest existing test: ",
+                    test.path, test.line, test.name
+                );
+                if let Some(other) = item.nearest {
+                    println!("{}:{} {}", other.path, other.line, other.name);
+                } else {
+                    println!("none");
+                }
             }
             for row in coverage {
                 println!("{row}");
@@ -282,7 +290,7 @@ pub(super) fn ensure<R: BackendRunner>(
     }
     let reproduce = test_only_evidence(&subject.body).is_some();
     if findings.is_empty() && provenance::summary(&patch).is_none() && !reproduce {
-        warn(&row_warnings(findings, &rows));
+        warn(&row_warnings(&inspection, &rows));
         return Ok(Comparison(subject, patch, inspection));
     }
     let missing: Vec<_> = findings
@@ -291,7 +299,7 @@ pub(super) fn ensure<R: BackendRunner>(
         .collect();
     if !missing.is_empty() {
         let files = expected_declaration(findings);
-        let notes = row_warnings(findings, &rows)
+        let notes = row_warnings(&inspection, &rows)
             .iter()
             .map(|w| format!("\n{w}"))
             .collect::<String>();
@@ -303,7 +311,7 @@ pub(super) fn ensure<R: BackendRunner>(
             )),
         ));
     }
-    warn(&row_warnings(findings, &rows));
+    warn(&row_warnings(&inspection, &rows));
     let digest = digest(&subject, &patch);
     let confirmation = format!(
         "Test changes confirmed: {digest} (forge-cli {})",
@@ -391,14 +399,27 @@ pub(super) fn ensure<R: BackendRunner>(
     Ok(Comparison(subject, patch, inspection))
 }
 
+fn emit(declaration: String, format: nils_common::cli_contract::OutputFormat) -> i32 {
+    crate::envelope::emit_success(
+        super::schema(),
+        serde_json::json!({"declaration": declaration}),
+        format,
+        |p| println!("{}", p["declaration"].as_str().unwrap()),
+    )
+}
+
 fn expected_row(path: &str, kind: &str) -> String {
     format!("- {path} | {kind} | <reason>")
 }
 
 fn expected_declaration(findings: &[diff::Finding]) -> String {
+    declaration_with_reason(findings, "<reason>")
+}
+
+fn declaration_with_reason(findings: &[diff::Finding], reason: &str) -> String {
     let rows = findings
         .iter()
-        .map(|f| expected_row(&f.path, &f.kind))
+        .map(|f| format!("- {} | {} | {reason}", f.path, f.kind))
         .collect::<Vec<_>>()
         .join("\n");
     if rows.is_empty() {
@@ -422,6 +443,7 @@ fn combined_declarations(subject: &Subject) -> String {
 }
 
 fn validate_subject(subject: &Subject, findings: &[diff::Finding]) -> Result<(), ForgeError> {
+    writer::bounds(&subject.body)?;
     validate_with_findings(
         &format!("## Test changes\n{}", combined_declarations(subject)),
         findings,
@@ -433,6 +455,7 @@ fn validate_with_findings(body: &str, findings: &[diff::Finding]) -> Result<(), 
 }
 
 pub(crate) fn validate_declarations(body: &str) -> Result<(), ForgeError> {
+    writer::bounds(body)?;
     validate_with(body, None)
 }
 
@@ -540,7 +563,8 @@ fn declared_rows(declarations: &str) -> Vec<consolidation::Row<'_>> {
 
 /// Declared rows that cover no finding are stale. A file-level `deleted-test`
 /// row for a file whose removed tests are reported per test is the retired form.
-fn row_warnings(findings: &[diff::Finding], rows: &[consolidation::Row<'_>]) -> Vec<String> {
+fn row_warnings(inspection: &diff::Inspection, rows: &[consolidation::Row<'_>]) -> Vec<String> {
+    let findings = &inspection.findings;
     let per_test = |path: &str| {
         findings
             .iter()
@@ -550,7 +574,11 @@ fn row_warnings(findings: &[diff::Finding], rows: &[consolidation::Row<'_>]) -> 
     for declaration in rows {
         let path = declaration.path;
         for kind in declaration.kinds() {
-            if findings.iter().any(|f| f.path == path && f.kind == kind) {
+            if findings
+                .iter()
+                .chain(&inspection.optional)
+                .any(|f| f.path == path && f.kind == kind)
+            {
                 continue;
             }
             let row = format!("- {path} | {kind}");
@@ -609,24 +637,48 @@ pub(crate) fn test_only_evidence(body: &str) -> Option<String> {
     .then_some(section)
 }
 
+/// The mark, its length and the text after it, for a line that can open or
+/// close fenced code. Deeper indentation is code or belongs to a list item.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let text = line.trim_start_matches(' ');
+    let mark = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let rest = text.trim_start_matches(mark);
+    let size = text.len() - rest.len();
+    (line.len() - text.len() < 4 && size >= 3).then_some((mark, size, rest))
+}
+
+/// Lines outside fenced code, with their offsets. Only the same mark closes a
+/// fence, at least as long as the opening one and with nothing after it.
+fn visible_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut offset = 0;
+    let mut open = None;
+    body.split_inclusive('\n').filter_map(move |chunk| {
+        let at = offset;
+        offset += chunk.len();
+        let line = chunk.trim_end_matches(['\r', '\n']);
+        match (open, fence(line)) {
+            (Some((mark, size)), run) => {
+                if run.is_some_and(|(other, length, rest)| {
+                    other == mark && length >= size && rest.trim().is_empty()
+                }) {
+                    open = None;
+                }
+                None
+            }
+            // A backtick later in the line makes it inline code.
+            (None, Some((mark, size, rest))) if mark == '~' || !rest.contains('`') => {
+                open = Some((mark, size));
+                None
+            }
+            (None, _) => Some((at, line)),
+        }
+    })
+}
+
 fn body_section(body: &str, heading: &str) -> String {
     let mut active = false;
-    let mut fence = None;
     let mut lines = Vec::new();
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            let marker = &trimmed[..3];
-            if fence == Some(marker) {
-                fence = None;
-            } else if fence.is_none() {
-                fence = Some(marker);
-            }
-            continue;
-        }
-        if fence.is_some() {
-            continue;
-        }
+    for (_, line) in visible_lines(body) {
         if line.starts_with("## ") {
             active = line.trim() == heading;
         } else if active {

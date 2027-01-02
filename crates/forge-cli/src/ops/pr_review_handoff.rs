@@ -1272,6 +1272,9 @@ fn execute(
         ));
     }
     if let PrReviewHandoffCommand::TestChanges(a) = &args.command {
+        if a.write_body || a.reason_file.is_some() {
+            return test_integrity::writer::run(runner, global, &ctx, a, format);
+        }
         return test_integrity::preview(
             runner,
             &ctx,

@@ -6,6 +6,7 @@ pub(crate) enum Language {
     JavaScript,
     Java,
     Go,
+    Shell,
     Other,
 }
 
@@ -17,6 +18,7 @@ impl Language {
             Some("js" | "jsx" | "ts" | "tsx" | "cjs" | "mjs" | "cts" | "mts") => Self::JavaScript,
             Some("java") => Self::Java,
             Some("go") => Self::Go,
+            Some("sh" | "bash" | "zsh") => Self::Shell,
             _ => Self::Other,
         }
     }

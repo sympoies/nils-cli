@@ -10297,13 +10297,17 @@ _forge__cli() {
             return 0
             ;;
         forge__cli__pr__review__handoff__test__changes)
-            opts="-h --expected-head --emit-declaration --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
+            opts="-h --expected-head --emit-declaration --write-body --reason-file --format --remote --provider --host --repo --store-root --dry-run --caller-site --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
                 --expected-head)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --reason-file)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

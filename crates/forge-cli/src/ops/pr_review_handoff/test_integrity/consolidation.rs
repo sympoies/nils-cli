@@ -113,7 +113,7 @@ pub(super) fn verify<R: BackendRunner>(
             }
             &unchanged[path]
         };
-        if !diff::enabled_table(image, key) {
+        if !diff::enabled_table(path, image, key) {
             return Err(invalid());
         }
     }

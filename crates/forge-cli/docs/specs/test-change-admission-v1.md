@@ -67,8 +67,11 @@ An `it.each` or `test.each` table has one row keyed by its title, for example
 table remain a manual review item.
 
 Skip signals include Rust `#[ignore]`, `#[cfg(any())]`, `#![cfg(any())]`
-and `#[cfg_attr(..., ignore)]`, pytest skip/skipif/xfail, unittest skip,
-JavaScript skip calls, Go `Skip`, and Java `Ignore`/`Disabled`.
+and `#[cfg_attr(..., ignore)]`, pytest skip/skipif/xfail/importorskip,
+unittest skip and `SkipTest`, and the pytest settings that drop tests from
+collection (`__test__ = False`, `collect_ignore`, `pytest_ignore_collect` and
+`pytest_collection_modifyitems`). They also include JavaScript skip calls,
+Go `Skip`, and Java `Ignore`/`Disabled`.
 Source extensions include Rust, Python, JavaScript/TypeScript (`.js`, `.jsx`,
 `.ts`, `.tsx`, `.cjs`, `.mjs`, `.cts`, `.mts`), Go, Java/Kotlin, shell, Ruby,
 C#, and C/C++.
@@ -80,7 +83,17 @@ literal values, assertions and execution attributes.
 
 Python comparison follows continued statements and includes parameter rows
 on the test and every enclosing class. An unknown decorator or an unresolved
-enclosing scope keeps the finding.
+enclosing scope keeps the finding. So do module or class marks and skips that
+differ between the two files.
+
+By default, pytest collects tests from files named `test_*.py` or `*_test.py`,
+and from `Test*` or unittest classes without a constructor. A unittest class
+names `TestCase` or `IsolatedAsyncioTestCase` as a base, alone or after
+`unittest.`. Other bases are unknown. A class with an unknown base can be
+collected when a test leaves it, and is not assumed to be when a test arrives.
+A move to a place that is not known to be collected keeps the finding, unless
+the test leaves a class that pytest ignores, or stays in the same file inside
+the same class statements.
 
 Rust moves and table targets require a recognized test registration at
 crate or inline module level. A conditional compilation guard alone cannot
@@ -126,12 +139,44 @@ also expose it as `merge_base`. This is inspection evidence,
 not review admission. It uses the same complete comparison, metadata re-read
 and digest calculation as admission.
 
+The normal preview also lists each new test function and a nearby surviving
+test. In JSON, each `data.new_tests` entry has `path`, scoped `name`, one-based
+head `line` and `nearest`. The latter is a location with the same three fields
+or `null` if there is no candidate. The search uses only inspected images.
+It prefers the same scope in the same file, then the nearest line in the file,
+then the shortest directory distance in the same language. Ties use path,
+line and scoped key. Matched moves and new rows in an existing table do not
+count as new functions. A Rust test counts even when another attribute, such as
+`#[cfg(unix)]`, decides where it runs. Suggestions do not affect declarations or
+confirmation.
+
+To fill every row with one concrete reason, supply a single line of at least
+12 characters in a UTF-8 file. Preview that section and write it at the same
+head with these commands.
+
+```sh
+forge-cli pr review-handoff test-changes 123 --expected-head "$head" --emit-declaration --reason-file reason.txt
+forge-cli pr review-handoff test-changes 123 --expected-head "$head" --write-body --reason-file reason.txt
+```
+
+`--write-body` replaces the live section or appends one when absent. Other
+level-two sections and fenced examples outside the section remain intact.
+A fence closes only on its own character, at least as many times as it opened
+and with nothing after it. The write is refused when a line before the
+section starts with HTML, or when the section itself holds any. A comment alone
+on its line, `<reason>` and the names of current findings are allowed. A stray `Test changes:` line or duplicate heading is refused with
+the offending line. Writing findings requires a reason. With no findings, writing `None.`
+needs no reason file. The write uses the publication checks and response of
+`pr edit`, including dry-run support. Recheck the digest after writing.
+
 For every flagged file/kind, add a row under the level-two `Test changes`
 heading in the PR body. Use one `deleted-test:<name>` row per removal or group
 specific keys under a verified table. A file-level `deleted-test` row never
 covers per-test removals in a file that still exists (retired form; the
-`test_changes_undeclared` diagnostic names it). Rows that match no finding are
-listed as stale in the same diagnostic. Retired and stale rows are also warnings
+`test_changes_undeclared` diagnostic names it).
+
+Rows matching neither a finding nor an optional change are listed as stale
+in the same diagnostic. Retired and stale rows are also warnings
 when every finding is covered: the preview prints them and lists them in
 `warnings`, and admission writes them to standard error; they never fail an
 otherwise declared comparison. Give a concrete reason and describe the
@@ -145,6 +190,60 @@ Malformed and mismatched declarations report the exact detected rows with placeh
 - tests/test_old.py | deleted-test | The consolidated API test retains the obsolete case's contract.
 - src/api.rs | deleted-test:rejects_old_token | The remaining token test retains the obsolete case's contract.
 ```
+
+### Shell tests and optional declarations
+
+A shell source file is a test when a path component is `test`, `tests` or
+`__tests__`, when its name starts with `test_`, when the first or last word
+of its name is `test` or `tests`, or when the name contains `.test.` or
+`.spec.`. Examples are `scripts/test-api.sh` and `tests/runner.sh`.
+
+| Kind | Shell signal |
+| --- | --- |
+| `assertion-change` | A removed or edited statement that decides whether the run fails |
+| `new-skip` | A new `skip` command or `exit 77` |
+| `deleted-test:<name>` | A removed `test_*` function, or a removed or replaced call to one |
+
+A statement decides the result when it contains one of these outside a
+substitution:
+
+- a `test`, `[`, `[[` or `((` condition, `if`, `elif`, `&&` or `||`
+- `grep`, `egrep`, `fgrep`, `rg`, `cmp`, `diff`, or `jq` with its exit status option
+- `exit` or `return` with a status other than `0`, `set -e`, or `die`
+- a command whose name starts with `fail`, `expect` or `refute`
+
+A name that contains `assert` counts in every position. The body of a helper
+function with such a name is one statement, because a weaker helper weakens
+each test that uses it.
+
+A direct call, and each command that receives the name as an argument, count
+separately. Changing `test_case` to `note test_case` is therefore a removal.
+Arguments of `echo`, `printf`, `type` and variable declarations are text.
+
+Statements end where the shell ends them. Quoted values, here-documents,
+backslash continuations and open conditions belong to their statement.
+A continuation inside a word joins both parts, as in the shell.
+Source that nests more than 31 quotes, substitutions or groups, or that
+repeats its embedded text past a size limit, needs rows for an assertion
+change and a skip when it changes. So does a test name passed to a command
+whose own name is longer than 64 bytes.
+Comments and layout do not. Programs passed in a string or a here-document
+are inspected in their own language when the command names Python, Node.js
+or a shell. Other here-document text counts only when it contains an assertion
+call.
+
+A shell test runs only when something calls it. A renamed or moved function
+therefore keeps its removal row, and a shell function cannot be a table for
+consolidated tests. A plain command that fails only through `set -e`, an early
+`exit 0` and test discovery at run time require manual review.
+
+New tests and assertions require no row. Authors can document them with
+`test-addition` and describe changes to test helpers or fixtures with
+`fixture-change`. A `fixture-change` row is accurate for a file under a
+fixture directory, or for a test file whose tests and assertions stay the
+same. These optional rows avoid a stale warning only for the named change at
+the reviewed head. They never cover a finding or appear in the
+required declaration.
 
 ### Consolidated tests
 
@@ -169,6 +268,8 @@ when there are no findings. The table may be unchanged. Recognized forms are
 JavaScript `.each`, Rust `#[case]` or `#[test_case]`, Python `parametrize`, and
 loops over literal lists or constant lists in the same file. A missing,
 unreadable, ambiguous, disabled or ordinary non-table target fails admission.
+So does a Python target that pytest does not collect by default, or one in a
+file with a skip outside its functions.
 
 ### Committed declarations
 
@@ -340,9 +441,9 @@ is `test_changes_incomplete`. Provider calls are bounded per run by the
 [provider call budget](forge-review-state-v1.md#provider-call-budget).
 
 Inspection reads verified UTF-8 blobs at the merge base and head for scoped
-source files and Go test files (`*_test.go`), including renames without hunks.
-For a whole-file addition or removal, the reconstructed bytes must match the
-provider blob ID, including line endings. A mismatch refuses the comparison.
+source files, Go test files (`*_test.go`) and shell test files, including
+renames without hunks. For a whole-file addition or removal, the
+reconstructed bytes must match the provider blob ID, including line endings. A mismatch refuses the comparison.
 When a patch is omitted, the comparison keeps the exact verified blob bytes.
 A rename to an unsupported extension retains the original test identities
 and the file-level deletion finding. The backend response ceiling applies
