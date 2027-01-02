@@ -51,19 +51,23 @@ pub(in crate::serve) async fn submit(
 #[derive(Deserialize, Serialize)]
 enum Edit {
     Cleared,
-    Refused(String),
+    Refused(String, Option<bool>),
     Unknown(Option<bool>),
 }
 
 impl Edit {
+    fn refused(code: &str, empty: Option<bool>) -> Self {
+        let code = match code {
+            "send-composer-unobservable" => "composer-unobservable",
+            other => other,
+        };
+        Self::Refused(code.to_owned(), empty)
+    }
+
     fn response(&self, id: &str, body: &ClearBody) -> Response {
         let (outcome, code, empty, status) = match self {
             Self::Cleared => ("cleared", "cleared", Some(true), StatusCode::OK),
-            Self::Refused(code) => {
-                let empty =
-                    matches!(code.as_str(), "draft-changed" | "draft-too-long").then_some(false);
-                ("refused", code.as_str(), empty, StatusCode::CONFLICT)
-            }
+            Self::Refused(code, empty) => ("refused", code.as_str(), *empty, StatusCode::CONFLICT),
             Self::Unknown(empty) => (
                 "unknown",
                 "draft-clear-outcome-unknown",
@@ -104,7 +108,7 @@ fn execute(state: &ServeState, alias: &str, body: ClearBody) -> Result<Response,
     let edit = match store::persist_once(&claim, &fingerprint) {
         Ok(true) => {
             let edit = edit_locked(state, &id, &body, &mut manual)
-                .unwrap_or_else(|err| Edit::Refused(err.code().to_owned()));
+                .unwrap_or_else(|err| Edit::refused(err.code(), None));
             if matches!(store::persist_once(&result, &edit), Ok(true)) {
                 edit
             } else {
@@ -145,7 +149,7 @@ fn edit_locked(
     if !matches!(record.agent.as_str(), "claude" | "codex")
         || crate::structured_runtime::for_record(&record).is_some()
     {
-        return Ok(Edit::Refused("send-guard-unsupported".into()));
+        return Ok(Edit::refused("send-guard-unsupported", None));
     }
     let tmux = &state.tmux_bin;
     let admission = Admission {
@@ -183,31 +187,19 @@ fn edit_locked(
         tmux_cache::admit(tmux, &record)
     };
     authorize()?;
-    admission
-        .check_preserving_draft("admission")
-        .map_err(|err| {
-            if err.code() == "send-composer-unobservable" {
-                CliError::runtime(
-                    "composer-unobservable",
-                    "cannot observe the live draft",
-                    None,
-                )
-            } else {
-                err
-            }
-        })?;
+    admission.check_preserving_draft("admission")?;
     let text = admission.read_draft()?;
     if text.is_empty() {
         return Ok(Edit::Cleared);
     }
     if input_digest(&text) != body.expected_draft_sha256 {
-        return Ok(Edit::Refused("draft-changed".into()));
+        return Ok(Edit::refused("draft-changed", Some(false)));
     }
     if text.chars().count() > MAX_SEND_KEYS {
-        return Ok(Edit::Refused("draft-too-long".into()));
+        return Ok(Edit::refused("draft-too-long", Some(false)));
     }
     if crate::send_submit::cleanup_cursor_cells(&text).is_none() {
-        return Ok(Edit::Refused("composer-unobservable".into()));
+        return Ok(Edit::refused("composer-unobservable", None));
     }
     manual.arm(context, &record)?;
     let fence = match cli::permission::input_admission(context, &record, tmux, None, keys)? {
@@ -222,10 +214,9 @@ fn edit_locked(
     };
     let _ingress = activity::pending::hold(context, id, fence);
     let _mutation = tmux_cache::Mutation(state.tmux_cache.clone());
-    let edit = admission.clear_live_draft(&text, Some(&authorize))?;
-    Ok(if edit.cleared {
-        Edit::Cleared
-    } else {
-        Edit::Unknown(edit.composer_empty)
+    Ok(match admission.clear_live_draft(&text, Some(&authorize)) {
+        Err(err) => Edit::refused(err.code(), err.composer_empty),
+        Ok(edit) if edit.cleared => Edit::Cleared,
+        Ok(edit) => Edit::Unknown(edit.composer_empty),
     })
 }

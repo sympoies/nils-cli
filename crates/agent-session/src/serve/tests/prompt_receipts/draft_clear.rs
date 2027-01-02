@@ -340,6 +340,97 @@ async fn partial_claim_or_failed_publication_cannot_repeat_an_edit() {
 }
 
 #[tokio::test]
+async fn recheck_observation_survives_refusal_and_replay() {
+    // Exact row recheck, Claude focus check, and final logical draft read.
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for capture in 4..=6 {
+        for (change, code, empty) in [
+            ("", "draft-changed", json!(true)),
+            ("different", "draft-changed", json!(false)),
+            ("fail-capture", "composer-unobservable", Value::Null),
+        ] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let root = tmp.path();
+            let (st, launch) = claude(root);
+            fs::write(root.join("change-at-capture"), capture.to_string()).unwrap();
+            fs::write(root.join("change-during-read"), change).unwrap();
+            let body = request(&launch);
+            let first = clear(&st, body.clone()).await;
+            assert!(root.join("changed-on-read").exists());
+            assert_eq!(first.0, StatusCode::CONFLICT);
+            let error = &first.1["error"];
+            let receipt = &error["details"]["receipt"];
+            assert_eq!(receipt["outcome"], "refused");
+            assert_eq!(receipt["code"], error["code"]);
+            actual.push((
+                capture,
+                change,
+                receipt["code"].clone(),
+                receipt.get("composer_empty").unwrap().clone(),
+            ));
+            expected.push((capture, change, json!(code), empty));
+            let log = calls(root);
+            assert!(!log.contains("send-keys"));
+            let reads = if capture == 5 && change != "fail-capture" {
+                6
+            } else {
+                capture
+            };
+            assert_eq!(log.matches("capture-pane").count(), reads);
+            assert_eq!(clear(&st, body).await, first);
+            assert_eq!(calls(root), log);
+        }
+    }
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test]
+async fn claude_trailing_spaces_are_indistinguishable_from_padding() {
+    for (draft, hashed, status, outcome, navigation) in [
+        (
+            "draft abc ",
+            "draft abc ",
+            StatusCode::CONFLICT,
+            "refused",
+            0,
+        ),
+        (
+            "draft abc ",
+            TEXT,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "unknown",
+            3,
+        ),
+        ("   ", "   ", StatusCode::OK, "cleared", 0),
+    ] {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let (st, launch) = claude(root);
+        fs::write(root.join("composer"), draft).unwrap();
+        let mut body = request(&launch);
+        body["expected_draft_sha256"] = json!(crate::send::input_origin::digest(hashed.as_bytes()));
+        let (result, response) = clear(&st, body).await;
+        assert_eq!(result, status, "{response}");
+        let receipt = if status == StatusCode::OK {
+            &response["data"]["receipt"]
+        } else {
+            &response["error"]["details"]["receipt"]
+        };
+        assert_eq!(receipt["outcome"], outcome);
+        if status == StatusCode::CONFLICT {
+            assert_eq!(receipt["code"], "draft-changed");
+        } else if status == StatusCode::OK {
+            assert_eq!(receipt["composer_empty"], true);
+        }
+        let log = calls(root);
+        assert_eq!(log.matches("send-keys").count(), navigation);
+        assert!(!log.contains("BSpace"));
+        assert_eq!(fs::read_to_string(root.join("composer")).unwrap(), draft);
+    }
+}
+
+#[tokio::test]
 async fn late_changes_during_observation_prevent_the_first_key() {
     for change in ["identity", "activity", "different"] {
         let tmp = tempfile::TempDir::new().unwrap();

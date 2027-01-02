@@ -724,6 +724,14 @@ selector is exactly `["backspace"]`. Text, overrides, extra fields, Ctrl+C,
 Enter and other key sequences are invalid (HTTP 400). The server chooses the
 navigation keys and sends at most one deletion command for up to 64 characters.
 
+Claude renders unstyled trailing ASCII spaces like terminal padding. The
+server cannot observe those spaces. For a draft ending in a space after
+visible text, hashing the full draft yields HTTP 409 `draft-changed`.
+Hashing just the visible text can start navigation, then fail the cursor
+check and return HTTP 500 `unknown` without deleting anything. A draft of
+only spaces looks empty and returns HTTP 200 `cleared` without input.
+Even with `composer_empty: true`, those spaces can remain in the composer.
+
 The server resolves the session and holds the same record lock as `prompt/v2`
 through admission, editing and bounded readback. It checks the launch, live pane,
 input permission, positive Claude or Codex idle evidence, pending provider events
@@ -747,9 +755,15 @@ A keyed error carries the same fields in `error.details.receipt`. HTTP 409
 `send-idle-unobservable`, `composer-unobservable`, `draft-too-long` and
 `draft-changed`. After possible input, even navigation alone, a failed check
 stops the edit and returns HTTP 500 `unknown`. A missing durable result also
-means `unknown`. Only verified empty content gives `composer_empty: true`.
-Verified remaining text gives `false`. Unverified or unavailable evidence gives
-`null`. Responses omit draft content and its hash.
+means `unknown`.
+
+The final composer read determines `composer_empty`.
+An empty composer gives `true`, subject to the Claude limit above, and
+remaining text gives `false`. If the composer becomes empty at a pre-input
+recheck, the refusal can carry `draft-changed` and `true`. A failed recheck
+gives `composer-unobservable` and `null` before input. Unverified or
+unavailable evidence always gives `null`. Responses omit draft content and
+its hash.
 
 The durable key combines canonical session ID, expected incarnation and request
 ID in a separate namespace from prompt receipts. A claim precedes all input.

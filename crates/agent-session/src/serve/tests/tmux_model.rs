@@ -395,10 +395,16 @@ impl Terminal {
     }
 
     fn guard_capture(&mut self, record: Value, record_path: &Path) -> i32 {
-        if self.on("change-during-read") && !self.on("changed-on-read") {
+        if self.on("change-during-read")
+            && !self.on("changed-on-read")
+            && self.text("transport-calls").matches("capture-pane").count()
+                == self.number("change-at-capture", 1)
+        {
             self.touch("changed-on-read");
             let replacement = self.text("change-during-read");
-            if replacement == "identity" {
+            if replacement == "fail-capture" {
+                return 1;
+            } else if replacement == "identity" {
                 self.touch("identity");
             } else if replacement == "activity" {
                 self.set_path(

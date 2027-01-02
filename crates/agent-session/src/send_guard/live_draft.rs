@@ -7,6 +7,18 @@ pub(crate) struct DraftEdit {
     pub(crate) composer_empty: Option<bool>,
 }
 
+#[derive(Debug)]
+pub(crate) struct DraftRefusal {
+    error: CliError,
+    pub(crate) composer_empty: Option<bool>,
+}
+
+impl DraftRefusal {
+    pub(crate) fn code(&self) -> &str {
+        self.error.code()
+    }
+}
+
 fn unavailable() -> CliError {
     CliError::runtime(
         "composer-unobservable",
@@ -46,7 +58,7 @@ impl Admission<'_> {
         &self,
         text: &str,
         guard: Option<&dyn Fn() -> Result<(), CliError>>,
-    ) -> Result<DraftEdit, CliError> {
+    ) -> Result<DraftEdit, DraftRefusal> {
         let progress = Progress {
             guard,
             ..Default::default()
@@ -59,10 +71,13 @@ impl Admission<'_> {
         let empty = observed.as_ref().map(|(input, _)| input.is_empty());
         let verified = observed.is_some_and(|(_, restored)| restored) && empty == Some(true);
         if guard.is_some() && !progress.moved.get() && !verified {
-            return Err(if empty == Some(false) {
-                changed()
-            } else {
-                unavailable()
+            return Err(DraftRefusal {
+                error: if empty.is_some() {
+                    changed()
+                } else {
+                    unavailable()
+                },
+                composer_empty: empty,
             });
         }
         Ok(DraftEdit {
@@ -80,11 +95,16 @@ impl Admission<'_> {
         let Some(guard) = progress.guard else {
             return Ok(());
         };
-        let check = || {
+        let mut composer_empty = None;
+        let mut check = || {
             guard()?;
             self.check_preserving_draft("cleanup")?;
-            if !progress.moved.get() && self.read_draft()? != text {
-                return Err(changed());
+            if !progress.moved.get() {
+                let current = self.read_draft()?;
+                if current != text {
+                    composer_empty = Some(current.is_empty());
+                    return Err(changed());
+                }
             }
             if let Some(endpoint) = end {
                 // Re-prove the endpoint inside the response watch. A redraw
@@ -117,7 +137,10 @@ impl Admission<'_> {
         };
         if let Err(error) = check() {
             if !progress.moved.get() {
-                progress.refusal.replace(Some(error));
+                progress.refusal.replace(Some(DraftRefusal {
+                    error,
+                    composer_empty,
+                }));
             }
             return Err(unavailable());
         }
