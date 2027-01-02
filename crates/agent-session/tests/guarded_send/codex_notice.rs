@@ -8,15 +8,16 @@ fn composer(fixture: &Fixture) -> String {
 
 #[test]
 fn codex_notice_preserves_invisible_separator_draft_and_consumes_key() {
-    for (body, changed_tail) in [
-        ("synthetic", " \nsynthetic"),
-        (" \n\nsynthetic", "\n\n \nsynthetic"),
-    ] {
+    // Codex 0.162.1 draws an empty composer row and a typed blank identically,
+    // so a draft that traded the separator's empty row for one space is
+    // catchable only by the logical length proof, never by the pane.
+    for body in ["synthetic", " \n\nsynthetic"] {
         let fixture = Fixture::new("codex");
         fs::write(fixture.root().join("notice-body"), body).unwrap();
-        let changed = format!(
-            "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n{changed_tail}"
+        let envelope = format!(
+            "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\n{NOTICE_FIRST_LINE}\n{body}"
         );
+        let changed = envelope.replacen("\n\n", "\n \n", 1);
         fs::write(fixture.root().join("paste-replacement"), &changed).unwrap();
         let output = fixture.notice(&[]);
         let receipt = fixture.refused(&output, "send-composer-unobservable");
@@ -84,7 +85,7 @@ fn codex_notice_preserves_owned_blank_spaces_and_final_newline() {
     assert_eq!(
         submitted,
         [format!(
-            "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\n{body}"
+            "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\n{NOTICE_FIRST_LINE}\n{body}"
         )]
     );
 }
@@ -94,7 +95,7 @@ fn collapsed_notice_fixture(body: &str) -> (Fixture, String) {
     fs::write(fixture.root().join("notice-body"), body).unwrap();
     fs::write(fixture.root().join("codex-collapse-paste"), "").unwrap();
     let envelope = format!(
-        "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\n{body}"
+        "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->\n\n{NOTICE_FIRST_LINE}\n{body}"
     )
     .replace("\r\n", "\n")
     .replace('\r', "\n");
@@ -157,10 +158,10 @@ fn codex_collapsed_notice_cleans_one_owned_token_after_idle_conflict() {
 #[test]
 fn codex_collapsed_notice_preserves_changed_or_nonatomic_drafts() {
     let body = "x".repeat(1100);
-    let marker = "[Pasted Content 1175 chars]";
+    let marker = "[Pasted Content 1203 chars]";
     for (draft, atomic) in [
         (format!("{marker} owner text"), true),
-        ("[Pasted Content 1176 chars]".to_owned(), true),
+        ("[Pasted Content 1204 chars]".to_owned(), true),
         (format!("{marker}{marker}"), true),
         (marker.to_owned(), false),
     ] {
@@ -191,7 +192,7 @@ fn wrapped_notice_fixture(hard_break: bool) -> (Fixture, String) {
     let fixture = Fixture::new("codex");
     let header = "<!-- agent-notice:v1 kind=schedule.tick source=scheduler id=Example-1 -->";
     let body = "Synthetic first line.\nSynthetic second line.";
-    let envelope = format!("{header}\n\n{body}");
+    let envelope = format!("{header}\n\n{NOTICE_FIRST_LINE}\n{body}");
     let input = if hard_break {
         envelope.replacen("scheduler id=", "scheduler\nid=", 1)
     } else {
@@ -202,15 +203,16 @@ fn wrapped_notice_fixture(hard_break: bool) -> (Fixture, String) {
         fs::write(fixture.root().join("paste-replacement"), &input).unwrap();
     }
     let pane = format!(
-        "{}› <!-- agent-notice:v1 kind=schedule.tick source=scheduler\n  id=Example-1 -->\n \n  Synthetic first line.\n  Synthetic second line.\n \n  status\n",
+        "{}› <!-- agent-notice:v1 kind=schedule.tick source=scheduler\n  id=Example-1 -->\n \n  Schedule: Synthetic summary\n  Synthetic first line.\n  Synthetic second line.\n \n  status\n",
         "\n".repeat(9)
     );
     let snapshot = json!({
-        "input": input, "pane": pane, "start": [2, 9], "prefix_end": [24, 13],
+        "input": input, "pane": pane, "start": [2, 9], "prefix_end": [24, 14],
         "cursor_positions": {
             "0": [2, 9], "56": [58, 9], "73": [18, 10],
-            "74": [2, 11], "75": [2, 12], "96": [23, 12],
-            "97": [2, 13], "119": [24, 13]
+            "74": [2, 11], "75": [2, 12], "102": [29, 12],
+            "103": [2, 13], "124": [23, 13], "125": [2, 14],
+            "147": [24, 14]
         }
     });
     fs::write(

@@ -604,6 +604,10 @@ impl Drop for Peer {
     }
 }
 
+/// Summary every Claude guarded-send notice passes. The `mailbox` kind renders
+/// it as the first body line `Mailbox: Synthetic summary`.
+const MAILBOX_NOTICE_FIRST_LINE: &str = "Mailbox: Synthetic summary";
+
 fn send_notice(fixture: &super::Fixture, body: &str) -> CmdOutput {
     send_notice_key(fixture, body, "claude-native-once")
 }
@@ -642,6 +646,8 @@ fn run_notice(
         "mailbox",
         "--source",
         "synthetic",
+        "--summary",
+        "Synthetic summary",
         "--body-file",
         notice_body.to_str().unwrap(),
         "--tmux-bin",
@@ -692,7 +698,9 @@ fn claude_notice_supported_native_delivery_is_exact_and_consumed_once() {
             output.stdout_json()["data"]["submission"]["enter_presses"],
             0
         );
-        let expected = format!("<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\n{body}");
+        let expected = format!(
+            "<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\n{MAILBOX_NOTICE_FIRST_LINE}\n{body}"
+        );
         assert_eq!(*peer.text.lock().unwrap(), [expected]);
         assert!(peer.consumed_before_text.load(Ordering::SeqCst));
         assert!(peer.hook_unlocked.load(Ordering::SeqCst));
@@ -789,7 +797,9 @@ fn claude_notice_ledger_reserves_unfinished_pairs_and_refuses_partial_data() {
         fs::create_dir_all(&parent).unwrap();
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
         let ledger = parent.join("ledger.jsonl");
-        let text = "<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\nsynthetic\n";
+        let text = format!(
+            "<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\n{MAILBOX_NOTICE_FIRST_LINE}\nsynthetic\n"
+        );
         let bytes = if partial {
             "{\"kind\":\"claim\"".to_string()
         } else {

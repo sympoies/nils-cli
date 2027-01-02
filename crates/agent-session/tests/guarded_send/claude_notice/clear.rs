@@ -92,8 +92,9 @@ fn confirmed_clear_rebinds(order: &str) {
         output.stdout_json()["data"]["submission"]["enter_presses"],
         0
     );
-    let expected =
-        "<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\nsynthetic\n".to_string();
+    let expected = format!(
+        "<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\n{MAILBOX_NOTICE_FIRST_LINE}\nsynthetic\n"
+    );
     assert_eq!(trace["submits"], json!([expected]));
     assert_eq!(trace["authorizations"], 1);
     assert_eq!(trace["reports"].as_array().map(|r| r.len()), Some(1));

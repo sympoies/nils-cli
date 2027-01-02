@@ -8,10 +8,10 @@
 # (2027-11-30) and are re-reviewed then; the one external row keeps the audit's
 # six-month review cap. Expiries follow the per-slice decision in
 # https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467:
-# 2.0.0 train rows (N4, N5, N6, N8) 2027-06-30; N9, N10, N11, N12 2027-03-31;
-# the external notice row 2027-05-31. The two N3 gate-resources test rows guard
-# queue-order interoperability with older checkouts that share a host queue; that
-# scheme was kept on purpose, so they are current-contract rows (2027-11-30).
+# 2.0.0 train rows (N4, N5, N6, N8) 2027-06-30; N9, N10, N11, N12 2027-03-31.
+# The two N3 gate-resources test rows guard queue-order interoperability with
+# older checkouts that share a host queue; that scheme was kept on purpose, so
+# they are current-contract rows (2027-11-30).
 # N3 https://github.com/sympoies/nils-cli/issues/3075
 # N4 https://github.com/sympoies/nils-cli/issues/3076 (2.0.0)
 # N5 https://github.com/sympoies/nils-cli/issues/3077 (2.0.0)
@@ -1427,12 +1427,3 @@ issue = "https://github.com/sympoies/nils-cli/issues/3074"
 expires = "2027-11-30"
 count = 1
 
-[[retention]]
-path = "crates/agent-session/src/notice.rs"
-match = "// Compatibility fallback for coordinator and monitoring bridge notice CLI integration v1."
-kind = "external"
-reason = "Transitional no-summary occurrence only. Owner: release coordinator with both external sender maintainers. Remove in the first release after both migration confirmations, no later than 2027-05-31. Expiry extended; see decision https://github.com/sympoies/nils-cli/issues/4281#issuecomment-7630876467."
-issue = "https://github.com/sympoies/nils-cli/issues/3228"
-expires = "2027-05-31"
-count = 1
-external_version = "Coordinator notice CLI integration v1 (body-only); monitoring bridge notice CLI integration v1 (body-only)"

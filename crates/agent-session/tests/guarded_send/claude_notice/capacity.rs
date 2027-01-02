@@ -1,4 +1,4 @@
-use super::{Peer, hash, send_notice};
+use super::{MAILBOX_NOTICE_FIRST_LINE, Peer, hash, send_notice};
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use std::fs;
@@ -32,7 +32,9 @@ fn idle_claude_with_prior_turns_delivers_natively_after_unknown_claims_fill_the_
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
     let ledger = parent.join("ledger.jsonl");
     let mut bytes = Vec::new();
-    let envelope = "<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\nPrior notice\n";
+    let envelope = format!(
+        "<!-- agent-notice:v1 kind=mailbox source=synthetic -->\n\n{MAILBOX_NOTICE_FIRST_LINE}\nPrior notice\n"
+    );
     for index in 0..1024 {
         let op = format!("{index:08x}-0000-4000-8000-000000000000");
         let claim = json!({

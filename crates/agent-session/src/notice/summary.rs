@@ -1,6 +1,16 @@
 //! Summary admission is separate from rendering for the bounded internal mailbox producer.
 use crate::CliError;
 
+/// Omission shares the invalid-summary exit code and admission point.
+pub(super) fn required() -> CliError {
+    CliError::with_exit_code(
+        "notice-summary-required",
+        "notice requires --summary with 1..70 Unicode scalar values and non-whitespace text",
+        None,
+        2,
+    )
+}
+
 pub(super) fn validate(summary: &str) -> Result<(), CliError> {
     if !(1..=70).contains(&summary.chars().count())
         || !summary.chars().any(|c| !c.is_whitespace())
