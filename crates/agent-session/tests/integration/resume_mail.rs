@@ -268,11 +268,11 @@ fn resume_show_reports_mail_the_predecessor_incarnation_already_handled() {
     assert_ne!(refused.code, 0, "stdout={}", refused.stdout_text());
     let error = refused.stdout_json()["error"].clone();
     assert_eq!(error["code"], "message-handled-before-restart");
-    let disclosed = refused.stdout_text();
-    for secret in ["body", "peer", "handoff"] {
+    let refusal_text = refused.stdout_text();
+    for forbidden in ["body", "peer", "handoff"] {
         assert!(
-            !disclosed.contains(secret),
-            "the refusal must not disclose content, sender or category ({secret}): {disclosed}"
+            !refusal_text.contains(forbidden),
+            "the refusal must not disclose content, sender or category ({forbidden}): {refusal_text}"
         );
     }
 
@@ -311,11 +311,11 @@ fn resume_show_does_not_call_unhandled_expired_mail_handled() {
         error["code"], "message-expired",
         "mail that expired unread was never handled, so the refusal must not say it was"
     );
-    let disclosed = refused.stdout_text();
-    for secret in ["body", "peer", "handoff"] {
+    let refusal_text = refused.stdout_text();
+    for forbidden in ["body", "peer", "handoff"] {
         assert!(
-            !disclosed.contains(secret),
-            "the refusal must not disclose content, sender or category ({secret}): {disclosed}"
+            !refusal_text.contains(forbidden),
+            "the refusal must not disclose content, sender or category ({forbidden}): {refusal_text}"
         );
     }
 }
