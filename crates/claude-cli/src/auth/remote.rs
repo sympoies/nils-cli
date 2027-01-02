@@ -228,6 +228,8 @@ pub fn export(
 
 #[derive(Serialize)]
 struct PullResult {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    archived_files: Vec<std::path::PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     credential_generation: Option<generation::Generation>,
     ssh: String,
@@ -249,6 +251,7 @@ pub struct PullOptions<'a> {
     pub into: Option<&'a Path>,
     pub access_only: bool,
     pub write_active: bool,
+    pub discard_unsaved: bool,
     pub keychain: keychain::Mode,
     pub output_json: bool,
 }
@@ -307,8 +310,13 @@ pub fn pull(options: &PullOptions<'_>) -> i32 {
                 "remote export did not include the account",
             )
         })?;
-        let written = store::write_active_access_only(&oauth, &account, options.keychain)?;
+        // Finish SSH before acquiring either local lock.
+        let lock = store::lock_store()?;
+        let written =
+            store::ActiveGuard::acquire(&lock, None, options.keychain, options.discard_unsaved)?
+                .write(&oauth, &account, None)?;
         Ok(PullResult {
+            archived_files: written.archived_files,
             credential_generation,
             ssh: options.ssh.to_string(),
             profile,

@@ -30,6 +30,8 @@ const MAX_REFRESH_OUTPUT_BYTES: usize = 64 * 1024;
 
 #[derive(Serialize)]
 struct SaveResult {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    archived_files: Vec<std::path::PathBuf>,
     profile: String,
     account_uuid: String,
     replaced: bool,
@@ -37,6 +39,8 @@ struct SaveResult {
 
 #[derive(Serialize)]
 struct UseResult {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    archived_files: Vec<std::path::PathBuf>,
     target: String,
     profile: String,
     account_uuid: Option<String>,
@@ -70,6 +74,8 @@ struct RefreshFailure {
 
 #[derive(Serialize, Default)]
 struct RefreshResult {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    archived_files: Vec<std::path::PathBuf>,
     refreshed: Vec<String>,
     skipped: Vec<String>,
     failed: Vec<RefreshFailure>,
@@ -83,8 +89,18 @@ struct RefreshResult {
 
 /// The refresh-capable active login to save as `name`, and whether it would
 /// replace an existing profile of the same account.
-fn saveable_login(name: &str) -> AuthResult<(Profile, Identity, bool)> {
-    let login = store::read_active_login()?;
+fn saveable_login(name: &str, discard_unsaved: bool) -> AuthResult<(Profile, Identity, bool)> {
+    let login = store::read_active_login().map_err(|err| match err.code {
+        "active-credentials-invalid"
+        | "active-config-invalid"
+        | "keychain-unavailable"
+        | "keychain-item-invalid"
+            if !discard_unsaved =>
+        {
+            store::protection_failure()
+        }
+        _ => err,
+    })?;
     if login.refresh_token().is_none() {
         return Err(AuthError::data(
             "active-login-access-only",
@@ -116,13 +132,13 @@ fn saveable_login(name: &str) -> AuthResult<(Profile, Identity, bool)> {
     Ok((login, identity, replaced))
 }
 
-pub fn save(target: &str, yes: bool, output_json: bool) -> i32 {
+pub fn save(target: &str, yes: bool, discard_unsaved: bool, output_json: bool) -> i32 {
     let command = "auth save";
     let result = (|| -> AuthResult<SaveResult> {
         let name = store::profile_name_from_target(target)?;
         // Ask before taking the store lock so a pending prompt never blocks a
         // concurrent refresh; the checks run again under the lock.
-        let (_, _, replaces) = saveable_login(&name)?;
+        let (_, _, replaces) = saveable_login(&name, discard_unsaved)?;
         if replaces {
             confirm(
                 ConfirmAction::Overwrite,
@@ -132,20 +148,21 @@ pub fn save(target: &str, yes: bool, output_json: bool) -> i32 {
                 &name,
             )?;
         }
-        let _lock = store::lock_store()?;
-        let (login, identity, replaced) = saveable_login(&name)?;
-        overwrite_allowed_under_lock(&name, replaces, replaced, yes)?;
-        store::write_profile(&name, &login)?;
-        // The profile is now the only refresher: leave the source login
-        // access-only. On a Keychain host the Keychain copy is what Claude Code
-        // reads first, so failing to rewrite it must fail the save.
+        let lock = store::lock_store()?;
+        // Save must update the Keychain when Claude Code reads it first.
         let mode = if keychain::enabled() {
             keychain::Mode::Required
         } else {
             keychain::Mode::Auto
         };
-        store::write_active_access_only(&login.oauth, &login.account, mode)?;
+        let mut guard = store::ActiveGuard::acquire(&lock, None, mode, discard_unsaved)?;
+        let (login, identity, replaced) = saveable_login(&name, discard_unsaved)?;
+        overwrite_allowed_under_lock(&name, replaces, replaced, yes)?;
+        guard.preflight(Some((&name, &login)))?;
+        store::write_profile(&name, &login)?;
+        let written = guard.write(&login.oauth, &login.account, None)?;
         Ok(SaveResult {
+            archived_files: written.archived_files,
             profile: name,
             account_uuid: identity.account_uuid,
             replaced,
@@ -195,19 +212,18 @@ fn resolve_profile(target: &str) -> AuthResult<String> {
     }
 }
 
-pub fn use_profile(target: &str, output_json: bool) -> i32 {
+pub fn use_profile(target: &str, discard_unsaved: bool, output_json: bool) -> i32 {
     let command = "auth use";
     let result = (|| -> AuthResult<UseResult> {
-        let _lock = store::lock_store()?;
+        let lock = store::lock_store()?;
         let name = resolve_profile(target)?;
         let profile = store::read_profile(&name)?;
-        let written = store::write_active_access_only(
-            &profile.oauth,
-            &profile.account,
-            keychain::Mode::Auto,
-        )?;
+        let written =
+            store::ActiveGuard::acquire(&lock, None, keychain::Mode::Auto, discard_unsaved)?
+                .write(&profile.oauth, &profile.account, None)?;
         store::write_current(&name)?;
         Ok(UseResult {
+            archived_files: written.archived_files,
             target: target.to_string(),
             profile: name,
             account_uuid: profile.identity().map(|identity| identity.account_uuid),
@@ -368,6 +384,7 @@ pub fn current(output_json: bool) -> i32 {
 pub fn refresh(
     names: &[String],
     due_only: bool,
+    discard_unsaved: bool,
     accounts_dir: Option<&Path>,
     output_json: bool,
 ) -> i32 {
@@ -402,12 +419,13 @@ pub fn refresh(
         Err(err) => return emit_error(command, output_json, err),
     };
 
-    let _lock = match store::lock_store() {
+    let store_lock = match store::lock_store() {
         Ok(lock) => lock,
         Err(err) => return emit_error(command, output_json, err),
     };
     let accounts_lock = match accounts_dir
         .as_deref()
+        .filter(|dir| !store_lock.covers(dir))
         .map(store::lock_accounts)
         .transpose()
     {
@@ -419,17 +437,46 @@ pub fn refresh(
         .unwrap_or(DEFAULT_REFRESH_MARGIN_SECONDS)
         .saturating_mul(1000);
     let current = store::read_current().ok().flatten();
+    let now = now_ms();
+    let due = |profile: &Profile| {
+        !due_only
+            || profile
+                .expires_at_ms()
+                .is_none_or(|expires| expires - now <= margin_ms)
+    };
+    // A batch must refuse before consuming any token if it cannot protect
+    // the active login. Authority refresh never runs on a Keychain host.
+    let mut active = None;
+    if !keychain::enabled()
+        && let Some(name) = current.as_ref()
+        && names.contains(name)
+        && let Ok(profile) = store::read_profile(name)
+        && due(&profile)
+        && profile.refresh_token().is_some()
+        && !profile.scopes().is_empty()
+    {
+        let prepare = || {
+            let mut guard = store::ActiveGuard::acquire(
+                &store_lock,
+                accounts_lock.as_ref(),
+                keychain::Mode::Off,
+                discard_unsaved,
+            )?;
+            guard.preflight(None)?;
+            Ok(guard)
+        };
+        match prepare() {
+            Ok(guard) => active = Some(guard),
+            Err(err) => return emit_error(command, output_json, err),
+        }
+    }
     let mut result = RefreshResult {
         projected: accounts_dir.as_ref().map(|_| Vec::new()),
         ..RefreshResult::default()
     };
     for name in names {
         let outcome = store::read_profile(&name).and_then(|profile| {
-            if due_only
-                && profile
-                    .expires_at_ms()
-                    .is_some_and(|expires| expires - now_ms() > margin_ms)
-            {
+            if !due(&profile) {
                 return Ok(false);
             }
             let refreshed = exchange_refresh_token(&name, &profile, REFRESH_TIMEOUT)?;
@@ -444,12 +491,9 @@ pub fn refresh(
                 return Err(err);
             }
             if current.as_deref() == Some(name.as_str()) {
-                store::write_active_access_only_with_accounts_lock(
-                    &refreshed.oauth,
-                    &refreshed.account,
-                    keychain::Mode::Auto,
-                    accounts_dir.as_deref().zip(accounts_lock.as_ref()),
-                )?;
+                let guard = active.as_mut().ok_or_else(store::protection_failure)?;
+                let written = guard.write(&refreshed.oauth, &refreshed.account, Some(&profile))?;
+                result.archived_files.extend(written.archived_files);
             }
             if let Some(dir) = accounts_dir.as_deref() {
                 // Authority refresh already refuses Keychain hosts: file only.
@@ -477,6 +521,9 @@ pub fn refresh(
         match outcome {
             Ok(true) => result.refreshed.push(name),
             Ok(false) => result.skipped.push(name),
+            Err(err) if err.code == "login-protection-failed" => {
+                return emit_error(command, output_json, err);
+            }
             Err(err) => result.failed.push(RefreshFailure {
                 profile: name,
                 code: err.code,
@@ -485,6 +532,10 @@ pub fn refresh(
         }
     }
 
+    // Even a refused exchange can follow a successful preflight archive.
+    if let Some(guard) = &mut active {
+        result.archived_files.extend(guard.take_archives());
+    }
     let code = if result.failed.is_empty() && result.projection_failed.is_empty() {
         exit::SUCCESS
     } else {

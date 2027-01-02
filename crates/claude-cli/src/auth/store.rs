@@ -11,10 +11,10 @@
 
 mod account;
 mod active;
+mod active_guard;
 pub use account::write_account_access_only;
 pub(crate) use account::write_account_publication;
-pub use active::write_active_access_only;
-pub(crate) use active::write_active_access_only_with_accounts_lock;
+pub(crate) use active_guard::{ActiveGuard, protection_failure};
 
 use nils_common::cli_contract::exit;
 use nils_common::env as shared_env;
@@ -302,7 +302,19 @@ pub fn quarantine(
 /// An exclusive advisory lock on the profile store, held for a whole
 /// save, use, or refresh so profile and active-login writes never interleave.
 pub struct StoreLock {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+impl StoreLock {
+    /// Account and profile directories can be aliases of the same directory.
+    pub(crate) fn covers(&self, dir: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        self.file
+            .metadata()
+            .ok()
+            .zip(std::fs::metadata(dir.join(".lock")).ok())
+            .is_some_and(|(held, target)| (held.dev(), held.ino()) == (target.dev(), target.ino()))
+    }
 }
 
 pub fn lock_store() -> AuthResult<StoreLock> {
@@ -332,7 +344,7 @@ fn lock_dir(dir: &Path, code: &'static str) -> AuthResult<StoreLock> {
             std::io::Error::last_os_error().to_string(),
         ));
     }
-    Ok(StoreLock { _file: file })
+    Ok(StoreLock { file })
 }
 
 pub fn list_profiles() -> AuthResult<Vec<String>> {
@@ -482,6 +494,7 @@ pub fn read_active_login() -> AuthResult<Profile> {
 /// Result of projecting a login into the active Claude Code storage.
 #[derive(Debug)]
 pub struct ActiveWrite {
+    pub archived_files: Vec<PathBuf>,
     pub credentials_file: PathBuf,
     pub config_updated: bool,
     pub keychain: &'static str,
@@ -698,12 +711,12 @@ mod tests {
 
         crate::prompt_segment::bind_prompt_token("token-account-a");
         let oauth = json!({"accessToken": "token-account-b"});
-        write_active_access_only(
-            oauth.as_object().unwrap(),
-            &Map::new(),
-            keychain::Mode::Auto,
-        )
-        .unwrap();
+        let _secrets = EnvGuard::set(&lock, SECRET_DIR_ENV, tmp.path().to_str().unwrap());
+        let store = lock_store().unwrap();
+        ActiveGuard::acquire(&store, None, keychain::Mode::Auto, false)
+            .unwrap()
+            .write(oauth.as_object().unwrap(), &Map::new(), None)
+            .unwrap();
 
         assert_eq!(
             crate::prompt_segment::prompt_token_key().as_deref(),

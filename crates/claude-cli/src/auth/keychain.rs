@@ -159,11 +159,29 @@ fn write_item(service: &str, value: &Value) -> AuthResult<()> {
 /// Replace `claudeAiOauth` in the Keychain item, keeping its other entries.
 ///
 /// Returns `off`, `written`, or (in [`Mode::Auto`]) `unavailable`.
-pub fn project(access: &Map<String, Value>, mode: Mode) -> AuthResult<&'static str> {
-    project_service(&service(), access, mode)
+pub(super) fn project_active(
+    access: &Map<String, Value>,
+    mode: Mode,
+    expected: Option<Map<String, Value>>,
+    discard: bool,
+) -> AuthResult<&'static str> {
+    if discard || mode == Mode::Off || !enabled() {
+        return project_service(&service(), access, mode);
+    }
+    // Auto may tolerate a write failure, never an unprotected replacement.
+    if read_item().map_err(|_| store::protection_failure())? != expected {
+        return Err(store::protection_failure());
+    }
+    let mut item = expected.unwrap_or_default();
+    item.insert("claudeAiOauth".into(), Value::Object(access.clone()));
+    match write_item(&service(), &Value::Object(item)) {
+        Ok(()) => Ok("written"),
+        Err(err) if mode == Mode::Required => Err(err),
+        Err(_) => Ok("unavailable"),
+    }
 }
 
-/// [`project`] into the item of the config dir `dir` instead of the current one.
+/// Project into the item of the config dir `dir` instead of the current one.
 pub fn project_for_config_dir(
     dir: &str,
     access: &Map<String, Value>,

@@ -141,12 +141,17 @@ fn handle_auth(args: &cli::AuthArgs) -> i32 {
             args.output.is_json(),
         ),
         Some(cli::AuthCommand::Logout) => claude_cli::auth::logout(),
-        Some(cli::AuthCommand::Save { yes, name, output }) => {
-            claude_cli::auth::profile::save(name, *yes, output.is_json())
-        }
-        Some(cli::AuthCommand::Use { name, output }) => {
-            claude_cli::auth::profile::use_profile(name, output.is_json())
-        }
+        Some(cli::AuthCommand::Save {
+            yes,
+            name,
+            output,
+            discard_unsaved,
+        }) => claude_cli::auth::profile::save(name, *yes, *discard_unsaved, output.is_json()),
+        Some(cli::AuthCommand::Use {
+            name,
+            output,
+            discard_unsaved,
+        }) => claude_cli::auth::profile::use_profile(name, *discard_unsaved, output.is_json()),
         Some(cli::AuthCommand::Remove { yes, name, output }) => {
             claude_cli::auth::profile::remove(name, *yes, output.is_json())
         }
@@ -154,12 +159,14 @@ fn handle_auth(args: &cli::AuthArgs) -> i32 {
             claude_cli::auth::profile::current(output.is_json())
         }
         Some(cli::AuthCommand::Refresh {
+            discard_unsaved,
             names,
             accounts,
             output,
         }) => claude_cli::auth::profile::refresh(
             names,
             false,
+            *discard_unsaved,
             accounts.accounts_dir.as_deref(),
             output.is_json(),
         ),
@@ -167,6 +174,7 @@ fn handle_auth(args: &cli::AuthArgs) -> i32 {
             claude_cli::auth::profile::refresh(
                 &[],
                 true,
+                false,
                 accounts.accounts_dir.as_deref(),
                 output.is_json(),
             )
@@ -206,6 +214,7 @@ fn handle_auth_remote(args: &cli::AuthRemoteArgs) -> i32 {
             into,
             access_only,
             write_active,
+            discard_unsaved,
             keychain: keychain_arg,
             output,
         }) => remote::pull(&remote::PullOptions {
@@ -216,6 +225,7 @@ fn handle_auth_remote(args: &cli::AuthRemoteArgs) -> i32 {
             into: into.as_deref(),
             access_only: *access_only,
             write_active: *write_active,
+            discard_unsaved: *discard_unsaved,
             keychain: match keychain_arg {
                 cli::KeychainArg::Auto => keychain::Mode::Auto,
                 cli::KeychainArg::Required => keychain::Mode::Required,
