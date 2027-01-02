@@ -250,24 +250,15 @@ pub(crate) fn invalidate(dir: &Path) -> AuthResult<()> {
 
 /// An active projection may target a managed account config directory. Join
 /// its existing accounts lock before invalidating or writing those stores.
-fn lock_active(
-    held_accounts: Option<(&Path, &store::StoreLock)>,
-) -> AuthResult<Option<store::StoreLock>> {
+pub(crate) fn lock_active(held: &[&store::StoreLock]) -> AuthResult<Option<store::StoreLock>> {
     let Some(dir) = store::config_dir() else {
         return Ok(None);
     };
-    if dir.join(store::ACCOUNT_MARKER).is_file() {
-        if let Some((held, _lock)) = held_accounts {
-            let same = dir
-                .parent()
-                .and_then(|parent| std::fs::canonicalize(parent).ok())
-                .zip(std::fs::canonicalize(held).ok())
-                .is_some_and(|(actual, held)| actual == held);
-            if same {
-                return Ok(None);
-            }
-        }
-        return dir.parent().map(store::lock_accounts).transpose();
+    if dir.join(store::ACCOUNT_MARKER).is_file()
+        && let Some(parent) = dir.parent()
+        && !held.iter().any(|lock| lock.covers(parent))
+    {
+        return store::lock_accounts(parent).map(Some);
     }
     Ok(None)
 }
@@ -276,7 +267,17 @@ fn lock_active(
 pub(crate) fn fence_active(
     held_accounts: Option<(&Path, &store::StoreLock)>,
 ) -> AuthResult<Option<store::StoreLock>> {
-    let lock = lock_active(held_accounts)?;
+    let lock = match held_accounts {
+        Some((_, held)) => lock_active(&[held])?,
+        None => lock_active(&[])?,
+    };
+    invalidate_active()?;
+    Ok(lock)
+}
+
+/// A guarded writer holds the accounts lock already. Invalidate only once
+/// recovery has succeeded and the active stores are about to change.
+pub(crate) fn invalidate_active() -> AuthResult<()> {
     for path in [store::credentials_file(), store::global_config_file()]
         .into_iter()
         .flatten()
@@ -285,7 +286,7 @@ pub(crate) fn fence_active(
             invalidate(dir)?;
         }
     }
-    Ok(lock)
+    Ok(())
 }
 
 /// New receipt projections expose typed failure codes, never private paths or

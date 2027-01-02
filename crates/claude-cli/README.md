@@ -20,16 +20,16 @@ claude-cli agent resume <SESSION_ID> [--cd <dir>]
 claude-cli auth login [--claudeai|--console] [--email <email>] [--sso]
 claude-cli auth status [--format text|json]
 claude-cli auth logout
-claude-cli auth save [-y|--yes] <name|name.json> [--format text|json]
-claude-cli auth use <name|name.json|email> [--format text|json]
+claude-cli auth save [-y|--yes] [--discard-unsaved] <name|name.json> [--format text|json]
+claude-cli auth use [--discard-unsaved] <name|name.json|email> [--format text|json]
 claude-cli auth remove [-y|--yes] <name|name.json> [--format text|json]
 claude-cli auth current [--format text|json]
-claude-cli auth refresh <name>... [--accounts-dir <dir>] [--format text|json]
+claude-cli auth refresh [--discard-unsaved] <name>... [--accounts-dir <dir>] [--format text|json]
 claude-cli auth auto-refresh [--accounts-dir <dir>] [--format text|json]
 claude-cli auth remote export (--name <name>|--current|--all) --access-only
                             [--allow-tty]
 claude-cli auth remote pull --ssh <host> (--name <name>|--current) --access-only
-                            --write-active [--keychain auto|required|off]
+                            --write-active [--discard-unsaved] [--keychain auto|required|off]
                             [--format text|json]
 claude-cli auth remote pull --ssh <host> --all --into <accounts-dir> --access-only
                             [--keychain auto|required|off] [--format text|json]
@@ -264,13 +264,47 @@ For every selector, `auth remote pull` passes `-o ControlPath=none` to SSH.
 Each export opens its own connection and still uses the configured host alias,
 keys and port.
 
-`save`, `use`, `remove`, and `refresh` hold an exclusive lock on
+Single-profile pull completes SSH first. It then joins `save`, `use`, `remove`
+and refresh in taking an exclusive lock on
 `CLAUDE_SECRET_DIR/.lock`, so profile and active-login writes never interleave.
 A confirmation prompt is answered before the lock is taken, and the checks run
 again under the lock.
 
 Name resolution, the confirmation flow, and these exit codes are shared with
 `codex-cli auth` through `nils-common::provider_runtime::accounts`.
+
+#### Recover an unsaved active login
+
+Before `auth use`, `auth save`, a current-profile refresh (including automatic
+refresh) or `auth remote pull --write-active` replaces the active login, the
+CLI checks the credentials file and the targeted macOS Keychain item separately.
+It archives any refresh token that would be lost. This never prompts.
+
+- A missing or access-only login needs no copy. A saved profile for the same
+  account must hold the same refresh token. A successful exchange also covers
+  the input token once its replacement is stored. Later access-token expiry
+  alone cannot prove which refresh token is newer.
+- A Keychain login with uncertain ownership is treated as unsaved. A save
+  preserves its source in the named profile and protects a different Keychain
+  login before changing that profile.
+- New copies go to `recovery/` under `CLAUDE_SECRET_DIR` (default
+  `~/.config/claude_secrets`). The directory has mode `0700` and the files
+  have mode `0600`. Each new path appears on stderr and in
+  `result.archived_files`. An identical login adds no file or message.
+- If the CLI cannot inspect or archive a login, it stops with
+  `login-protection-failed`. A refresh checks before exchange and again
+  before projection. If an outside writer changes the login during exchange,
+  the CLI keeps any already rotated profile even if projection must stop.
+- Only explicit `save`, `use`, `refresh` and single-profile `remote pull`
+  accept `--discard-unsaved` to skip the archive. This can lose a refresh
+  token. Neither `--yes` nor an environment variable enables it.
+
+To restore a copy, first verify the owner. If `oauthAccount` is empty, supply
+the verified account record in a private copy before using it. Copy the
+recovered profile to a new `<name>.json` in the secret directory with mode
+`0600` and run `claude-cli auth use <name>`. Archives contain live credentials,
+never expire and stay outside profile operations. Delete each unwanted
+`.login` file directly from the recovery directory.
 
 #### Behavior changes (account-management parity)
 
@@ -299,8 +333,8 @@ so the projection also writes the `Claude Code-credentials` item (with
 Claude Code's config-dir suffix when `CLAUDE_CONFIG_DIR` is set). The secret is
 passed to `security -i` on stdin, never on argv; an item too large for one
 `security -i` line (4032 characters, Claude Code's own limit) is not written. `--keychain auto` reports
-`unavailable` when the Keychain is locked (for example over SSH), `required`
-fails instead, and `off` skips it. Run the pull from the GUI session (a
+`unavailable` for a failed write, `required` fails instead, and `off` skips it.
+A failed protection check for the active item stops even `auto` mode. Run the pull from the GUI session (a
 LaunchAgent) so the Keychain is writable.
 
 ### Per-account config directories

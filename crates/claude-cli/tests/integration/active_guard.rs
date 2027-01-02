@@ -154,6 +154,9 @@ fn auto_keychain_protection_is_independent_of_the_file_match() {
     for args in [USE, PULL, SAVE] {
         let fx = fixture();
         fx.write_profile("saved", "saved", "canary-file", SOON_MS, "alpha");
+        // Even a saved token under the file account cannot establish the
+        // owner of an unrelated Keychain item.
+        fx.write_profile("other", "other", "canary-profile", SOON_MS, "alpha");
         let previous = fx.profile("saved");
         let options = with_keychain(&fx, "canary-profile");
         fs::write(fx.secret_dir().join("recovery"), "blocked").unwrap();
@@ -347,6 +350,17 @@ fn profile_operations_leave_recovery_alone() {
     let name = paths[0].file_name().unwrap().to_str().unwrap();
     let list = checked(&fx, &["auth", "current", "--format", "json"], &opts);
     assert_eq!(list.stdout_json()["result"]["profiles"], json!(["max"]));
+    fx.write_profile("max", "exported", "canary-profile", FUTURE_MS, "beta");
+    let export = checked(
+        &fx,
+        &["auth", "remote", "export", "--all", "--access-only"],
+        &opts,
+    );
+    assert_exit(&export, 0);
+    assert_eq!(
+        export.stdout_json()["profiles"].as_array().unwrap().len(),
+        1
+    );
     for args in [
         &["auth", "remote", "export", "--name", name, "--access-only"][..],
         &["auth", "remove", "--yes", name],
@@ -354,4 +368,58 @@ fn profile_operations_leave_recovery_alone() {
         assert_ne!(checked(&fx, args, &opts).code, 0);
     }
     assert_eq!(archives(&fx), paths);
+}
+
+#[test]
+fn a_saved_source_and_identical_keychain_copy_need_no_archive() {
+    let fx = fixture();
+    let opts = with_keychain(&fx, "canary-file");
+    let out = checked(&fx, SAVE, &opts);
+    assert_exit(&out, 0);
+    assert!(stderr(&out).is_empty());
+    assert!(archives(&fx).is_empty());
+    assert!(fx.root.join("written").exists());
+}
+
+#[test]
+fn interrupted_refresh_reports_the_preflight_archive() {
+    let fx = fixture();
+    fx.script("claude", "#!/bin/sh\nkill -TERM $$\n");
+    let out = checked(&fx, REFRESH, &fx.options());
+    assert_exit(&out, 1);
+    let paths = archives(&fx);
+    assert_eq!(paths.len(), 1);
+    assert_eq!(out.stdout_json()["result"]["archived_files"], json!(paths));
+    assert!(
+        read_json(&fx.config_dir().join(".credentials.json"))["claudeAiOauth"]["refreshToken"]
+            == "canary-file"
+    );
+}
+
+#[test]
+fn a_file_change_during_keychain_revalidation_stops_both_writes() {
+    let fx = fixture();
+    let opts = with_keychain(&fx, "canary-keychain");
+    fx.script("security",r#"#!/bin/sh
+if [ "$1" = find-generic-password ]; then
+    if [ -f "$STORE/read" ]; then
+        printf '%s' '{"claudeAiOauth":{"refreshToken":"canary-outside"}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
+    fi
+    touch "$STORE/read"
+    cat "$STORE/item"
+else
+    touch "$STORE/written"
+fi
+"#);
+    let out = checked(&fx, USE, &opts);
+    assert_exit(&out, 1);
+    assert_eq!(
+        out.stdout_json()["error"]["code"],
+        "login-protection-failed"
+    );
+    assert!(!fx.root.join("written").exists());
+    assert!(
+        read_json(&fx.config_dir().join(".credentials.json"))["claudeAiOauth"]["refreshToken"]
+            == "canary-outside"
+    );
 }

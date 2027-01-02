@@ -256,6 +256,17 @@ emits the `command` shown with these stable result fields:
 | `auth remote pull --ssh <host> (--name <name> \| --current) --access-only --write-active` | `ssh`, `profile`, `account_uuid`, `expires_at`, `credentials_file`, `config_updated`, `keychain`, `has_refresh_token` |
 | `auth remote pull --ssh <host> --all --into <dir> --access-only` | `ssh`, `into`, `current`, `profiles[{name, config_dir, written, keychain, expires_at, has_refresh_token, error?}]`, `pruned` |
 
+When `auth save`, `auth use`, `auth refresh`, `auth auto-refresh` or
+`auth remote pull --write-active` archives an outgoing login, the result also
+includes `archived_files`, an array of new recovery paths. The file and the
+targeted Keychain item can require separate copies. Each new path appears
+once on stderr. The array is absent when no new archive was written.
+
+An active login that cannot be protected gives exit `1`, `ok: false` and
+`error.code: "login-protection-failed"`, including in automatic refresh and
+Keychain auto mode. The CLI refuses before replacement. Never retry with
+`--discard-unsaved` automatically. See [recovery instructions](../../README.md#recover-an-unsaved-active-login).
+
 `auth remove` refuses the current default with `profile-is-current-default`;
 switch the default first. `auth use` reports an ambiguous target with
 `ambiguous-profile` and `auth current` without a recorded default with

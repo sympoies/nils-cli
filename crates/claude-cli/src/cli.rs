@@ -213,6 +213,9 @@ pub enum AuthCommand {
     Logout,
     /// Save the active refresh-capable login as a named authority profile
     Save {
+        /// Replace an unsaved active login without archiving its refresh token
+        #[arg(long)]
+        discard_unsaved: bool,
         /// Overwrite an existing profile of the same account without a prompt
         #[arg(short = 'y', long = "yes")]
         yes: bool,
@@ -224,6 +227,9 @@ pub enum AuthCommand {
     },
     /// Make a profile the current default and project it as the active login
     Use {
+        /// Replace an unsaved active login without archiving its refresh token
+        #[arg(long)]
+        discard_unsaved: bool,
         /// Profile name, name.json, email address, or email local part
         #[arg(value_name = "name|name.json|email")]
         name: String,
@@ -248,6 +254,9 @@ pub enum AuthCommand {
     },
     /// Refresh the named profiles through Claude Code's refresh-token login
     Refresh {
+        /// Replace an unsaved active login without archiving its refresh token
+        #[arg(long)]
+        discard_unsaved: bool,
         /// Profile names
         #[arg(value_name = "name", required = true)]
         names: Vec<String>,
@@ -313,6 +322,9 @@ pub struct AuthRemoteArgs {
 pub enum AuthRemoteCommand {
     /// Pull an access-only login over SSH and make it the active login
     Pull {
+        /// Replace an unsaved active login without archiving its refresh token
+        #[arg(long, requires = "write_active")]
+        discard_unsaved: bool,
         /// SSH destination of the token authority
         #[arg(long, value_name = "host")]
         ssh: String,

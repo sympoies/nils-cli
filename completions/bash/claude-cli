@@ -974,7 +974,7 @@ _claude__cli() {
             return 0
             ;;
         claude__cli__auth__refresh)
-            opts="-h --accounts-dir --format --json --help"
+            opts="-h --discard-unsaved --accounts-dir --format --json --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1087,7 +1087,7 @@ _claude__cli() {
             return 0
             ;;
         claude__cli__auth__remote__pull)
-            opts="-h --ssh --name --current --all --into --access-only --write-active --keychain --format --json --help"
+            opts="-h --discard-unsaved --ssh --name --current --all --into --access-only --write-active --keychain --format --json --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1168,7 +1168,7 @@ _claude__cli() {
             return 0
             ;;
         claude__cli__auth__save)
-            opts="-y -h --yes --format --json --help"
+            opts="-y -h --discard-unsaved --yes --format --json --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1204,7 +1204,7 @@ _claude__cli() {
             return 0
             ;;
         claude__cli__auth__use)
-            opts="-h --format --json --help"
+            opts="-h --discard-unsaved --format --json --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
