@@ -91,6 +91,21 @@ fn claude_stop_qualifiers_and_failure_remain_structured() {
     }
 }
 
+fn ingest_claude_hook(
+    context: &CliContext,
+    record: &SessionRecord,
+    turn: &str,
+    mut raw: Value,
+) -> TurnState {
+    let runtime = &record.runtime.as_ref().unwrap().launch_id;
+    raw["session_id"] = json!("session-1");
+    raw["prompt_id"] = json!(turn);
+    let event = normalize_provider_hook(AgentKind::Claude, None, runtime, &raw)
+        .unwrap()
+        .unwrap();
+    ingest_event(context, &record.id, event).unwrap().turn_state
+}
+
 #[test]
 fn claude_stop_failure_kind_survives_list_and_board_until_replaced() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -98,15 +113,7 @@ fn claude_stop_failure_kind_survives_list_and_board_until_replaced() {
     let record = &created.record;
     activate_runtime(&context, record).unwrap();
     crate::auto_resume::set_enabled(&context, &record.id, true, &now()).unwrap();
-    let runtime = &record.runtime.as_ref().unwrap().launch_id;
-    let send = |turn: &str, mut raw: Value| {
-        raw["session_id"] = json!("session-1");
-        raw["prompt_id"] = json!(turn);
-        let event = normalize_provider_hook(AgentKind::Claude, None, runtime, &raw)
-            .unwrap()
-            .unwrap();
-        ingest_event(&context, &record.id, event).unwrap();
-    };
+    let send = |turn: &str, raw| ingest_claude_hook(&context, record, turn, raw);
     let views = |record: &SessionRecord| {
         let list = serde_json::to_value(crate::session_view(
             &context,
@@ -170,17 +177,14 @@ fn claude_forbidden_follows_the_typed_error_across_runtime_replacement() {
     let mut record = created.record.clone();
     activate_runtime(&context, &record).unwrap();
     let fail = |record: &SessionRecord, error: &str| {
-        let runtime = &record.runtime.as_ref().unwrap().launch_id;
-        let raw = json!({
+        let send = |raw| ingest_claude_hook(&context, record, "failed", raw);
+        send(json!({"hook_event_name": "UserPromptSubmit"}));
+        send(json!({
             "hook_event_name": "StopFailure", "error": error,
-            "session_id": "session-1", "prompt_id": "failed",
             "last_assistant_message": "API Error: 403 Forbidden"
-        });
-        let failure = normalize_provider_hook(AgentKind::Claude, None, runtime, &raw)
-            .unwrap()
-            .unwrap();
-        let result = ingest_event(&context, &record.id, failure).unwrap();
-        result.turn_state.last_turn.unwrap()
+        }))
+        .last_turn
+        .unwrap()
     };
     let last = fail(&record, "unknown");
     assert_eq!(last.outcome, "failed");
