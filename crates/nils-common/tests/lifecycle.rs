@@ -498,3 +498,259 @@ fn out_of_order_receipts_cannot_skip_deletion() {
     });
     assert_eq!(c.run(100).next, Next::ReadBack);
 }
+
+mod handoff {
+    use nils_common::lifecycle::*;
+    use pretty_assertions::assert_eq;
+
+    fn digest(c: char) -> String {
+        format!("sha256:{}", c.to_string().repeat(64))
+    }
+
+    #[test]
+    fn ledger_identities_are_digest_only_and_cannot_stand_in_for_session_proofs() {
+        for bad in ["session", "sha256:", &digest('x')] {
+            assert!(HandoffIdentity::new(bad).is_none());
+        }
+        let id = HandoffIdentity::new(&digest('1')).unwrap();
+        let value = serde_json::to_value(id).unwrap();
+        for field in ["machine", "incarnation"] {
+            assert_eq!(value.get(field), Some(&serde_json::Value::Null));
+            assert_eq!(value[format!("{field}_missing")], "Absent");
+        }
+    }
+
+    type Plan = Policy<HandoffIdentity, HandoffAction>;
+
+    fn plan(operation: HandoffOperation) -> Plan {
+        let coordinator = HandoffIdentity::new(&digest('1')).unwrap();
+        let reviewer = HandoffIdentity::new(&digest('2')).unwrap();
+        let step = operation.step();
+        let actor = if step == Step::Surrender {
+            &reviewer
+        } else {
+            &coordinator
+        };
+        let intent = Intent {
+            action: HandoffAction {
+                operation,
+                repository: "owner/project".into(),
+                number: 7,
+                head: "a".repeat(40),
+                predecessor: Some(digest('3')),
+                coordinator: coordinator.clone(),
+                reviewer: reviewer.clone(),
+            },
+            request_id: digest('4'),
+            target: reviewer.clone(),
+            mode: Mode::Manual,
+            reason_code: "review".into(),
+        };
+        let fields = [(Field::AssignmentGeneration, 2), (Field::LedgerRevision, 9)];
+        Policy {
+            actor: actor.clone(),
+            intent: intent.clone(),
+            revision: Revision(1),
+            max_age_seconds: 10,
+            exceptions: vec![],
+            steps: vec![Stage {
+                step,
+                checks: fields.map(|(f, n)| (f, Rule::Equals(n))).into(),
+            }],
+        }
+    }
+
+    fn observations(policy: &Plan) -> Facts<HandoffIdentity, HandoffAction> {
+        let intent = &policy.intent;
+        Facts {
+            target: intent.target.clone(),
+            action: intent.action.clone(),
+            samples: [Field::AssignmentGeneration, Field::LedgerRevision]
+                .map(|field| {
+                    let value = match policy.steps[0].checks.get(&field) {
+                        Some(Rule::Equals(n)) => *n,
+                        _ => 1,
+                    };
+                    (
+                        (intent.target.clone(), field),
+                        Sample {
+                            value: Some(value),
+                            source: "ledger".into(),
+                            revision: Revision(9),
+                            observed_at: 100,
+                            missing: None,
+                            retry_at: None,
+                        },
+                    )
+                })
+                .into(),
+        }
+    }
+
+    fn outcome(policy: &Plan) -> Outcome {
+        decide(
+            &policy.intent,
+            &policy.actor,
+            &observations(policy),
+            policy,
+            &Prior::default(),
+            100,
+        )
+        .outcome
+    }
+
+    #[test]
+    fn only_assignment_can_start_an_empty_ledger() {
+        for operation in [
+            HandoffOperation::Assign,
+            HandoffOperation::Surrender,
+            HandoffOperation::Recover,
+        ] {
+            let mut policy = plan(operation);
+            policy.intent.action.predecessor = None;
+            for rule in policy.steps[0].checks.values_mut() {
+                *rule = Rule::Equals(0);
+            }
+            let expected = if operation == HandoffOperation::Assign {
+                Outcome::Eligible
+            } else {
+                Outcome::Denied
+            };
+            assert_eq!(outcome(&policy), expected);
+            policy.intent.action.predecessor = Some(digest('3'));
+            assert_eq!(outcome(&policy), Outcome::Denied);
+            policy.steps[0]
+                .checks
+                .insert(Field::LedgerRevision, Rule::Equals(1));
+            assert_eq!(outcome(&policy), expected);
+            policy.intent.action.predecessor = None;
+            assert_eq!(outcome(&policy), Outcome::Denied);
+        }
+    }
+
+    #[test]
+    fn matching_policy_and_observations_cannot_bypass_handoff_rules() {
+        for operation in [
+            HandoffOperation::Assign,
+            HandoffOperation::Surrender,
+            HandoffOperation::Recover,
+        ] {
+            let original = plan(operation);
+            assert_eq!(outcome(&original), Outcome::Eligible);
+            let mut policy = original.clone();
+            let action = &original.intent.action;
+            policy.actor = if operation == HandoffOperation::Surrender {
+                action.coordinator.clone()
+            } else {
+                action.reviewer.clone()
+            };
+            assert_eq!(outcome(&policy), Outcome::Denied);
+            let mut policy = original.clone();
+            policy.intent.target = action.coordinator.clone();
+            assert_eq!(outcome(&policy), Outcome::Denied);
+            let mut policy = original.clone();
+            policy.intent.action.coordinator = action.reviewer.clone();
+            policy.actor = action.reviewer.clone();
+            assert_eq!(outcome(&policy), Outcome::Denied);
+            let mut policy = original.clone();
+            policy.intent.action.predecessor = Some("malformed".into());
+            assert_eq!(outcome(&policy), Outcome::Denied);
+            let mut policy = original.clone();
+            policy.intent.request_id = "malformed".into();
+            assert_eq!(outcome(&policy), Outcome::Denied);
+            let mut policy = original.clone();
+            policy.exceptions.push(Exception {
+                actor: policy.actor.clone(),
+                intent: policy.intent.clone(),
+                step: operation.step(),
+                field: Field::LedgerRevision,
+                reason_code: "override".into(),
+                expires_at: 101,
+                used: false,
+            });
+            assert_eq!(outcome(&policy), Outcome::Denied);
+            for field in [Field::AssignmentGeneration, Field::LedgerRevision] {
+                let mut policy = original.clone();
+                policy.steps[0].checks.remove(&field);
+                assert_eq!(outcome(&policy), Outcome::Denied);
+            }
+        }
+    }
+
+    #[test]
+    fn handoff_decisions_bind_operation_event_actor_and_independent_revisions() {
+        for (operation, step) in [
+            (HandoffOperation::Assign, Step::Assign),
+            (HandoffOperation::Surrender, Step::Surrender),
+            (HandoffOperation::Recover, Step::Recover),
+        ] {
+            let mut policy = plan(operation);
+            let intent = policy.intent.clone();
+            let reviewer = intent.target.clone();
+            let actor = policy.actor.clone();
+            let mut facts = observations(&policy);
+            let mut prior = Prior::default();
+            let run = |facts: &_, policy: &_, prior: &_| {
+                decide(&intent, &actor, facts, policy, prior, 100)
+            };
+            let ready = run(&facts, &policy, &prior);
+            assert_eq!(ready.next, Next::Execute(step));
+            policy.steps[0].step = Step::Launch;
+            assert_eq!(run(&facts, &policy, &prior).outcome, Outcome::Denied);
+            policy.steps[0].step = step;
+            let other = HandoffIdentity::new(&digest('5')).unwrap();
+            let wrong_actor = decide(&intent, &other, &facts, &policy, &prior, 100);
+            assert_eq!(wrong_actor.outcome, Outcome::Denied);
+            for change in [
+                "repository",
+                "number",
+                "head",
+                "tip",
+                "reviewer",
+                "coordinator",
+            ] {
+                match change {
+                    "repository" => facts.action.repository = "other/project".into(),
+                    "number" => facts.action.number += 1,
+                    "head" => facts.action.head = "b".repeat(40),
+                    "tip" => facts.action.predecessor = Some(digest('5')),
+                    "reviewer" => facts.action.reviewer = other.clone(),
+                    _ => facts.action.coordinator = other.clone(),
+                }
+                assert_eq!(run(&facts, &policy, &prior).outcome, Outcome::Denied);
+                facts.action = intent.action.clone();
+            }
+            let generation = (reviewer.clone(), Field::AssignmentGeneration);
+            facts.samples.get_mut(&generation).unwrap().value = Some(3);
+            assert_eq!(run(&facts, &policy, &prior).outcome, Outcome::Denied);
+            facts.samples.get_mut(&generation).unwrap().value = Some(2);
+            let key = (reviewer.clone(), Field::LedgerRevision);
+            facts.samples.get_mut(&key).unwrap().value = None;
+            let missing = run(&facts, &policy, &prior);
+            assert_eq!(missing.outcome, Outcome::EvidenceNeeded);
+            assert_eq!(missing.evidence[1].missing, Some(Missing::Unknown));
+            let sample = facts.samples.get_mut(&key).unwrap();
+            sample.value = Some(9);
+            sample.revision = Revision(10);
+            prior.candidate = Some(ready.decision_id);
+            assert_eq!(run(&facts, &policy, &prior).outcome, Outcome::Changed);
+            facts.samples.get_mut(&key).unwrap().revision = Revision(9);
+            policy.revision = Revision(2);
+            assert_eq!(run(&facts, &policy, &prior).outcome, Outcome::Changed);
+            prior.candidate = None;
+            prior.receipt = Some(Receipt {
+                actor: actor.clone(),
+                intent: intent.clone(),
+                confirmed: vec![],
+                uncertain: Some(step),
+            });
+            assert_eq!(run(&facts, &policy, &prior).next, Next::ReadBack);
+            let receipt = prior.receipt.as_mut().unwrap();
+            receipt.uncertain = None;
+            receipt.confirmed = vec![step];
+            assert_eq!(run(&facts, &policy, &prior).outcome, Outcome::Complete);
+            prior.receipt.as_mut().unwrap().intent.request_id = digest('6');
+            assert_eq!(run(&facts, &policy, &prior).outcome, Outcome::Denied);
+        }
+    }
+}

@@ -83,44 +83,58 @@ fn comparison(code: ReasonCode, actual: Value, required: Value) -> Reason {
     }
 }
 
-enum StageError<'a> {
+enum StageError<'a, I, A> {
     ActorMismatch,
     TargetMismatch,
     IncompleteIdentity,
-    RequestConflict(&'a Receipt),
+    RequestConflict(&'a Receipt<I, A>),
     PolicyIntentMismatch,
     ActionMismatch,
     InvalidPlan,
-    Uncertain(&'a Receipt),
+    Uncertain(&'a Receipt<I, A>),
 }
 
 fn incomplete(identity: &Identity) -> bool {
     identity.session_id.is_empty() || identity.machine.is_empty() || identity.incarnation.is_empty()
 }
 
-fn stage<'policy, 'prior>(
-    intent: &Intent,
-    actor: &Identity,
-    facts: &Facts,
-    policy: &'policy Policy,
-    prior: &'prior Prior,
-) -> Result<Option<&'policy Stage>, StageError<'prior>> {
+/// Each identity domain validates its own principals before receipt processing.
+pub trait DecisionAction<I>: Eq + Serialize {
+    fn valid(&self, actor: &I, target: &I, policy: &Policy<I, Self>) -> bool
+    where
+        Self: Sized;
+    fn identity(id: &I) -> Value;
+}
+
+impl DecisionAction<Identity> for Action {
+    fn valid(&self, actor: &Identity, target: &Identity, _: &Policy) -> bool {
+        let secondary = match self {
+            Action::Assign { reviewer, .. } => Some(reviewer),
+            Action::Transfer { successor, .. } => Some(successor),
+            _ => None,
+        };
+        !incomplete(actor) && !incomplete(target) && !secondary.is_some_and(incomplete)
+    }
+
+    fn identity(id: &Identity) -> Value {
+        Value::Identity(id.clone())
+    }
+}
+
+fn stage<'policy, 'prior, I: Eq, A: DecisionAction<I>>(
+    intent: &Intent<I, A>,
+    actor: &I,
+    facts: &Facts<I, A>,
+    policy: &'policy Policy<I, A>,
+    prior: &'prior Prior<I, A>,
+) -> Result<Option<&'policy Stage>, StageError<'prior, I, A>> {
     if actor != &policy.actor {
         return Err(StageError::ActorMismatch);
     }
     if facts.target != intent.target {
         return Err(StageError::TargetMismatch);
     }
-    let secondary = match &intent.action {
-        Action::Assign { reviewer, .. } => Some(reviewer),
-        Action::Transfer { successor, .. } => Some(successor),
-        _ => None,
-    };
-    if incomplete(actor)
-        || incomplete(&intent.target)
-        || secondary.is_some_and(incomplete)
-        || intent.request_id.is_empty()
-    {
+    if intent.request_id.is_empty() || !intent.action.valid(actor, &intent.target, policy) {
         return Err(StageError::IncompleteIdentity);
     }
     if let Some(receipt) = &prior.receipt
@@ -160,13 +174,13 @@ fn stage<'policy, 'prior>(
     Ok(policy.steps.get(receipt.confirmed.len()))
 }
 
-fn evaluate<'a>(
-    d: &mut Decision,
+fn evaluate<'a, I: Clone + Ord, A: Eq>(
+    d: &mut Decision<I>,
     stage: &Stage,
-    facts: &Facts,
-    policy: &'a Policy,
+    facts: &Facts<I, A>,
+    policy: &'a Policy<I, A>,
     as_of: i64,
-) -> Vec<&'a Exception> {
+) -> Vec<&'a Exception<I, A>> {
     let mut applied = Vec::new();
     d.step = Some(stage.step);
     for (&field, &rule) in &stage.checks {
@@ -219,22 +233,23 @@ fn digest(input: &impl Serialize) -> String {
 
 /// Evaluate the first outstanding step against a caller-supplied UTC instant.
 ///
-/// Identities, including reviewers and successors, require a machine, session ID
-/// and incarnation. The actor, target and action must agree with the caller's
-/// authoritative policy and facts. Action and intent mismatches report opaque
+/// Session identities require a machine, session ID and incarnation. Handoff
+/// identities represent persisted digests and require separate native authentication.
+/// The actor, target and action must agree with the caller's authoritative
+/// policy and facts. Action and intent mismatches report opaque
 /// comparison digests.
 ///
 /// Receipts confirm an ordered prefix after authoritative readback. An uncertain
 /// or inconsistent receipt requires reconciliation. Equivalent fresh observations
 /// preserve the candidate ID, which adapters revalidate before a conditional write.
-pub fn decide(
-    intent: &Intent,
-    actor: &Identity,
-    facts: &Facts,
-    policy: &Policy,
-    prior: &Prior,
+pub fn decide<I: Clone + Ord + Serialize, A: DecisionAction<I>>(
+    intent: &Intent<I, A>,
+    actor: &I,
+    facts: &Facts<I, A>,
+    policy: &Policy<I, A>,
+    prior: &Prior<I, A>,
     as_of: i64,
-) -> Decision {
+) -> Decision<I> {
     let mut d = Decision {
         actor: actor.clone(),
         target: facts.target.clone(),
@@ -261,13 +276,13 @@ pub fn decide(
             let failure = match error {
                 StageError::ActorMismatch => comparison(
                     ReasonCode::Identity,
-                    Value::Identity(actor.clone()),
-                    Value::Identity(policy.actor.clone()),
+                    A::identity(actor),
+                    A::identity(&policy.actor),
                 ),
                 StageError::TargetMismatch => comparison(
                     ReasonCode::Identity,
-                    Value::Identity(facts.target.clone()),
-                    Value::Identity(intent.target.clone()),
+                    A::identity(&facts.target),
+                    A::identity(&intent.target),
                 ),
                 StageError::IncompleteIdentity => reason(ReasonCode::Identity),
                 StageError::RequestConflict(receipt) => comparison(

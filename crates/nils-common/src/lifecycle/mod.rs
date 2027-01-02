@@ -6,7 +6,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod evaluate;
-pub use evaluate::decide;
+mod handoff;
+pub use evaluate::{DecisionAction, decide};
+pub use handoff::{HandoffAction, HandoffIdentity, HandoffOperation};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -29,11 +31,11 @@ pub enum Mode {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Intent {
+pub struct Intent<I = Identity, A = Action> {
     pub request_id: String,
-    pub action: Action,
+    pub action: A,
     pub mode: Mode,
-    pub target: Identity,
+    pub target: I,
     pub reason_code: String,
 }
 
@@ -94,6 +96,8 @@ pub enum Step {
     Wake,
     Submit,
     Assign,
+    Surrender,
+    Recover,
     RecordAcceptance,
     Notify,
 }
@@ -192,10 +196,10 @@ pub struct Sample {
 }
 
 /// Samples must be collected for this action, including its resource keys.
-pub struct Facts {
-    pub action: Action,
-    pub target: Identity,
-    pub samples: BTreeMap<(Identity, Field), Sample>,
+pub struct Facts<I = Identity, A = Action> {
+    pub action: A,
+    pub target: I,
+    pub samples: BTreeMap<(I, Field), Sample>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -214,9 +218,9 @@ pub struct Stage {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct Exception {
-    pub actor: Identity,
-    pub intent: Intent,
+pub struct Exception<I = Identity, A = Action> {
+    pub actor: I,
+    pub intent: Intent<I, A>,
     pub step: Step,
     pub field: Field,
     pub reason_code: String,
@@ -226,28 +230,36 @@ pub struct Exception {
 
 /// Trusted action plan. Each stage declares all evidence needed at its write boundary.
 #[derive(Clone, Debug, Serialize)]
-pub struct Policy {
-    pub actor: Identity,
-    pub intent: Intent,
+pub struct Policy<I = Identity, A = Action> {
+    pub actor: I,
+    pub intent: Intent<I, A>,
     pub revision: Revision,
     pub max_age_seconds: u32,
     pub steps: Vec<Stage>,
-    pub exceptions: Vec<Exception>,
+    pub exceptions: Vec<Exception<I, A>>,
 }
 
 /// A confirmed prefix comes only from authoritative readback, never write intent.
 #[derive(Clone, Debug, Serialize)]
-pub struct Receipt {
-    pub actor: Identity,
-    pub intent: Intent,
+pub struct Receipt<I = Identity, A = Action> {
+    pub actor: I,
+    pub intent: Intent<I, A>,
     pub confirmed: Vec<Step>,
     pub uncertain: Option<Step>,
 }
 
-#[derive(Default)]
-pub struct Prior {
+pub struct Prior<I = Identity, A = Action> {
     pub candidate: Option<String>,
-    pub receipt: Option<Receipt>,
+    pub receipt: Option<Receipt<I, A>>,
+}
+
+impl<I, A> Default for Prior<I, A> {
+    fn default() -> Self {
+        Self {
+            candidate: None,
+            receipt: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -321,9 +333,9 @@ pub struct Versions {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct Decision {
-    pub actor: Identity,
-    pub target: Identity,
+pub struct Decision<I = Identity> {
+    pub actor: I,
+    pub target: I,
     pub decision_id: String,
     pub outcome: Outcome,
     pub step: Option<Step>,
