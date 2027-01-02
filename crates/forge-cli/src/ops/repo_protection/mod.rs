@@ -1,4 +1,5 @@
 //! Governed GitHub repository protection.
+pub mod branch;
 mod replace;
 mod ruleset;
 use super::github_write;

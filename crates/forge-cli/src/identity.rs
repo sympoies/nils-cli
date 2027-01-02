@@ -305,7 +305,7 @@ pub fn scope(cli: &Cli, global: &GlobalFlags) -> Result<Scope, ForgeError> {
             if matches!(
                 &cli.command,
                 Some(Command::Repo(RepoArgs {
-                    command: Some(RepoCommand::Ruleset(_))
+                    command: Some(RepoCommand::Ruleset(_) | RepoCommand::BranchProtection(_))
                 }))
             ) {
                 return Ok(none()); // The command reports provider_unsupported.
