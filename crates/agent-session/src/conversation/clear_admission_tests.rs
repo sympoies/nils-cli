@@ -818,6 +818,19 @@ fn claude_stop_fixture(
     tmp: &tempfile::TempDir,
     status: &str,
 ) -> (CliContext, SessionRecord, std::path::PathBuf, EnvGuard) {
+    let fixture = claude_fixture(lock, tmp, status);
+    stop_without_idle_proof(&fixture.0, &fixture.1);
+    fixture
+}
+
+#[path = "clear_transcript_tests.rs"]
+mod transcript;
+
+fn claude_fixture(
+    lock: &GlobalStateLock,
+    tmp: &tempfile::TempDir,
+    status: &str,
+) -> (CliContext, SessionRecord, std::path::PathBuf, EnvGuard) {
     let (context, record, tmux) = tests::fixture(tmp, AgentKind::Claude);
     let bin = tmp.path().join("fake-claude");
     fs::write(
@@ -838,7 +851,6 @@ fn claude_stop_fixture(
         pane(AgentKind::Claude, Scenario::Clean),
     )
     .unwrap();
-    stop_without_idle_proof(&context, &record);
     (context, record, tmux, claude)
 }
 
@@ -904,6 +916,7 @@ fn clear_wait_idle_accepts_quiet_blocking_stop_with_no_open_tool() {
             assert_eq!(submissions, "");
         } else {
             // The fake provider never confirms a new conversation.
+            assert_eq!(error.code(), "conversation-clear-unconfirmed");
             assert_eq!(submissions, "/clear\n");
         }
     }
@@ -1088,12 +1101,31 @@ fn idle_timeout_reports_last_refusal() {
         timeout.details().unwrap()["state"],
         "completion-evidence-pending"
     );
+    assert!(!tmp.path().join("submissions").exists());
+    assert_timeout_receipt(&timeout);
+}
+
+fn assert_timeout_receipt(timeout: &CliError) {
+    let details = timeout.details().unwrap();
+    let path = details["receipt_path"].as_str().unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let diagnostic = &receipt["idle_diagnostic"];
+    assert_eq!(diagnostic, &details["receipt"]["idle_diagnostic"]);
+    for key in [
+        "last_refusal_code",
+        "state",
+        "state_reason",
+        "probe",
+        "outcome",
+    ] {
+        assert_eq!(diagnostic[key], details[key], "{key}");
+    }
 }
 
 #[test]
 fn idle_timeout_explains_a_refusal_without_state() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let (_, record, _) = tests::fixture(&tmp, AgentKind::Claude);
+    let (context, record, _) = tests::fixture(&tmp, AgentKind::Claude);
     let refusal = CliError::runtime("send-guard-observation-timeout", "timed out", None);
     let timeout = idle_timeout_with_refusal(&record, &refusal);
     assert_eq!(
@@ -1105,6 +1137,8 @@ fn idle_timeout_explains_a_refusal_without_state() {
         timeout.details().unwrap()["state_reason"],
         "refusal-has-no-state"
     );
+    let attempt = clear::Attempt::start(&context, &record, &ClearOptions::default()).unwrap();
+    assert_timeout_receipt(&attempt.finish(Err(timeout)).unwrap_err());
 }
 
 #[test]
@@ -1143,10 +1177,7 @@ fn idle_timeout_reports_a_timed_out_claude_probe() {
         timeout.details().unwrap()["receipt"]["idle_diagnostic"]["outcome"],
         "timeout"
     );
-    let path = timeout.details().unwrap()["receipt_path"].as_str().unwrap();
-    let receipt: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    assert_eq!(receipt["idle_diagnostic"]["probe"], "claude-agents");
-    assert_eq!(receipt["idle_diagnostic"]["outcome"], "timeout");
+    assert_timeout_receipt(&timeout);
     assert_eq!(
         fs::read_to_string(tmp.path().join("submissions")).unwrap_or_default(),
         ""

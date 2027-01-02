@@ -10,6 +10,54 @@ pub(super) fn now() -> String {
     ZonedDateTime::now().timestamp().to_string()
 }
 
+// Stored only when a matching idle_prompt consumes a qualifying Stop. The
+// reducer advances the revision once for that completion and for every later
+// accepted event, so even work under the same prompt invalidates this proof.
+const STOP_BEFORE_IDLE: &str = "claude_stop_before_idle_revision";
+
+pub(super) fn remember_stop_before_idle(
+    document: &mut ActivityDocument,
+    event: &TurnEvent,
+    at: &str,
+) {
+    document.extra.remove(STOP_BEFORE_IDLE);
+    if event.kind == TurnEventKind::TurnCompleted
+        && !document.open_tool_calls.is_empty()
+        && claude_event_matches_open_turn(document, event)
+        && event.confidence == Confidence::Observed
+        && event.provider_session_id.is_some()
+        && event.provider_session_id == document.provider_session_id
+        && exact_stop(&document.state, document)
+        && let Some(stop) = document.pending_completion.as_ref()
+        && stop.event.completion_candidate_reason == Some(CompletionCandidateReason::Candidate)
+        && stop.event.provider_session_id == event.provider_session_id
+        && stop
+            .received_at
+            .parse::<jiff::Timestamp>()
+            .ok()
+            .zip(at.parse::<jiff::Timestamp>().ok())
+            .is_some_and(|(stop, idle)| stop <= idle)
+        && let Some(revision) = document.state.revision.checked_add(1)
+    {
+        document
+            .extra
+            .insert(STOP_BEFORE_IDLE.into(), json!(revision));
+    }
+}
+
+pub(super) fn idle_after_stop(document: &ActivityDocument) -> Option<&str> {
+    let last = document.state.last_turn.as_ref()?;
+    (document.extra.get(STOP_BEFORE_IDLE)?.as_u64()? == document.state.revision
+        && !document.open_tool_calls.is_empty()
+        && document.state.phase == TurnPhase::Waiting
+        && document.state.current_turn.is_none()
+        && !last.has_background_tasks()
+        && document.pending_journal.is_none()
+        && document.pending_attention.is_empty()
+        && document.overflow_attention.is_none())
+    .then_some(last.completed_at.as_str())
+}
+
 /// A qualifying Stop needs current structured idle, never elapsed time.
 /// Reads do not write activity. The next accepted event materializes the same
 /// projection before reduction; intervening accepted work invalidates its revision.
@@ -19,6 +67,21 @@ pub(super) fn settle_claude_completion(
     document: &mut ActivityDocument,
 ) {
     let Some(pending) = document.pending_completion.as_ref() else {
+        // idle_prompt already completed this turn. Retire only its outstanding
+        // calls, without synthesizing a second completion or revision.
+        let revision = document.state.revision;
+        if let Some(at) = idle_after_stop(document)
+            && let Some(observed) =
+                super::shadow::completion_observed_at(context, record, revision, at)
+            && timestamp_is_later(&observed, at)
+            && super::shadow::turn_end_closure_recorded(context, record, revision)
+            && document.open_tool_calls.close_at_turn_end()
+            && let Some(last) = document.state.last_turn.as_mut()
+        {
+            last.extra
+                .insert("tool_calls_closed".into(), json!("closed-at-turn-end"));
+            document.extra.remove(STOP_BEFORE_IDLE);
+        }
         return;
     };
     let Some(observed_at) = super::shadow::completion_observed_at(

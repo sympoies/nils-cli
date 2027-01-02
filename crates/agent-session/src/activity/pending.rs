@@ -157,6 +157,40 @@ pub(crate) enum ClaudeUnsettled {
     CompletionEvidence,
 }
 
+fn provider_event_pending(document: &super::ActivityDocument) -> bool {
+    document.pending_journal.is_some()
+        || !document.pending_attention.is_empty()
+        || document.overflow_attention.is_some()
+}
+
+fn claude_activity(
+    context: &CliContext,
+    record: &crate::SessionRecord,
+) -> Option<super::ActivityDocument> {
+    let path = session_dir(context, &record.id).join(super::ACTIVITY_FILE);
+    let mut document = super::read_document(&path).ok()?;
+    if !super::activity_matches_runtime(&document, record) {
+        return None;
+    }
+    // Completion clears attention. Check the durable transaction first so
+    // projecting a Stop cannot erase a question that still blocks admission.
+    if !provider_event_pending(&document) {
+        super::claude_completion::settle_claude_completion(context, record, &mut document);
+    }
+    Some(document)
+}
+
+pub(crate) fn clear_needs_claude_sample(
+    context: &CliContext,
+    record: &crate::SessionRecord,
+) -> bool {
+    claude_activity(context, record).is_some_and(|document| {
+        !provider_event_pending(&document)
+            && (document.pending_completion.is_some()
+                || super::claude_completion::idle_after_stop(&document).is_some())
+    })
+}
+
 /// Like [`unsettled`], but a Stop whose post-Stop idle proof is already
 /// observed counts as settled. Reads never write activity, so such a Stop keeps
 /// its `pending_completion` until the next accepted event materializes it; the
@@ -165,18 +199,10 @@ pub(crate) fn claude_unsettled(
     context: &CliContext,
     record: &crate::SessionRecord,
 ) -> Option<Option<ClaudeUnsettled>> {
-    let path = session_dir(context, &record.id).join(super::ACTIVITY_FILE);
-    let mut document = super::read_document(&path).ok()?;
-    if !super::activity_matches_runtime(&document, record) {
-        return None;
-    }
-    if document.pending_journal.is_some()
-        || !document.pending_attention.is_empty()
-        || document.overflow_attention.is_some()
-    {
+    let document = claude_activity(context, record)?;
+    if provider_event_pending(&document) {
         return Some(Some(ClaudeUnsettled::ProviderEvent));
     }
-    super::claude_completion::settle_claude_completion(context, record, &mut document);
     Some(
         document
             .pending_completion
@@ -190,12 +216,7 @@ pub(crate) fn open_claude_tools(
     context: &CliContext,
     record: &crate::SessionRecord,
 ) -> Option<bool> {
-    let path = session_dir(context, &record.id).join(super::ACTIVITY_FILE);
-    let mut document = super::read_document(&path).ok()?;
-    if !super::activity_matches_runtime(&document, record) {
-        return None;
-    }
-    super::claude_completion::settle_claude_completion(context, record, &mut document);
+    let document = claude_activity(context, record)?;
     Some(!document.open_tool_calls.is_empty())
 }
 

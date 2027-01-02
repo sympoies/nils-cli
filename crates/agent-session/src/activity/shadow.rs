@@ -269,7 +269,7 @@ fn take_sample(context: &CliContext, record: &SessionRecord, tmux_bin: &Path, st
         && super::activity_matches_runtime(&activity, &current)
         && activity.state.revision == state.revision
         && !activity.open_tool_calls.is_empty()
-        && activity.pending_completion.as_ref().is_some_and(|pending| {
+        && (activity.pending_completion.as_ref().is_some_and(|pending| {
             pending.event.completion_candidate
                 && pending.event.provider_turn_id.is_some()
                 && pending.event.provider_turn_id
@@ -284,7 +284,10 @@ fn take_sample(context: &CliContext, record: &SessionRecord, tmux_bin: &Path, st
                     .ok()
                     .zip(pending.received_at.parse::<Timestamp>().ok())
                     .is_some_and(|(observed, stopped)| observed >= stopped)
-        })
+        }) || (record.provider_resume.as_ref().map(|r| &r.session_id)
+            == current.provider_resume.as_ref().map(|r| &r.session_id)
+            && super::claude_completion::idle_after_stop(&activity)
+                .is_some_and(|at| super::timestamp_is_later(&observation.observed_at, at))))
     {
         observation.extra.insert(
             "tool_calls_closed".into(),
