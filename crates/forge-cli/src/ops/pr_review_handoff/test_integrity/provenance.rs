@@ -371,7 +371,7 @@ fn inspect<R: BackendRunner>(
         }
         let old = file.previous_filename.as_deref().unwrap_or(&path);
         let scoped = diff::scoped_source(old) || diff::scoped_source(&path);
-        if scoped || old.ends_with("_test.go") || path.ends_with("_test.go") {
+        if scoped || diff::unscoped_test(old) || diff::unscoped_test(&path) {
             // Additional evidence reads must not change the confirmation digest.
             bind_base |= scoped && (file.additions != 0 || file.deletions != 0);
             if file.status == "renamed" || file.additions != 0 || file.deletions != 0 {

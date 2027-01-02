@@ -1543,12 +1543,17 @@ When either `bug` or `test` is selected, a non-empty `--kind test` diff
 requires the usual testable record unless it qualifies as additive coverage.
 Eligible source paths are under the root `test/`, `tests/`, and `__tests__/`
 directories or the Cargo workspace layout `crates/<crate>/tests/`. New files
-must contain recognized test cases. Existing files may gain standalone
-single-line assertions or self-contained test bodies. The gate recognizes
+must contain recognized test cases, with one exception. A new Python helper
+such as `conftest.py` or a module under `fixtures/` qualifies when this diff
+also adds a Python test case that pytest collects under the same dedicated
+test root. A helper alone still requires evidence.
+
+Existing files may gain standalone single-line assertions or self-contained
+test bodies. The gate recognizes
 Rust `#[test]` functions, Go test functions, Java `@Test` methods, and
 JavaScript and TypeScript `test` / `it` block callbacks in existing files.
 Python tests can be appended as complete top-level definitions with new
-names. Fixture directories, non-test paths, removed lines, file mode changes,
+names. Other fixture changes, non-test paths, removed lines, file mode changes,
 and test-change detector findings require evidence.
 
 Repositories can extend the dedicated source directories with

@@ -77,13 +77,11 @@ pub(crate) fn policy(
         .any(|warning| warning.starts_with("invalid-config-value:test_first.test_paths:"));
     let review_evidence = ctx.provider == Provider::GitHub && test_only_evidence(body).is_some();
     let fixture_review = |path: &str| review_evidence && base_config.declares_test_path(path);
-    let test_sources_only = changed_paths.clone().all(|path| {
-        (dedicated_test_path(path) || base_config.declares_test_path(path))
-            && diff::source(path)
-            && !path
-                .split('/')
-                .any(|part| matches!(part, "fixture" | "fixtures" | "__fixtures__"))
-    });
+    let in_test_root =
+        |path: &str| dedicated_test_path(path) || base_config.declares_test_path(path);
+    let test_sources_only = changed_paths
+        .clone()
+        .all(|path| in_test_root(path) && diff::source(path));
     // Python permits redefining a test name. Compare appended definitions with
     // the whole old file to distinguish a new test from a replacement.
     // Fixture review also needs to identify tests outside the changed hunks.
@@ -102,6 +100,7 @@ pub(crate) fn policy(
             && diff::additive_coverage(
                 &comparison_diff(workdir, &comparison, &["--patch", context])?,
                 fixture_review,
+                in_test_root,
             )?)
     {
         effective

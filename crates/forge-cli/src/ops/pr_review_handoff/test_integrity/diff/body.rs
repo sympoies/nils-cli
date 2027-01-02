@@ -1,5 +1,8 @@
 //! Delimit a complete declaration before comparing it or recognizing a table.
 //! Masking is only for boundaries. The comparison keeps literals and attributes.
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::super::sha256_digest;
 use super::evidence::{Case, Form, Image};
 use super::{Language, cases, scopes, skip_marker, syntax::LexicalState};
 
@@ -8,6 +11,22 @@ pub(super) struct Body {
     pub end: usize,
     pub signature: String,
     pub code: String,
+    /// Pytest collects the enclosing classes by default.
+    pub collected: bool,
+    /// Pytest can collect them, for example through an unknown base.
+    pub possible: bool,
+    /// The enclosing class statements, and whether each has a constructor.
+    pub place: String,
+}
+
+/// The classes around a Python statement. Their decorators affect every
+/// method, but those lines must never be consumed as a moved body.
+#[derive(Clone)]
+struct Classes {
+    collected: bool,
+    possible: bool,
+    decorators: String,
+    place: String,
 }
 
 pub(super) struct Source<'a> {
@@ -17,6 +36,11 @@ pub(super) struct Source<'a> {
     disabled: Vec<bool>,
     python_start: Vec<usize>,
     python_parent: Vec<Option<usize>>,
+    /// Module and class statements that decide whether pytest runs the file.
+    python_marks: String,
+    python_skipped: bool,
+    python_constructors: BTreeSet<usize>,
+    python_classes: BTreeMap<usize, Option<Classes>>,
 }
 
 impl<'a> Source<'a> {
@@ -76,14 +100,66 @@ impl<'a> Source<'a> {
         for (flag, closed) in disabled.iter_mut().zip(lexical_start) {
             *flag |= !closed;
         }
-        Self {
+        let mut source = Self {
+            python_marks: String::new(),
+            python_skipped: false,
+            python_constructors: BTreeSet::new(),
+            python_classes: BTreeMap::new(),
             disabled,
             python_start,
             python_parent,
             raw,
             masked,
             language: image.language,
+        };
+        if source.language == Language::Python {
+            source.python_collection();
+            if !source.python_marks.is_empty() {
+                source.python_marks = sha256_digest(source.python_marks.as_bytes());
+            }
+            let parents: BTreeSet<_> = source.python_parent.iter().flatten().copied().collect();
+            for line in parents {
+                let class = source
+                    .classes(line)
+                    .and_then(|outer| source.class(line, outer));
+                source.python_classes.insert(line, class);
+            }
         }
+        source
+    }
+
+    /// A test also depends on marks and skips outside its own body.
+    fn python_collection(&mut self) {
+        for line in 0..self.raw.len() {
+            let start = self.python_start[line];
+            let statement = scopes::compact(&self.masked[start]);
+            if start == line && statement.starts_with("def__init__(") {
+                self.python_constructors.extend(self.python_parent[line]);
+            }
+            let mark = statement.starts_with("pytestmark") || statement.starts_with("__test__");
+            let code = scopes::compact(&self.masked[line]);
+            let skip = ["pytest.skip(", "pytest.xfail(", "importorskip(", "SkipTest"]
+                .iter()
+                .any(|call| code.contains(call));
+            if !(mark || skip) || self.python_function(start) {
+                continue;
+            }
+            self.python_skipped |= skip || skip_marker(&self.masked[line], &code, self.language);
+            self.python_marks.push_str(self.raw[line].trim());
+            self.python_marks.push('\n');
+        }
+    }
+
+    fn python_function(&self, line: usize) -> bool {
+        let mut statement = Some(line);
+        while let Some(at) = statement {
+            let code = self.masked[at].trim_start();
+            if code.starts_with("def ") || code.starts_with("async def ") {
+                return true;
+            }
+            statement = self.python_parent[at];
+        }
+        false
     }
 
     fn decorators(&self, line: usize) -> Option<usize> {
@@ -105,7 +181,62 @@ impl<'a> Source<'a> {
         Some(start)
     }
 
+    /// Read each class once, because it can have any number of methods. The
+    /// enclosing class is already part of `outer`.
+    fn class(&self, line: usize, outer: Classes) -> Option<Classes> {
+        let lines = (line..self.raw.len()).take_while(|at| self.python_start[*at] == line);
+        let end = lines.last().unwrap_or(line);
+        let header = self.masked[line..=end].join("\n");
+        let name = header.trim_start().strip_prefix("class ")?;
+        if self.disabled[line] {
+            return None;
+        }
+        // Pytest collects `Test` classes without a constructor and unittest
+        // classes. It ignores a test method in any other.
+        let constructor = self.python_constructors.contains(&line);
+        let attributes = self.decorators(line)?..line;
+        let digest = |outer: &str, lines: std::ops::Range<usize>| {
+            sha256_digest(format!("{outer}\n{}", self.raw[lines].join("\n")).as_bytes())
+        };
+        let named = name.trim_start().starts_with("Test");
+        Some(Classes {
+            collected: outer.collected && !constructor && (named || unittest_class(name)),
+            possible: outer.possible && ((named && !constructor) || name.contains('(')),
+            decorators: if attributes.is_empty() {
+                outer.decorators
+            } else {
+                digest(&outer.decorators, attributes)
+            },
+            place: digest(&format!("{}{constructor}", outer.place), line..end + 1),
+        })
+    }
+
+    fn classes(&self, line: usize) -> Option<Classes> {
+        if let Some(parent) = self.python_parent[line] {
+            return self.python_classes.get(&parent)?.clone();
+        }
+        let top = !self.masked[line].starts_with(char::is_whitespace);
+        top.then(|| Classes {
+            collected: true,
+            possible: true,
+            decorators: String::new(),
+            place: String::new(),
+        })
+    }
+
+    pub fn collects(&self, case: &Case) -> bool {
+        !self.python_skipped
+            && self
+                .classes(case.line - 1)
+                .is_some_and(|classes| classes.collected)
+    }
+
     pub fn body(&self, case: &Case, limit: usize) -> Option<Body> {
+        // A shell function runs only when something calls it, so an equal
+        // body cannot prove that a renamed or moved test still runs.
+        if self.language == Language::Shell {
+            return None;
+        }
         let line = case.line - 1;
         let mut start = line;
         if self.language == Language::Python {
@@ -287,35 +418,29 @@ impl<'a> Source<'a> {
                 .join("\n");
             raw.push('\n');
         }
-        // Class decorators affect every method, but their source lines
-        // belong to the class and must never be consumed as a moved body.
+        let (mut collected, mut possible, mut place) = (true, true, String::new());
         if self.language == Language::Python {
-            let mut child = line;
-            while let Some(class) = self.python_parent[child] {
-                let header = self.masked[class].trim_start();
-                if !header.starts_with("class ") || self.disabled[class] {
-                    return None;
-                }
-                let attributes = self.decorators(class)?..class;
-                if !attributes.is_empty() {
-                    raw.push('\0');
-                    raw.push_str(&self.raw[attributes].join("\n"));
-                }
-                child = class;
-            }
-            if self.masked[child].starts_with(char::is_whitespace) {
-                return None;
-            }
+            let classes = self.classes(line)?;
+            (collected, possible, place) = (classes.collected, classes.possible, classes.place);
+            raw.push_str(&classes.decorators);
+            raw.push('\0');
+            raw.push_str(&self.python_marks);
         }
         Some(Body {
             start,
             end: last + 1,
             signature: raw,
             code: compact,
+            collected,
+            possible,
+            place,
         })
     }
 
     pub fn table(&self, case: &Case, body: &Body) -> bool {
+        if self.python_skipped || !body.collected {
+            return false;
+        }
         let code = body.code.split('{').next().unwrap_or_default();
         match self.language {
             Language::JavaScript if case.form == Form::Each => return true,
@@ -432,4 +557,20 @@ fn disabled_scopes(lines: &[String], language: Language) -> Vec<bool> {
             disabled
         })
         .collect()
+}
+
+/// A class with an unknown base is not assumed to be a unittest class.
+fn unittest_class(header: &str) -> bool {
+    header
+        .split_once('(')
+        .and_then(|(_, rest)| rest.rsplit_once(')'))
+        .is_some_and(|(bases, _)| {
+            // A base can be the result of a call or a subscript.
+            !bases.contains(['(', '['])
+                && bases.split(',').any(|base| {
+                    let base = base.trim();
+                    let name = base.strip_prefix("unittest.").unwrap_or(base);
+                    matches!(name, "TestCase" | "IsolatedAsyncioTestCase")
+                })
+        })
 }

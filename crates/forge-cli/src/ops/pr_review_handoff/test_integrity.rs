@@ -186,7 +186,7 @@ pub(super) fn preview<R: BackendRunner>(
     let reproduce = test_only_evidence(&subject.body).is_some();
     let combined = combined_declarations(&subject);
     let rows = declared_rows(&combined);
-    let warnings = row_warnings(findings, &rows);
+    let warnings = row_warnings(&inspection, &rows);
     let coverage = consolidation::coverage(&rows, findings);
     let payload = serde_json::json!({"consolidations": coverage, "warnings": warnings, "number": number, "head_sha": head, "base_sha": subject.base, "findings": findings, "digest": digest, "confirmation": confirmation, "provenance_import": provenance::summary(&patch)});
     Ok(crate::envelope::emit_success(
@@ -282,7 +282,7 @@ pub(super) fn ensure<R: BackendRunner>(
     }
     let reproduce = test_only_evidence(&subject.body).is_some();
     if findings.is_empty() && provenance::summary(&patch).is_none() && !reproduce {
-        warn(&row_warnings(findings, &rows));
+        warn(&row_warnings(&inspection, &rows));
         return Ok(Comparison(subject, patch, inspection));
     }
     let missing: Vec<_> = findings
@@ -291,7 +291,7 @@ pub(super) fn ensure<R: BackendRunner>(
         .collect();
     if !missing.is_empty() {
         let files = expected_declaration(findings);
-        let notes = row_warnings(findings, &rows)
+        let notes = row_warnings(&inspection, &rows)
             .iter()
             .map(|w| format!("\n{w}"))
             .collect::<String>();
@@ -303,7 +303,7 @@ pub(super) fn ensure<R: BackendRunner>(
             )),
         ));
     }
-    warn(&row_warnings(findings, &rows));
+    warn(&row_warnings(&inspection, &rows));
     let digest = digest(&subject, &patch);
     let confirmation = format!(
         "Test changes confirmed: {digest} (forge-cli {})",
@@ -540,7 +540,8 @@ fn declared_rows(declarations: &str) -> Vec<consolidation::Row<'_>> {
 
 /// Declared rows that cover no finding are stale. A file-level `deleted-test`
 /// row for a file whose removed tests are reported per test is the retired form.
-fn row_warnings(findings: &[diff::Finding], rows: &[consolidation::Row<'_>]) -> Vec<String> {
+fn row_warnings(inspection: &diff::Inspection, rows: &[consolidation::Row<'_>]) -> Vec<String> {
+    let findings = &inspection.findings;
     let per_test = |path: &str| {
         findings
             .iter()
@@ -550,7 +551,11 @@ fn row_warnings(findings: &[diff::Finding], rows: &[consolidation::Row<'_>]) -> 
     for declaration in rows {
         let path = declaration.path;
         for kind in declaration.kinds() {
-            if findings.iter().any(|f| f.path == path && f.kind == kind) {
+            if findings
+                .iter()
+                .chain(&inspection.optional)
+                .any(|f| f.path == path && f.kind == kind)
+            {
                 continue;
             }
             let row = format!("- {path} | {kind}");
