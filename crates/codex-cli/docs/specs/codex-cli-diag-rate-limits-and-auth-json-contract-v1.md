@@ -109,8 +109,9 @@ Stable (safe for strict parsing):
   - `auth login`: `method` (`chatgpt-browser|chatgpt-device-code|api-key`),
     `provider` (`chatgpt|openai-api`), `completed`
   - `auth use`: `target`, `matched_secret`, `applied`, `auth_file`
-  - `auth use`, `auth login`, `auth remote pull` and remote `auth refresh` or `auth auto-refresh` include `result.archived_files` when they archived an unsaved login. It lists the
-    paths of the new files. `auth login` can list two, one for the configured active file and one for the
+  - `auth use`, `auth login`, `auth remote pull` and remote `auth refresh` or `auth auto-refresh` include
+    `result.archived_files` when they archived an unsaved login. It lists the paths of the new files.
+    `auth login` can list two, one for the configured active file and one for the
     upstream file. The array is omitted when nothing new was written, also when an identical login was already archived.
     The same paths go to stderr, one line each, so they are also known when the upstream login fails.
   - `auth save`: `auth_file`, `target_file`, `saved`, `overwritten`
