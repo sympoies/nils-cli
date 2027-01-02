@@ -162,8 +162,8 @@ forge-cli pr review-handoff test-changes 123 --expected-head "$head" --write-bod
 `--write-body` replaces the live section or appends one when absent. Other
 level-two sections and fenced examples outside the section remain intact.
 A fence closes only on its own character, at least as many times as it opened
-and with nothing after it. A section that holds only one end of an HTML comment
-is refused. A stray `Test changes:` line or duplicate heading is refused with
+and with nothing after it. The write is refused when the section is inside an
+HTML block, or holds any HTML other than a comment on one line. A stray `Test changes:` line or duplicate heading is refused with
 the offending line. Writing findings requires a reason. With no findings, writing `None.`
 needs no reason file. The write uses the publication checks and response of
 `pr edit`, including dry-run support. Recheck the digest after writing.

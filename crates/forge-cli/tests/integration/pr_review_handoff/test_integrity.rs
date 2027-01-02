@@ -742,13 +742,18 @@ fn write_body_replaces_only_the_live_section_and_rejects_stray_declarations() {
     for section in [
         "## Test changes\nProse.\n",
         "## Test changes\nNone.\nTrailing text.\n",
+        "## Test changes\n<!-- Fill this in. -->\nNone.\n",
         "Test changes: stray\n",
         // An example is not a live section, whatever its fence contains.
         "~~~~markdown\n~~~markdown\n## Test changes\nNone.\n~~~\n~~~~\n\nKeep this paragraph.\n",
         "```text\n``` still open\n## Test changes\nNone.\n```\n\nKeep this paragraph.\n",
         "```text\n    ```\n## Test changes\nNone.\n```\n\nKeep this paragraph.\n",
         "```one line```\n\n```\n## Test changes\nNone.\n```\n\nKeep this paragraph.\n",
-        // A heading inside a comment would take the end of the comment along.
+        // A write must not fill a hidden section or remove half of an element.
+        "<!--\n## Test changes\nKeep these instructions.\n## Notes\nFill this in.\n-->\n",
+        "<pre>\n## Test changes\nNone.\n## Notes\nAn example.\n</pre>\n",
+        "<div>\n## Test changes\nNone.\n",
+        "<details>\n\n## Test changes\nNone.\n\n</details>\n",
         "<!--\n## Test changes\nNone.\n-->\n\nKeep this paragraph.\n",
     ] {
         let body = format!("{summary}{section}\n{plan}");
@@ -765,9 +770,9 @@ fn write_body_replaces_only_the_live_section_and_rejects_stray_declarations() {
             assert!(!output.exists());
             continue;
         }
-        if section.starts_with("<!--") {
-            assert_ne!(result.code, 0);
-            assert!(result.stderr.contains("HTML comment"), "{}", result.stderr);
+        if section.starts_with('<') {
+            assert_ne!(result.code, 0, "{section}");
+            assert!(result.stderr.contains("HTML"), "{}", result.stderr);
             assert!(!output.exists());
             continue;
         }

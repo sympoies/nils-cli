@@ -19,8 +19,9 @@
 - The first draft compared every new test with every surviving test. For 8000
   new tests that took 56 seconds in a debug build, and grouping by file and
   scope takes 43 milliseconds or less with the same answers.
-- Review found that a write could delete text after a nested fenced example, and
-  that a platform attribute hid a Rust test. Both cases now have a test.
+- Review found that a write could delete text after a nested fenced example or
+  fill a section hidden in an HTML comment, and that a platform attribute hid a
+  Rust test. Each case now has a test.
 
 ### Links
 
