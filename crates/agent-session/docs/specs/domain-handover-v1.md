@@ -543,9 +543,17 @@ expired (120 seconds). Repeat every check, including the authority call.
 Refuse approval that expires within the next 15 seconds. Only `observe`
 and `prepare` can report `lifecycle-changed`.
 
-Record commit only if all answer `prepared` again within 15 seconds
-of sending the first request of this second round. Otherwise repeat the
-round or abort. After relay restart repeat the round for undecided work.
+The relay may record the commit decision only if all required hosts
+answer `prepared` again and at most 15 seconds have elapsed since it
+sent the first request of the second round. Use a monotonic clock that
+keeps running during host suspension. Never use the wall clock. Check
+elapsed time in the journal transaction that records the decision,
+as the last step before that transaction commits.
+
+If the deadline has passed, record no decision. Repeat the whole second
+round with fresh bindings or abort. Never extend an approval to cover
+a delay. After a relay restart repeat the round for undecided work.
+A commit decision recorded in time is final.
 
 | Refusal | Host | Step |
 | --- | --- | --- |
@@ -1858,11 +1866,19 @@ loop checks intact.
   Compact the original copy before collection and verify its evidence.
 - On the second `prepare` change policy or runtime, deny approval or
   leave less than 15 seconds on it. Refuse and release on abort. After
-  the commit decision expire approval, change policy or stop the new
-  parent. Require successful commit in each case. Never overwrite a
-  child changed behind the fence. Correct bad `runtimes` and commit once.
+  the commit decision change policy or stop the new parent. Require
+  successful commit in each case. Never overwrite a child changed
+  behind the fence. Correct bad `runtimes` and commit once.
   Inspect saved `lineage` after a later change. Check HTTP mappings for
   `lineage-invalid`, `lineage-depth-exceeded` and `handover-lifecycle-denied`.
+- Return all second-round `prepared` replies in time. Then delay the
+  relay past 15 seconds from the first send. Verify it records no
+  decision and repeats the whole round or aborts. Check that the
+  child's host writes nothing for the late round.
+- Repeat the delay and let the approval expire during it. Verify the
+  repeated round is refused.
+- Record the commit decision in time. Let the approval expire before
+  `commit` reaches the child's host. Verify the write finishes.
 - Resume P and stop it again. Refuse a forward transfer, parent change
   and final pass. Repeat after a failed attempt on P.
 - Match the exact failed S message. Withhold it on pending recovery.
