@@ -44,7 +44,7 @@ fn response(mut rule: Value) -> Value {
 }
 #[test]
 fn stale_digest() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let digest = setup(&stub, &current(), &desired());
     let mut changed = current();
     changed["enforcement"] = json!("disabled");
@@ -56,7 +56,7 @@ fn stale_digest() {
 }
 #[test]
 fn hidden_fields() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let mut rule = current();
     rule.as_object_mut().unwrap().remove("bypass_actors");
     let out = apply(&stub, &setup(&stub, &rule, &desired()));
@@ -66,7 +66,7 @@ fn hidden_fields() {
 }
 #[test]
 fn inherited_ruleset() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let mut rule = current();
     rule["source_type"] = json!("Organization");
     rule["source"] = json!("example");
@@ -81,7 +81,13 @@ fn missing_write_scope() {
         &POLICY.replace("'api_read','api_write'", "'api_read'"),
         "writer-a",
     );
-    let out = apply(&stub, &setup(&stub, &current(), &desired()));
+    let digest = setup(&stub, &current(), &desired());
+    let preview = invoke(
+        &stub,
+        &["ruleset", "replace", "7", "--file", "file", "--dry-run"],
+    );
+    assert_eq!(preview.code, 0, "{preview:?}");
+    let out = apply(&stub, &digest);
     assert!(out.stdout.contains("identity_operation_denied"));
     assert_ne!(out.code, 0);
     assert!(!calls(&stub).contains("PUT"));
@@ -94,7 +100,7 @@ fn readback_mismatch() {
         "/rules/0/parameters/required_status_checks/0/integration_id",
         "/rules/0/parameters/required_status_checks/0/context",
     ] {
-        let stub = fixture(POLICY, "writer-a");
+        let stub = fixture(&with_protection(), "writer-a");
         let mut actual = response(desired());
         let field = actual.pointer_mut(pointer).unwrap();
         *field = if field.is_number() {
@@ -114,7 +120,7 @@ fn readback_mismatch() {
 }
 #[test]
 fn preview_noop_and_verified_write() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let digest = setup(&stub, &current(), &desired());
     let preview = invoke(
         &stub,
@@ -154,7 +160,7 @@ fn preview_noop_and_verified_write() {
 }
 #[test]
 fn malformed_or_incomplete_files_never_write() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     for pointer in [
         "/bypass_actors",
         "/conditions",
@@ -184,19 +190,34 @@ fn malformed_or_incomplete_files_never_write() {
 #[test]
 fn uncertain_write_is_never_replayed() {
     for mode in ["lost", "throttle"] {
-        let stub = fixture(POLICY, "writer-a").env("ACK", mode);
+        let policy = with_protection().replace(
+            "[principals.writer-a]",
+            "[principals.writer-a]\nread_fallback='writer-b'",
+        );
+        let stub = fixture(&policy, "writer-a")
+            .env("ACK", mode)
+            .env("FORGE_CLI_RATE_LIMIT_GATE", "on");
         let digest = setup(&stub, &current(), &desired());
         let out = apply(&stub, &digest);
         assert!(out.stdout.contains("protection_outcome_unknown"), "{out:?}");
         assert_ne!(out.code, 0);
         assert!(out.stdout.contains("desired_digest") && out.stdout.contains(&digest));
         assert_eq!(calls(&stub).matches("PUT").count(), 1);
+        assert!(!calls(&stub).contains("account-b"));
+        let audit = fs::read_to_string(
+            stub.tempdir
+                .path()
+                .join("xdg-state/forge-cli/identity-audit.jsonl"),
+        )
+        .unwrap();
+        assert!(!audit.contains("write_queued"));
+        assert!(!audit.contains("read_fallback"));
     }
 }
 
 #[test]
 fn caller_bypass_mode_is_metadata_but_hidden_actors_are_explicit() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let digest = setup(&stub, &current(), &desired());
     let mut rule = current();
     rule["current_user_can_bypass"] = json!("never");
@@ -212,7 +233,7 @@ fn caller_bypass_mode_is_metadata_but_hidden_actors_are_explicit() {
 
 #[test]
 fn absent_digest_and_partial_verification_are_refused() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let digest = setup(&stub, &current(), &desired());
     let no_digest = invoke(&stub, &["ruleset", "replace", "7", "--file", "file"]);
     assert_ne!(no_digest.code, 0);
@@ -233,7 +254,7 @@ fn absent_digest_and_partial_verification_are_refused() {
 #[test]
 fn non_existent_and_inaccessible_rulesets_never_become_writes() {
     for status in ["403", "404"] {
-        let stub = fixture(POLICY, "writer-a").env("DENIED", status);
+        let stub = fixture(&with_protection(), "writer-a").env("DENIED", status);
         fs::write(stub.tempdir.path().join("file"), desired().to_string()).unwrap();
         let out = apply(&stub, &"0".repeat(64));
         assert_ne!(out.code, 0);
@@ -254,7 +275,7 @@ fn reordered_checks_are_equivalent_after_replacement() {
         .as_array_mut()
         .unwrap()
         .reverse();
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     fs::write(stub.tempdir.path().join("after"), observed.to_string()).unwrap();
     let digest = setup(&stub, &current(), &plan);
     let out = apply(&stub, &digest);
@@ -279,7 +300,7 @@ fn optional_fields_round_trip_without_inventing_defaults() {
         ),
         ("tag", json!([{"type":"update"},{"type":"deletion"}])),
     ] {
-        let stub = fixture(POLICY, "writer-a");
+        let stub = fixture(&with_protection(), "writer-a");
         let mut plan = desired();
         plan["target"] = json!(target);
         plan["rules"] = rules;
@@ -324,12 +345,15 @@ fn optional_fields_round_trip_without_inventing_defaults() {
             explicit["rules"][0]["parameters"]["required_status_checks"][0]["integration_id"] =
                 json!(42);
         }
-        assert_ne!(setup(&fixture(POLICY, "writer-a"), &explicit, &plan), old);
+        assert_ne!(
+            setup(&fixture(&with_protection(), "writer-a"), &explicit, &plan),
+            old
+        );
     }
 }
 #[test]
 fn null_optional_values_are_not_omissions() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     for rule in [
         json!({"type":"update","parameters":null}),
         json!({"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"test","integration_id":null}]}}),
@@ -344,9 +368,9 @@ fn null_optional_values_are_not_omissions() {
 
 #[test]
 fn identity_change_after_read_cannot_authorize_a_write() {
-    let stub = fixture(POLICY, "writer-a");
+    let stub = fixture(&with_protection(), "writer-a");
     let digest = setup(&stub, &current(), &desired());
-    let other = POLICY
+    let other = with_protection()
         .replace("expected_login='account-a'", "expected_login='account-b'")
         .replace("credential='a'", "credential='b'");
     fs::write(stub.tempdir.path().join("changed-policy"), other).unwrap();
@@ -370,7 +394,7 @@ fn optional_field_drift_is_a_readable_mismatch() {
             json!({"type":"update"}),
         ),
     ] {
-        let stub = fixture(POLICY, "writer-a");
+        let stub = fixture(&with_protection(), "writer-a");
         let mut plan = desired();
         plan["rules"] = json!([input]);
         let mut after = response(plan.clone());
@@ -381,4 +405,45 @@ fn optional_field_drift_is_a_readable_mismatch() {
         assert_ne!(out.code, 0);
         assert_eq!(calls(&stub).matches("PUT").count(), 1);
     }
+}
+
+#[test]
+fn ordinary_writes_do_not_grant_replacement() {
+    let stub = fixture(POLICY, "writer-a");
+    let digest = setup(&stub, &current(), &desired());
+    fs::write(
+        stub.tempdir.path().join("after"),
+        response(desired()).to_string(),
+    )
+    .unwrap();
+    let out = apply(&stub, &digest);
+    assert!(out.stdout.contains("identity_operation_denied"));
+    assert_ne!(out.code, 0);
+    assert!(!calls(&stub).contains("PUT"));
+    assert!(!stub.tempdir.path().join("sent").exists());
+}
+
+#[test]
+fn ruleset_write_is_audited_without_general_write_access() {
+    let stub = fixture(
+        &POLICY.replace("'api_write'", "'protection_write'"),
+        "writer-a",
+    );
+    let digest = setup(&stub, &current(), &desired());
+    let dir = stub.tempdir.path();
+    fs::write(dir.join("after"), response(desired()).to_string()).unwrap();
+    let out = apply(&stub, &digest);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(calls(&stub).matches("PUT").count(), 1);
+    let audit = fs::read_to_string(dir.join("xdg-state/forge-cli/identity-audit.jsonl")).unwrap();
+    let operations: Vec<_> = audit
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row["outcome"] == "execution_succeeded")
+        .map(|row| row["operation"].clone())
+        .collect();
+    assert_eq!(
+        operations,
+        ["api_read", "api_read", "protection_write", "api_read"]
+    );
 }

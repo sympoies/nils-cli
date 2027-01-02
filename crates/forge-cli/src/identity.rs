@@ -14,6 +14,7 @@ use serde::Serialize;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+mod api_request;
 mod app_operation;
 pub(crate) mod fallback;
 mod graphql_operation;
@@ -330,10 +331,19 @@ pub fn scope(cli: &Cli, global: &GlobalFlags) -> Result<Scope, ForgeError> {
         )
         .map_err(error)?
     };
-    let op = if effect == nils_common::execution_effect::ProviderEffect::NetworkWrite {
-        Operation::ApiWrite
-    } else {
+    let op = if effect == nils_common::execution_effect::ProviderEffect::NetworkRead {
         Operation::ApiRead
+    } else if matches!(
+        &cli.command,
+        Some(Command::Repo(RepoArgs {
+            command: Some(RepoCommand::Ruleset(
+                crate::cli::RulesetCommand::Replace { .. }
+            ))
+        }))
+    ) {
+        Operation::ProtectionWrite
+    } else {
+        Operation::ApiWrite
     };
     if matches!(
         &cli.command,
@@ -452,9 +462,8 @@ fn api_authority(call: &BackendCall) -> Result<Option<ApiAuthority>, ForgeError>
     } else if protection::is_quota_read(call) {
         Operation::ApiRead
     } else {
-        graphql_operation::operation_of(call)
-            .or_else(|| scope.map(|(_, o)| o))
-            .unwrap_or(Operation::ApiWrite)
+        api_request::user_operation(call, &target, scope.map_or(Operation::ApiWrite, |(_, o)| o))
+            .ok_or_else(|| error(identity::Error::new("identity_operation_denied")))?
     };
     if target.host != call.resolved_host().unwrap_or("github.com")
         || own.as_ref().is_some_and(|t| t != &target)

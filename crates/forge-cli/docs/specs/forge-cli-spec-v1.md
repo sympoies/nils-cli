@@ -242,10 +242,18 @@ Preview with `repo ruleset replace 7 --file rules.json --dry-run --format json`.
 Use the returned `digest` as `--expected-digest` when applying. Both preview
 and an identical plan report `changed=false` with the writable `before` and
 `after` states, current `digest` and `desired_digest`. A missing or stale
-digest on apply returns `protection_stale`. Preview needs only `api_read`.
-Apply also needs `api_write` and
+digest on apply returns `protection_stale`. Preview and an identical plan need only `api_read`.
+A changed plan also needs `protection_write` and
 [GitHub Administration write](https://docs.github.com/en/rest/repos/rules#update-a-repository-ruleset).
-GitHub App write restrictions still apply.
+Without the operation, the CLI returns `identity_operation_denied` before the PUT.
+The audit records the PUT as `protection_write` and the reads as `api_read`.
+
+The operation is off unless explicitly listed in the selected profile's
+`operations`. Existing configurations continue to work without granting it.
+Neither `api_write` nor `protection_write` grants the other. GitHub App
+credentials cannot grant protection writes. Upgrade every binary that reads
+the identity configuration before listing `protection_write`. Older binaries
+reject the entire policy with `identity_policy_invalid` on an unknown operation.
 
 Supply the complete replacement object. For example, the following branch
 policy requires one app-bound check and has no bypass actors.

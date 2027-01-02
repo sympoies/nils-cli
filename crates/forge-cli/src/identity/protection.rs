@@ -46,3 +46,28 @@ pub(super) fn check(auth: Option<&Authorization>) -> Result<(), ForgeError> {
         Ok(())
     })
 }
+
+/// Only an exact typed write after the pinned read can use this operation.
+/// Queue replay has neither the pin nor the single-attempt marker.
+pub(super) fn is_replacement(call: &super::BackendCall, target: &Target, args: &[&str]) -> bool {
+    if !call.single_attempt
+        || !BINDING.with_borrow(|b| {
+            b.as_ref()
+                .is_some_and(|pin| pin.target == *target && pin.actor.is_some())
+        })
+    {
+        return false;
+    }
+    let Some((endpoint, options)) = args.split_first() else {
+        return false;
+    };
+    let options = match options {
+        ["--hostname", host, rest @ ..] if *host == target.host => rest,
+        other => other,
+    };
+    matches!(options, ["--method", "PUT", "--input", _])
+        && endpoint
+            .to_ascii_lowercase()
+            .strip_prefix(&format!("repos/{}/rulesets/", target.repo))
+            .is_some_and(|id| id.parse::<u64>().is_ok_and(|n| n > 0))
+}

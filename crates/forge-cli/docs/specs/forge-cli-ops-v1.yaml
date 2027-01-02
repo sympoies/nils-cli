@@ -305,7 +305,7 @@ operations:
     schema_version: cli.forge-cli.identity.explain.v1
     summary: Explain principal, matched rule, profile and target without credentials or network.
     inputs:
-      - { name: --operation, type: enum<api-read|api-write|git-read|git-push|commit>, default: api-read }
+      - { name: --operation, type: enum<api-read|api-write|protection-write|git-read|git-push|commit>, default: api-read }
     validations: []
     backends: {}
     output:
@@ -319,7 +319,7 @@ operations:
     schema_version: cli.forge-cli.identity.doctor.v1
     summary: Verify selected credential actor and signing key without provider mutations.
     inputs:
-      - { name: --operation, type: enum<api-read|api-write|git-read|git-push|commit>, default: api-read }
+      - { name: --operation, type: enum<api-read|api-write|protection-write|git-read|git-push|commit>, default: api-read }
     validations: []
     backends: {}
     output:
