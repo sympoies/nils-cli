@@ -184,6 +184,12 @@ fn unverified_replacement_never_claims_safe_recovery() {
             r#"echo 1 > "$NILS_TEST_PANE_PARENT/sessions/idle-switch/.runtime-exit-status""#,
             "runtime-exited-during-startup",
         ),
+        // Only the cleanup probe is inconclusive, after the provider reported exit.
+        (
+            "has-session",
+            r#"marker="$NILS_TEST_PANE_PARENT/sessions/idle-switch/.runtime-exit-status"; if [ -f "$marker" ]; then exit 2; fi; echo 1 > "$marker""#,
+            "runtime-exited-during-startup",
+        ),
     ] {
         let (tmp, _runtime) = short_runtime_tempdir(&lock);
         let (st, _broker, record, _probe) = idle_account_fixture(&lock, tmp.path());
