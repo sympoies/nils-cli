@@ -14,14 +14,15 @@
 
 ### Evidence
 
-- The focused integrity and operation effect suite passed 132 unit and 49
+- The focused integrity and operation effect suite passed 133 unit and 50
   integration tests. Both regenerated shell completions passed syntax checks.
 - The first draft compared every new test with every surviving test. For 8000
   new tests that took 56 seconds in a debug build, and grouping by file and
   scope takes 43 milliseconds or less with the same answers.
 - Review found that a write could delete text after a nested fenced example or
   fill a section hidden in an HTML comment, and that a platform attribute hid a
-  Rust test. Each case now has a test.
+  Rust test. Each case now has a test. The write refuses HTML that it cannot
+  show to be safe, instead of following each kind of HTML block.
 
 ### Links
 

@@ -31,41 +31,37 @@ pub(super) fn bounds(body: &str) -> Result<Option<std::ops::Range<usize>>, Forge
     Ok(start.map(|at| at..end.unwrap_or(body.len())))
 }
 
-/// HTML blocks that end at a marker. Any other one ends at a blank line.
-const HTML: [(&str, &str); 5] = [
-    ("<!--", "-->"),
-    ("<pre", "</pre>"),
-    ("<script", "</script>"),
-    ("<style", "</style>"),
-    ("<textarea", "</textarea>"),
-];
-
-/// The line that makes a write unsafe. A heading inside an HTML block is not
-/// live, and a tag inside the section can belong to an element around it.
-fn html<'a>(body: &'a str, section: &std::ops::Range<usize>) -> Option<&'a str> {
-    let mut block = None;
-    for (offset, line) in visible_lines(body) {
-        if offset >= section.end {
-            break;
-        }
-        let text = line.trim().to_ascii_lowercase();
-        let tag = text.starts_with('<');
-        if offset >= section.start {
-            let comment = text.starts_with("<!--") && text.ends_with("-->");
-            if block.is_some() || (tag && !comment) {
-                return block.map(|(opening, _)| opening).or(Some(line));
+/// The first line whose HTML could make a write unsafe. HTML that starts a line
+/// before the section can hide its heading, and a tag inside the section can
+/// belong to an element around it. A body without either is safe to edit, so
+/// this does not try to understand the HTML.
+fn html<'a>(
+    body: &'a str,
+    section: &std::ops::Range<usize>,
+    findings: &[super::diff::Finding],
+) -> Option<&'a str> {
+    visible_lines(body)
+        .take_while(|(at, _)| *at < section.end)
+        .find(|(at, line)| {
+            let text = line.trim();
+            let comment = text
+                .strip_prefix("<!--")
+                .and_then(|rest| rest.split_once("-->"))
+                .is_some_and(|(_, rest)| rest.is_empty());
+            if comment || !text.contains('<') {
+                return false;
             }
-        }
-        if block.is_none() && tag {
-            let end = HTML.iter().find(|(open, _)| text.starts_with(open));
-            block = Some((line, end.map_or("", |(_, end)| *end)));
-        }
-        block = block.filter(|(_, end)| match *end {
-            "" => !text.is_empty(),
-            end => !text.contains(end),
-        });
-    }
-    block.map(|(opening, _)| opening)
+            // The write puts the finding names back.
+            text.starts_with('<')
+                || *at >= section.start
+                    && findings
+                        .iter()
+                        .fold(text.replace("<reason>", ""), |text, finding| {
+                            text.replace(&finding.kind, "")
+                        })
+                        .contains('<')
+        })
+        .map(|(_, line)| line)
 }
 
 pub(in crate::ops::pr_review_handoff) fn run<R: BackendRunner>(
@@ -104,9 +100,9 @@ pub(in crate::ops::pr_review_handoff) fn run<R: BackendRunner>(
         body.push_str("\n\n");
         body.len()..body.len()
     });
-    if let Some(line) = html(&body, &range) {
+    if let Some(line) = html(&body, &range, &inspection.findings) {
         return Err(invalid(&format!(
-            "Move ## Test changes out of the HTML that starts at: {}",
+            "Cannot edit ## Test changes safely next to this HTML: {}",
             super::quoted_line(line)
         )));
     }
@@ -140,4 +136,48 @@ pub(in crate::ops::pr_review_handoff) fn run<R: BackendRunner>(
         format,
         crate::provider::git_remote_url,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn only_html_that_a_write_keeps_is_accepted() {
+        let findings = [super::super::diff::Finding {
+            path: "a.test.ts".into(),
+            kind: "deleted-test:shows<b>".into(),
+        }];
+        let row = "- a.test.ts | deleted-test:shows<b> | ";
+        for (before, section, refused) in [
+            (
+                "<!-- note -->\nText <b>bold</b>\n",
+                "<!-- note -->\nNone.\n",
+                None,
+            ),
+            ("", &*format!("{row}<reason>\n"), None),
+            ("```html\n<div>\n```\n", "```html\n</div>\n```\n", None),
+            (
+                "",
+                &*format!("{row}Use <i>\n"),
+                Some(format!("{row}Use <i>")),
+            ),
+            (
+                "",
+                "None. <!-- note -->\n",
+                Some("None. <!-- note -->".into()),
+            ),
+            (
+                "<!-- a --> <div>\n",
+                "None.\n",
+                Some("<!-- a --> <div>".into()),
+            ),
+            ("  <div>\n\n", "None.\n", Some("  <div>".into())),
+        ] {
+            let body = format!("{before}## Test changes\n{section}## Test plan\n<div>\n");
+            let range = bounds(&body).unwrap().unwrap();
+            assert_eq!(html(&body, &range, &findings), refused.as_deref(), "{body}");
+        }
+    }
 }

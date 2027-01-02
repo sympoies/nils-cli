@@ -737,7 +737,7 @@ fn preview_lists_new_functions_with_nearest_survivors_without_requiring_rows() {
 
 #[test]
 fn write_body_replaces_only_the_live_section_and_rejects_stray_declarations() {
-    let summary = "## Summary\nExercise the comparison.\n\n";
+    let summary = "<!-- template: 1 -->\n## Summary\nExercise the comparison.\n\n";
     let plan = "## Test plan\nRun the integration suite.\n";
     for section in [
         "## Test changes\nProse.\n",
@@ -749,12 +749,6 @@ fn write_body_replaces_only_the_live_section_and_rejects_stray_declarations() {
         "```text\n``` still open\n## Test changes\nNone.\n```\n\nKeep this paragraph.\n",
         "```text\n    ```\n## Test changes\nNone.\n```\n\nKeep this paragraph.\n",
         "```one line```\n\n```\n## Test changes\nNone.\n```\n\nKeep this paragraph.\n",
-        // A write must not fill a hidden section or remove half of an element.
-        "<!--\n## Test changes\nKeep these instructions.\n## Notes\nFill this in.\n-->\n",
-        "<pre>\n## Test changes\nNone.\n## Notes\nAn example.\n</pre>\n",
-        "<div>\n## Test changes\nNone.\n",
-        "<details>\n\n## Test changes\nNone.\n\n</details>\n",
-        "<!--\n## Test changes\nNone.\n-->\n\nKeep this paragraph.\n",
     ] {
         let body = format!("{summary}{section}\n{plan}");
         let stub = integrity_fixture(&body, "", "contributor");
@@ -767,12 +761,6 @@ fn write_body_replaces_only_the_live_section_and_rejects_stray_declarations() {
         if section.starts_with("Test changes:") {
             assert_ne!(result.code, 0);
             assert!(result.stderr.contains("Test changes: stray"));
-            assert!(!output.exists());
-            continue;
-        }
-        if section.starts_with('<') {
-            assert_ne!(result.code, 0, "{section}");
-            assert!(result.stderr.contains("HTML"), "{}", result.stderr);
             assert!(!output.exists());
             continue;
         }
@@ -808,5 +796,35 @@ fn write_body_replaces_only_the_live_section_and_rejects_stray_declarations() {
             .code,
             0
         );
+    }
+}
+
+/// A write must not fill a hidden section or remove half of an element.
+#[test]
+fn write_body_refuses_html_that_it_cannot_keep() {
+    for section in [
+        "<details>\n<summary>Changes</summary>\n\n## Test changes\nNone. </details>\n",
+        "<?note\n\n## Test changes\nNone.\n?>\n",
+        // The comment hides the first mark, so the second one opens the fence.
+        "<!--\n```\n-->\n```\n<!--\n-->\n## Test changes\nNone.\n```\n",
+        "<!--\n## Test changes\nKeep these instructions.\n## Notes\nFill this in.\n-->\n",
+        "<pre>\n## Test changes\nNone.\n## Notes\nAn example.\n</pre>\n",
+        "<div>\n## Test changes\nNone.\n",
+        "<details>\n\n## Test changes\nNone.\n\n</details>\n",
+        "<!--\n## Test changes\nNone.\n-->\n\nKeep this paragraph.\n",
+    ] {
+        let body = format!(
+            "## Summary\nExercise the comparison.\n\n{section}\n## Test plan\nRun the suite.\n"
+        );
+        let stub = integrity_fixture(&body, "", "contributor");
+        let output = stub.tempdir.path().join("replacement.md");
+        let reason = stub.tempdir.path().join("reason.txt");
+        fs::write(&reason, "The table retains the previous coverage.\n").unwrap();
+        let stub = stub.env("TEST_WRITTEN_BODY", output.to_string_lossy());
+        let args = ["--write-body", "--reason-file", reason.to_str().unwrap()];
+        let result = preview_command(&stub, "text", &args);
+        assert_ne!(result.code, 0, "{section}");
+        assert!(result.stderr.contains("HTML"), "{}", result.stderr);
+        assert!(!output.exists(), "{section}");
     }
 }
