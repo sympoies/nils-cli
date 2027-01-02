@@ -1,4 +1,5 @@
 //! One non-replayed GitHub workflow-run cancel, fenced by the PR or merge queue.
+mod failed_check;
 mod merge_group;
 use super::github_write::{self as write, invalid};
 use crate::backend::{BackendRunner, DryRunPayload};
@@ -17,6 +18,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Deserialize)]
 struct Run {
     id: u64,
+    run_attempt: Option<u64>,
     head_sha: String,
     event: Option<String>,
     // A deleted fork nulls the run head fields; the fence refuses them as an
@@ -53,7 +55,10 @@ struct Receipt {
     cancel_requested: bool,
     receipt_error: Option<String>,
     url: String,
-    // Present only for `--current-head`, so the superseded receipt is unchanged.
+    #[serde(skip)]
+    live_attempt: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_required_check: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,12 +87,17 @@ pub fn run(
     }
     let repo = ctx.repo.as_deref().expect("target repository");
     let runner = crate::rate_limit::default_runner();
+    let (runner, live_reason) = if args.failed_required_check {
+        let reason = write::validated_reason(OP, args.reason.as_deref().unwrap_or_default())?;
+        (runner.without_read_fallback(), Some(reason))
+    } else {
+        (runner, None)
+    };
     let run_path = format!("repos/{repo}/actions/runs/{}", args.run_id);
     let schema = schema_version_for(BINARY, OP, 1);
     let before: Run = super::run_rerun::read(&runner, &ctx, &run_path, READ_TIMEOUT, OP)?;
-    // The last read before the write fences the PR or the entire queue.
-    // Neither read is atomic with the cancel request.
-    let (current_head, reason) = if let Some(number) = args.pr {
+    // These provider reads cannot be atomic with the cancel request.
+    let (current_head, reason, live) = if let Some(number) = args.pr {
         let pr: Value = super::run_rerun::read(
             &runner,
             &ctx,
@@ -104,10 +114,19 @@ pub fn run(
         (
             Some(pr["head"]["sha"].as_str().unwrap_or_default().to_owned()),
             reason,
+            None,
         )
     } else {
-        merge_group::fence(&runner, &ctx, repo, &before, &args)?;
-        (None, None)
+        let base = merge_group::base(&before, &args)?;
+        let live = if args.failed_required_check {
+            Some(failed_check::verify(
+                &runner, &ctx, repo, base, &run_path, &before,
+            )?)
+        } else {
+            merge_group::fence(&runner, &ctx, repo, base, &before)?;
+            None
+        };
+        (None, live_reason, live)
     };
     if args.current_head && before.status != "completed" {
         refuse_uncancellable_status(&before.status, args.force_running)?;
@@ -120,8 +139,11 @@ pub fn run(
             p.status,
             p.conclusion.as_deref().unwrap_or("none")
         );
-        if p.pr.is_none() {
+        if p.current_head.is_none() {
             println!("group commit {}", p.run_head_sha);
+        }
+        if let (Some(pr), Some(check), Some(reason)) = (p.pr, &p.failed_required_check, &p.reason) {
+            println!("PR #{pr}, failed required check {check}, reason: {reason}");
         }
         println!("{}", p.url);
     };
@@ -142,6 +164,8 @@ pub fn run(
             cancel_requested: false,
             receipt_error: None,
             url: before.html_url,
+            live_attempt: None,
+            failed_required_check: None,
             reason: None,
             comment_url: None,
             comment_error: None,
@@ -157,14 +181,36 @@ pub fn run(
             |p| println!("would run: {}", p.plan.join(" ")),
         ));
     }
-    // REST writes are not replayed by the GraphQL rate-limit decorator. Even
-    // ambiguous provider failures are returned without a second write.
-    runner.run_with_timeout(&mutation, Some(READ_TIMEOUT))?;
+    let mutation = if live.is_some() {
+        mutation.single_attempt()
+    } else {
+        mutation
+    };
+    runner
+        .run_with_timeout(&mutation, Some(READ_TIMEOUT))
+        .map_err(|err| {
+            if live.is_none()
+                || err.kind().starts_with("identity_")
+                || err.kind() == "backend_unauthenticated"
+            {
+                return err;
+            }
+            ForgeError::unavailable(
+                &schema,
+                "cancel_unknown",
+                "Cancellation outcome unknown. Check the run before taking further action.",
+                None,
+            )
+        })?;
     let mut receipt = Receipt {
         provider: "github",
         repository: repo.to_owned(),
         run_id: args.run_id,
-        pr: args.pr,
+        pr: args
+            .pr
+            .or_else(|| live.as_ref().map(|proof| proof.entry.pr)),
+        live_attempt: live.as_ref().and(before.run_attempt),
+        failed_required_check: live.map(|proof| proof.name),
         run_head_sha: before.head_sha,
         current_head,
         prior_status: before.status.clone(),
@@ -328,7 +374,9 @@ fn observe_once(
     };
     let after: Run = super::run_rerun::read(runner, ctx, path, remaining(), OP)?;
     if after.id != receipt.run_id
-        || (receipt.pr.is_none() && !after.head_sha.eq_ignore_ascii_case(&receipt.run_head_sha))
+        || (receipt.current_head.is_none()
+            && !after.head_sha.eq_ignore_ascii_case(&receipt.run_head_sha))
+        || (receipt.live_attempt.is_some() && receipt.live_attempt != after.run_attempt)
     {
         return Err(invalid(
             OP,
