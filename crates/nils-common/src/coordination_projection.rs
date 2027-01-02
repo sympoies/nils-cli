@@ -91,8 +91,11 @@ struct SessionProjection {
     schema_version: String,
     id: String,
     #[serde(default)]
+    agent: String,
+    #[serde(default)]
     coordination_mode: CoordinationMode,
     runtime: Option<RuntimeProjection>,
+    launch_env: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -251,6 +254,34 @@ pub fn session_coordination_mode(
     session_id: &str,
     incarnation: &str,
 ) -> Result<CoordinationMode, ReadError> {
+    read_session(state_dir, session_id, incarnation).map(|session| session.coordination_mode)
+}
+
+/// Launch switches recorded for the exact current runtime of an `agent` session.
+///
+/// The record is what the launcher decided. A process can inherit the same
+/// variables from a shared tmux server or a parent session.
+pub fn session_launch_env(
+    state_dir: &Path,
+    session_id: &str,
+    incarnation: &str,
+    agent: &str,
+) -> Result<BTreeMap<String, String>, ReadError> {
+    let session = read_session(state_dir, session_id, incarnation)?;
+    if session.agent != agent {
+        return Err(ReadError::Invalid);
+    }
+    match session.launch_env {
+        Some(values) => serde_json::from_value(values).map_err(|_| ReadError::Invalid),
+        None => Ok(BTreeMap::new()),
+    }
+}
+
+fn read_session(
+    state_dir: &Path,
+    session_id: &str,
+    incarnation: &str,
+) -> Result<SessionProjection, ReadError> {
     if session_id.is_empty()
         || incarnation.is_empty()
         || !session_id
@@ -281,7 +312,7 @@ pub fn session_coordination_mode(
     {
         return Err(ReadError::Invalid);
     }
-    Ok(projection.coordination_mode)
+    Ok(projection)
 }
 
 pub fn heartbeat_path(state_dir: &Path, session_id: &str) -> PathBuf {
@@ -308,7 +339,9 @@ pub fn keyed_digest(key: &[u8], message: &[u8]) -> Option<String> {
     (key.len() >= 32).then(|| hex(&hmac_sha256(key, message)))
 }
 
-fn read_private(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+/// Read a bounded private file: a regular, singly linked file that only the
+/// caller can access, never through a symlink.
+pub fn read_private(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
