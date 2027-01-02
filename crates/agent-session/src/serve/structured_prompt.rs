@@ -80,6 +80,10 @@ async fn structured_prompt_handler(
 
 pub(super) fn routes() -> Router<Arc<ServeState>> {
     Router::new()
+        .route(
+            "/sessions/{id}/draft-clear/v1",
+            post(prompt_receipts::draft_clear::submit),
+        )
         .route("/sessions/{id}/prompt", post(structured_prompt_handler))
         .route(
             "/sessions/{id}/shell/v1",

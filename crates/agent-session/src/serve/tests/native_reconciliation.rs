@@ -4,6 +4,8 @@ use pretty_assertions::assert_eq;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+#[path = "prompt_receipts/draft_clear.rs"]
+mod draft_clear;
 #[path = "idle_boundary.rs"]
 mod idle_boundary;
 

@@ -254,6 +254,15 @@ impl Terminal {
             self.number("transport-delay-ms", 0) as u64
         ));
         self.log_call("transport-calls");
+        if self.on("pause-at") && self.has(self.text("pause-at").as_str()) {
+            self.touch("paused");
+            for _ in 0..400 {
+                if self.on("continue") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         let record_path = self
             .root
             .join("sessions")
@@ -294,6 +303,17 @@ impl Terminal {
             "send-keys"
                 if self.on("codex-draft") || (self.on("live-draft") && !self.has("Enter")) =>
             {
+                if self.on("fail-home") && self.has("C-a") {
+                    return 1;
+                }
+                if self.has("BSpace") {
+                    if self.on("lose-readback") {
+                        self.touch("capture-fails");
+                    }
+                    if self.on("timeout-delete") {
+                        std::thread::sleep(Duration::from_secs(30));
+                    }
+                }
                 if self.on("append-on-home") && self.nth_back(1) == "C-a" {
                     self.append("composer", " ");
                 }
@@ -316,6 +336,7 @@ impl Terminal {
             let value = match key.as_str() {
                 "AGENT_SESSION_ID" => record["id"].as_str().unwrap(),
                 "AGENT_SESSION_STATE_DIR" => &root,
+                "AGENT_SESSION_RUNTIME_ID" if self.on("identity") => "replaced",
                 "AGENT_SESSION_RUNTIME_ID" => launch.unwrap(),
                 _ => continue,
             };
@@ -374,6 +395,20 @@ impl Terminal {
     }
 
     fn guard_capture(&mut self, record: Value, record_path: &Path) -> i32 {
+        if self.on("change-during-read") && !self.on("changed-on-read") {
+            self.touch("changed-on-read");
+            let replacement = self.text("change-during-read");
+            if replacement == "identity" {
+                self.touch("identity");
+            } else if replacement == "activity" {
+                self.set_path(
+                    &record_path.with_file_name("activity.json"),
+                    self.text("new-activity"),
+                );
+            } else {
+                self.set("composer", replacement);
+            }
+        }
         if self.on("stopped") || self.on("capture-fails") {
             return 1;
         }

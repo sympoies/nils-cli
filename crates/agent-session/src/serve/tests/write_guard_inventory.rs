@@ -20,6 +20,11 @@ const GUARDS: &[(&str, &str, usize)] = &[
         2,
     ),
     ("create.rs", include_str!("../create.rs"), 2),
+    (
+        "prompt_receipts/draft_clear.rs",
+        include_str!("../prompt_receipts/draft_clear.rs"),
+        1,
+    ),
     ("interrupt.rs", include_str!("../interrupt.rs"), 1),
     (
         "prompt_receipts.rs",
