@@ -1079,7 +1079,7 @@ class GateIntegration(unittest.TestCase):
                              'nested fixture run overwrote the caller gate progress file')
 
     def test_direct_code_gate_plans_once_without_temporary_directory(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
             root = Path(directory)
             env = self.make_repository(root)
             temporary = root / 'temporary'
@@ -1103,10 +1103,16 @@ class GateIntegration(unittest.TestCase):
                 'env = dict(os.environ, NILS_CLI_GATE_ACTIVE="1")\n'
                 'sys.exit(subprocess.call(sys.argv[2:] + ["--plan-only"], env=env))\n')
             env.update(PATH=str(binaries) + os.pathsep + env['PATH'], TMPDIR=str(temporary),
+                       SCCACHE_SERVER_UDS=str(root / 'server.sock'), SCCACHE_DIR=str(root / 'cache'),
                        METADATA_CALLS=str(root / 'metadata-calls'))
-            result = subprocess.run(
-                ['bash', 'scripts/ci/nils-cli-local-fast.sh', '--changed-file', 'crates/example/src/lib.rs'],
-                cwd=root, env=env, capture_output=True, text=True, timeout=5)
+            try:
+                result = subprocess.run(
+                    ['bash', 'scripts/ci/nils-cli-local-fast.sh', '--changed-file', 'crates/example/src/lib.rs'],
+                    cwd=root, env=env, capture_output=True, text=True, timeout=5)
+            finally:
+                if Path(env['SCCACHE_SERVER_UDS']).is_socket():
+                    subprocess.run(['sccache', '--stop-server'], env=env, check=True,
+                                   capture_output=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((root / 'gate-called').exists())
             self.assertEqual((root / 'metadata-calls').read_text().splitlines(), ['metadata'])

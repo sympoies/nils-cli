@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createServer as createSocketServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile, spawn, spawnSync } from 'node:child_process';
@@ -13,6 +14,7 @@ import { mailboxDaemon } from './mailbox-daemon.mjs';
 const binary = realpathSync(process.argv[2]);
 const tmuxBinary = process.argv[3] ?? 'tmux';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'agy-mail-')));
+const cache = createSocketServer(socket => socket.destroy());
 const call = promisify(execFile);
 const initial = 'synthetic launch prompt';
 const inbound = randomUUID();
@@ -199,6 +201,7 @@ async function start(host, relayUrl) {
   const executable = "'" + tmuxBinary.replaceAll("'", "'\\''") + "'";
   writeFileSync(tmux, '#!/bin/sh\nexec ' + executable + ' -S "$(dirname "$0")/tmux.sock" -f /dev/null "$@"\n', { mode: 0o700 });
   host.env = { ...env, PATH: `${join(binary, '..')}:${env.PATH}`, AGENT_SESSION_TMUX_BIN: tmux, AGENT_SESSION_AGY_BIN: join(host.root, 'agy') };
+  if (cache.listening) host.env.SCCACHE_SERVER_UDS = cache.address();
   host.tmux = tmux;
   delete host.env.TMUX;
   args[args.length - 1] = tmux;
@@ -220,6 +223,12 @@ async function start(host, relayUrl) {
 }
 
 try {
+  // Both the CLI and the remote daemon can find sccache on the system PATH.
+  if (process.platform === 'linux') {
+    await new Promise((resolve, reject) => {
+      cache.once('error', reject).listen(join(root, 'cache.sock'), resolve);
+    });
+  }
   await new Promise(resolve => relay.listen(0, '127.0.0.1', resolve));
   const relayUrl = `http://127.0.0.1:${relay.address().port}`;
   await start(dispatcher, relayUrl);
@@ -346,5 +355,6 @@ try {
   }
   relay.closeAllConnections();
   await new Promise(resolve => relay.close(resolve));
+  if (cache.listening) await new Promise(resolve => cache.close(resolve));
   rmSync(root, { recursive: true, force: true });
 }

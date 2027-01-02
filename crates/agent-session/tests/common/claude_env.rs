@@ -5,6 +5,7 @@ use std::process::Command;
 /// removed. A fixture can still set its own values on the returned command.
 pub fn command(binary: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(binary);
+    crate::serve_fixture::cache::isolate(&mut command);
     for key in [
         "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
         "ANTHROPIC_BASE_URL",

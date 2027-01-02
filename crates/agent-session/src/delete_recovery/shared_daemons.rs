@@ -101,6 +101,7 @@ pub(super) fn gnupg_executable(
 #[cfg(target_os = "linux")]
 pub(super) fn linux_shared_daemon(
     process: &std::path::Path,
+    environment: &[u8],
     policy: Option<&DaemonPaths>,
 ) -> Option<String> {
     // Use the executable, never the mutable/truncated comm field. Keep this
@@ -119,7 +120,7 @@ pub(super) fn linux_shared_daemon(
     if is_gnupg(name) {
         return gnupg_executable(&process.join("exe"), policy);
     }
-    if name != "sccache" {
+    if !sccache_server(&executable, environment) {
         return None;
     }
     // The detached server re-execs without arguments. A compiler wrapper or
@@ -132,8 +133,8 @@ pub(super) fn linux_shared_daemon(
     Some("sccache".to_string())
 }
 
-#[cfg(any(target_os = "macos", test))]
-pub(super) fn macos_sccache_server(executable: &std::path::Path, environment: &[u8]) -> bool {
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(super) fn sccache_server(executable: &std::path::Path, environment: &[u8]) -> bool {
     // The sccache client sets this only in the child it starts in server mode.
     executable.is_absolute()
         && executable.file_name() == Some(std::ffi::OsStr::new("sccache"))
@@ -241,11 +242,13 @@ mod tests {
         std::os::unix::fs::symlink("/opt/bin/sccache", process.join("exe")).unwrap();
         std::fs::write(process.join("stat"), "123 (sccache) S 1 0 0").unwrap();
         std::fs::write(process.join("cmdline"), b"sccache\0").unwrap();
+        let environment = b"SCCACHE_START_SERVER=1\0";
+        assert!(linux_shared_daemon(process, environment, None).is_some());
         for file in ["exe", "stat", "cmdline"] {
             let original = process.join(file);
             let hidden = process.join(format!("{file}.hidden"));
             std::fs::rename(&original, &hidden).unwrap();
-            assert!(linux_shared_daemon(process, None).is_none());
+            assert!(linux_shared_daemon(process, environment, None).is_none());
             std::fs::rename(&hidden, &original).unwrap();
         }
     }

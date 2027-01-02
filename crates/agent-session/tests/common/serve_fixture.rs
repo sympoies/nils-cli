@@ -3,6 +3,9 @@ use std::fs;
 use std::path::{Component, Path};
 use std::process::Command;
 
+#[path = "cache.rs"]
+pub mod cache;
+
 pub const SYSTEM_PATH: &str = "/usr/bin:/bin";
 
 /// Give a serve child only fixture configuration, including the tmux binary
@@ -44,6 +47,7 @@ pub fn command(
         .env("AGENT_SESSION_TMUX_BIN", tmux)
         .env("TMUX_TMPDIR", root)
         .env("TMUX", &tmux_env);
+    cache::isolate(&mut command);
     configure(&mut command);
 
     let root = root.canonicalize().expect("resolve serve fixture root");
