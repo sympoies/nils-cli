@@ -18,6 +18,7 @@ mod approval;
 mod diagnostics;
 mod inspect_reads;
 mod inspection;
+pub(crate) mod lifecycle;
 pub(crate) mod no_review;
 mod policy;
 mod rebase_admission;
@@ -89,13 +90,11 @@ struct HandoffPayload {
     head_sha: String,
     base_sha: String,
     handoff_digest: Option<String>,
-    /// Provider creation time (RFC 3339, UTC) of the comment holding the
-    /// record named by `handoff_digest`, so the two fields always describe
-    /// the same record; `null` when there is no handoff record or its
-    /// creation time cannot be read. Inspect JSON only: the outer `Option`
-    /// omits the field for every other operation (sympoies/nils-cli#5274).
+    /// Original provider comment time of the same handoff event.
     #[serde(skip_serializing_if = "Option::is_none")]
     handoff_created_at: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handoff_created_at_reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     ignored_stale_records: Vec<String>,
     state_tip_digest: Option<String>,
@@ -1300,6 +1299,15 @@ fn execute(
         .head_sha
         .as_deref()
         .ok_or_else(|| fail("review_assignment_invalid", "provider head is missing"))?;
+    let writing = matches!(
+        args.command,
+        PrReviewHandoffCommand::Assign(_)
+            | PrReviewHandoffCommand::Surrender(_)
+            | PrReviewHandoffCommand::Recover(_)
+    );
+    if writing {
+        lifecycle::target(&ctx, &view, &repository, id)?;
+    }
     let mut validated = None;
     if let PrReviewHandoffCommand::Check(a) = &args.command {
         require_head(head, &a.expected_head)?;
@@ -1318,6 +1326,11 @@ fn execute(
         pr_review::read_review_loop_state_view(runner, &ctx, &repository, id)?
     };
     let mut chain = state.chain;
+    let replay = if writing && !global.dry_run {
+        lifecycle::replay(&mut chain, &args.command)
+    } else {
+        None
+    };
     let mut status = match latest(&chain) {
         Some(h) if h.returned_reason.is_some() => "returned-to-coordinator",
         Some(_) => "awaiting-designated-review",
@@ -1430,7 +1443,7 @@ fn execute(
                             carry_over: c.clone(),
                         },
                         visible_outcome: None,
-                        policy_remote: None,
+                        handoff_guard: None,
                     },
                 )?
                 .chain;
@@ -1591,9 +1604,10 @@ fn execute(
                         "--board-row-aged-out requires --coordinator-session <id>@<machine>",
                     ));
                 }
-                let attested_at = a
-                    .board_row_aged_out
-                    .then(|| jiff::Timestamp::now().to_string());
+                let attested_at = a.board_row_aged_out.then(|| {
+                    lifecycle::attested_at(replay.as_ref())
+                        .unwrap_or_else(|| jiff::Timestamp::now().to_string())
+                });
                 let retirement_evidence = prove_coordinator_retired(
                     &h,
                     source.as_deref(),
@@ -1640,8 +1654,10 @@ fn execute(
             proposed = Some(h);
         }
     }
-    if let Some(handoff) = proposed {
-        validate_handoff(&handoff)?;
+    let mut handoff_created_at = state.handoff_created_at;
+    let mut handoff_digest = latest_handoff_digest(&chain).map(str::to_owned);
+    if let Some(handoff) = &proposed {
+        validate_handoff(handoff)?;
         status = if handoff.returned_reason.is_some() {
             "returned-to-coordinator"
         } else if handoff.surrendered {
@@ -1649,8 +1665,34 @@ fn execute(
         } else {
             "awaiting-designated-review"
         };
-        if !global.dry_run {
-            chain = pr_review::append_review_state_payload(
+        let record = review_state::ReviewStateRecord::new(
+            &repository,
+            id,
+            head,
+            chain.records.len() as u64,
+            chain.tip_digest.clone(),
+            review_state::ReviewStatePayload::ReviewHandoff {
+                handoff: handoff.clone(),
+            },
+        )?;
+        let guard = lifecycle::Guard::prepare(
+            &chain,
+            &record,
+            &state.viewer_login,
+            base_ref.as_deref().unwrap_or(&view.base),
+            &global.remote,
+        )?;
+        approval_policy = handoff.approval_policy;
+        handoff_digest = Some(record.record_digest.clone());
+        if let Some(replay) = replay {
+            ensure_handoff_append(&chain, handoff, &ctx, &global.remote)?;
+            guard.confirm(&chain, &replay.event)?;
+            handoff_created_at = state.created_at.get(&record.record_digest).cloned();
+            chain.tip_digest = replay.tip;
+        } else if global.dry_run {
+            handoff_created_at = None;
+        } else {
+            let result = pr_review::append_review_state_payload(
                 runner,
                 &ctx,
                 pr_review::ReviewStateAppend {
@@ -1658,55 +1700,40 @@ fn execute(
                     number: id,
                     expected_head: head,
                     expected_tip: chain.tip_digest.as_deref(),
-                    payload: review_state::ReviewStatePayload::ReviewHandoff { handoff },
+                    payload: record.payload,
                     visible_outcome: None,
-                    policy_remote: Some(&global.remote),
+                    handoff_guard: Some(&guard),
                 },
-            )?
-            .chain;
-        } else {
-            // Read-only previews report the prospective handoff with the real tip.
-            let record = review_state::ReviewStateRecord::new(
-                &repository,
-                id,
-                head,
-                chain.records.len() as u64,
-                chain.tip_digest.clone(),
-                review_state::ReviewStatePayload::ReviewHandoff { handoff },
             )?;
-            chain.records.push(record);
+            handoff_created_at = result.handoff_created_at;
+            chain = result.chain;
         }
     }
-    if !matches!(args.command, PrReviewHandoffCommand::Check(_)) {
-        approval_policy = latest(&chain)
-            .map(|h| h.approval_policy)
-            .unwrap_or_default();
-    }
+    let handoff_created_at = if writing {
+        handoff_created_at
+            .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+            .map(|at| at.to_string())
+    } else {
+        handoff_created_at.filter(|at| !at.is_empty())
+    };
     let payload = HandoffPayload {
         provider: ctx.provider.as_str(),
         number: id,
         url: view.url,
         head_sha: head.to_string(),
         base_sha: base,
-        handoff_digest: chain
-            .records
-            .iter()
-            .rev()
-            .find(|r| {
-                matches!(
-                    r.payload,
-                    review_state::ReviewStatePayload::ReviewHandoff { .. }
-                )
-            })
-            .map(|r| r.record_digest.clone()),
-        // The state reader resolves the same latest ReviewHandoff record, so
-        // an empty provider creation time stays `null` instead of a
-        // substitution (sympoies/nils-cli#5274).
-        handoff_created_at: inspecting
-            .then(|| state.handoff_created_at.filter(|at| !at.is_empty())),
+        handoff_digest,
+        handoff_created_at_reason: (writing && handoff_created_at.is_none()).then_some(
+            if global.dry_run {
+                "dry_run"
+            } else {
+                "unavailable"
+            },
+        ),
+        handoff_created_at: (writing || inspecting).then_some(handoff_created_at),
         ignored_stale_records: chain.ignored_stale_records.clone(),
         state_tip_digest: chain.tip_digest.clone(),
-        handoff: latest(&chain).cloned(),
+        handoff: proposed.or_else(|| latest(&chain).cloned()),
         publisher_provenance: inspecting.then_some(state.publisher_provenance).flatten(),
         sync_carry_over,
         status,

@@ -46,7 +46,6 @@ fn inspect_reports_null_created_at_without_a_handoff_record() {
 
 /// sympoies/nils-cli#5274: the latest handoff record can be a surrender, so
 /// the time is the surrender record's comment time, not the assignment's.
-/// Other operations keep omitting the field.
 #[test]
 fn inspect_reports_the_surrender_record_comment_time() {
     let seeded = records(handoff(None), Some(HEAD));
@@ -83,14 +82,16 @@ fn inspect_reports_the_surrender_record_comment_time() {
         .as_str()
         .expect("surrender records a handoff digest")
         .to_string();
-    // The field is inspect-only; surrender output stays unchanged.
-    assert!(surrender_data.get("handoff_created_at").is_none());
 
     let out = inspect_handoff(&stub);
     assert_eq!(out.code, 0, "{} {}", out.stdout, out.stderr);
     let data = &parse_envelope(&out.stdout)["data"];
     assert_eq!(data["handoff"]["surrendered"], true);
     assert_eq!(data["handoff_digest"], surrender_digest);
+    assert_eq!(
+        surrender_data["handoff_created_at"],
+        data["handoff_created_at"]
+    );
     // Seeded comments carry 12:00:00Z; the appended surrender comment carries
     // 12:00:03Z, so only the surrender record's time can satisfy this.
     assert_eq!(data["handoff_created_at"], json!("2026-07-20T12:00:03Z"));

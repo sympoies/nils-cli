@@ -591,7 +591,7 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
                     expected_head: &args.expected_head,
                     expected_tip: state_view.chain.tip_digest.as_deref(),
                     payload: review_state::ReviewStatePayload::ReviewLoop { state: stopped },
-                    policy_remote: None,
+                    handoff_guard: None,
                     visible_outcome: None,
                 },
                 tier,
@@ -646,7 +646,7 @@ pub fn run_observe_with<R: BackendRunner, F: Fn(&str) -> Option<String>>(
             expected_tip: state_view.chain.tip_digest.as_deref(),
             payload: transition.into_payload(),
             visible_outcome: outcome_body.as_deref(),
-            policy_remote: None,
+            handoff_guard: None,
         },
         tier,
     )?;

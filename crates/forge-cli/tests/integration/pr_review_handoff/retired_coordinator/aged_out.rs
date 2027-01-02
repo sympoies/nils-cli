@@ -162,3 +162,99 @@ fn attestation_refuses_a_non_supervisor_and_a_wrong_coordinator_selector() {
     );
     assert_eq!(error_of(&out)["code"], "review_assignment_conflict");
 }
+
+#[test]
+fn lost_takeover_reply_reconciles_one_revocation_at_the_original_predecessor() {
+    for aged_out in [false, true] {
+        let seeded = records(retired_coordinator_handoff(), None);
+        let stub = coordinator_board(
+            writable_ledger(fixture(HEAD, &seeded, vec![]), &seeded),
+            "stopped",
+            "",
+        );
+        if aged_out {
+            let board = diagnostics::board(|b| b["records"] = json!([]));
+            stub.write_stub(NAME, &format!("#!/bin/sh\ncat <<'JSON'\n{board}\nJSON\n"));
+        }
+        let root = stub.tempdir.path();
+        fs::rename(root.join("gh"), root.join("provider")).unwrap();
+        let stub = stub.gh_stub(
+            r#"#!/usr/bin/env python3
+import os, pathlib, subprocess, sys
+root = pathlib.Path(__file__).parent
+args = sys.argv[1:]
+cmd = [str(root / 'provider')] + args
+lost = root / 'lost'
+if args[:2] == ['api', 'repos/acme/widgets/issues/7/comments']:
+    subprocess.check_call(cmd, stdout=subprocess.DEVNULL)
+    with (root / 'posts').open('a') as f: f.write('x')
+    lost.touch()
+    sys.exit(1)
+if lost.exists() and args[:2] == ['api','graphql']:
+    lost.unlink()
+    sys.exit(1)
+os.execv(cmd[0], cmd)
+"#,
+        );
+        let selector = aged_out_selector();
+        let tip = &seeded[0].record_digest;
+        let mut args = vec![
+            "--provider",
+            "github",
+            "--repo",
+            "acme/widgets",
+            "--format",
+            "json",
+            "pr",
+            "review-handoff",
+            "recover",
+            "7",
+            "--expected-head",
+            HEAD,
+            "--expected-state",
+            tip,
+            "--base-sha",
+            OLD,
+            "--reason",
+            "coordinator-retired",
+            "--coordinator-session",
+            &selector,
+        ];
+        if aged_out {
+            args.push("--board-row-aged-out");
+        }
+        let first = run_with_supervisor_config(&stub, &args, true);
+        assert_eq!(first.code, 69, "{}", first.stdout);
+        let error = &parse_envelope(&first.stdout)["error"];
+        assert_eq!(error["code"], "review_handoff_unconfirmed");
+        assert_eq!(error["details"].get("persisted"), Some(&Value::Null));
+        assert_eq!(error["details"]["retryable"], false);
+        assert!(!first.stdout.contains(&selector));
+        let root = stub.tempdir.path();
+        let saved: Vec<String> =
+            serde_json::from_slice(&fs::read(root.join("ledger.json")).unwrap()).unwrap();
+        let chain =
+            review_state::parse_chain(saved.iter().map(String::as_str), "acme/widgets", 7).unwrap();
+        assert_eq!(chain.records.len(), 2);
+        let event = &chain.records[1];
+        assert_eq!(event.assignment_generation, Some(2));
+        assert_eq!(error["details"]["candidate_digest"], event.record_digest);
+        let base = match &event.payload {
+            ReviewStatePayload::ReviewHandoff { handoff } => &handoff.base_sha,
+            _ => panic!("expected takeover"),
+        };
+        *args.iter_mut().find(|s| **s == OLD).unwrap() = base;
+        let retry = super::super::super::support::run_forge_cli_in_with_env(
+            &stub,
+            &args,
+            Some(&root.join("repo")),
+            &[("PROVIDER_BASE", base), ("PROVIDER_BASE_REF", "main")],
+        );
+        assert_eq!(retry.code, 0, "{}", retry.stdout);
+        let data = &parse_envelope(&retry.stdout)["data"];
+        assert_eq!(data["handoff_digest"], event.record_digest);
+        assert_eq!(data["handoff_created_at"], "2026-07-20T12:00:03Z");
+        assert_eq!(data["handoff"]["assignment_generation"], 2);
+        assert_eq!(fs::read_to_string(root.join("posts")).unwrap(), "x");
+    }
+}

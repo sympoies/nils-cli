@@ -1299,10 +1299,12 @@ operations:
     error_kinds:
       - review_ledger_unavailable
       - review_publisher_unavailable
+      - review_handoff_unconfirmed
+      - review_handoff_persisted_verification_failed
     backends:
       github:
         argv: ["gh", "api", "graphql"]
-        note: "Trusted complete provider-state/native-review reads; stale-base inspect retains ownership and exact durable tip with review-scope-changed status; a surrendered handoff keeps the surrendered status even when the base has drifted. Same-reviewer/exact-author assign may refresh a moved base in the next generation without surrender, retaining findings and requiring fresh observation/publication. Assign/recover recheck head/base before append through the existing head/tip-CAS ledger owner. Surrender selects the persisted reviewer generation through the exact ledger tip without ambient generation setup; review append/publication still require AGENT_REVIEW_ASSIGNMENT_GENERATION. Surrender retains the old scope and may name the assigned head after an unobserved advance; it records the head snapshot read before append without rechecking the provider head there. Retired-coordinator takeover reads fresh session-board terminal lifecycle evidence and loads policy only when selected remote host/repository and base-ref commit match the provider's exact base; invalid explicit stale_after fails closed. It also requires a repository-configured supervisor and fresh, stale terminal-activity evidence from the coordinator's recorded host. Never publishes raw session or machine selectors."
+        note: "Trusted complete provider-state/native-review reads; stale-base inspect retains ownership and exact durable tip with review-scope-changed status; a surrendered handoff keeps the surrendered status even when the base has drifted. Same-reviewer/exact-author assign may refresh a moved base in the next generation without surrender, retaining findings and requiring fresh observation/publication. Assign/recover recheck head/base before append through the existing head/tip-CAS ledger owner. Surrender selects the persisted reviewer generation through the exact ledger tip without ambient generation setup; review append/publication still require AGENT_REVIEW_ASSIGNMENT_GENERATION. Surrender retains the old scope and may name the assigned head after an unobserved advance; a second head advance before append refuses surrender. All three writes recheck lifecycle eligibility, authority, target, tip, generation, participants and policy. Exact retries return the verified event and its original time without another POST. Retired-coordinator takeover reads fresh session-board terminal lifecycle evidence and loads policy only when selected remote host/repository and base-ref commit match the provider's exact base; invalid explicit stale_after fails closed. It also requires a repository-configured supervisor and fresh, stale terminal-activity evidence from the coordinator's recorded host. Never publishes raw session or machine selectors."
     output:
       data:
         provider: enum<github>
@@ -1312,7 +1314,8 @@ operations:
         base_sha: string
         state_tip_digest: string|null
         handoff_digest: string|null
-        handoff_created_at: string|null # inspect JSON only; provider creation time (RFC 3339, UTC) of the comment holding the handoff_digest record; null without a handoff record or a readable creation time; the assignment time only while that record is an assignment, never the tip or current time
+        handoff_created_at: string|null # inspect, assign, surrender and recover. provider creation time (RFC 3339, UTC) of the comment holding the handoff_digest record; null without a handoff record or a readable creation time; the assignment time only while that record is an assignment, never the tip or current time
+        handoff_created_at_reason: enum<dry_run|unavailable> # only when a write result has null time
         handoff: object|null # base_ref (provider base branch) is recorded by assign; absent on older records
         status: string
         publisher_provenance: object<{schema_version,repository,repository_id,records}> # inspect JSON on a retained GitHub handoff only
