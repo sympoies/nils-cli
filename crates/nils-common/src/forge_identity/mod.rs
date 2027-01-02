@@ -129,10 +129,15 @@ fn passes_through(policy: &Policy) -> bool {
 /// Load the policy for a protected operation. An `asserted-only` policy with no asserted
 /// principal passes through, subject to the `unasserted_noninteractive` gate.
 pub fn load() -> Result<Option<LoadedPolicy>> {
+    load_for_host(|| None)
+}
+
+/// Resolve the warning host only after policy validation and only for pass-through.
+pub fn load_for_host(host: impl FnOnce() -> Option<String>) -> Result<Option<LoadedPolicy>> {
     let loaded = read_policy()?;
     Ok(match loaded {
         Some(loaded) if passes_through(&loaded.policy) => {
-            unasserted::gate(loaded.policy.unasserted_noninteractive)?;
+            unasserted::gate(&loaded.policy, host)?;
             None
         }
         other => other,

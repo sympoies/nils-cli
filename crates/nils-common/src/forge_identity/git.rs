@@ -1,5 +1,6 @@
 use super::{
-    Authorization, Error, Operation, Profile, Result, Target, load, load_ungated, managed_path,
+    Authorization, Error, Operation, Profile, Result, Target, load_for_host, load_ungated,
+    managed_path,
 };
 use std::path::Path;
 use std::process::Command;
@@ -167,7 +168,7 @@ fn selected_remote(cwd: Option<&Path>, tail: &[&str], op: Operation) -> Result<S
         .map(|s| s.to_string())
         .ok_or(Error::new("identity_target_ambiguous"))
 }
-pub fn target_for_remote(cwd: Option<&Path>, remote: &str, push: bool) -> Result<(Target, String)> {
+fn remote_url(cwd: Option<&Path>, remote: &str, push: bool) -> Result<String> {
     // URL rewrite rules could send a verified credential to an unrelated destination.
     if raw(
         cwd,
@@ -204,7 +205,12 @@ pub fn target_for_remote(cwd: Option<&Path>, remote: &str, push: bool) -> Result
             ),
         ));
     }
-    let url = urls[0];
+    Ok(urls[0].to_owned())
+}
+
+pub fn target_for_remote(cwd: Option<&Path>, remote: &str, push: bool) -> Result<(Target, String)> {
+    let resolved = remote_url(cwd, remote, push)?;
+    let url = resolved.as_str();
     // GitHub HTTPS and SSH repository shapes only; SSH is routed through pinned HTTPS
     // in this child process so a shared SSH agent cannot select another actor.
     if !(url.starts_with("https://") || url.starts_with("ssh://git@") || url.starts_with("git@")) {
@@ -254,7 +260,7 @@ pub fn target_for_remote(cwd: Option<&Path>, remote: &str, push: bool) -> Result
     if url.contains(['\n', '\r', '?', '#']) {
         return Err(Error::new("identity_transport_override"));
     }
-    Ok((target, url.to_string()))
+    Ok((target, resolved))
 }
 
 pub fn verify_key(profile: &Profile) -> Result<()> {
@@ -410,7 +416,17 @@ fn prepare_git_inner(
     if matches!(preliminary, Ok(None)) {
         return Ok(None);
     }
-    let Some(policy) = load()? else {
+    let Some(policy) = load_for_host(|| {
+        let op = preliminary.as_ref().ok().copied().flatten()?;
+        let remote = match replay_branch {
+            Some(branch) => authoring_remote_for_branch(cwd, Some(branch)),
+            None => selected_remote(cwd, command_tail(args).ok()?, op),
+        }
+        .ok()?;
+        let url = remote_url(cwd, &remote, op != Operation::GitRead).ok()?;
+        Some(crate::git::parse_git_remote_url(&url)?.host)
+    })?
+    else {
         return Ok(None);
     };
     preliminary?;
