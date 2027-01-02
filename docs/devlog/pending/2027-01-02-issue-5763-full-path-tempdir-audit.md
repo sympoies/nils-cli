@@ -8,6 +8,10 @@
   fails when any audit run by nils-cli-scoped-checks.sh is missing from the
   full path (intentional differences listed with a reason) and proves the full
   path fails on a synthetic tempdir-leak violation via a stub fixture
+- the full-path side of the parity comparison comes from a real full-mode
+  stubbed run of nils-cli-verification.sh, so a docs-only branch call can
+  never pass as full-mode evidence; a regression case removes only the
+  full-mode docs-prose-audit.sh call and the parity check must flag it
 
 ### Why / context
 
@@ -21,6 +25,9 @@
   change (full path exited 0 past a synthetic static TempDir leak), green
   after; scoped-coverage-ratchet.py is the only documented scoped-only
   exemption
+- the F1 regression case red before the derivation change (the docs-only
+  call counted as full-mode evidence and the omission passed), green after
+  the full side derives from a real full-mode run
 
 ### Links
 
