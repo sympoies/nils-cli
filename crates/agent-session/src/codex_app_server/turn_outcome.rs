@@ -1,5 +1,24 @@
 use super::*;
 
+pub(super) async fn recover_authentication(context: &CliContext, record: &SessionRecord) {
+    if crate::auth_incident::recovery_pending(context, record) {
+        let recovery_context = context.clone();
+        let recovery_record = record.clone();
+        if !matches!(
+            tokio::task::spawn_blocking(move || crate::auth_incident::recover(
+                &recovery_context,
+                &recovery_record,
+                "healthy",
+                &jiff::Timestamp::now().to_string()
+            ))
+            .await,
+            Ok(Ok(()))
+        ) {
+            eprintln!("warning: provider authentication recovery reporting degraded");
+        }
+    }
+}
+
 /// Feeds a live turn outcome into the activity reducer: a successful
 /// completion closes the bound open turn, a structured failure records why.
 pub(super) async fn ingest(

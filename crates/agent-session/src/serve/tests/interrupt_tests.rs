@@ -12,7 +12,10 @@ enum TurnScenario {
     Interrupted,
     Readback,
     Newer,
-    Attention,
+    NewerProgress,
+    ProjectionError,
+    Attention(&'static str),
+    Rebound,
     Unknown,
     CompletedRace,
     Failed,
@@ -24,9 +27,13 @@ enum TurnScenario {
 impl TurnScenario {
     fn outcome(self) -> Option<&'static str> {
         match self {
-            Self::Interrupted | Self::Readback | Self::Newer | Self::Attention => {
-                Some("interrupted")
-            }
+            Self::Interrupted
+            | Self::Readback
+            | Self::Newer
+            | Self::NewerProgress
+            | Self::ProjectionError
+            | Self::Rebound
+            | Self::Attention(_) => Some("interrupted"),
             Self::CompletedRace => Some("completed"),
             Self::Failed => Some("failed"),
             Self::Idle | Self::FreshIdle => Some("no_active_turn"),
@@ -88,7 +95,17 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
                         assert!(interrupted);
                         match scenario {
                             TurnScenario::CompletedRace => "completed",
-                            TurnScenario::Readback => "interrupted",
+                            TurnScenario::Readback | TurnScenario::ProjectionError => "interrupted",
+                            TurnScenario::NewerProgress => {
+                                let event = serde_json::from_value(json!({
+                                    "schema_version": activity::TURN_EVENT_VERSION,
+                                    "event_id": "progress", "runtime_id": runtime, "provider": "codex",
+                                    "provider_session_id": THREAD, "provider_turn_id": "newer-turn",
+                                    "kind": "progress", "confidence": "observed"
+                                })).unwrap();
+                                activity::ingest_event(&context, "interrupt", event).unwrap();
+                                "interrupted"
+                            }
                             TurnScenario::Newer => {
                                 activity::ingest_codex_app_server_start(
                                     &context,
@@ -100,12 +117,18 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
                                 .unwrap();
                                 "interrupted"
                             }
-                            TurnScenario::Attention => {
+                            TurnScenario::Rebound => {
+                                let record = load_session_record(&context, "interrupt").unwrap();
+                                codex_app_server::replace_thread_binding(&record, "other-thread")
+                                    .unwrap();
+                                "interrupted"
+                            }
+                            TurnScenario::Attention(kind) => {
                                 let event = serde_json::from_value(json!({
                                     "schema_version": activity::TURN_EVENT_VERSION,
                                     "event_id": "question", "runtime_id": runtime, "provider": "codex",
                                     "provider_session_id": THREAD, "provider_turn_id": TURN,
-                                    "kind": "attention_requested", "attention_kind": "clarification",
+                                    "kind": "attention_requested", "attention_kind": kind,
                                     "attention_id": "question", "confidence": "observed"
                                 })).unwrap();
                                 activity::ingest_event(&context, "interrupt", event).unwrap();
@@ -153,6 +176,15 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
                             .await
                             .unwrap();
                         continue;
+                    }
+                    if matches!(scenario, TurnScenario::ProjectionError) {
+                        let dir = crate::session_dir(&context, "interrupt");
+                        std::fs::rename(dir.join("activity.json"), dir.join("preserved.json"))
+                            .unwrap();
+                        socket
+                            .send(completion(THREAD, TURN, "interrupted"))
+                            .await
+                            .unwrap();
                     }
                     if matches!(scenario, TurnScenario::Failed) {
                         socket
@@ -291,6 +323,13 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
                 .contains("0.151.0")
         );
     }
+    if matches!(scenario, TurnScenario::ProjectionError) {
+        // A failed journal write cannot change the provider result or invent idle.
+        std::fs::rename(dir.join("preserved.json"), dir.join("activity.json")).unwrap();
+        assert_eq!(view().phase, activity::TurnPhase::Unknown);
+        let (_, retry) = call(app.clone(), post_json(URI, Some(TOKEN), body.clone())).await;
+        assert_eq!(retry["data"]["outcome"], "no_active_turn");
+    }
     let after = view();
     if matches!(scenario, TurnScenario::Newer) {
         assert_eq!(after.phase, activity::TurnPhase::Working);
@@ -298,17 +337,20 @@ async fn exercise_interrupt_round_trip(root: &Path, scenario: TurnScenario) {
             after.current_turn.unwrap().provider_turn_id,
             Some(activity::projected_codex_turn_identifier(&launch, "newer-turn").unwrap())
         );
-    } else if matches!(scenario, TurnScenario::Attention) {
+    } else if matches!(scenario, TurnScenario::NewerProgress) {
+        assert_eq!(after.phase, activity::TurnPhase::Working);
+        assert_eq!(after.revision, before.revision + 1);
+    } else if let TurnScenario::Attention(kind) = scenario {
         assert_eq!(after.phase, activity::TurnPhase::NeedsInput);
-        assert_eq!(
-            after.current_turn.unwrap().attention.unwrap().kind,
-            "clarification"
-        );
+        assert_eq!(after.current_turn.unwrap().attention.unwrap().kind, kind);
     } else if matches!(
         scenario,
-        TurnScenario::FreshIdle | TurnScenario::Unsupported | TurnScenario::Unknown
+        TurnScenario::FreshIdle
+            | TurnScenario::Unsupported
+            | TurnScenario::Unknown
+            | TurnScenario::Rebound
     ) {
-        // An idle thread without a turn ID cannot settle this journal entry.
+        // No exact evidence for the still-bound turn.
         assert_eq!(after.phase, activity::TurnPhase::Unknown);
         assert_eq!(after.revision, before.revision);
     } else {
@@ -393,7 +435,15 @@ fn codex_interrupt_fresh_idle_has_no_turn_evidence() {
 #[test]
 fn codex_interrupt_preserves_newer_work_and_unresolved_attention() {
     interrupt_round_trip(TurnScenario::Newer);
-    interrupt_round_trip(TurnScenario::Attention);
+    interrupt_round_trip(TurnScenario::NewerProgress);
+    interrupt_round_trip(TurnScenario::Rebound);
+    interrupt_round_trip(TurnScenario::Attention("approval"));
+    interrupt_round_trip(TurnScenario::Attention("clarification"));
+}
+
+#[test]
+fn codex_interrupt_reconciles_an_unavailable_journal_on_the_next_exact_snapshot() {
+    interrupt_round_trip(TurnScenario::ProjectionError);
 }
 
 #[test]

@@ -4541,22 +4541,8 @@ async fn process_live_message(
         && value.pointer("/params/threadId").and_then(Value::as_str)
             == Some(reducer.thread_id.as_str())
         && value.pointer("/params/turn/status").and_then(Value::as_str) == Some("completed")
-        && crate::auth_incident::recovery_pending(context, record)
     {
-        let recovery_context = context.clone();
-        let recovery_record = record.clone();
-        if !matches!(
-            tokio::task::spawn_blocking(move || crate::auth_incident::recover(
-                &recovery_context,
-                &recovery_record,
-                "healthy",
-                &jiff::Timestamp::now().to_string()
-            ))
-            .await,
-            Ok(Ok(()))
-        ) {
-            eprintln!("warning: provider authentication recovery reporting degraded");
-        }
+        turn_outcome::recover_authentication(context, record).await;
     }
     turn_outcome::ingest(context, record, reducer, value).await
 }

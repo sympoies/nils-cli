@@ -67,9 +67,9 @@ pub(super) fn acquire_record(
     // ingress races the next guarded send after the bridge proved idle.
     let intent = match admission {
         super::EventAdmission::Structured(_) => None,
-        super::EventAdmission::Generic | super::EventAdmission::CodexProtocol => {
-            Some(ingress_intent(context, id)?)
-        }
+        super::EventAdmission::Generic
+        | super::EventAdmission::CodexProtocol
+        | super::EventAdmission::CodexInterrupt { .. } => Some(ingress_intent(context, id)?),
     };
     let record = match mode {
         ActivityLockMode::Blocking => crate::acquire_session_record_lock(context, id)?,
