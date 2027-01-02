@@ -233,3 +233,93 @@ fn recovery_f11_terminal_limit_never_reports_partial_success() {
         Lookup::Missing => panic!("receipts exist"),
     }
 }
+
+#[test]
+fn claude_launch_row_preserves_exact_bytes_through_one_paste() {
+    let prompt = REPAIR_HEADER.trim_end_matches('\n');
+    let wrap = |text: &str| {
+        format!("\n\n<pasted_content id=\"123a\">\n{text}</pasted_content id=\"123a\">\n")
+    };
+    let pasted = wrap(&format!("{prompt}\n"));
+    for (first, claimed) in [
+        (pasted.clone(), true),
+        (wrap(prompt), true),
+        (prompt.to_owned(), true),
+        (format!("{prompt}\n"), false),
+        (wrap(&format!("{prompt} \n")), false),
+        (wrap(&format!("{prompt}\n\n")), false),
+        (wrap(&pasted), false),
+        (pasted.replacen("123a", "123b", 1), false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (context, record, path) = fixture(temp.path(), "claude");
+        crate::notice::launch::save(&context, &record, prompt).unwrap();
+        let row = |content: &str| {
+            serde_json::json!({
+                "type":"user", "sessionId":THREAD, "isSidechain":false, "cwd":"/work/example",
+                "message":{"role":"user","content":content}
+            })
+        };
+        fs::write(
+            path.with_file_name(format!("{THREAD}.jsonl")),
+            format!("{}\n{}\n", row(&first), row(prompt)),
+        )
+        .unwrap();
+        let catalog = fresh_catalog(temp.path(), "claude");
+        let id = stable_history_id("claude", None, THREAD);
+        for direction in [
+            HistoryMessageDirection::Forward,
+            HistoryMessageDirection::Latest,
+        ] {
+            let page = catalog
+                .messages_with_parts(&id, None, 10, direction, true)
+                .unwrap();
+            assert_eq!(page.messages.len(), 2);
+            assert_eq!(
+                page.messages[0].role,
+                if claimed { "notice" } else { "user" }
+            );
+            if claimed {
+                assert_eq!(page.messages[0].text, prompt);
+            }
+            assert_eq!(page.messages[1].role, "user");
+            assert_eq!(
+                page.messages[1].author,
+                Some(Author::Uniform(TextAuthor::Unknown))
+            );
+            assert!(page.messages[1].human_prompt);
+        }
+    }
+}
+
+#[test]
+fn codex_launch_row_cannot_drop_input_or_skip_a_mismatch() {
+    let mut mixed = codex_user_row(REPAIR_HEADER);
+    mixed["payload"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"type":"input_image","image_url":"fixture"}));
+    mixed["payload"]["internal_chat_message_metadata_passthrough"]["content_item_kinds"] =
+        serde_json::json!(["user.text", "user.image"]);
+    let mut split = codex_user_row(REPAIR_HEADER.trim_end());
+    split["payload"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"type":"input_text","text":""}));
+    let mut missing = codex_user_row(REPAIR_HEADER);
+    missing["payload"]["content"] = serde_json::Value::Null;
+    for first in [mixed, split, missing, codex_user_row("different")] {
+        let temp = tempfile::tempdir().unwrap();
+        let (context, path) = launch(temp.path(), "codex");
+        write_codex_file(&path, THREAD, &[first, codex_user_row(REPAIR_HEADER)]);
+        let result = crate::notice::launch::binding_for_source(
+            &context.state_dir,
+            "codex",
+            THREAD,
+            None,
+            &path,
+            Instant::now() + Duration::from_secs(2),
+        );
+        assert_eq!(result, Lookup::Missing);
+    }
+}

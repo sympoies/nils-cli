@@ -222,7 +222,9 @@ pub(crate) fn codex_user_text(value: &Value) -> Option<String> {
 pub(crate) fn matches_row(value: &Value, text: &str) -> bool {
     (value["type"] == "user"
         && value["message"]["role"] == "user"
-        && value["message"]["content"].as_str().and_then(unwrap_paste) == Some(text))
+        && value["message"]["content"].as_str().is_some_and(|content| {
+            receipt_text(content, text.len(), &sha256(text.as_bytes())) == Some(text)
+        }))
         || codex_user_text(value).as_deref() == Some(text)
 }
 
@@ -436,16 +438,16 @@ pub(crate) fn binding_for_source(
                     {
                         return Lookup::Missing;
                     }
-                    let Some(inner) = value["message"]["content"].as_str().and_then(unwrap_paste)
+                    let Some(inner) = value["message"]["content"]
+                        .as_str()
+                        .and_then(|text| receipt_text(text, receipt.bytes, &receipt.sha256))
                     else {
                         return Lookup::Missing;
                     };
                     let Some(parsed) = super::parse_notice(inner) else {
                         return Lookup::Missing;
                     };
-                    if inner.len() != receipt.bytes
-                        || sha256(inner.as_bytes()) != receipt.sha256
-                        || parsed.metadata.kind() != receipt.kind
+                    if parsed.metadata.kind() != receipt.kind
                         || parsed.metadata.source() != receipt.source
                     {
                         return Lookup::Missing;
@@ -460,19 +462,37 @@ pub(crate) fn binding_for_source(
                 }
             }
             "codex" => {
-                if let Some(text) = codex_user_text(&value) {
-                    let classified_non_human = value
+                if value["type"] == "response_item"
+                    && value["payload"]["type"] == "message"
+                    && value["payload"]["role"] == "user"
+                {
+                    let kinds = value
                         .pointer(
                             "/payload/internal_chat_message_metadata_passthrough/content_item_kinds",
                         )
-                        .and_then(Value::as_array)
-                        .is_some_and(|kinds| {
-                            !kinds.iter().any(|kind| {
-                                matches!(kind.as_str(), Some("user.text" | "user.image"))
-                            })
-                        });
-                    if classified_non_human
-                        || !crate::provider_prompt::row_classes::human_user_text("codex", &text)
+                        .and_then(Value::as_array);
+                    if kinds.is_some_and(|kinds| {
+                        !kinds
+                            .iter()
+                            .any(|kind| matches!(kind.as_str(), Some("user.text" | "user.image")))
+                    }) {
+                        offset += line.len() as u64;
+                        continue;
+                    }
+                    // The history text projection can discard images and insert
+                    // separators. Neither is valid evidence for a single paste.
+                    let content = &value["payload"]["content"];
+                    if kinds.is_some_and(|kinds| kinds.iter().any(|kind| kind == "user.image"))
+                        || content.as_array().is_some_and(|items| {
+                            items.len() != 1 || items[0]["type"] != "input_text"
+                        })
+                    {
+                        return Lookup::Missing;
+                    }
+                    let Some(text) = codex_user_text(&value) else {
+                        return Lookup::Missing;
+                    };
+                    if !crate::provider_prompt::row_classes::human_user_text("codex", &text)
                         || crate::provider_prompt::row_classes::notice::matches(
                             "codex", &text, &value,
                         )
