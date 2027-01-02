@@ -24,6 +24,7 @@ const CLEAR_SETTLE: Duration = Duration::from_millis(300);
 /// What the attempts of one cleanup did so far.
 #[derive(Default)]
 pub(super) struct Progress<'a> {
+    pub(super) claude_row: std::cell::OnceCell<String>,
     pub(super) guard: Option<&'a dyn Fn() -> Result<(), CliError>>,
     pub(super) refusal: std::cell::RefCell<Option<CliError>>,
     /// A tmux call of the current attempt used up its own timeout.
@@ -232,6 +233,12 @@ impl Admission<'_> {
             let pane = capture(stage)?;
             self.check_fork(&pane, stage).ok()?;
             if progress.guard.is_some() {
+                if self.record.agent == "claude" && !progress.moved.get() {
+                    let row = send_submit::claude_edit_row(&pane)?;
+                    if progress.claude_row.get_or_init(|| row.clone()) != &row {
+                        return None;
+                    }
+                }
                 return Some((
                     send_submit::exact_composer_input(&self.record.agent, &pane)?,
                     false,
@@ -403,8 +410,15 @@ impl Admission<'_> {
                                     .checked_sub(send_submit::cleanup_cursor_cells(&last)?)?,
                                 end.1,
                             );
+                            // A second Right cannot move at a real end. If a
+                            // suffix appeared after Left, it overshoots instead.
+                            let restore = if progress.guard.is_some() {
+                                &["Right", "Right"][..]
+                            } else {
+                                &["Right"][..]
+                            };
                             for (keys, expected_cursor) in
-                                [(&["Right", "Left"][..], before), (&["Right"][..], end)]
+                                [(&["Right", "Left"][..], before), (restore, end)]
                             {
                                 self.identity("cleanup").ok()?;
                                 self.before_edit_key(progress, text, None).ok()?;

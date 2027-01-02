@@ -672,6 +672,7 @@ impl Terminal {
                 }
                 "C-a" => 2,
                 "Right" if collapsed => end,
+                "Right" if self.ends_with(&["Right", "Right"]) => end.min(cursor + 2),
                 "Right" => end.min(cursor + self.nth_back(2).parse::<usize>().unwrap()),
                 "Left" if collapsed => 2,
                 _ => return 1,

@@ -96,6 +96,11 @@ impl Admission<'_> {
                 self.check_fork(&pane, "cleanup")?;
                 let input = send_submit::exact_composer_input(&self.record.agent, &pane)
                     .ok_or_else(unavailable)?;
+                if self.record.agent == "claude"
+                    && send_submit::claude_edit_row(&pane).as_ref() != progress.claude_row.get()
+                {
+                    return Err(changed());
+                }
                 if cursor != endpoint
                     || composer::draft_text(
                         &self.record.agent,

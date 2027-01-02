@@ -27,8 +27,8 @@ pub(crate) use composer::placeholder::{
 };
 pub(crate) use composer::terminal_wrap::terminal_layout;
 pub(crate) use composer::{
-    Unobserved, claude_composer_has_dialog, codex_selection_menu_open, composer_holds,
-    direct_composer_observation, exact_composer_input, exact_composer_observation,
+    Unobserved, claude_composer_has_dialog, claude_edit_row, codex_selection_menu_open,
+    composer_holds, direct_composer_observation, exact_composer_input, exact_composer_observation,
     known_multiline_cursor_holds, known_multiline_input, known_multiline_prompt_input,
     wrapped_composer_occupied,
 };
