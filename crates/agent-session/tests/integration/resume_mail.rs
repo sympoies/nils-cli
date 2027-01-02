@@ -94,9 +94,19 @@ impl Fixture {
     }
 
     /// Resume and return the new record, incarnation and capability path.
+    ///
+    /// The assertion carries stdout as well as stderr: this CLI reports a
+    /// refusal as JSON on stdout and leaves stderr empty, so a failure that
+    /// prints only stderr carries no diagnostic at all.
     fn resume(&self) -> (Value, String, PathBuf) {
         let output = self.resume_output();
-        assert_eq!(output.code, 0, "stderr={}", output.stderr_text());
+        assert_eq!(
+            output.code,
+            0,
+            "stderr={}\nstdout={}",
+            output.stderr_text(),
+            output.stdout_text()
+        );
         let record: Value =
             serde_json::from_str(&fs::read_to_string(self.session.join("session.json")).unwrap())
                 .unwrap();
