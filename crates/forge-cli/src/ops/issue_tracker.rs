@@ -159,8 +159,7 @@ where
                 warnings: Vec::new(),
                 error: Some(EnvelopeError::new(FINDINGS_ERROR_KIND, message)),
             };
-            let serialized =
-                serde_json::to_string(&envelope).unwrap_or_else(|_| String::from("{\"ok\":false}"));
+            let serialized = crate::envelope::json_or_failure(&envelope);
             println!("{serialized}");
         }
         OutputFormat::Text => {

@@ -373,7 +373,7 @@ impl ForgeError {
         };
         let envelope: Envelope<EnvelopeStub> =
             Envelope::failure(self.schema_version().to_string(), envelope_error);
-        serde_json::to_string(&envelope).unwrap_or_else(|_| String::from("{\"ok\":false}"))
+        crate::envelope::json_or_failure(&envelope)
     }
 
     /// Build the text envelope wire string the error would produce.
@@ -469,7 +469,7 @@ mod tests {
         );
         assert_eq!(
             err.render_json(),
-            "{\"schema_version\":\"cli.forge-cli.error.v1\",\"ok\":false,\"error\":{\"code\":\"provider_unsupported\",\"message\":\"unsupported forge host: bitbucket.org\",\"details\":{\"detail\":\"remote_url=https://bitbucket.org/o/r.git\"}}}"
+            "{\"schema_version\":\"cli.forge-cli.error.v1\",\"ok\":false,\"error\":{\"code\":\"provider_unsupported\",\"message\":\"unsupported forge host: bitbucket.org\",\"details\":{\"detail\":\"remote_url=https://bitbucket.org/o/r.git\"}},\"provider_calls\":{\"rest\":0,\"graphql\":0,\"not_modified\":0}}"
         );
     }
 
@@ -478,7 +478,7 @@ mod tests {
         let err = ForgeError::backend_missing("cli.forge-cli.error.v1", "gh not installed", None);
         assert_eq!(
             err.render_json(),
-            "{\"schema_version\":\"cli.forge-cli.error.v1\",\"ok\":false,\"error\":{\"code\":\"backend_missing\",\"message\":\"gh not installed\"}}"
+            "{\"schema_version\":\"cli.forge-cli.error.v1\",\"ok\":false,\"error\":{\"code\":\"backend_missing\",\"message\":\"gh not installed\"},\"provider_calls\":{\"rest\":0,\"graphql\":0,\"not_modified\":0}}"
         );
     }
 

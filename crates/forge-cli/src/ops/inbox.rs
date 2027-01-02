@@ -932,13 +932,13 @@ fn collect_inbox<R: BackendRunner + Sync>(
     // does not block GitHub work on the GitLab identity lookup.
     let mut slots: Vec<Option<Result<ProviderSuccess, ForgeError>>> =
         (0..plans.len()).map(|_| None).collect();
-    let identity_scope = crate::identity::current_scope();
+    let identity_scope = crate::identity::WorkerScope::capture();
     std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(plans.len());
         for (i, plan) in plans.iter().enumerate() {
             let identity_scope = identity_scope.clone();
             handles.push(s.spawn(move || {
-                let _scope = crate::identity::enter_scope(identity_scope);
+                let _scope = identity_scope.enter();
                 (i, plan.execute(runner, runtime))
             }));
         }
@@ -1121,13 +1121,13 @@ where
     let mut slots: Vec<Option<Result<Vec<InboxItem>, ForgeError>>> =
         (0..queries.len()).map(|_| None).collect();
     let parse_ref = &parse;
-    let identity_scope = crate::identity::current_scope();
+    let identity_scope = crate::identity::WorkerScope::capture();
     std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(queries.len());
         for (i, query) in queries.iter().enumerate() {
             let identity_scope = identity_scope.clone();
             handles.push(s.spawn(move || {
-                let _scope = crate::identity::enter_scope(identity_scope);
+                let _scope = identity_scope.enter();
                 let result = runner
                     .run_with_timeout(&query.call, timeout)
                     .and_then(|output| parse_ref(query, &output));
@@ -1472,10 +1472,7 @@ fn emit_inbox_failure(
                 schema_version,
                 EnvelopeError::new(code, message).with_details(details),
             );
-            println!(
-                "{}",
-                serde_json::to_string(&envelope).unwrap_or_else(|_| "{\"ok\":false}".to_string())
-            );
+            println!("{}", crate::envelope::json_or_failure(&envelope));
         }
         OutputFormat::Text => {
             eprintln!("error: {code}: {message}");

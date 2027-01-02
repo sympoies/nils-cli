@@ -27,6 +27,7 @@ impl Drop for Scope {
 
 /// Preserve the public dispatcher while activating only a live wait command.
 pub fn dispatch(args: Vec<OsString>) -> i32 {
+    let _calls = nils_common::forge_identity::provider_calls::Invocation::default().enter();
     let start = Instant::now();
     let cli = match cli::parse_or_exit(args) {
         Ok(cli) => cli,

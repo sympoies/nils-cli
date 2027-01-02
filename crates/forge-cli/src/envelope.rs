@@ -8,6 +8,54 @@ use std::io::{self, Write};
 use nils_common::cli_contract::{Envelope, OutputFormat, exit};
 use serde::Serialize;
 
+/// Keep the workspace envelope unchanged for every other binary.
+pub(crate) fn to_json<T: Serialize>(envelope: &Envelope<T>) -> serde_json::Result<String> {
+    use nils_common::forge_identity::provider_calls;
+
+    #[derive(Serialize)]
+    struct ForgeEnvelope<'a, T: Serialize> {
+        #[serde(flatten)]
+        envelope: &'a Envelope<T>,
+        provider_calls: provider_calls::Snapshot,
+    }
+    serde_json::to_string(&ForgeEnvelope {
+        envelope,
+        provider_calls: provider_calls::snapshot(),
+    })
+}
+
+pub(crate) fn json_or_failure<T: Serialize>(envelope: &Envelope<T>) -> String {
+    to_json(envelope).unwrap_or_else(|_| {
+        serde_json::json!({
+            "ok": false,
+            "provider_calls": nils_common::forge_identity::provider_calls::snapshot(),
+        })
+        .to_string()
+    })
+}
+
+pub(crate) fn emit_parse_error(
+    binary: &str,
+    format: OutputFormat,
+    code: &str,
+    message: &str,
+) -> i32 {
+    use nils_common::cli_contract::{self, EnvelopeError, schema_version_for};
+    if format == OutputFormat::Text {
+        return cli_contract::emit_parse_error(binary, format, code, message);
+    }
+    let envelope = Envelope::<()>::failure(
+        schema_version_for(binary, "error", 1),
+        EnvelopeError::new(code, message),
+    );
+    let _ = writeln!(
+        io::stdout().lock(),
+        "{}",
+        to_json(&envelope).expect("serializable parse error")
+    );
+    exit::USAGE
+}
+
 /// Emit a success envelope. JSON branch writes to stdout, text branch lets the
 /// caller decide via the `render_text` closure.
 pub fn emit_success<T, F>(
@@ -45,7 +93,7 @@ where
 {
     let envelope = Envelope::success(schema_version, data);
     match format {
-        OutputFormat::Json => match serde_json::to_string(&envelope) {
+        OutputFormat::Json => match crate::envelope::to_json(&envelope) {
             Ok(serialized) => {
                 let _ = writeln!(json_sink, "{serialized}");
                 exit::SUCCESS
@@ -75,7 +123,7 @@ where
 {
     let envelope = Envelope::success(schema_version, data).with_warnings(warnings);
     match format {
-        OutputFormat::Json => match serde_json::to_string(&envelope) {
+        OutputFormat::Json => match crate::envelope::to_json(&envelope) {
             Ok(serialized) => {
                 println!("{serialized}");
                 exit::SUCCESS
